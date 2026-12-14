@@ -253,6 +253,28 @@ def _layernorm(node, v):
     return {node.outputs[0]: (x - mu) / np.sqrt(var + eps) * scale + bias}
 
 
+@op("GroupNormalization")
+def _groupnorm(node, v):
+    """ONNX GroupNormalization：把 C 拆成 groups 组，组内按 (C/G, H, W) 归一化后仿射。
+
+    SDXL 的 UNet 全是 GroupNorm，校准跑不过它就没法做范围分析。
+    """
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    scale = v[node.inputs[1]].astype(np.float32, copy=False)
+    bias = v[node.inputs[2]].astype(np.float32, copy=False) if len(node.inputs) > 2 else 0.0
+    groups = int(node.attrs.get("num_groups", node.attrs.get("groups", 1)))
+    eps = float(node.attrs.get("epsilon", 1e-5))
+    n, c = x.shape[0], x.shape[1]
+    if c % groups:
+        raise ValueError(f"GroupNormalization: C={c} 不能被 groups={groups} 整除")
+    g = x.reshape(n, groups, -1)
+    mu = g.mean(axis=2, keepdims=True)
+    var = ((g - mu) ** 2).mean(axis=2, keepdims=True)
+    y = ((g - mu) / np.sqrt(var + eps)).reshape(x.shape)
+    shape = (1, -1) + (1,) * (x.ndim - 2)
+    return {node.outputs[0]: y * np.reshape(scale, shape) + np.reshape(bias, shape)}
+
+
 @op("BatchNormalization")
 def _batchnorm(node, v):
     x = v[node.inputs[0]].astype(np.float32, copy=False)
@@ -315,15 +337,23 @@ _W_CACHE = {}
 def _conv2d_torch(x, w, b, strides, pads, dilations, group, weight_key=None):
     """oneDNN 快路径。只处理对称 padding + float32，其余交给 numpy。
 
-    权重在推理期间不变，按 (节点名, 地址) 缓存成 torch tensor，
+    权重在推理期间不变，按 (节点名, 形状, 数据地址) 缓存成 torch tensor，
     避免每次卷积都重做一次 46 MB 的 from_numpy + 连续性检查。
+
+    缓存键必须带数据地址：只用 (节点名, 形状) 的话，同一进程里换成另一张图
+    （同名同形状、权重不同）会直接命中上一张图的权重——对拍、校准、基准
+    全都跑在这条路径上，撞一次就是静默的错误结果。地址之外再核一个
+    首尾元素指纹，防止地址被回收后复用到别的数组上。
     """
     tx = _torch.from_numpy(x if x.flags["C_CONTIGUOUS"] else np.ascontiguousarray(x))
     if weight_key is not None:
-        tw = _W_CACHE.get(weight_key)
-        if tw is None:
+        probe = (float(w.flat[0]), float(w.flat[-1]), w.size)
+        entry = _W_CACHE.get(weight_key)
+        if entry is not None and entry[0] == probe:
+            tw = entry[1]
+        else:
             tw = _torch.from_numpy(np.ascontiguousarray(w, dtype=np.float32))
-            _W_CACHE[weight_key] = tw
+            _W_CACHE[weight_key] = (probe, tw)
     else:
         tw = _torch.from_numpy(np.ascontiguousarray(w, dtype=np.float32))
     tb = _torch.from_numpy(np.ascontiguousarray(b, dtype=np.float32)) if b is not None else None
@@ -354,7 +384,8 @@ def _conv(node, v):
     if _FAST and _HAS_TORCH and symmetric and auto_pad in ("NOTSET", "VALID"):
         try:
             return {node.outputs[0]: _conv2d_torch(
-                x, w, b, strides, pads, dilations, group, weight_key=(node.name, w.shape))}
+                x, w, b, strides, pads, dilations, group,
+                weight_key=(node.name, w.shape, w.__array_interface__["data"][0]))}
         except Exception:
             pass  # 任何 torch 侧的意外都退回 numpy，正确性优先
 

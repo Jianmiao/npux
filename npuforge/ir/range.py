@@ -63,6 +63,12 @@ NONLINEAR = {"Silu", "Sigmoid", "Tanh", "Gelu", "Erf", "Softmax", "LogSoftmax",
 SCALE_CONST = {"Mul", "Div"}
 
 
+# 归一化算子对输入的尺度不敏感：GN(s·x) == GN(x)，s>0。
+# 所以它前面的张量尺度自由——卷积输出可以直接缩放，不用再缩放回来。
+SCALE_INVARIANT_INPUT = {"GroupNormalization", "GroupNorm", "InstanceNormalization",
+                         "BatchNormalization", "LayerNormalization"}
+
+
 @dataclass
 class Report:
     """一次范围平衡的结果。"""
@@ -153,9 +159,11 @@ def pinned_tensors(graph: Graph) -> dict:
         pin[t.name] = "图输出"
     for op in graph.ops:
         if op.type in NONLINEAR:
-            for n in op.inputs:
-                if n not in graph.weights:
-                    pin.setdefault(n, f"{op.type} 入口")
+            # 归一化算子前面不钉：尺度会被消掉，缩放卷积输出是免费的
+            if op.type not in SCALE_INVARIANT_INPUT:
+                for n in op.inputs:
+                    if n not in graph.weights:
+                        pin.setdefault(n, f"{op.type} 入口")
             for n in op.outputs:
                 pin.setdefault(n, f"{op.type} 出口")
     return pin
@@ -234,8 +242,10 @@ def plan(graph: Graph, ranges: dict, limit: float = DEFAULT_LIMIT) -> Report:
         if amax <= 0.0:
             k = 0
         else:
-            k = int(np.floor(np.log2(limit / amax)))
-            k = max(-40, min(30, k))
+            # 只往下压，不往上抬：目标是别溢出，把 4.5 抬到 32768 既没好处，
+            # 还会把上一层权重放大到 f16 装不下（实测会把整条链炸成 NaN）
+            k = min(0, int(np.floor(np.log2(limit / amax))))
+            k = max(-40, k)
         for m in members:
             plan_k[m] = k
 

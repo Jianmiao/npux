@@ -675,8 +675,10 @@ class IrExporter:
             return self._emit_resize(op)
         if t == "Pad":
             return self._emit_pad(op)
-        if t == "HardSwish":
+        if t in ("HardSwish", "Hardswish"):
             return self._emit_hswish(op)
+        if t in ("Silu", "Swish"):
+            return self._emit_silu(op)
         if t == "Softsign":
             return self._emit_softsign(op)
         if t == "Softplus":
@@ -863,6 +865,21 @@ class IrExporter:
         self._bind_inputs(lay, [op.inputs[0], pb, pe, fv])
         self._bind_out(lay, op.outputs[0], self._shape_of_op_out(op), self.weight_dtype)
 
+
+    def _emit_silu(self, op):
+        """SiLU/Swish = x · sigmoid(x)。vpux 没有 Silu 层，拆成 Sigmoid + Multiply。
+
+        SDXL 的 UNet 每个 ResBlock 都是 SiLU，缺了它整张图连编译都进不去。
+        拆成两个原生层比自造近似稳：Sigmoid 是精确实现，量化和范围行为都可预期。
+        """
+        in_shape = self._shape_of(op.inputs[0])
+        sig = self._new_layer("Sigmoid", f"{op.name}/sig")
+        self._bind_inputs(sig, [op.inputs[0]])
+        t1 = f"{op.name}/sig_out"
+        self._bind_out(sig, t1, in_shape, self.weight_dtype)
+        mul = self._new_layer("Multiply", op.name, data={"auto_broadcast": "numpy"})
+        self._bind_inputs(mul, [op.inputs[0], t1])
+        self._bind_out(mul, op.outputs[0], in_shape, self.weight_dtype)
 
     def _emit_hswish(self, op):
         """HardSwish = x * Clip(x+3, 0, 6) / 6。vpux 没有 HSwish 层（实测）。"""
