@@ -806,15 +806,32 @@ class IrExporter:
         if isinstance(nearest, bytes):
             nearest = nearest.decode()
         sc = op.attrs.get("_scales")
-        if sc is None and len(op.inputs) > 2 and op.inputs[2]:
-            self._ensure_const(op.inputs[2])
-            sc = np.asarray(self._const_vals[op.inputs[2]], dtype=np.float32).ravel()
+        if sc is None:
+            # IR 里 Resize 只剩两个输入（X 和 scales，空的 roi 被丢掉了），
+            # 不能再按 ONNX 的位置去取 inputs[2]，否则会退化成"用错误的 shape 表反推"
+            for nm in reversed(op.inputs[1:]):
+                if not nm:
+                    continue
+                try:
+                    self._ensure_const(nm)
+                except Exception:
+                    break
+                v = np.asarray(self._const_vals[nm], dtype=np.float32).ravel()
+                if v.size == n:
+                    sc = v
+                    break
         if sc is None:
             out_shape = self._shape_of_op_out(op)
             sc = [float(o) / float(i) if i else 1.0 for i, o in zip(in_shape, out_shape)]
         sc = np.asarray(sc, dtype=np.float32).ravel()
         if sc.size != n:
             raise IrExportError(f"Resize {op.name} scales 长度 {sc.size} 与 rank {n} 不符")
+        # 输出形状自己算：shape 表里这条 Resize 曾被记成 [1,1,2,2]（scales 的形状），
+        # 照它发会让下游卷积的输入通道变成 1，vpux 报 channel count 不匹配
+        if all(isinstance(v, int) and v > 0 for v in in_shape):
+            oshape = [int(round(float(v) * float(s))) for v, s in zip(in_shape, sc)]
+        else:
+            oshape = self._shape_of_op_out(op)
         sname = self._const(f"{op.name}/scales", sc, force_dtype="float32")
         zeros = ", ".join(["0"] * n)
         data = {"mode": str(mode),
@@ -825,7 +842,7 @@ class IrExporter:
         lay = self._new_layer("Interpolate", op.name, data=data)
         lay.version = "opset11"
         self._bind_inputs(lay, [op.inputs[0], sname])
-        self._bind_out(lay, op.outputs[0], self._shape_of_op_out(op), self.weight_dtype)
+        self._bind_out(lay, op.outputs[0], oshape, self.weight_dtype)
 
 
     def _emit_pad(self, op):
