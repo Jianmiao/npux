@@ -20,11 +20,9 @@ dist/
 # 编译产物与临时文件
 *.blob
 *.onnx.data
-*.bin
-*.xml
-!probe/**
+probe/*.bin
+probe/*.blob
 _*.json
-_*.py
 _*.txt
 _*.onnx
 _*.xml
