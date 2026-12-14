@@ -1041,13 +1041,53 @@ class IrExporter:
             # ONNX 的 0=沿用输入维度、-1=推算，OV 的 IR reader 在静态图上不认这种
             # 组合（实测 Reshape(0,-1,128) 报 "Cannot infer '-1' ... zero-size"）。
             # 图本来就是静态的，直接把目标形状算成具体数字。
-            if (pat is not None and out_shape and all(d > 0 for d in out_shape)
-                    and (np.any(pat == 0) or np.any(pat == -1))):
+            #
+            # 优先按「常量目标 + 输入形状」自己解析，而不是信 shape 表里的 out_shape：
+            # ONNX 的 value_info 在多头拆分的 Reshape 上会给成转置后的形状
+            # （/tr/blocks.0/a1/v 那条实测记成 [1,640,10,64]，元素数都对不上），
+            # 照它发常量，vpux 会报 "Requested output shape ... incompatible"。
+            resolved = None
+            src_shape = self._shape_of(op.inputs[0])
+            if pat is not None and src_shape and all(d > 0 for d in src_shape):
+                try:
+                    total = int(np.prod(src_shape))
+                    o = []
+                    for i, v in enumerate(pat):
+                        v = int(v)
+                        if v == 0:
+                            o.append(int(src_shape[i]) if i < len(src_shape) else 1)
+                        elif v == -1:
+                            known = int(np.prod([x for x in o])) if o else 1
+                            o.append(total // known if known else -1)
+                        else:
+                            o.append(v)
+                    if all(d > 0 for d in o) and int(np.prod(o)) == total:
+                        resolved = o
+                except Exception:
+                    resolved = None
+            if resolved is not None and np.any(pat == 0):
+                # 有 0（沿用输入维度）时必须换成具体数字，OV 静态图上不认 0。
+                concrete = self._const(f"{op.name}/shape_abs",
+                                       np.asarray(resolved, dtype=np.int64))
+                lay = self._new_layer("Reshape", op.name, data={"special_zero": False})
+                self._bind_inputs(lay, [op.inputs[0], concrete])
+            elif (resolved is not None and np.any(pat == -1)
+                    and (not out_shape or not all(d > 0 for d in out_shape))):
+                # 只有 -1、且 shape 表里没有可信的输出形状：用自己解析的结果。
+                concrete = self._const(f"{op.name}/shape_abs",
+                                       np.asarray(resolved, dtype=np.int64))
+                lay = self._new_layer("Reshape", op.name, data={"special_zero": False})
+                self._bind_inputs(lay, [op.inputs[0], concrete])
+            elif (pat is not None and out_shape and all(d > 0 for d in out_shape)
+                    and np.any(pat == 0)):
                 concrete = self._const(f"{op.name}/shape_abs",
                                        np.asarray(out_shape, dtype=np.int64))
                 lay = self._new_layer("Reshape", op.name, data={"special_zero": False})
                 self._bind_inputs(lay, [op.inputs[0], concrete])
             else:
+                # 只剩 -1 或纯静态目标：原样交给 OV，它按 IR 端口上的静态维度能自己推。
+                # 千万别拿 shape 表里的 out_shape 来覆盖——多头拆分那几处 ONNX
+                # value_info 是错的（元素数都对不上），覆盖了反而编译不过。
                 lay = self._new_layer("Reshape", op.name, data={"special_zero": False})
                 self._bind_inputs(lay, op.inputs[:2])
         elif op.type in ("Squeeze", "Unsqueeze"):

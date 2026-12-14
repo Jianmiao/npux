@@ -273,3 +273,41 @@ Linear（use_linear_projection）而不是 1×1 卷积，ResBlock 的 out conv �
    不需要谁比谁快，只需要两边都别闲着。
 
 精度 4.3e-4 的相对误差是 f16 通路该有的水平，没看到 f16 特有的塌陷。
+
+## 十二、整个 down level 上 NPU：注意力进去了，但精度要盯
+
+`bench/probe_unet_level.py` 把 ResBlock + 两层 BasicTransformerBlock（self/cross
+注意力 + GeGLU FFN）+ 下采样打包成一张图，ONNX 走 BytesIO，174 个 IR 节点。
+
+| 项目 | 32×32 输入 | 64×64 输入 |
+|---|---|---|
+| IR 节点 | 174 | 174 |
+| 编译 | 4.5 s | 22.6 s |
+| NPU 稳态 | 34.2 ms | 192.5 ms |
+| GPU 稳态 | 36.4 ms | 237.9 ms |
+| 相对误差 | 1.24e-3 | **1.48e-2** |
+
+两件事：
+
+1. **NPU 在这个负载上反超 GPU**（32² 0.94×、64² 0.81× 的耗时）。
+   注意力那堆 MatMul/Transpose 在 GPU 上被 oneDNN 拆得碎，NPU 反而占便宜。
+   这对并行是明确的利好：不只是"别闲着"，是把注意力段放 NPU 更划算。
+2. **精度随 token 数退化**。32²（1024 token）相对误差 1.24e-3，
+   64²（4096 token）跳到 1.48e-2，差了一个数量级。单块 ResBlock 只有 4.3e-4。
+   指向两处：softmax 在 f16 上的长行累加，以及 cross-attn 前的 LayerNorm 链。
+   这个量级还不会出死块，但已经进入"放大 10 倍能看见"的区间，得查。
+
+### 顺手修的两个前端 bug
+
+- `shapes.py`：`_UNARY_SAME` 里漏了 `InstanceNormalization` / `GroupNormalization` /
+  `BatchNormalization` / `MVN`。ONNX 的 value_info 给这些层记成 `(-1,C,-1)`，
+  被当成有效形状，一路把后面的 Reshape 全推成 -1，最后 vpux 判成零尺寸。
+- `ir_export.py` 的 Reshape：原来只要 pattern 里有 0/-1 就拿 shape 表里的
+  out_shape 覆盖成常量。多头拆分那几处 ONNX value_info 是错的
+  （`/tr/blocks.0/a1/v` 记成 [1,640,10,64]，元素数对不上），照它发常量，
+  vpux 直接报 "Requested output shape ... incompatible"。改成：
+  有 0 必须解析成具体数字，只剩 -1 就原样交给 OV 自己推。
+
+另外，torch 的 `nn.GroupNorm` 在 ONNX 里会拆成 InstanceNorm + 动态 Reshape
+（目标来自 Shape 链），静态图上必炸。探针里用 `StaticGN`（用 Python 整数
+reshape）绕开；这条以后要么进导出器做等价替换，要么在 torch 侧统一换成静态写法。

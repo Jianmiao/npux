@@ -9,7 +9,13 @@ import numpy as np
 _UNARY_SAME = ("Relu", "Clip", "Erf", "Sqrt", "Softmax", "Identity", "Cast",
                "LayerNormalization", "Exp", "Abs", "Neg", "Tanh", "Sigmoid",
                "LeakyRelu", "Gelu", "Reciprocal", "Softplus", "Silu", "Cos",
-               "Sin", "Log", "Floor", "Ceil", "Round", "Sign")
+               "Sin", "Log", "Floor", "Ceil", "Round", "Sign",
+               # 归一化层是逐元素重标定，形状跟着输入走。漏了它们，
+               # value_info 里的 (-1,C,-1) 会被当成有效形状，一路把后面的
+               # Reshape/卷积全推成 -1，最后 Reshape 的目标形状算不出来、
+               # 直接被 vpux 判成零尺寸（2026-12-15 真实 UNet level 踩到）。
+               "InstanceNormalization", "GroupNormalization", "BatchNormalization",
+               "MVN", "LpNormalization")
 
 
 def propagate(ops, shapes, weights, dtypes=None):
