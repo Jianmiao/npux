@@ -1,0 +1,6 @@
+{
+  "device": "Intel(R) OpenCL Graphics / Intel(R) Arc(TM) Graphics",
+  "fma_tflops": 3.497,
+  "copy_gbps": 74.3,
+  "launch_us": 21.2
+}

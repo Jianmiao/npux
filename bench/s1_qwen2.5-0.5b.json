@@ -1,0 +1,83 @@
+{
+  "model": "qwen2.5-0.5b",
+  "onnx": "qwen2.5-0.5b-prefill.onnx",
+  "onnx_mb": 48.1,
+  "frontend": {
+    "load_ms": 176.0,
+    "nodes": 1695,
+    "types": 20,
+    "by_type": {
+      "Identity": 279,
+      "Reshape": 264,
+      "Transpose": 192,
+      "Add": 168,
+      "MatMul": 120,
+      "Mul": 96,
+      "Slice": 72,
+      "Gather": 72,
+      "Sqrt": 72,
+      "LayerNormalization": 48,
+      "Shape": 48,
+      "Cast": 48,
+      "Div": 48,
+      "Mod": 24,
+      "Concat": 24,
+      "Unsqueeze": 24,
+      "Squeeze": 24,
+      "Softmax": 24,
+      "Gemm": 24,
+      "Erf": 24
+    },
+    "weights_mb": 47.8
+  },
+  "coverage": {
+    "total_ops": 1695,
+    "union_ops": 1695,
+    "union_ratio": 1.0,
+    "executable_ops": 1695,
+    "executable_ratio": 1.0,
+    "executable_backends": [
+      "cpu"
+    ],
+    "unsupported": [],
+    "per_backend": {
+      "npu": {
+        "available": true,
+        "can_execute": false,
+        "types": 15,
+        "ratio": 0.7363
+      },
+      "gpu": {
+        "available": true,
+        "can_execute": false,
+        "types": 18,
+        "ratio": 0.8212
+      },
+      "cpu": {
+        "available": true,
+        "can_execute": true,
+        "types": 20,
+        "ratio": 1.0
+      }
+    }
+  },
+  "npuforge_cpu": {
+    "compile_ms": 0.79,
+    "run_ms": 781.37
+  },
+  "openvino_cpu_ms": 331.61,
+  "accuracy": {
+    "cosine": 1.0,
+    "max_abs_err": 1.1444091796875e-05,
+    "mean_abs_err": 1.4136118206157074e-06,
+    "p99_abs_err": 4.76837158203125e-06,
+    "ref_absmax": 30.417713165283203
+  },
+  "top1": {
+    "ours": 337,
+    "ref": 337,
+    "match": true
+  },
+  "passed": true,
+  "generated_at": "2026-12-13 00:15:56"
+}

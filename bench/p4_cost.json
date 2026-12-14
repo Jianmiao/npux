@@ -1,0 +1,317 @@
+{
+  "boundary_fit": {
+    "points": [
+      {
+        "model": "bert-base",
+        "plan": "dp_t0",
+        "segments": 6,
+        "boundary_us": 2059.4
+      },
+      {
+        "model": "qwen2.5-0.5b-prefill",
+        "plan": "dp_t0",
+        "segments": 3,
+        "boundary_us": 4696.5
+      }
+    ],
+    "median_us": 4696.5,
+    "note": "只有 2 个多段实测点，置信度低，先按中位数用"
+  },
+  "whole_graph": {
+    "resnet18": {
+      "rows": [
+        {
+          "plan": "dp_t700",
+          "predicted_us": 1261.9,
+          "actual_us": 1249.9,
+          "err_pct": 0.96
+        },
+        {
+          "plan": "dp_t0",
+          "predicted_us": 1261.9,
+          "actual_us": 1306.0,
+          "err_pct": -3.38
+        }
+      ],
+      "actual_median_us": 1306.0,
+      "worst_abs_pct": 3.38,
+      "pass": true
+    },
+    "mobilenetv2": {
+      "rows": [
+        {
+          "plan": "dp_t700",
+          "predicted_us": 1022.4,
+          "actual_us": 956.5,
+          "err_pct": 6.89
+        },
+        {
+          "plan": "dp_t0",
+          "predicted_us": 1022.4,
+          "actual_us": 923.2,
+          "err_pct": 10.75
+        }
+      ],
+      "actual_median_us": 956.5,
+      "worst_abs_pct": 6.89,
+      "pass": true
+    },
+    "bert-base": {
+      "rows": [
+        {
+          "plan": "dp_t700",
+          "predicted_us": 12839.5,
+          "actual_us": 12552.1,
+          "err_pct": 2.29
+        }
+      ],
+      "actual_median_us": 12552.1,
+      "worst_abs_pct": 2.29,
+      "pass": true
+    },
+    "whisper-tiny-encoder": {
+      "rows": [
+        {
+          "plan": "dp_t700",
+          "predicted_us": 25113.9,
+          "actual_us": 25523.3,
+          "err_pct": -1.6
+        },
+        {
+          "plan": "dp_t0",
+          "predicted_us": 25113.9,
+          "actual_us": 26538.4,
+          "err_pct": -5.37
+        }
+      ],
+      "actual_median_us": 26538.4,
+      "worst_abs_pct": 5.37,
+      "pass": true
+    },
+    "qwen2.5-0.5b-prefill": {
+      "rows": [
+        {
+          "plan": "dp_t700",
+          "predicted_us": 35028.1,
+          "actual_us": 36215.4,
+          "err_pct": -3.28
+        }
+      ],
+      "actual_median_us": 36215.4,
+      "worst_abs_pct": 3.28,
+      "pass": true
+    }
+  },
+  "curves": {
+    "bert-base": {
+      "best_single_us": 12839.5,
+      "devices": {
+        "gpu": {
+          "curve_us": {
+            "1": 12839.5,
+            "2": 13340.4,
+            "4": 14342.2,
+            "8": 16345.7
+          },
+          "measured_8seg_us": 16345.7,
+          "pred8_err_pct": 0.0,
+          "monotonic": true,
+          "overhead_us": 500.8857142857144
+        },
+        "npu": {
+          "curve_us": {
+            "1": 13191.3,
+            "2": 14468.0,
+            "4": 17021.3,
+            "8": 22128.0
+          },
+          "measured_8seg_us": 22128.0,
+          "pred8_err_pct": 0.0,
+          "monotonic": true,
+          "overhead_us": 1276.6714285714293
+        },
+        "cpu": {
+          "curve_us": {
+            "1": 237303.4,
+            "2": 237303.4,
+            "4": 237303.4,
+            "8": 237303.4
+          },
+          "measured_8seg_us": 185238.9,
+          "pred8_err_pct": 28.1,
+          "monotonic": true,
+          "overhead_us": 0.0
+        }
+      }
+    },
+    "mobilenetv2": {
+      "best_single_us": 1022.4,
+      "devices": {
+        "gpu": {
+          "curve_us": {
+            "1": 1022.4,
+            "2": 1780.9,
+            "4": 3297.9,
+            "8": 6331.8
+          },
+          "measured_8seg_us": 6331.8,
+          "pred8_err_pct": 0.0,
+          "monotonic": true,
+          "overhead_us": 758.4857142857145
+        },
+        "npu": {
+          "curve_us": {
+            "1": 1947.4,
+            "2": 2946.6,
+            "4": 4944.9,
+            "8": 8941.5
+          },
+          "measured_8seg_us": 8941.5,
+          "pred8_err_pct": 0.0,
+          "monotonic": true,
+          "overhead_us": 999.1571428571426
+        },
+        "cpu": {
+          "curve_us": {
+            "1": 25225.7,
+            "2": 25225.7,
+            "4": 25225.7,
+            "8": 25225.7
+          },
+          "measured_8seg_us": 23043.9,
+          "pred8_err_pct": 9.5,
+          "monotonic": true,
+          "overhead_us": 0.0
+        }
+      }
+    },
+    "qwen2.5-0.5b-prefill": {
+      "best_single_us": 35028.1,
+      "devices": {
+        "gpu": {
+          "curve_us": {
+            "1": 35028.1,
+            "2": 36140.5,
+            "4": 38365.4,
+            "8": 42815.2
+          },
+          "measured_8seg_us": 42815.2,
+          "pred8_err_pct": 0.0,
+          "monotonic": true,
+          "overhead_us": 1112.4428571428568
+        },
+        "npu": {
+          "curve_us": {
+            "1": 39124.1,
+            "2": 40225.5,
+            "4": 42428.4,
+            "8": 46834.2
+          },
+          "measured_8seg_us": 46834.2,
+          "pred8_err_pct": 0.0,
+          "monotonic": true,
+          "overhead_us": 1101.4428571428568
+        },
+        "cpu": {
+          "curve_us": {
+            "1": 635069.1,
+            "2": 635069.1,
+            "4": 635069.1,
+            "8": 635069.1
+          },
+          "measured_8seg_us": 564716.4,
+          "pred8_err_pct": 12.5,
+          "monotonic": true,
+          "overhead_us": 0.0
+        }
+      }
+    },
+    "resnet18": {
+      "best_single_us": 1261.9,
+      "devices": {
+        "gpu": {
+          "curve_us": {
+            "1": 1261.9,
+            "2": 2096.2,
+            "4": 3764.8,
+            "8": 7102.0
+          },
+          "measured_8seg_us": 7102.0,
+          "pred8_err_pct": 0.0,
+          "monotonic": true,
+          "overhead_us": 834.3000000000001
+        },
+        "npu": {
+          "curve_us": {
+            "1": 2319.9,
+            "2": 3297.9,
+            "4": 5253.9,
+            "8": 9165.8
+          },
+          "measured_8seg_us": 9165.8,
+          "pred8_err_pct": 0.0,
+          "monotonic": true,
+          "overhead_us": 977.9857142857145
+        },
+        "cpu": {
+          "curve_us": {
+            "1": 29126.2,
+            "2": 29126.2,
+            "4": 29126.2,
+            "8": 29126.2
+          },
+          "measured_8seg_us": 23341.6,
+          "pred8_err_pct": 24.8,
+          "monotonic": true,
+          "overhead_us": 0.0
+        }
+      }
+    },
+    "whisper-tiny-encoder": {
+      "best_single_us": 25113.9,
+      "devices": {
+        "gpu": {
+          "curve_us": {
+            "1": 25113.9,
+            "2": 28203.3,
+            "4": 34382.1,
+            "8": 46739.7
+          },
+          "measured_8seg_us": 46739.7,
+          "pred8_err_pct": 0.0,
+          "monotonic": true,
+          "overhead_us": 3089.399999999999
+        },
+        "npu": {
+          "curve_us": {
+            "1": 33739.7,
+            "2": 37379.4,
+            "4": 44658.7,
+            "8": 59217.3
+          },
+          "measured_8seg_us": 59217.3,
+          "pred8_err_pct": 0.0,
+          "monotonic": true,
+          "overhead_us": 3639.6571428571438
+        },
+        "cpu": {
+          "curve_us": {
+            "1": 317468.8,
+            "2": 317468.8,
+            "4": 317468.8,
+            "8": 317468.8
+          },
+          "measured_8seg_us": 314250.3,
+          "pred8_err_pct": 1.0,
+          "monotonic": true,
+          "overhead_us": 0.0
+        }
+      }
+    }
+  },
+  "summary": {
+    "boundary_us": 4696.5,
+    "whole_graph_pass": true,
+    "curves_monotonic": true
+  }
+}

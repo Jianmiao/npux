@@ -1,0 +1,95 @@
+{
+  "device": "Intel(R) Arc(TM) Graphics (iGPU)",
+  "models": {
+    "resnet18": {
+      "nodes": 49,
+      "cpu_ms": 23.774,
+      "compile_ms": 617.9,
+      "cos": 0.9999932050704956,
+      "max_abs": 0.025116920471191406,
+      "meta": {
+        "export_ms": 128.4,
+        "compile_ms": 465.3,
+        "xml_bytes": 59095,
+        "weights_bytes": 46738976,
+        "nodes": 49,
+        "device": "Intel(R) Arc(TM) Graphics (iGPU)"
+      },
+      "gpu_ms": 1.736,
+      "ov_gpu_ms": 1.728,
+      "vs_ov_ratio": 0.9955
+    },
+    "mobilenetv2": {
+      "nodes": 100,
+      "cpu_ms": 5.57,
+      "compile_ms": 337.5,
+      "cos": 0.9999595284461975,
+      "max_abs": 0.021287918090820312,
+      "meta": {
+        "export_ms": 46.6,
+        "compile_ms": 277.2,
+        "xml_bytes": 159948,
+        "weights_bytes": 13955936,
+        "nodes": 100,
+        "device": "Intel(R) Arc(TM) Graphics (iGPU)"
+      },
+      "gpu_ms": 1.095,
+      "ov_gpu_ms": 1.019,
+      "vs_ov_ratio": 0.9303
+    },
+    "bert-base": {
+      "nodes": 843,
+      "cpu_ms": 91.165,
+      "compile_ms": 1579.1,
+      "cos": 0.9999982118606567,
+      "max_abs": 0.024877548217773438,
+      "meta": {
+        "export_ms": 783.6,
+        "compile_ms": 681.9,
+        "xml_bytes": 579701,
+        "weights_bytes": 340243392,
+        "nodes": 843,
+        "device": "Intel(R) Arc(TM) Graphics (iGPU)"
+      },
+      "gpu_ms": 12.405,
+      "ov_gpu_ms": 12.444,
+      "vs_ov_ratio": 1.0031
+    },
+    "whisper-tiny": {
+      "nodes": 275,
+      "cpu_ms": 126.315,
+      "compile_ms": 280.6,
+      "cos": 0.9999968409538269,
+      "max_abs": 0.008906364440917969,
+      "meta": {
+        "export_ms": 62.5,
+        "compile_ms": 200.3,
+        "xml_bytes": 193817,
+        "weights_bytes": 28400064,
+        "nodes": 275,
+        "device": "Intel(R) Arc(TM) Graphics (iGPU)"
+      },
+      "gpu_ms": 25.239,
+      "ov_gpu_ms": 25.29,
+      "vs_ov_ratio": 1.002
+    },
+    "qwen2.5-0.5b": {
+      "nodes": 1695,
+      "cpu_ms": 303.35,
+      "compile_ms": 6204.2,
+      "cos": 0.9999980330467224,
+      "max_abs": 0.06301498413085938,
+      "meta": {
+        "export_ms": 3388.4,
+        "compile_ms": 2297.1,
+        "xml_bytes": 1163074,
+        "weights_bytes": 1146336960,
+        "nodes": 1695,
+        "device": "Intel(R) Arc(TM) Graphics (iGPU)"
+      },
+      "gpu_ms": 44.175,
+      "ov_gpu_ms": 42.427,
+      "vs_ov_ratio": 0.9604
+    }
+  }
+}

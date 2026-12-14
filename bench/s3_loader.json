@@ -1,0 +1,307 @@
+{
+  "load_safetensors": {
+    "arch": "bert",
+    "buckets": [
+      16
+    ],
+    "bitwise": true,
+    "max_abs": 0.0,
+    "cos": 1.0,
+    "stats": {
+      "name": "bert_tiny.safetensors",
+      "arch": "bert",
+      "buckets": [
+        16
+      ],
+      "device": "cpu",
+      "stats": {
+        "compiles": 1,
+        "runs": 1,
+        "bucket_hits": {
+          "16": 1
+        },
+        "pad_elems": 0,
+        "last_bucket": 16
+      },
+      "compiled": {
+        "1x16": true
+      }
+    }
+  },
+  "load_pth": {
+    "arch": "bert",
+    "buckets": [
+      16
+    ],
+    "bitwise": true,
+    "max_abs": 0.0,
+    "cos": 1.0,
+    "stats": {
+      "name": "bert_tiny.pth",
+      "arch": "bert",
+      "buckets": [
+        16
+      ],
+      "device": "cpu",
+      "stats": {
+        "compiles": 1,
+        "runs": 1,
+        "bucket_hits": {
+          "16": 1
+        },
+        "pad_elems": 0,
+        "last_bucket": 16
+      },
+      "compiled": {
+        "1x16": true
+      }
+    }
+  },
+  "load_gguf": {
+    "arch": "llama",
+    "buckets": [
+      16
+    ],
+    "bitwise": true,
+    "max_abs": 0.0,
+    "cos": 1.0000001192092896,
+    "stats": {
+      "name": "llama_tiny.gguf",
+      "arch": "llama",
+      "buckets": [
+        16
+      ],
+      "device": "cpu",
+      "stats": {
+        "compiles": 1,
+        "runs": 1,
+        "bucket_hits": {
+          "16": 1
+        },
+        "pad_elems": 0,
+        "last_bucket": 16
+      },
+      "compiled": {
+        "1x16": true
+      }
+    }
+  },
+  "load_onnx": {
+    "arch": "onnx",
+    "buckets": null,
+    "bitwise": false,
+    "max_abs": 1.1920928955078125e-07,
+    "cos": 0.9999999403953552,
+    "stats": {
+      "name": "tiny_mm.onnx",
+      "arch": "onnx",
+      "buckets": null,
+      "device": "cpu",
+      "stats": {
+        "compiles": 1,
+        "runs": 1,
+        "bucket_hits": {
+          "8": 1
+        },
+        "pad_elems": 0,
+        "last_bucket": 8
+      },
+      "compiled": {
+        "2x8": true
+      }
+    }
+  },
+  "bucketing_correctness": {
+    "bert": {
+      "7": {
+        "bucket": 16,
+        "bitwise": false,
+        "max_abs": 5.21540641784668e-07,
+        "cos": 1.0000001192092896
+      },
+      "19": {
+        "bucket": 32,
+        "bitwise": false,
+        "max_abs": 9.5367431640625e-07,
+        "cos": 1.0000001192092896
+      },
+      "40": {
+        "bucket": 64,
+        "bitwise": false,
+        "max_abs": 9.5367431640625e-07,
+        "cos": 1.0000001192092896
+      },
+      "64": {
+        "bucket": 64,
+        "bitwise": true,
+        "max_abs": 0.0,
+        "cos": 1.0
+      },
+      "summary": {
+        "name": "bert_tiny.safetensors",
+        "arch": "bert",
+        "buckets": [
+          16,
+          32,
+          64
+        ],
+        "device": "cpu",
+        "stats": {
+          "compiles": 3,
+          "runs": 4,
+          "bucket_hits": {
+            "16": 1,
+            "32": 1,
+            "64": 2
+          },
+          "pad_elems": 2944,
+          "last_bucket": 64
+        },
+        "compiled": {
+          "1x16": true,
+          "1x32": true,
+          "1x64": true
+        }
+      }
+    },
+    "llama": {
+      "7": {
+        "bucket": 16,
+        "bitwise": false,
+        "max_abs": 4.76837158203125e-07,
+        "cos": 1.0000001192092896
+      },
+      "19": {
+        "bucket": 32,
+        "bitwise": false,
+        "max_abs": 4.76837158203125e-07,
+        "cos": 1.0000001192092896
+      },
+      "40": {
+        "bucket": 64,
+        "bitwise": false,
+        "max_abs": 4.76837158203125e-07,
+        "cos": 1.0000001192092896
+      },
+      "64": {
+        "bucket": 64,
+        "bitwise": true,
+        "max_abs": 0.0,
+        "cos": 1.0
+      },
+      "summary": {
+        "name": "llama_tiny.gguf",
+        "arch": "llama",
+        "buckets": [
+          16,
+          32,
+          64
+        ],
+        "device": "cpu",
+        "stats": {
+          "compiles": 3,
+          "runs": 4,
+          "bucket_hits": {
+            "16": 1,
+            "32": 1,
+            "64": 2
+          },
+          "pad_elems": 2944,
+          "last_bucket": 64
+        },
+        "compiled": {
+          "1x16": true,
+          "1x32": true,
+          "1x64": true
+        }
+      }
+    }
+  },
+  "pad_masking_ablation": {
+    "no_mask_vs_seq7": {
+      "bitwise": false,
+      "max_abs": 0.6826907992362976,
+      "cos": 0.9796764254570007
+    },
+    "with_mask_vs_seq7": {
+      "bitwise": false,
+      "max_abs": 5.960464477539062e-07,
+      "cos": 1.0
+    }
+  },
+  "repeat_100": {
+    "compiles": 1,
+    "runs": 100,
+    "hits": {
+      "16": 100
+    },
+    "avg_ms_incl_pad": 2.939,
+    "pad_elems": 43712
+  },
+  "bucket_switch": {
+    "0:16": {
+      "compile": 0,
+      "total_compiles": 1,
+      "ms": 2.934
+    },
+    "1:32": {
+      "compile": 1,
+      "total_compiles": 2,
+      "ms": 2.923
+    },
+    "2:64": {
+      "compile": 1,
+      "total_compiles": 3,
+      "ms": 4.517
+    },
+    "3:32": {
+      "compile": 0,
+      "total_compiles": 3,
+      "ms": 2.579
+    },
+    "4:16": {
+      "compile": 0,
+      "total_compiles": 3,
+      "ms": 1.216
+    }
+  },
+  "auto_device": {
+    "7": {
+      "bucket": 16,
+      "bitwise": false,
+      "max_abs": 0.003795146942138672,
+      "cos": 0.9999995827674866,
+      "segments": "npu(68)"
+    },
+    "19": {
+      "bucket": 32,
+      "bitwise": false,
+      "max_abs": 0.005455970764160156,
+      "cos": 0.9999995827674866,
+      "segments": "npu(68)"
+    },
+    "summary": {
+      "name": "bert_tiny.safetensors",
+      "arch": "bert",
+      "buckets": [
+        16,
+        32
+      ],
+      "device": "auto",
+      "stats": {
+        "compiles": 2,
+        "runs": 2,
+        "bucket_hits": {
+          "16": 1,
+          "32": 1
+        },
+        "pad_elems": 1408,
+        "last_bucket": 32
+      },
+      "compiled": {
+        "1x16": true,
+        "1x32": true
+      }
+    }
+  }
+}

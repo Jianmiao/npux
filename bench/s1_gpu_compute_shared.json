@@ -1,0 +1,25 @@
+{
+  "platforms": [
+    "Intel(R) OpenCL Graphics",
+    "Intel(R) OpenCL"
+  ],
+  "device": "Intel(R) Arc(TM) Graphics",
+  "clCreateBuffer_use_host_ptr": {
+    "err": 0,
+    "ok": true
+  },
+  "vecadd": {
+    "ok": true,
+    "max_abs_err": 0.0,
+    "kernel_ms": 4.174,
+    "n": 1048576,
+    "npu_reread_ok": true
+  },
+  "matmul": {
+    "ok": true,
+    "max_abs_err": 3.814697265625e-05,
+    "ms": 1.12,
+    "n": 256
+  },
+  "verdict": "gpu-compute-on-npu-pool: PASS"
+}

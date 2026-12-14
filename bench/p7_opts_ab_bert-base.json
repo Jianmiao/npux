@@ -1,0 +1,131 @@
+{
+  "model": "bert-base",
+  "shape": [
+    1,
+    128,
+    768
+  ],
+  "variants": {
+    "base": {
+      "opts": "",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 12.8714,
+      "min_ms": 12.7302,
+      "max_ms": 14.0692,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.003,
+      "speedup_vs_base": 1.0
+    },
+    "latency": {
+      "opts": "PERFORMANCE_HINT=LATENCY",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 12.9132,
+      "min_ms": 12.7644,
+      "max_ms": 13.3439,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.006,
+      "speedup_vs_base": 0.9968
+    },
+    "exec_perf": {
+      "opts": "EXECUTION_MODE_HINT=PERFORMANCE",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 12.8524,
+      "min_ms": 12.7647,
+      "max_ms": 13.24,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.002,
+      "speedup_vs_base": 1.0015
+    },
+    "lat_tiles": {
+      "opts": "PERFORMANCE_HINT=LATENCY NPU_TILES=2",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 12.8616,
+      "min_ms": 12.7473,
+      "max_ms": 13.4634,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.002,
+      "speedup_vs_base": 1.0008
+    },
+    "lat_maxtiles": {
+      "opts": "PERFORMANCE_HINT=LATENCY NPU_MAX_TILES=2",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 12.9086,
+      "min_ms": 12.777,
+      "max_ms": 13.2876,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.006,
+      "speedup_vs_base": 0.9971
+    },
+    "dynquant": {
+      "opts": "NPU_COMPILER_DYNAMIC_QUANTIZATION=YES",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 12.8809,
+      "min_ms": 12.7732,
+      "max_ms": 13.1257,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.004,
+      "speedup_vs_base": 0.9993
+    },
+    "qdq_aggr": {
+      "opts": "NPU_QDQ_OPTIMIZATION_AGGRESSIVE=YES",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 12.9372,
+      "min_ms": 12.8,
+      "max_ms": 13.3328,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.008,
+      "speedup_vs_base": 0.9949
+    },
+    "prec_f16": {
+      "opts": "INFERENCE_PRECISION_HINT=f16",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 12.8328,
+      "min_ms": 12.7475,
+      "max_ms": 13.9237,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.0,
+      "speedup_vs_base": 1.003
+    },
+    "tiles1": {
+      "tiles": "1",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 22.1262,
+      "min_ms": 21.9711,
+      "max_ms": 22.3232,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.724,
+      "speedup_vs_base": 0.5817
+    },
+    "tiles1_lat": {
+      "tiles": "1",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 22.127,
+      "min_ms": 21.9758,
+      "max_ms": 22.3939,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.724,
+      "speedup_vs_base": 0.5817
+    }
+  },
+  "load": 410
+}

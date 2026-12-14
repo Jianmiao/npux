@@ -1,0 +1,104 @@
+{
+  "model": "mobilenetv2",
+  "nodes": 100,
+  "blas": {
+    "openblas": 18,
+    "openmp": 1
+  },
+  "numpy": "2.2.6",
+  "total_node_ms": 32.65,
+  "by_type": {
+    "Conv": {
+      "ms": 22.56,
+      "n": 52,
+      "pct": 69.1
+    },
+    "Clip": {
+      "ms": 9.0,
+      "n": 35,
+      "pct": 27.6
+    },
+    "Add": {
+      "ms": 0.58,
+      "n": 10,
+      "pct": 1.8
+    },
+    "Gemm": {
+      "ms": 0.36,
+      "n": 1,
+      "pct": 1.1
+    },
+    "GlobalAveragePool": {
+      "ms": 0.12,
+      "n": 1,
+      "pct": 0.4
+    },
+    "Flatten": {
+      "ms": 0.03,
+      "n": 1,
+      "pct": 0.1
+    }
+  },
+  "top_nodes": [
+    {
+      "op": "Clip",
+      "name": "/features/features.2/conv/conv.0/conv.0.2/Clip",
+      "ms": 1.477600002544932
+    },
+    {
+      "op": "Conv",
+      "name": "/features/features.1/conv/conv.0/conv.0.0/Conv",
+      "ms": 1.0594000050332397
+    },
+    {
+      "op": "Conv",
+      "name": "/features/features.2/conv/conv.1/conv.1.0/Conv",
+      "ms": 0.9775999933481216
+    },
+    {
+      "op": "Conv",
+      "name": "/features/features.2/conv/conv.0/conv.0.0/Conv",
+      "ms": 0.8168999920599163
+    },
+    {
+      "op": "Conv",
+      "name": "/features/features.17/conv/conv.2/Conv",
+      "ms": 0.715899994247593
+    },
+    {
+      "op": "Conv",
+      "name": "/features/features.3/conv/conv.1/conv.1.0/Conv",
+      "ms": 0.6786000012652948
+    },
+    {
+      "op": "Conv",
+      "name": "/features/features.0/features.0.0/Conv",
+      "ms": 0.651599999400787
+    },
+    {
+      "op": "Conv",
+      "name": "/features/features.3/conv/conv.2/Conv",
+      "ms": 0.6204999954206869
+    },
+    {
+      "op": "Clip",
+      "name": "/features/features.0/features.0.2/Clip",
+      "ms": 0.6127000087872148
+    },
+    {
+      "op": "Clip",
+      "name": "/features/features.1/conv/conv.0/conv.0.2/Clip",
+      "ms": 0.6065000052331015
+    },
+    {
+      "op": "Clip",
+      "name": "/features/features.3/conv/conv.1/conv.1.2/Clip",
+      "ms": 0.5861000099685043
+    },
+    {
+      "op": "Conv",
+      "name": "/features/features.2/conv/conv.2/Conv",
+      "ms": 0.5687000084435567
+    }
+  ]
+}

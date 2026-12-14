@@ -1,0 +1,78 @@
+{
+ "Sqrt": {
+  "class": "supported",
+  "detail": "3/3"
+ },
+ "Erf": {
+  "class": "supported",
+  "detail": "3/3"
+ },
+ "Exp": {
+  "class": "supported",
+  "detail": "3/3"
+ },
+ "Log": {
+  "class": "supported",
+  "detail": "3/3"
+ },
+ "Abs": {
+  "class": "supported",
+  "detail": "3/3"
+ },
+ "Neg": {
+  "class": "supported",
+  "detail": "4/4"
+ },
+ "Tanh": {
+  "class": "supported",
+  "detail": "3/3"
+ },
+ "Relu": {
+  "class": "supported",
+  "detail": "3/3"
+ },
+ "Pow": {
+  "class": "supported",
+  "detail": "4/4"
+ },
+ "Mod": {
+  "class": "supported",
+  "detail": "4/4"
+ },
+ "Min": {
+  "class": "supported",
+  "detail": "4/4"
+ },
+ "Max": {
+  "class": "supported",
+  "detail": "4/4"
+ },
+ "Softmax": {
+  "class": "supported",
+  "detail": "3/3"
+ },
+ "Transpose": {
+  "class": "supported",
+  "detail": "4/4"
+ },
+ "Gather": {
+  "class": "supported",
+  "detail": "5/5"
+ },
+ "Einsum": {
+  "class": "supported",
+  "detail": "10/10"
+ },
+ "TopK": {
+  "class": "frontend_blocked",
+  "detail": "TopK"
+ },
+ "NonMaxSuppression": {
+  "class": "frontend_blocked",
+  "detail": "NonMaxSuppression"
+ },
+ "Resize": {
+  "class": "frontend_blocked",
+  "detail": "Resize"
+ }
+}

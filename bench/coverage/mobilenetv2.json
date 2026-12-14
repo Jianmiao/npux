@@ -1,0 +1,313 @@
+{
+  "model": "models/mobilenetv2.onnx",
+  "fold": true,
+  "folded_ops": 0,
+  "ops_before_fold": 100,
+  "layers_total": 333,
+  "layers_on_npu": 263,
+  "layers_fallback": 70,
+  "coverage": 0.78979,
+  "layers_compute": 153,
+  "compute_on_npu": 153,
+  "coverage_compute": 1.0,
+  "by_type": {
+    "Const": 178,
+    "Add": 63,
+    "Convolution": 35,
+    "Clamp": 35,
+    "GroupConvolution": 17,
+    "Parameter": 1,
+    "ReduceMean": 1,
+    "Reshape": 1,
+    "MatMul": 1,
+    "Result": 1
+  },
+  "fallback_by_type": {
+    "Const": 70
+  },
+  "fallback_layers": [
+    {
+      "name": "/features/features.0/features.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.0/features.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.1/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.1/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.2/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.2/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.2/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.2/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.3/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.3/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.3/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.3/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.4/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.4/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.4/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.4/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.5/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.5/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.5/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.5/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.6/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.6/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.6/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.6/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.7/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.7/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.7/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.7/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.8/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.8/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.8/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.8/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.9/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.9/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.9/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.9/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.10/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.10/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.10/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.10/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.11/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.11/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.11/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.11/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.12/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.12/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.12/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.12/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.13/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.13/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.13/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.13/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.14/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.14/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.14/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.14/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.15/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.15/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.15/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.15/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.16/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.16/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.16/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.16/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.17/conv/conv.0/conv.0.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.17/conv/conv.0/conv.0.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.17/conv/conv.1/conv.1.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.17/conv/conv.1/conv.1.2/Constant_1_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.18/features.18.2/Constant_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/features/features.18/features.18.2/Constant_1_output_0",
+      "type": "Const"
+    }
+  ],
+  "dynamic_blocked": false,
+  "suspicious_all_supported": false,
+  "note": "coverage = 落在 NPU 的层数 / 折叠后总层数；口径与 vclQueryNetwork 一致"
+}

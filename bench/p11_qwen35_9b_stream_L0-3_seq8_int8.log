@@ -1,0 +1,92 @@
+
+=== layer 0/3 (linear_attention) ===
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_10182 (4096, 8192) f16->int8 64.0MB
+[qdq] onnx::MatMul_10183 (4096, 4096) f16->int8 32.0MB
+[qdq] onnx::MatMul_10204 (4096, 32) f16->int8 0.2MB
+[qdq] onnx::MatMul_10205 (4096, 32) f16->int8 0.2MB
+[qdq] onnx::MatMul_11524 (4096, 4096) f16->int8 32.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L0_attn_seq8_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L0_attn_seq8_qdq.onnx; f16 128.5MB -> int8+q 64.3MB; nodes=705
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_44 (4096, 12288) f16->int8 96.0MB
+[qdq] onnx::MatMul_45 (4096, 12288) f16->int8 96.0MB
+[qdq] onnx::MatMul_46 (12288, 4096) f16->int8 96.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L0_mlp_seq8_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L0_mlp_seq8_qdq.onnx; f16 288.0MB -> int8+q 144.1MB; nodes=20
+[L0] load=12.3s export=55.1s attn=700n/140.7MB mlp=17n/302.0MB hybrid_linear=False int8=True
+[L0] attn_cos=0.9951671 out_cos=0.9972345 npu=69.7/145.0MB
+
+=== layer 1/3 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_10182 (4096, 8192) f16->int8 64.0MB
+[qdq] onnx::MatMul_10183 (4096, 4096) f16->int8 32.0MB
+[qdq] onnx::MatMul_10204 (4096, 32) f16->int8 0.2MB
+[qdq] onnx::MatMul_10205 (4096, 32) f16->int8 0.2MB
+[qdq] onnx::MatMul_11524 (4096, 4096) f16->int8 32.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L1_attn_seq8_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L1_attn_seq8_qdq.onnx; f16 128.5MB -> int8+q 64.3MB; nodes=705
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_44 (4096, 12288) f16->int8 96.0MB
+[qdq] onnx::MatMul_45 (4096, 12288) f16->int8 96.0MB
+[qdq] onnx::MatMul_46 (12288, 4096) f16->int8 96.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L1_mlp_seq8_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L1_mlp_seq8_qdq.onnx; f16 288.0MB -> int8+q 144.1MB; nodes=20
+[L1] load=13.1s export=52.5s attn=700n/140.7MB mlp=17n/302.0MB hybrid_linear=False int8=True
+[L1] attn_cos=0.9852575 out_cos=0.9947435 npu=69.7/145.0MB
+
+=== layer 2/3 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_10182 (4096, 8192) f16->int8 64.0MB
+[qdq] onnx::MatMul_10183 (4096, 4096) f16->int8 32.0MB
+[qdq] onnx::MatMul_10204 (4096, 32) f16->int8 0.2MB
+[qdq] onnx::MatMul_10205 (4096, 32) f16->int8 0.2MB
+[qdq] onnx::MatMul_11524 (4096, 4096) f16->int8 32.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L2_attn_seq8_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L2_attn_seq8_qdq.onnx; f16 128.5MB -> int8+q 64.3MB; nodes=705
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_44 (4096, 12288) f16->int8 96.0MB
+[qdq] onnx::MatMul_45 (4096, 12288) f16->int8 96.0MB
+[qdq] onnx::MatMul_46 (12288, 4096) f16->int8 96.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L2_mlp_seq8_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L2_mlp_seq8_qdq.onnx; f16 288.0MB -> int8+q 144.1MB; nodes=20
+[L2] load=12.9s export=54.8s attn=700n/140.7MB mlp=17n/302.0MB hybrid_linear=False int8=True
+[L2] attn_cos=0.9396471 out_cos=0.9911491 npu=69.7/145.0MB
+
+=== layer 3/3 (full_attention) ===
+You tried to access the `AttentionInterface` with a `config._attn_implementation` set to `None`. This is expected if you use an Attention Module as a standalone Module. If this is not the case, something went wrong with the dispatch of `config._attn_implementation`
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_477 (4096, 8192) f16->int8 64.0MB
+[qdq] onnx::MatMul_508 (4096, 1024) f16->int8 8.0MB
+[qdq] onnx::MatMul_511 (4096, 1024) f16->int8 8.0MB
+[qdq] /self_attn/ScatterND_1_output_0 (64, 64) f16->int8 0.0MB
+[qdq] onnx::MatMul_597 (4096, 4096) f16->int8 32.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L3_attn_seq8_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L3_attn_seq8_qdq.onnx; f16 112.0MB -> int8+q 56.0MB; nodes=77
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_41 (4096, 12288) f16->int8 96.0MB
+[qdq] onnx::MatMul_42 (4096, 12288) f16->int8 96.0MB
+[qdq] onnx::MatMul_43 (12288, 4096) f16->int8 96.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L3_mlp_seq8_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L3_mlp_seq8_qdq.onnx; f16 288.0MB -> int8+q 144.1MB; nodes=20
+[L3] load=13.1s export=15.6s attn=72n/117.5MB mlp=17n/302.0MB hybrid_linear=False int8=True
+[L3] attn_cos=0.9120169 out_cos=0.9857541 npu=56.7/145.0MB
+
+[done] final_hidden_cos=0.9857541 elapsed=281.0s -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\stream_seq8_L0-3.json

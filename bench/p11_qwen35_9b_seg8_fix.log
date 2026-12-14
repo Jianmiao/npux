@@ -1,0 +1,13 @@
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_segmented.py:50: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_segmented.py:50: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[export] attn nodes=700 140.7MB, mlp nodes=17 302.0MB
+{"model": "qwen3.5-9b", "weights": "gguf_blk.0_dequant_f16", "seq": 8, "segments": 2, "attn_cos": 0.9954016, "out_cos": 0.9728043, "attn_max_abs": 0.602539, "out_max_abs": 60.09375, "attn_nodes": 700, "mlp_nodes": 17, "attn_onnx_mb": 140.7, "mlp_onnx_mb": 302.0, "attn_compile_s": 0.43, "attn_run_s": 8.221, "mlp_compile_s": 0.8, "mlp_run_s": 8.219, "rss_mb": 2340.4}

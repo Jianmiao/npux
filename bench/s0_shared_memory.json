@@ -1,0 +1,23 @@
+{
+  "A_gpu_reads_npu_mem": {
+    "ok": true,
+    "status": "copy=SUCCESS exec=SUCCESS sync=SUCCESS",
+    "ms": 2.72,
+    "size_mb": 4
+  },
+  "A2_npu_addr_written_by_gpu": {
+    "ok": true,
+    "status": "copy=SUCCESS exec=SUCCESS sync=SUCCESS",
+    "ms": 0.862
+  },
+  "B_npu_accepts_gpu_ptr": {
+    "ok": false,
+    "code": 2013265924,
+    "status": "ERROR_INVALID_ARGUMENT"
+  },
+  "C_compute_from_gpu_mem": {
+    "ok": false,
+    "reason": "skipped"
+  },
+  "verdict": "host-staging"
+}

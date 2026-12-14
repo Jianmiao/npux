@@ -1,0 +1,8 @@
+{
+  "boundary_us": 4696.5,
+  "segment_overhead_us": {
+    "gpu": 834.3,
+    "npu": 1101.4,
+    "cpu": -826.4
+  }
+}

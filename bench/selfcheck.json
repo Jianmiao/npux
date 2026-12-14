@@ -1,0 +1,91 @@
+{
+  "green": true,
+  "total_seconds": 185.0,
+  "full": true,
+  "steps": [
+    {
+      "name": "单测",
+      "ok": true,
+      "exit": 0,
+      "seconds": 5.3,
+      "tail": ""
+    },
+    {
+      "name": "blob 兼容预检",
+      "ok": true,
+      "exit": 0,
+      "seconds": 0.4,
+      "tail": ""
+    },
+    {
+      "name": "异常语义",
+      "ok": true,
+      "exit": 0,
+      "seconds": 16.3,
+      "tail": ""
+    },
+    {
+      "name": "CPU 回退",
+      "ok": true,
+      "exit": 0,
+      "seconds": 3.4,
+      "tail": ""
+    },
+    {
+      "name": "真实 HF 权重",
+      "ok": true,
+      "exit": 0,
+      "seconds": 14.4,
+      "tail": ""
+    },
+    {
+      "name": "代价模型",
+      "ok": true,
+      "exit": 0,
+      "seconds": 0.2,
+      "tail": ""
+    },
+    {
+      "name": "覆盖率口径",
+      "ok": true,
+      "exit": 0,
+      "seconds": 3.1,
+      "tail": ""
+    },
+    {
+      "name": "四格式",
+      "ok": true,
+      "exit": 0,
+      "seconds": 6.1,
+      "tail": ""
+    },
+    {
+      "name": "五模型回归",
+      "ok": true,
+      "exit": 0,
+      "seconds": 66.6,
+      "tail": ""
+    },
+    {
+      "name": "桶化 8..600",
+      "ok": true,
+      "exit": 0,
+      "seconds": 24.3,
+      "tail": ""
+    },
+    {
+      "name": "三构造器矩阵",
+      "ok": true,
+      "exit": 0,
+      "seconds": 44.8,
+      "tail": ""
+    },
+    {
+      "name": "性能报告",
+      "ok": true,
+      "exit": 0,
+      "seconds": 0.1,
+      "tail": ""
+    }
+  ]
+}

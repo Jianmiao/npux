@@ -1,0 +1,29 @@
+
+=== layer 1/2 (linear_attention) ===
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L1] load=15.2s export=64.4s attn=700n/140.7MB mlp=17n/302.0MB hybrid_linear=False int8=False
+[L1] attn_cos=0.9930911 out_cos=0.9870246 npu=133.9/288.9MB
+
+=== layer 2/2 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L2] load=14.8s export=60.8s attn=700n/140.7MB mlp=17n/302.0MB hybrid_linear=False int8=False
+[L2] attn_cos=0.8942023 out_cos=0.9832626 npu=133.9/288.9MB
+
+[done] final_hidden_cos=0.9832626 elapsed=195.3s -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\stream_seq16_L1-2.json

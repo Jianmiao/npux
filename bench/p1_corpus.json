@@ -1,0 +1,733 @@
+{
+  "tally": {
+    "supported": 59,
+    "npu_unsupported": 2,
+    "supported_unverified": 1
+  },
+  "denominator": 62,
+  "supported": 59,
+  "coverage": 0.9516129032258065,
+  "cases": {
+    "ConvTranspose": {
+      "model": "bench/corpus_models\\convtranspose.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        8,
+        33,
+        33
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "BatchNormalization": {
+      "model": "bench/corpus_models\\batchnormalization.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        16,
+        16
+      ],
+      "layers": 6,
+      "cos": 0.9989427
+    },
+    "InstanceNormalization": {
+      "model": "bench/corpus_models\\instancenormalization.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        16,
+        16
+      ],
+      "layers": 17,
+      "cos": 0.9999998
+    },
+    "GroupNormalization": {
+      "model": "bench/corpus_models\\groupnormalization.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        16,
+        16
+      ],
+      "layers": 5,
+      "cos": 0.9999999
+    },
+    "AveragePool": {
+      "model": "bench/corpus_models\\averagepool.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "GlobalMaxPool": {
+      "model": "bench/corpus_models\\globalmaxpool.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        1,
+        1
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "LRN": {
+      "model": "bench/corpus_models\\lrn.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        16,
+        16
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "DepthToSpace": {
+      "model": "bench/corpus_models\\depthtospace.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        1,
+        32,
+        32
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "SpaceToDepth": {
+      "model": "bench/corpus_models\\spacetodepth.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        16,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "LeakyRelu": {
+      "model": "bench/corpus_models\\leakyrelu.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "Elu": {
+      "model": "bench/corpus_models\\elu.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "Selu": {
+      "model": "bench/corpus_models\\selu.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 5,
+      "cos": 0.9999999
+    },
+    "HardSigmoid": {
+      "model": "bench/corpus_models\\hardsigmoid.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 5,
+      "cos": 1.0
+    },
+    "HardSwish": {
+      "model": "bench/corpus_models\\hardswish.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 10,
+      "cos": 0.9999999
+    },
+    "Softplus": {
+      "model": "bench/corpus_models\\softplus.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 6,
+      "cos": 0.9999997
+    },
+    "Softsign": {
+      "model": "bench/corpus_models\\softsign.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 6,
+      "cos": 1.0
+    },
+    "Sign": {
+      "model": "bench/corpus_models\\sign.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "Floor": {
+      "model": "bench/corpus_models\\floor.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 0.999772
+    },
+    "Ceil": {
+      "model": "bench/corpus_models\\ceil.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "Round": {
+      "model": "bench/corpus_models\\round.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 30,
+      "cos": 1.0
+    },
+    "Relu": {
+      "model": "bench/corpus_models\\relu.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "Sigmoid": {
+      "model": "bench/corpus_models\\sigmoid.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "Tanh": {
+      "model": "bench/corpus_models\\tanh.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "Erf": {
+      "model": "bench/corpus_models\\erf.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "PRelu": {
+      "model": "bench/corpus_models\\prelu.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "Reciprocal": {
+      "model": "bench/corpus_models\\reciprocal.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "ReduceMean": {
+      "model": "bench/corpus_models\\reducemean.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        1,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "ReduceMax": {
+      "model": "bench/corpus_models\\reducemax.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        1,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "ReduceProd": {
+      "model": "bench/corpus_models\\reduceprod.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        1,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 0.9999999
+    },
+    "ArgMax": {
+      "model": "bench/corpus_models\\argmax.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        8,
+        8
+      ],
+      "layers": 6,
+      "cos": 1.0
+    },
+    "ArgMin": {
+      "model": "bench/corpus_models\\argmin.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        8,
+        8
+      ],
+      "layers": 6,
+      "cos": 1.0
+    },
+    "Split": {
+      "model": "bench/corpus_models\\split.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        1,
+        8,
+        8
+      ],
+      "layers": 7,
+      "cos": 1.0
+    },
+    "Expand": {
+      "model": "bench/corpus_models\\expand.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "Tile": {
+      "model": "bench/corpus_models\\tile.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "Pad": {
+      "model": "bench/corpus_models\\pad.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        10,
+        10
+      ],
+      "layers": 8,
+      "cos": 1.0
+    },
+    "GatherElements": {
+      "model": "bench/corpus_models\\gatherelements.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "ScatterND": {
+      "model": "bench/corpus_models\\scatternd.onnx",
+      "class": "supported",
+      "ref_shape": [
+        4,
+        8
+      ],
+      "layers": 5,
+      "cos": 1.0
+    },
+    "NonZero": {
+      "model": "bench/corpus_models\\nonzero.onnx",
+      "class": "npu_unsupported",
+      "ref_shape": [
+        4,
+        22
+      ],
+      "layers": 3,
+      "cos": "size_mismatch 256 vs 88",
+      "detail": "size_mismatch 256 vs 88"
+    },
+    "CumSum": {
+      "model": "bench/corpus_models\\cumsum.onnx",
+      "class": "supported",
+      "ref_shape": [
+        4,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "Range": {
+      "model": "bench/corpus_models\\range.onnx",
+      "class": "supported",
+      "ref_shape": [
+        8
+      ],
+      "ref_manual": true,
+      "layers": 5,
+      "cos": 1.0
+    },
+    "ConstantOfShape": {
+      "model": "bench/corpus_models\\constantofshape.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "ref_manual": true,
+      "layers": 5,
+      "cos": 1.0
+    },
+    "Size": {
+      "model": "bench/corpus_models\\size.onnx",
+      "class": "supported",
+      "ref_shape": [],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "Trilu": {
+      "model": "bench/corpus_models\\trilu.onnx",
+      "class": "supported",
+      "ref_shape": [
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "Where": {
+      "model": "bench/corpus_models\\where.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 5,
+      "cos": 1.0
+    },
+    "Equal": {
+      "model": "bench/corpus_models\\equal.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "Greater": {
+      "model": "bench/corpus_models\\greater.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "Less": {
+      "model": "bench/corpus_models\\less.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "LogSoftmax": {
+      "model": "bench/corpus_models\\logsoftmax.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 4,
+      "cos": 0.9999511
+    },
+    "Softmax": {
+      "model": "bench/corpus_models\\softmax.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 0.9999998
+    },
+    "Resize": {
+      "model": "bench/corpus_models\\resize.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        16,
+        16
+      ],
+      "layers": 5,
+      "cos": 1.0
+    },
+    "GridSample": {
+      "model": "bench/corpus_models\\gridsample.onnx",
+      "class": "npu_unsupported",
+      "ref_shape": [
+        1,
+        4,
+        4,
+        4
+      ],
+      "detail": "Opset opset1 doesn't contain the operation with type: GridSample"
+    },
+    "RoiAlign": {
+      "model": "bench/corpus_models\\roialign.onnx",
+      "class": "supported",
+      "ref_shape": [
+        3,
+        4,
+        2,
+        2
+      ],
+      "layers": 5,
+      "cos": 0.9905431
+    },
+    "NonMaxSuppression": {
+      "model": "bench/corpus_models\\nonmaxsuppression.onnx",
+      "class": "supported_unverified",
+      "ref_error": "TypeError: Issues with types [<class 'numpy.ndarray'>, <class 'numpy.nd",
+      "layers": 5
+    },
+    "QuantizeLinear": {
+      "model": "bench/corpus_models\\quantizelinear.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 10,
+      "cos": 0.9999999
+    },
+    "DequantizeLinear": {
+      "model": "bench/corpus_models\\dequantizelinear.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "ref_manual": true,
+      "layers": 4,
+      "cos": 1.0
+    },
+    "LSTM": {
+      "model": "bench/corpus_models\\lstm.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        1,
+        3,
+        8
+      ],
+      "layers": 36,
+      "cos": 0.9999998
+    },
+    "GRU": {
+      "model": "bench/corpus_models\\gru.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        1,
+        3,
+        8
+      ],
+      "layers": 33,
+      "cos": 0.9998334
+    },
+    "TopK": {
+      "model": "bench/corpus_models\\topk.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        2,
+        8,
+        8
+      ],
+      "layers": 6,
+      "cos": 1.0
+    },
+    "Einsum": {
+      "model": "bench/corpus_models\\einsum.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 8,
+      "cos": 1.0
+    },
+    "Cast": {
+      "model": "bench/corpus_models\\cast.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 3,
+      "cos": 1.0
+    },
+    "Flatten": {
+      "model": "bench/corpus_models\\flatten.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        256
+      ],
+      "layers": 4,
+      "cos": 1.0
+    },
+    "Identity": {
+      "model": "bench/corpus_models\\identity.onnx",
+      "class": "supported",
+      "ref_shape": [
+        1,
+        4,
+        8,
+        8
+      ],
+      "layers": 2,
+      "cos": 1.0
+    }
+  }
+}

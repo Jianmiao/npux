@@ -1,0 +1,131 @@
+{
+  "seq": 16,
+  "models": {
+    "llama": {
+      "folder": "tiny-random-LlamaForCausalLM",
+      "hidden": 16,
+      "layers": 2,
+      "formats": {
+        "safetensors": {
+          "cpu_vs_hf": 1.0,
+          "npu_vs_cpu": 0.9999998814,
+          "max_abs_vs_hf": 2.384185791015625e-07,
+          "shape": [
+            1,
+            16,
+            16
+          ],
+          "ok": true
+        },
+        "pth": {
+          "cpu_vs_hf": 1.0,
+          "npu_vs_cpu": 0.9999998814,
+          "max_abs_vs_hf": 2.384185791015625e-07,
+          "shape": [
+            1,
+            16,
+            16
+          ],
+          "ok": true
+        },
+        "gguf": {
+          "cpu_vs_hf": 1.0,
+          "npu_vs_cpu": 0.9999998814,
+          "max_abs_vs_hf": 2.384185791015625e-07,
+          "shape": [
+            1,
+            16,
+            16
+          ],
+          "ok": true
+        }
+      },
+      "pass": true
+    },
+    "qwen2": {
+      "folder": "tiny-Qwen2ForCausalLM-2.5",
+      "hidden": 8,
+      "layers": 2,
+      "formats": {
+        "safetensors": {
+          "cpu_vs_hf": 1.0,
+          "npu_vs_cpu": 0.9999995553,
+          "max_abs_vs_hf": 3.5762786865234375e-07,
+          "shape": [
+            1,
+            16,
+            8
+          ],
+          "ok": true
+        },
+        "pth": {
+          "cpu_vs_hf": 1.0,
+          "npu_vs_cpu": 0.9999995553,
+          "max_abs_vs_hf": 3.5762786865234375e-07,
+          "shape": [
+            1,
+            16,
+            8
+          ],
+          "ok": true
+        },
+        "gguf": {
+          "cpu_vs_hf": 1.0,
+          "npu_vs_cpu": 0.9999995553,
+          "max_abs_vs_hf": 3.5762786865234375e-07,
+          "shape": [
+            1,
+            16,
+            8
+          ],
+          "ok": true
+        }
+      },
+      "pass": true
+    },
+    "bert": {
+      "folder": "tiny-random-BertModel",
+      "hidden": 32,
+      "layers": 5,
+      "formats": {
+        "safetensors": {
+          "cpu_vs_hf": 1.0,
+          "npu_vs_cpu": 0.999999263,
+          "max_abs_vs_hf": 4.76837158203125e-07,
+          "shape": [
+            1,
+            16,
+            32
+          ],
+          "ok": true
+        },
+        "pth": {
+          "cpu_vs_hf": 1.0,
+          "npu_vs_cpu": 0.999999263,
+          "max_abs_vs_hf": 4.76837158203125e-07,
+          "shape": [
+            1,
+            16,
+            32
+          ],
+          "ok": true
+        },
+        "gguf": {
+          "cpu_vs_hf": 1.0,
+          "npu_vs_cpu": 0.999999263,
+          "max_abs_vs_hf": 4.76837158203125e-07,
+          "shape": [
+            1,
+            16,
+            32
+          ],
+          "ok": true
+        }
+      },
+      "gguf_skipped": [
+        "embeddings.position_ids"
+      ],
+      "pass": true
+    }
+  }
+}

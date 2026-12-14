@@ -1,0 +1,29 @@
+
+=== layer 1/2 (linear_attention) ===
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L1] load=14.3s export=63.7s attn=700n/140.7MB mlp=17n/302.0MB hybrid_linear=False int8=False
+[L1] FAILED: numpy 执行器未实现算子 Softplus（节点 /linear_attn/Softplus）
+Traceback (most recent call last):
+  File "E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py", line 414, in <module>
+    sys.exit(main())
+  File "E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py", line 362, in main
+    hidden_ref, hidden_npu, rec = run_one(
+  File "E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py", line 279, in run_one
+    attn = np.asarray(next(iter(na.run({"hidden": hidden_npu}).values())))
+  File "E:\Intel NPU推理后端自建\npuforge\loader.py", line 314, in run
+    cg = self._compile(batch, bucket)
+  File "E:\Intel NPU推理后端自建\npuforge\loader.py", line 282, in _compile
+    cg = CpuCompiled(g, {})
+  File "E:\Intel NPU推理后端自建\npuforge\backends\cpu\__init__.py", line 32, in __init__
+    raise NotImplementedError(
+NotImplementedError: numpy 执行器未实现算子 Softplus（节点 /linear_attn/Softplus）

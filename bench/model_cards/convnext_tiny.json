@@ -1,0 +1,82 @@
+{
+  "name": "convnext_tiny",
+  "format": "onnx",
+  "domain": "cv",
+  "path": "E:\\Intel NPU推理后端自建\\bench\\artifacts\\wild\\convnext_tiny.onnx",
+  "status": "full",
+  "strict": {
+    "ok": true,
+    "cos": 0.9999996,
+    "max_abs": 0.001838,
+    "compile_s": 0.335,
+    "run_s": 2.667,
+    "out_shape": [
+      1,
+      1000
+    ],
+    "summary": {
+      "name": "convnext_tiny.onnx",
+      "arch": "onnx",
+      "buckets": null,
+      "hit_rate": 1.0,
+      "device": "npu",
+      "stats": {
+        "compiles": 1,
+        "runs": 1,
+        "bucket_hits": {
+          "3": 1
+        },
+        "pad_elems": 0,
+        "last_bucket": 3,
+        "overflow_cpu": 0
+      },
+      "compiled": {
+        "1x3": true
+      }
+    }
+  },
+  "auto": null,
+  "failure_code": null,
+  "root_cause": null,
+  "next_action": null,
+  "onnx_mb": 114.22,
+  "nodes": 454,
+  "opset": 17,
+  "inputs": [
+    {
+      "name": "input",
+      "shape": [
+        1,
+        3,
+        224,
+        224
+      ],
+      "dtype": 1
+    }
+  ],
+  "outputs": [
+    {
+      "name": "output",
+      "shape": [
+        1,
+        1000
+      ]
+    }
+  ],
+  "peak_rss_mb": 1259.5,
+  "elapsed_s": 4.39,
+  "coverage": {
+    "layers_total": 831,
+    "layers_on_npu": 0,
+    "coverage": 0.0,
+    "layers_compute": 499,
+    "compute_on_npu": 0,
+    "coverage_compute": 0.0,
+    "folded_ops": 108,
+    "ops_before_fold": 292,
+    "frontend_blocked": null,
+    "blocked_op": null,
+    "error": null,
+    "note": "coverage = 落在 NPU 的层数 / 折叠后总层数；口径与 vclQueryNetwork 一致"
+  }
+}

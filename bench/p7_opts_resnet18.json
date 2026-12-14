@@ -1,0 +1,51 @@
+{
+  "baseline": {
+    "opts": "",
+    "median_ms": 2.98,
+    "min_ms": 2.429,
+    "compile_ms": 4843.5,
+    "ok": true
+  },
+  "turbo_yes": {
+    "opts": "NPU_TURBO=YES",
+    "median_ms": 2.309,
+    "min_ms": 2.094,
+    "compile_ms": 1113.6,
+    "ok": true
+  },
+  "turbo_1": {
+    "opts": "NPU_TURBO=1",
+    "median_ms": 2.768,
+    "min_ms": 2.528,
+    "compile_ms": 1200.7,
+    "ok": true
+  },
+  "tiles2": {
+    "opts": "NPU_TILES=2",
+    "median_ms": 2.296,
+    "min_ms": 2.02,
+    "compile_ms": 1082.4,
+    "ok": true
+  },
+  "maxtiles2": {
+    "opts": "NPU_MAX_TILES=2",
+    "median_ms": 2.103,
+    "min_ms": 1.994,
+    "compile_ms": 1063.0,
+    "ok": true
+  },
+  "hint_latency": {
+    "opts": "PERFORMANCE_HINT=LATENCY",
+    "median_ms": 1.944,
+    "min_ms": 1.821,
+    "compile_ms": 1067.6,
+    "ok": true
+  },
+  "execmode": {
+    "opts": "EXECUTION_MODE_HINT=PERFORMANCE",
+    "median_ms": 1.941,
+    "min_ms": 1.83,
+    "compile_ms": 1058.6,
+    "ok": true
+  }
+}

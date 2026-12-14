@@ -1,0 +1,655 @@
+{
+ "model": "resnet18",
+ "blob": "bench/ir/resnet18_nf.blob",
+ "records": 92,
+ "metric_entries": 38,
+ "total_cycles": 1530070,
+ "npu_full_us_s5": 2319.9,
+ "derived_clock_ghz": 0.66,
+ "tasks": [
+  {
+   "i": 0,
+   "tile_w": 224,
+   "spatial_m1": 111,
+   "tiles": 2,
+   "cycles": 83367
+  },
+  {
+   "i": 1,
+   "tile_w": 224,
+   "spatial_m1": 111,
+   "tiles": 2,
+   "cycles": 83367
+  },
+  {
+   "i": 2,
+   "tile_w": 48,
+   "spatial_m1": 13,
+   "tiles": 9,
+   "cycles": 83367
+  },
+  {
+   "i": 3,
+   "tile_w": 48,
+   "spatial_m1": 13,
+   "tiles": 9,
+   "cycles": 83367
+  },
+  {
+   "i": 4,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 9,
+   "cycles": 83367
+  },
+  {
+   "i": 5,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 9,
+   "cycles": 68655
+  },
+  {
+   "i": 6,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 4,
+   "cycles": 68655
+  },
+  {
+   "i": 7,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 4,
+   "cycles": 68655
+  },
+  {
+   "i": 8,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 10,
+   "cycles": 68655
+  },
+  {
+   "i": 9,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 10,
+   "cycles": 68655
+  },
+  {
+   "i": 10,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 10,
+   "cycles": 58357
+  },
+  {
+   "i": 11,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 10,
+   "cycles": 58357
+  },
+  {
+   "i": 12,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 6,
+   "cycles": 58357
+  },
+  {
+   "i": 13,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 6,
+   "cycles": 58357
+  },
+  {
+   "i": 14,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 11,
+   "cycles": 58357
+  },
+  {
+   "i": 15,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 11,
+   "cycles": 50745
+  },
+  {
+   "i": 16,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 11,
+   "cycles": 50745
+  },
+  {
+   "i": 17,
+   "tile_w": 64,
+   "spatial_m1": 55,
+   "tiles": 11,
+   "cycles": 50745
+  },
+  {
+   "i": 18,
+   "tile_w": 64,
+   "spatial_m1": 27,
+   "tiles": 12,
+   "cycles": 50745
+  },
+  {
+   "i": 19,
+   "tile_w": 64,
+   "spatial_m1": 27,
+   "tiles": 12,
+   "cycles": 50745
+  },
+  {
+   "i": 20,
+   "tile_w": 64,
+   "spatial_m1": 27,
+   "tiles": 12,
+   "cycles": 44890
+  },
+  {
+   "i": 21,
+   "tile_w": 64,
+   "spatial_m1": 27,
+   "tiles": 12,
+   "cycles": 44890
+  },
+  {
+   "i": 22,
+   "tile_w": 128,
+   "spatial_m1": 27,
+   "tiles": 14,
+   "cycles": 44890
+  },
+  {
+   "i": 23,
+   "tile_w": 128,
+   "spatial_m1": 27,
+   "tiles": 14,
+   "cycles": 44890
+  },
+  {
+   "i": 24,
+   "tile_w": 128,
+   "spatial_m1": 27,
+   "tiles": 14,
+   "cycles": 44890
+  },
+  {
+   "i": 25,
+   "tile_w": 128,
+   "spatial_m1": 27,
+   "tiles": 14,
+   "cycles": 4489188109421903872
+  },
+  {
+   "i": 26,
+   "tile_w": 128,
+   "spatial_m1": 27,
+   "tiles": 16,
+   "cycles": 4546834186564848845
+  },
+  {
+   "i": 27,
+   "tile_w": 128,
+   "spatial_m1": 27,
+   "tiles": 16,
+   "cycles": 1061997773
+  },
+  {
+   "i": 28,
+   "tile_w": 128,
+   "spatial_m1": 27,
+   "tiles": 17,
+   "cycles": 4525216907486088397
+  },
+  {
+   "i": 29,
+   "tile_w": 128,
+   "spatial_m1": 27,
+   "tiles": 17,
+   "cycles": 4561245704518474138
+  },
+  {
+   "i": 30,
+   "tile_w": 128,
+   "spatial_m1": 27,
+   "tiles": 18,
+   "cycles": 4489188109421903872
+  },
+  {
+   "i": 31,
+   "tile_w": 128,
+   "spatial_m1": 27,
+   "tiles": 18,
+   "cycles": 4546834186564848845
+  },
+  {
+   "i": 32,
+   "tile_w": 128,
+   "spatial_m1": 13,
+   "tiles": 19,
+   "cycles": 1061997773
+  },
+  {
+   "i": 33,
+   "tile_w": 128,
+   "spatial_m1": 13,
+   "tiles": 19,
+   "cycles": 4525216907486088397
+  },
+  {
+   "i": 34,
+   "tile_w": 128,
+   "spatial_m1": 13,
+   "tiles": 19,
+   "cycles": 4561245704518474138
+  },
+  {
+   "i": 35,
+   "tile_w": 128,
+   "spatial_m1": 13,
+   "tiles": 19,
+   "cycles": 4489188109421903872
+  },
+  {
+   "i": 36,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 20,
+   "cycles": 4546834186564848845
+  },
+  {
+   "i": 37,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 20,
+   "cycles": 4550129491641158861
+  },
+  {
+   "i": 38,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 21,
+   "cycles": null
+  },
+  {
+   "i": 39,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 21,
+   "cycles": null
+  },
+  {
+   "i": 40,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 22,
+   "cycles": null
+  },
+  {
+   "i": 41,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 22,
+   "cycles": null
+  },
+  {
+   "i": 42,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 23,
+   "cycles": null
+  },
+  {
+   "i": 43,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 23,
+   "cycles": null
+  },
+  {
+   "i": 44,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 25,
+   "cycles": null
+  },
+  {
+   "i": 45,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 25,
+   "cycles": null
+  },
+  {
+   "i": 46,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 25,
+   "cycles": null
+  },
+  {
+   "i": 47,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 25,
+   "cycles": null
+  },
+  {
+   "i": 48,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 26,
+   "cycles": null
+  },
+  {
+   "i": 49,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 26,
+   "cycles": null
+  },
+  {
+   "i": 50,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 28,
+   "cycles": null
+  },
+  {
+   "i": 51,
+   "tile_w": 256,
+   "spatial_m1": 13,
+   "tiles": 28,
+   "cycles": null
+  },
+  {
+   "i": 52,
+   "tile_w": 256,
+   "spatial_m1": 6,
+   "tiles": 28,
+   "cycles": null
+  },
+  {
+   "i": 53,
+   "tile_w": 256,
+   "spatial_m1": 6,
+   "tiles": 28,
+   "cycles": null
+  },
+  {
+   "i": 54,
+   "tile_w": 256,
+   "spatial_m1": 6,
+   "tiles": 29,
+   "cycles": null
+  },
+  {
+   "i": 55,
+   "tile_w": 256,
+   "spatial_m1": 6,
+   "tiles": 29,
+   "cycles": null
+  },
+  {
+   "i": 56,
+   "tile_w": 256,
+   "spatial_m1": 6,
+   "tiles": 30,
+   "cycles": null
+  },
+  {
+   "i": 57,
+   "tile_w": 256,
+   "spatial_m1": 6,
+   "tiles": 30,
+   "cycles": null
+  },
+  {
+   "i": 58,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 31,
+   "cycles": null
+  },
+  {
+   "i": 59,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 31,
+   "cycles": null
+  },
+  {
+   "i": 60,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 32,
+   "cycles": null
+  },
+  {
+   "i": 61,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 32,
+   "cycles": null
+  },
+  {
+   "i": 62,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 33,
+   "cycles": null
+  },
+  {
+   "i": 63,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 33,
+   "cycles": null
+  },
+  {
+   "i": 64,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 35,
+   "cycles": null
+  },
+  {
+   "i": 65,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 35,
+   "cycles": null
+  },
+  {
+   "i": 66,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 35,
+   "cycles": null
+  },
+  {
+   "i": 67,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 35,
+   "cycles": null
+  },
+  {
+   "i": 68,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 36,
+   "cycles": null
+  },
+  {
+   "i": 69,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 36,
+   "cycles": null
+  },
+  {
+   "i": 70,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 37,
+   "cycles": null
+  },
+  {
+   "i": 71,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 37,
+   "cycles": null
+  },
+  {
+   "i": 72,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 38,
+   "cycles": null
+  },
+  {
+   "i": 73,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 38,
+   "cycles": null
+  },
+  {
+   "i": 74,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 39,
+   "cycles": null
+  },
+  {
+   "i": 75,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 39,
+   "cycles": null
+  },
+  {
+   "i": 76,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 40,
+   "cycles": null
+  },
+  {
+   "i": 77,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 40,
+   "cycles": null
+  },
+  {
+   "i": 78,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 41,
+   "cycles": null
+  },
+  {
+   "i": 79,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 41,
+   "cycles": null
+  },
+  {
+   "i": 80,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 42,
+   "cycles": null
+  },
+  {
+   "i": 81,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 42,
+   "cycles": null
+  },
+  {
+   "i": 82,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 44,
+   "cycles": null
+  },
+  {
+   "i": 83,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 44,
+   "cycles": null
+  },
+  {
+   "i": 84,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 46,
+   "cycles": null
+  },
+  {
+   "i": 85,
+   "tile_w": 512,
+   "spatial_m1": 6,
+   "tiles": 46,
+   "cycles": null
+  },
+  {
+   "i": 86,
+   "tile_w": 512,
+   "spatial_m1": 0,
+   "tiles": 48,
+   "cycles": null
+  },
+  {
+   "i": 87,
+   "tile_w": 512,
+   "spatial_m1": 0,
+   "tiles": 48,
+   "cycles": null
+  },
+  {
+   "i": 88,
+   "tile_w": 512,
+   "spatial_m1": 0,
+   "tiles": 48,
+   "cycles": null
+  },
+  {
+   "i": 89,
+   "tile_w": 512,
+   "spatial_m1": 0,
+   "tiles": 48,
+   "cycles": null
+  },
+  {
+   "i": 90,
+   "tile_w": 512,
+   "spatial_m1": 0,
+   "tiles": 49,
+   "cycles": null
+  },
+  {
+   "i": 91,
+   "tile_w": 512,
+   "spatial_m1": 0,
+   "tiles": 49,
+   "cycles": null
+  }
+ ]
+}

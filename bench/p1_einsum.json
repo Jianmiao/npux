@@ -1,0 +1,146 @@
+{
+  "cases": {
+    "matmul": {
+      "eq": "ij,jk->ik",
+      "note": "普通矩阵乘",
+      "cov_layers": 4,
+      "cov_npu": 4,
+      "frontend_blocked": null,
+      "status": "ok",
+      "shape": [
+        4,
+        6
+      ],
+      "cos": 1.0,
+      "max_abs": 0.001157522201538086
+    },
+    "batched": {
+      "eq": "bij,bjk->bik",
+      "note": "批量矩阵乘",
+      "cov_layers": 4,
+      "cov_npu": 4,
+      "frontend_blocked": null,
+      "status": "ok",
+      "shape": [
+        2,
+        4,
+        6
+      ],
+      "cos": 1.0,
+      "max_abs": 0.0016160011291503906
+    },
+    "attention_qk": {
+      "eq": "bhqd,bhkd->bhqk",
+      "note": "QK^T，attention 第一段",
+      "cov_layers": 8,
+      "cov_npu": 8,
+      "frontend_blocked": null,
+      "status": "ok",
+      "shape": [
+        1,
+        2,
+        16,
+        16
+      ],
+      "cos": 1.0,
+      "max_abs": 0.00493621826171875
+    },
+    "attention_pv": {
+      "eq": "bhqk,bhkd->bhqd",
+      "note": "attn@V，attention 第二段",
+      "cov_layers": 8,
+      "cov_npu": 8,
+      "frontend_blocked": null,
+      "status": "ok",
+      "shape": [
+        1,
+        2,
+        16,
+        32
+      ],
+      "cos": 1.0,
+      "max_abs": 0.0026154518127441406
+    },
+    "outer": {
+      "eq": "i,j->ij",
+      "note": "外积",
+      "cov_layers": 6,
+      "cov_npu": 6,
+      "frontend_blocked": null,
+      "status": "ok",
+      "shape": [
+        8,
+        6
+      ],
+      "cos": 0.9999999,
+      "max_abs": 0.0005298852920532227
+    },
+    "dot": {
+      "eq": "i,i->",
+      "note": "点积归约",
+      "cov_layers": null,
+      "cov_npu": 0,
+      "frontend_blocked": true,
+      "status": "fail: RewriteError: Einsum Einsum_0: 输出是 0 维标量（i,i->），NPU IR 不支持 0 维张量，请在上游保留一维或改用 ReduceSum 后接 Sque",
+      "tb": "Traceback (most recent call last):\n  File \"E:\\Intel NPU推理后端自建\\bench\\p1_einsum.py\", line 83, in main\n    g = nf.load(str(p), device=\"npu\")\n  File \"E:\\Intel NPU推理后端自建\\npuforge\\loader.py\", line 308, in load\n    build, arch, bk = make_builder(path, config=config, buckets=buckets, name=name)\n  File \"E:\\Intel NPU推理后端自建\\npuforge\\loader.py\", line 143, in make_builder\n    g = OnnxFrontend().load(path)\n  File \"E:\\Intel NPU推理后端自建\\npuforge\\frontend\\onnx_frontend.py\", line 149, in load\n    sub, sub_shapes = decompose_einsum(op, _shape_of)\n  File \"E:\\Intel NPU推理后端自建\\npuforge\\frontend\\rewrite.py\", line 87, in decompose_einsum\n    raise RewriteError(\nnpuforge.frontend.rewrite.RewriteError: Einsum Einsum_0: 输出是 0 维标量（i,i->），NPU IR 不支持 0 维张量，请在上游保留一维或改用 ReduceSum 后接 Squeeze 之外的形式\n"
+    },
+    "reduce": {
+      "eq": "ij->i",
+      "note": "按行求和",
+      "cov_layers": 4,
+      "cov_npu": 4,
+      "frontend_blocked": null,
+      "status": "ok",
+      "shape": [
+        16
+      ],
+      "cos": 1.0,
+      "max_abs": 0.007923126220703125
+    },
+    "transpose": {
+      "eq": "ij->ji",
+      "note": "二维转置",
+      "cov_layers": 4,
+      "cov_npu": 4,
+      "frontend_blocked": null,
+      "status": "ok",
+      "shape": [
+        6,
+        8
+      ],
+      "cos": 1.0,
+      "max_abs": 0.0002275705337524414
+    },
+    "ellipsis": {
+      "eq": "...ij,...jk->...ik",
+      "note": "省略号形式",
+      "cov_layers": 4,
+      "cov_npu": 4,
+      "frontend_blocked": null,
+      "status": "ok",
+      "shape": [
+        2,
+        4,
+        6
+      ],
+      "cos": 1.0,
+      "max_abs": 0.0016160011291503906
+    },
+    "mul": {
+      "eq": "ij,ij->ij",
+      "note": "逐元素乘",
+      "cov_layers": 8,
+      "cov_npu": 8,
+      "frontend_blocked": null,
+      "status": "ok",
+      "shape": [
+        8,
+        6
+      ],
+      "cos": 1.0,
+      "max_abs": 0.00035697221755981445
+    }
+  },
+  "ok": 9,
+  "total": 10
+}

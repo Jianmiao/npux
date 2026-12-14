@@ -1,0 +1,46 @@
+{
+  "export": {
+    "ops": 49,
+    "xml_bytes": 64071,
+    "weights_bytes": 23379152
+  },
+  "readable": true,
+  "semantics": {
+    "cosine": 0.9999993443489075,
+    "max_abs": 0.0051744915544986725
+  },
+  "vcl": {
+    "ok": true,
+    "blob_bytes": 23762256,
+    "compile_ms": 826.9
+  },
+  "npu": {
+    "load_ms": 0.24,
+    "args": [
+      {
+        "name": "input",
+        "shape": [
+          1,
+          3,
+          224,
+          224
+        ],
+        "precision": "FP16",
+        "input": true
+      },
+      {
+        "name": "/fc/Gemm/Bias",
+        "shape": [
+          1,
+          1000
+        ],
+        "precision": "FP16",
+        "input": false
+      }
+    ],
+    "cosine": 0.9999997615814209,
+    "max_abs": 0.00390625,
+    "top1_same": true,
+    "steady_ms": 3.397
+  }
+}

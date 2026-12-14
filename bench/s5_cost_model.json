@@ -1,0 +1,1403 @@
+{
+  "segments_per_model": 8,
+  "models": {
+    "resnet18": {
+      "nodes": 49,
+      "identity_folded": 0,
+      "segments": [
+        {
+          "i": 0,
+          "ops": 6,
+          "types": [
+            "Conv",
+            "MaxPool",
+            "Relu"
+          ],
+          "in_shapes": [
+            [
+              1,
+              3,
+              224,
+              224
+            ]
+          ],
+          "elems": 150528,
+          "cpu_us": 6988.3,
+          "gpu_us": 834.3,
+          "npu_us": 1456.9
+        },
+        {
+          "i": 1,
+          "ops": 6,
+          "types": [
+            "Add",
+            "Conv",
+            "Relu"
+          ],
+          "in_shapes": [
+            [
+              1,
+              64,
+              56,
+              56
+            ],
+            [
+              1,
+              64,
+              56,
+              56
+            ]
+          ],
+          "elems": 401408,
+          "cpu_us": 2390.0,
+          "gpu_us": 966.5,
+          "npu_us": 1210.3
+        },
+        {
+          "i": 2,
+          "ops": 6,
+          "types": [
+            "Add",
+            "Conv",
+            "Relu"
+          ],
+          "in_shapes": [
+            [
+              1,
+              64,
+              56,
+              56
+            ]
+          ],
+          "elems": 200704,
+          "cpu_us": 2048.1,
+          "gpu_us": 616.4,
+          "npu_us": 1182.1
+        },
+        {
+          "i": 3,
+          "ops": 6,
+          "types": [
+            "Add",
+            "Conv",
+            "Relu"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              28,
+              28
+            ]
+          ],
+          "elems": 100352,
+          "cpu_us": 2160.4,
+          "gpu_us": 727.0,
+          "npu_us": 1040.4
+        },
+        {
+          "i": 4,
+          "ops": 7,
+          "types": [
+            "Add",
+            "Conv",
+            "Relu"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              28,
+              28
+            ]
+          ],
+          "elems": 100352,
+          "cpu_us": 2982.5,
+          "gpu_us": 1024.1,
+          "npu_us": 1199.0
+        },
+        {
+          "i": 5,
+          "ops": 6,
+          "types": [
+            "Add",
+            "Conv",
+            "Relu"
+          ],
+          "in_shapes": [
+            [
+              1,
+              256,
+              14,
+              14
+            ],
+            [
+              1,
+              256,
+              14,
+              14
+            ]
+          ],
+          "elems": 100352,
+          "cpu_us": 1930.0,
+          "gpu_us": 982.8,
+          "npu_us": 941.1
+        },
+        {
+          "i": 6,
+          "ops": 6,
+          "types": [
+            "Add",
+            "Conv",
+            "Relu"
+          ],
+          "in_shapes": [
+            [
+              1,
+              512,
+              7,
+              7
+            ],
+            [
+              1,
+              256,
+              14,
+              14
+            ]
+          ],
+          "elems": 75264,
+          "cpu_us": 3040.9,
+          "gpu_us": 1069.4,
+          "npu_us": 1183.9
+        },
+        {
+          "i": 7,
+          "ops": 6,
+          "types": [
+            "Add",
+            "Conv",
+            "Flatten",
+            "Gemm",
+            "GlobalAveragePool",
+            "Relu"
+          ],
+          "in_shapes": [
+            [
+              1,
+              512,
+              7,
+              7
+            ],
+            [
+              1,
+              512,
+              7,
+              7
+            ]
+          ],
+          "elems": 50176,
+          "cpu_us": 1801.4,
+          "gpu_us": 881.5,
+          "npu_us": 952.1
+        }
+      ],
+      "full_us": {
+        "cpu": 29126.2,
+        "gpu": 1261.9,
+        "npu": 2319.9
+      }
+    },
+    "mobilenetv2": {
+      "nodes": 100,
+      "identity_folded": 0,
+      "segments": [
+        {
+          "i": 0,
+          "ops": 12,
+          "types": [
+            "Clip",
+            "Conv"
+          ],
+          "in_shapes": [
+            [
+              1,
+              3,
+              224,
+              224
+            ]
+          ],
+          "elems": 150528,
+          "cpu_us": 7281.0,
+          "gpu_us": 1608.4,
+          "npu_us": 1783.1
+        },
+        {
+          "i": 1,
+          "ops": 13,
+          "types": [
+            "Add",
+            "Clip",
+            "Conv"
+          ],
+          "in_shapes": [
+            [
+              1,
+              144,
+              56,
+              56
+            ],
+            [
+              1,
+              24,
+              56,
+              56
+            ]
+          ],
+          "elems": 526848,
+          "cpu_us": 4085.4,
+          "gpu_us": 1112.2,
+          "npu_us": 1481.3
+        },
+        {
+          "i": 2,
+          "ops": 13,
+          "types": [
+            "Add",
+            "Clip",
+            "Conv"
+          ],
+          "in_shapes": [
+            [
+              1,
+              192,
+              28,
+              28
+            ],
+            [
+              1,
+              32,
+              28,
+              28
+            ]
+          ],
+          "elems": 175616,
+          "cpu_us": 2147.2,
+          "gpu_us": 807.3,
+          "npu_us": 864.3
+        },
+        {
+          "i": 3,
+          "ops": 12,
+          "types": [
+            "Add",
+            "Clip",
+            "Conv"
+          ],
+          "in_shapes": [
+            [
+              1,
+              64,
+              14,
+              14
+            ]
+          ],
+          "elems": 12544,
+          "cpu_us": 1518.8,
+          "gpu_us": 423.3,
+          "npu_us": 732.7
+        },
+        {
+          "i": 4,
+          "ops": 12,
+          "types": [
+            "Add",
+            "Clip",
+            "Conv"
+          ],
+          "in_shapes": [
+            [
+              1,
+              64,
+              14,
+              14
+            ]
+          ],
+          "elems": 12544,
+          "cpu_us": 1856.3,
+          "gpu_us": 522.5,
+          "npu_us": 787.3
+        },
+        {
+          "i": 5,
+          "ops": 13,
+          "types": [
+            "Add",
+            "Clip",
+            "Conv"
+          ],
+          "in_shapes": [
+            [
+              1,
+              576,
+              14,
+              14
+            ],
+            [
+              1,
+              96,
+              14,
+              14
+            ]
+          ],
+          "elems": 131712,
+          "cpu_us": 1797.6,
+          "gpu_us": 683.6,
+          "npu_us": 1106.6
+        },
+        {
+          "i": 6,
+          "ops": 13,
+          "types": [
+            "Add",
+            "Clip",
+            "Conv"
+          ],
+          "in_shapes": [
+            [
+              1,
+              576,
+              14,
+              14
+            ]
+          ],
+          "elems": 112896,
+          "cpu_us": 1991.0,
+          "gpu_us": 553.9,
+          "npu_us": 1064.4
+        },
+        {
+          "i": 7,
+          "ops": 12,
+          "types": [
+            "Add",
+            "Clip",
+            "Conv",
+            "Flatten",
+            "Gemm",
+            "GlobalAveragePool"
+          ],
+          "in_shapes": [
+            [
+              1,
+              960,
+              7,
+              7
+            ],
+            [
+              1,
+              160,
+              7,
+              7
+            ]
+          ],
+          "elems": 54880,
+          "cpu_us": 2366.6,
+          "gpu_us": 620.6,
+          "npu_us": 1121.8
+        }
+      ],
+      "full_us": {
+        "cpu": 25225.7,
+        "gpu": 1022.4,
+        "npu": 1947.4
+      }
+    },
+    "bert-base": {
+      "nodes": 708,
+      "identity_folded": 135,
+      "segments": [
+        {
+          "i": 0,
+          "ops": 88,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              768
+            ]
+          ],
+          "elems": 98304,
+          "cpu_us": 21845.6,
+          "gpu_us": 1684.7,
+          "npu_us": 2557.3
+        },
+        {
+          "i": 1,
+          "ops": 89,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              128,
+              768
+            ]
+          ],
+          "elems": 393216,
+          "cpu_us": 26091.0,
+          "gpu_us": 2323.7,
+          "npu_us": 2899.7
+        },
+        {
+          "i": 2,
+          "ops": 89,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              768
+            ]
+          ],
+          "elems": 98304,
+          "cpu_us": 18777.3,
+          "gpu_us": 1759.3,
+          "npu_us": 2566.8
+        },
+        {
+          "i": 3,
+          "ops": 88,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              128,
+              768
+            ]
+          ],
+          "elems": 393216,
+          "cpu_us": 27445.8,
+          "gpu_us": 2266.4,
+          "npu_us": 3010.6
+        },
+        {
+          "i": 4,
+          "ops": 88,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              768
+            ]
+          ],
+          "elems": 98304,
+          "cpu_us": 18903.6,
+          "gpu_us": 1769.2,
+          "npu_us": 2656.8
+        },
+        {
+          "i": 5,
+          "ops": 89,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              128,
+              768
+            ]
+          ],
+          "elems": 393216,
+          "cpu_us": 26446.4,
+          "gpu_us": 2536.3,
+          "npu_us": 2898.9
+        },
+        {
+          "i": 6,
+          "ops": 89,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              768
+            ]
+          ],
+          "elems": 98304,
+          "cpu_us": 19047.2,
+          "gpu_us": 1690.4,
+          "npu_us": 2591.7
+        },
+        {
+          "i": 7,
+          "ops": 88,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              12,
+              128,
+              64
+            ],
+            [
+              1,
+              128,
+              768
+            ]
+          ],
+          "elems": 393216,
+          "cpu_us": 26682.0,
+          "gpu_us": 2315.7,
+          "npu_us": 2946.2
+        }
+      ],
+      "full_us": {
+        "cpu": 237303.4,
+        "gpu": 12839.5,
+        "npu": 13191.3
+      }
+    },
+    "whisper-tiny-encoder": {
+      "nodes": 236,
+      "identity_folded": 39,
+      "segments": [
+        {
+          "i": 0,
+          "ops": 30,
+          "types": [
+            "Add",
+            "Concat",
+            "Gather",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              1500,
+              384
+            ]
+          ],
+          "elems": 576000,
+          "cpu_us": 19349.0,
+          "gpu_us": 3347.5,
+          "npu_us": 4960.2
+        },
+        {
+          "i": 1,
+          "ops": 29,
+          "types": [
+            "Add",
+            "Cast",
+            "Div",
+            "Erf",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mul",
+            "Reshape",
+            "Softmax",
+            "Sqrt",
+            "Transpose"
+          ],
+          "in_shapes": [
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              1500,
+              384
+            ]
+          ],
+          "elems": 2304000,
+          "cpu_us": 61547.5,
+          "gpu_us": 7750.0,
+          "npu_us": 9966.8
+        },
+        {
+          "i": 2,
+          "ops": 29,
+          "types": [
+            "Add",
+            "Concat",
+            "Gather",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              1500,
+              384
+            ]
+          ],
+          "elems": 576000,
+          "cpu_us": 18271.8,
+          "gpu_us": 3943.0,
+          "npu_us": 4970.1
+        },
+        {
+          "i": 3,
+          "ops": 30,
+          "types": [
+            "Add",
+            "Cast",
+            "Div",
+            "Erf",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mul",
+            "Reshape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Transpose"
+          ],
+          "in_shapes": [
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              1500,
+              384
+            ]
+          ],
+          "elems": 2304000,
+          "cpu_us": 61483.6,
+          "gpu_us": 7576.3,
+          "npu_us": 9820.6
+        },
+        {
+          "i": 4,
+          "ops": 30,
+          "types": [
+            "Add",
+            "Concat",
+            "Gather",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              1500,
+              384
+            ]
+          ],
+          "elems": 576000,
+          "cpu_us": 16421.1,
+          "gpu_us": 4636.8,
+          "npu_us": 4840.2
+        },
+        {
+          "i": 5,
+          "ops": 29,
+          "types": [
+            "Add",
+            "Cast",
+            "Div",
+            "Erf",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mul",
+            "Reshape",
+            "Softmax",
+            "Sqrt",
+            "Transpose"
+          ],
+          "in_shapes": [
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              1500,
+              384
+            ]
+          ],
+          "elems": 2304000,
+          "cpu_us": 60493.1,
+          "gpu_us": 8211.6,
+          "npu_us": 9818.3
+        },
+        {
+          "i": 6,
+          "ops": 29,
+          "types": [
+            "Add",
+            "Concat",
+            "Gather",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              1500,
+              384
+            ]
+          ],
+          "elems": 576000,
+          "cpu_us": 16275.0,
+          "gpu_us": 3348.3,
+          "npu_us": 4911.4
+        },
+        {
+          "i": 7,
+          "ops": 30,
+          "types": [
+            "Add",
+            "Cast",
+            "Div",
+            "Erf",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mul",
+            "Reshape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Transpose"
+          ],
+          "in_shapes": [
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              6,
+              1500,
+              64
+            ],
+            [
+              1,
+              1500,
+              384
+            ]
+          ],
+          "elems": 2304000,
+          "cpu_us": 60409.2,
+          "gpu_us": 7926.2,
+          "npu_us": 9929.7
+        }
+      ],
+      "full_us": {
+        "cpu": 317468.8,
+        "gpu": 25113.9,
+        "npu": 33739.7
+      }
+    },
+    "qwen2.5-0.5b-prefill": {
+      "nodes": 1416,
+      "identity_folded": 279,
+      "segments": [
+        {
+          "i": 0,
+          "ops": 177,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              896
+            ]
+          ],
+          "elems": 114688,
+          "cpu_us": 69709.4,
+          "gpu_us": 5289.6,
+          "npu_us": 5789.4
+        },
+        {
+          "i": 1,
+          "ops": 177,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              896
+            ]
+          ],
+          "elems": 114688,
+          "cpu_us": 71429.0,
+          "gpu_us": 5372.8,
+          "npu_us": 5773.9
+        },
+        {
+          "i": 2,
+          "ops": 177,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              896
+            ]
+          ],
+          "elems": 114688,
+          "cpu_us": 70804.5,
+          "gpu_us": 5572.9,
+          "npu_us": 5818.5
+        },
+        {
+          "i": 3,
+          "ops": 177,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              896
+            ]
+          ],
+          "elems": 114688,
+          "cpu_us": 70308.8,
+          "gpu_us": 5150.2,
+          "npu_us": 5841.3
+        },
+        {
+          "i": 4,
+          "ops": 177,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              896
+            ]
+          ],
+          "elems": 114688,
+          "cpu_us": 69385.7,
+          "gpu_us": 4932.5,
+          "npu_us": 5875.2
+        },
+        {
+          "i": 5,
+          "ops": 177,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              896
+            ]
+          ],
+          "elems": 114688,
+          "cpu_us": 71542.3,
+          "gpu_us": 5085.8,
+          "npu_us": 5857.5
+        },
+        {
+          "i": 6,
+          "ops": 177,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              896
+            ]
+          ],
+          "elems": 114688,
+          "cpu_us": 70535.3,
+          "gpu_us": 6512.3,
+          "npu_us": 6001.2
+        },
+        {
+          "i": 7,
+          "ops": 177,
+          "types": [
+            "Add",
+            "Cast",
+            "Concat",
+            "Div",
+            "Erf",
+            "Gather",
+            "Gemm",
+            "LayerNormalization",
+            "MatMul",
+            "Mod",
+            "Mul",
+            "Reshape",
+            "Shape",
+            "Slice",
+            "Softmax",
+            "Sqrt",
+            "Squeeze",
+            "Transpose",
+            "Unsqueeze"
+          ],
+          "in_shapes": [
+            [
+              1,
+              128,
+              896
+            ]
+          ],
+          "elems": 114688,
+          "cpu_us": 71001.4,
+          "gpu_us": 4899.1,
+          "npu_us": 5877.2
+        }
+      ],
+      "full_us": {
+        "cpu": 635069.1,
+        "gpu": 35028.1,
+        "npu": 39124.1
+      }
+    }
+  }
+}

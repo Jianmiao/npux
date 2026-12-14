@@ -1,0 +1,333 @@
+{
+  "total": 62,
+  "ours_supported": 59,
+  "ov_npu_supported": 60,
+  "our_debt": [
+    "NonMaxSuppression",
+    "NonZero"
+  ],
+  "hard_limit": [
+    "GridSample",
+    "LogSoftmax"
+  ],
+  "suspicious": [
+    "LogSoftmax"
+  ],
+  "ceiling": 0.967741935483871,
+  "cases": {
+    "ConvTranspose": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "BatchNormalization": {
+      "ours": "supported",
+      "ours_cos": 0.9989427,
+      "ov_npu": "ok"
+    },
+    "InstanceNormalization": {
+      "ours": "supported",
+      "ours_cos": 0.9999998,
+      "ov_npu": "ok"
+    },
+    "GroupNormalization": {
+      "ours": "supported",
+      "ours_cos": 0.9999999,
+      "ov_npu": "ok"
+    },
+    "AveragePool": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "GlobalMaxPool": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "LRN": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "DepthToSpace": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "SpaceToDepth": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "LeakyRelu": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Elu": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Selu": {
+      "ours": "supported",
+      "ours_cos": 0.9999999,
+      "ov_npu": "ok"
+    },
+    "HardSigmoid": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "HardSwish": {
+      "ours": "supported",
+      "ours_cos": 0.9999999,
+      "ov_npu": "ok"
+    },
+    "Softplus": {
+      "ours": "supported",
+      "ours_cos": 0.9999997,
+      "ov_npu": "ok"
+    },
+    "Softsign": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Sign": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Floor": {
+      "ours": "supported",
+      "ours_cos": 0.999772,
+      "ov_npu": "ok"
+    },
+    "Ceil": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Round": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Relu": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Sigmoid": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Tanh": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Erf": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "PRelu": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Reciprocal": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "ReduceMean": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "ReduceMax": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "ReduceProd": {
+      "ours": "supported",
+      "ours_cos": 0.9999999,
+      "ov_npu": "ok"
+    },
+    "ArgMax": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "ArgMin": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Split": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Expand": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Tile": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Pad": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "GatherElements": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "ScatterND": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "NonZero": {
+      "ours": "npu_unsupported",
+      "ours_cos": "size_mismatch 256 vs 88",
+      "ov_npu": "ok"
+    },
+    "CumSum": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Range": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "ConstantOfShape": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Size": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Trilu": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Where": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Equal": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Greater": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Less": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "LogSoftmax": {
+      "ours": "supported",
+      "ours_cos": 0.9999511,
+      "ov_npu": "blocked",
+      "reason": "other",
+      "detail": "Exception from src\\inference\\src\\cpp\\core.cpp:120: | Exception from src\\inference\\src\\dev\\plugin.cpp:54: | Exception from src\\plugins\\intel_npu\\src\\plugin\\src\\plugin.cpp:560: | Exception from src\\plugins\\intel_npu\\src\\compiler_adapter\\src\\ze_graph_ext_wrappers.cpp:433: | Compilation failed. Level0 p"
+    },
+    "Softmax": {
+      "ours": "supported",
+      "ours_cos": 0.9999998,
+      "ov_npu": "ok"
+    },
+    "Resize": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "GridSample": {
+      "ours": "npu_unsupported",
+      "ours_cos": null,
+      "ov_npu": "blocked",
+      "reason": "not_supported",
+      "detail": "Exception from src\\inference\\src\\cpp\\core.cpp:84: | Check 'false' failed at src\\frontends\\common_translators\\src\\unconverted_ops_report.cpp:152: | FrontEnd API failed with OpConversionFailure: | Model wasn't fully converted. Failed operations detailed log: | -- GridSample-16 with a message: | Check "
+    },
+    "RoiAlign": {
+      "ours": "supported",
+      "ours_cos": 0.9905431,
+      "ov_npu": "ok"
+    },
+    "NonMaxSuppression": {
+      "ours": "supported_unverified",
+      "ours_cos": null,
+      "ov_npu": "ok"
+    },
+    "QuantizeLinear": {
+      "ours": "supported",
+      "ours_cos": 0.9999999,
+      "ov_npu": "ok"
+    },
+    "DequantizeLinear": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "LSTM": {
+      "ours": "supported",
+      "ours_cos": 0.9999998,
+      "ov_npu": "ok"
+    },
+    "GRU": {
+      "ours": "supported",
+      "ours_cos": 0.9998334,
+      "ov_npu": "ok"
+    },
+    "TopK": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Einsum": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Cast": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Flatten": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    },
+    "Identity": {
+      "ours": "supported",
+      "ours_cos": 1.0,
+      "ov_npu": "ok"
+    }
+  }
+}

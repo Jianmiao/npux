@@ -1,0 +1,72 @@
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+
+Loading weights:   0%|          | 0/426 [00:00<?, ?it/s]
+Loading weights:   0%|          | 1/426 [02:02<14:28:50, 122.66s/it]
+Loading weights:  52%|█████▏    | 220/426 [02:09<01:26,  2.37it/s]  
+Loading weights:  53%|█████▎    | 224/426 [02:15<01:30,  2.22it/s]
+Loading weights:  53%|█████▎    | 226/426 [02:24<01:44,  1.91it/s]
+Loading weights:  55%|█████▍    | 234/426 [02:25<01:33,  2.06it/s]
+Loading weights:  56%|█████▌    | 238/426 [02:33<01:49,  1.71it/s]
+Loading weights:  56%|█████▋    | 240/426 [02:35<01:48,  1.71it/s]
+Loading weights:  58%|█████▊    | 248/426 [02:41<01:53,  1.57it/s]
+Loading weights:  59%|█████▉    | 252/426 [02:50<02:20,  1.24it/s]
+Loading weights:  59%|█████▉    | 253/426 [02:53<02:38,  1.09it/s]
+Loading weights:  60%|██████    | 257/426 [02:53<02:07,  1.33it/s]
+Loading weights:  61%|██████    | 258/426 [03:01<03:23,  1.21s/it]
+Loading weights:  61%|██████    | 259/426 [03:09<04:59,  1.80s/it]
+Loading weights:  64%|██████▍   | 273/426 [03:18<02:39,  1.04s/it]
+Loading weights:  65%|██████▌   | 277/426 [03:24<02:53,  1.16s/it]
+Loading weights:  65%|██████▌   | 278/426 [03:25<02:45,  1.12s/it]
+Loading weights:  65%|██████▌   | 279/426 [03:33<04:14,  1.73s/it]
+Loading weights:  68%|██████▊   | 291/426 [03:44<02:51,  1.27s/it]
+Loading weights:  69%|██████▊   | 292/426 [03:46<02:52,  1.29s/it]
+Loading weights:  71%|███████   | 301/426 [03:53<02:11,  1.05s/it]
+Loading weights:  72%|███████▏  | 305/426 [04:03<02:45,  1.37s/it]
+Loading weights:  72%|███████▏  | 306/426 [04:04<02:46,  1.39s/it]
+Loading weights:  72%|███████▏  | 307/426 [04:05<02:38,  1.33s/it]
+Loading weights:  73%|███████▎  | 310/426 [04:07<02:10,  1.12s/it]
+Loading weights:  73%|███████▎  | 311/426 [04:16<04:00,  2.09s/it]
+Loading weights:  73%|███████▎  | 312/426 [04:18<03:56,  2.07s/it]
+Loading weights:  75%|███████▍  | 318/426 [04:18<01:40,  1.08it/s]
+Loading weights:  77%|███████▋  | 326/426 [04:29<01:56,  1.17s/it]
+Loading weights:  77%|███████▋  | 330/426 [04:34<01:50,  1.15s/it]
+Loading weights:  78%|███████▊  | 331/426 [04:35<01:50,  1.17s/it]
+Loading weights:  78%|███████▊  | 332/426 [04:38<02:06,  1.35s/it]
+Loading weights:  80%|███████▉  | 340/426 [04:42<01:18,  1.09it/s]
+Loading weights:  81%|████████  | 344/426 [04:51<01:43,  1.26s/it]
+Loading weights:  81%|████████  | 345/426 [04:54<01:55,  1.42s/it]
+Loading weights:  81%|████████  | 346/426 [04:55<01:51,  1.39s/it]
+Loading weights:  83%|████████▎ | 354/426 [04:58<00:58,  1.23it/s]
+Loading weights:  84%|████████▍ | 357/426 [05:00<00:56,  1.23it/s]
+Loading weights:  84%|████████▍ | 358/426 [05:20<02:59,  2.64s/it]
+Loading weights:  85%|████████▌ | 364/426 [05:28<02:10,  2.10s/it]
+Loading weights:  86%|████████▌ | 365/426 [05:30<02:08,  2.11s/it]
+Loading weights:  87%|████████▋ | 371/426 [05:34<01:18,  1.43s/it]
+Loading weights:  89%|████████▉ | 379/426 [05:42<00:57,  1.23s/it]
+Loading weights:  90%|████████▉ | 383/426 [05:48<00:56,  1.30s/it]
+Loading weights:  90%|█████████ | 384/426 [05:49<00:53,  1.27s/it]
+Loading weights:  90%|█████████ | 385/426 [05:54<01:07,  1.64s/it]
+Loading weights:  92%|█████████▏| 393/426 [05:56<00:27,  1.18it/s]
+Loading weights:  93%|█████████▎| 397/426 [06:14<00:55,  1.91s/it]
+Loading weights:  96%|█████████▌| 408/426 [06:20<00:21,  1.18s/it]
+Loading weights:  96%|█████████▋| 411/426 [06:28<00:21,  1.42s/it]
+Loading weights:  97%|█████████▋| 412/426 [06:28<00:18,  1.36s/it]
+Loading weights:  97%|█████████▋| 413/426 [06:32<00:21,  1.64s/it]
+Loading weights:  98%|█████████▊| 416/426 [06:33<00:12,  1.22s/it]
+Loading weights:  98%|█████████▊| 417/426 [06:42<00:19,  2.18s/it]
+Loading weights:  98%|█████████▊| 418/426 [06:42<00:15,  1.91s/it]
+Loading weights: 100%|█████████▉| 424/426 [06:44<00:01,  1.06it/s]
+Loading weights: 100%|██████████| 426/426 [06:44<00:00,  1.05it/s]
+[load] 406.7s
+[ids] [[109266, 3709, 113552, 111522, 248044, 248044, 248044, 248044]]
+L00 cos=0.948237 8.5s
+L04 cos=0.799710 7.8s
+L08 cos=0.865883 7.4s
+L12 cos=0.875971 7.4s
+L16 cos=0.804582 7.5s
+L20 cos=0.751978 7.5s
+L24 cos=0.762349 7.4s
+L28 cos=0.733990 7.4s
+L31 cos=0.758091 8.3s
+[logits] (1, 8, 248320) cos 0.8881528128138237 max_abs 8.4609375
+[top8] [(248045, '<|im_start|>'), (248046, '<|im_end|>'), (4277, '---'), (71093, '```'), (1421, 'User'), (10586, '【'), (1, '"'), (2010, 'Code')]

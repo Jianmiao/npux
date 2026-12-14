@@ -1,0 +1,78 @@
+{
+  "per_type": {
+    "Q8_0": {
+      "ttype_id": 8,
+      "bytes": 8,
+      "elements": 256,
+      "bitwise_equal_vs_ref": true,
+      "cos_vs_ref": 1.0,
+      "max_rel_err_vs_orig": 0.0038888705894351006,
+      "method": "quantize-then-dequantize"
+    },
+    "Q4_0": {
+      "ttype_id": 2,
+      "bytes": 8,
+      "elements": 256,
+      "bitwise_equal_vs_ref": true,
+      "cos_vs_ref": 1.0,
+      "max_rel_err_vs_orig": 0.06104225292801857,
+      "method": "quantize-then-dequantize"
+    },
+    "Q4_K": {
+      "ttype_id": 12,
+      "bytes": 576,
+      "elements": 1024,
+      "bitwise_equal_vs_ref": true,
+      "max_abs_diff_vs_ref": 0.0,
+      "method": "random-legal-block-bytes"
+    },
+    "Q5_K": {
+      "ttype_id": 13,
+      "bytes": 704,
+      "elements": 1024,
+      "bitwise_equal_vs_ref": true,
+      "max_abs_diff_vs_ref": 0.0,
+      "method": "random-legal-block-bytes"
+    },
+    "Q6_K": {
+      "ttype_id": 14,
+      "bytes": 840,
+      "elements": 1024,
+      "bitwise_equal_vs_ref": true,
+      "max_abs_diff_vs_ref": 0.0,
+      "method": "random-legal-block-bytes"
+    },
+    "F16": {
+      "bitwise_equal_vs_ref": true
+    },
+    "BF16": {
+      "bitwise_equal_vs_ref": true
+    }
+  },
+  "reject_unsupported": {
+    "16": "gguf 张量类型 16(IQ2_XXS) 不在支持清单内。本前端只做 F32/F16/BF16/Q8_0/Q4_0/Q",
+    "17": "gguf 张量类型 17(IQ2_XS) 不在支持清单内。本前端只做 F32/F16/BF16/Q8_0/Q4_0/Q4",
+    "21": "gguf 张量类型 21(IQ3_S) 不在支持清单内。本前端只做 F32/F16/BF16/Q8_0/Q4_0/Q4_",
+    "6": "gguf 张量类型 6(Q5_0) 不在支持清单内。本前端只做 F32/F16/BF16/Q8_0/Q4_0/Q4_K/",
+    "99": "gguf 张量类型 99(未知类型) 不在支持清单内。本前端只做 F32/F16/BF16/Q8_0/Q4_0/Q4_K"
+  },
+  "file_read": {
+    "summary": {
+      "path": "E:\\Intel NPU推理后端自建\\bench\\artifacts\\s3\\ref_written.gguf",
+      "version": 3,
+      "arch": "llama",
+      "tensors": 2,
+      "types": {
+        "F32": 2
+      },
+      "data_start": 320
+    },
+    "hyper": {
+      "block_count": 2,
+      "embedding_length": 64
+    },
+    "w_equal": true,
+    "b_equal": true,
+    "shape_ok": true
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "qn_total": 32,
+  "qn_supported": 32,
+  "cap_total": 26,
+  "cap_ok": 26,
+  "compile_true_supports_false": [],
+  "qn_vs_compile_mismatch": [],
+  "uncalibrated_probe": {
+    "Split": false,
+    "Sigmoid": true,
+    "Gelu": false,
+    "ConvTranspose": false,
+    "LSTM": false
+  }
+}

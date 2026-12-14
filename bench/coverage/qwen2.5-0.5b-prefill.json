@@ -1,0 +1,232 @@
+{
+  "model": "models/qwen2.5-0.5b-prefill.onnx",
+  "fold": true,
+  "folded_ops": 663,
+  "ops_before_fold": 1032,
+  "layers_total": 2525,
+  "layers_on_npu": 2477,
+  "layers_fallback": 48,
+  "coverage": 0.98099,
+  "layers_compute": 1440,
+  "compute_on_npu": 1440,
+  "coverage_compute": 1.0,
+  "by_type": {
+    "Const": 1083,
+    "Add": 264,
+    "Reshape": 216,
+    "Multiply": 192,
+    "Transpose": 192,
+    "MatMul": 144,
+    "ReduceMean": 96,
+    "Divide": 72,
+    "Gather": 72,
+    "Subtract": 48,
+    "Sqrt": 48,
+    "Unsqueeze": 24,
+    "Squeeze": 24,
+    "Softmax": 24,
+    "Erf": 24,
+    "Parameter": 1,
+    "Result": 1
+  },
+  "fallback_by_type": {
+    "Const": 48
+  },
+  "fallback_layers": [
+    {
+      "name": "/layers.0/self_attn/Constant_11_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.0/self_attn/Constant_12_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.1/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.1/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.2/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.2/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.3/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.3/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.4/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.4/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.5/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.5/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.6/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.6/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.7/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.7/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.8/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.8/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.9/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.9/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.10/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.10/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.11/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.11/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.12/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.12/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.13/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.13/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.14/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.14/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.15/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.15/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.16/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.16/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.17/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.17/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.18/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.18/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.19/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.19/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.20/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.20/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.21/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.21/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.22/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.22/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.23/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.23/self_attn/Constant_9_output_0",
+      "type": "Const"
+    }
+  ],
+  "dynamic_blocked": false,
+  "suspicious_all_supported": false,
+  "note": "coverage = 落在 NPU 的层数 / 折叠后总层数；口径与 vclQueryNetwork 一致"
+}

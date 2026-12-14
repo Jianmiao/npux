@@ -1,0 +1,132 @@
+{
+  "model": "resnet18",
+  "shape": [
+    1,
+    3,
+    224,
+    224
+  ],
+  "variants": {
+    "base": {
+      "opts": "",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 1.668,
+      "min_ms": 1.5819,
+      "max_ms": 2.21,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.007,
+      "speedup_vs_base": 1.0
+    },
+    "latency": {
+      "opts": "PERFORMANCE_HINT=LATENCY",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 1.6597,
+      "min_ms": 1.5807,
+      "max_ms": 2.1102,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.002,
+      "speedup_vs_base": 1.005
+    },
+    "exec_perf": {
+      "opts": "EXECUTION_MODE_HINT=PERFORMANCE",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 1.6606,
+      "min_ms": 1.5755,
+      "max_ms": 2.1,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.002,
+      "speedup_vs_base": 1.0045
+    },
+    "lat_tiles": {
+      "opts": "PERFORMANCE_HINT=LATENCY NPU_TILES=2",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 1.657,
+      "min_ms": 1.5654,
+      "max_ms": 2.2606,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.0,
+      "speedup_vs_base": 1.0066
+    },
+    "lat_maxtiles": {
+      "opts": "PERFORMANCE_HINT=LATENCY NPU_MAX_TILES=2",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 1.6605,
+      "min_ms": 1.5782,
+      "max_ms": 2.1217,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.002,
+      "speedup_vs_base": 1.0045
+    },
+    "dynquant": {
+      "opts": "NPU_COMPILER_DYNAMIC_QUANTIZATION=YES",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 1.6763,
+      "min_ms": 1.592,
+      "max_ms": 2.1603,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.012,
+      "speedup_vs_base": 0.995
+    },
+    "qdq_aggr": {
+      "opts": "NPU_QDQ_OPTIMIZATION_AGGRESSIVE=YES",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 1.6755,
+      "min_ms": 1.5892,
+      "max_ms": 2.0287,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.011,
+      "speedup_vs_base": 0.9955
+    },
+    "prec_f16": {
+      "opts": "INFERENCE_PRECISION_HINT=f16",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 1.665,
+      "min_ms": 1.5933,
+      "max_ms": 2.0967,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.005,
+      "speedup_vs_base": 1.0018
+    },
+    "tiles1": {
+      "tiles": "1",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 2.7456,
+      "min_ms": 2.6713,
+      "max_ms": 3.2375,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.657,
+      "speedup_vs_base": 0.6075
+    },
+    "tiles1_lat": {
+      "tiles": "1",
+      "ok": true,
+      "cos_vs_base": 1.0,
+      "median_ms": 2.7266,
+      "min_ms": 2.6564,
+      "max_ms": 3.4301,
+      "n": 39,
+      "bimodal": false,
+      "ratio_vs_best": 1.646,
+      "speedup_vs_base": 0.6118
+    }
+  },
+  "load": 410
+}

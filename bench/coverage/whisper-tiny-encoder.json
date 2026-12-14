@@ -1,0 +1,72 @@
+{
+  "model": "models/whisper-tiny-encoder.onnx",
+  "fold": true,
+  "folded_ops": 103,
+  "ops_before_fold": 172,
+  "layers_total": 425,
+  "layers_on_npu": 417,
+  "layers_fallback": 8,
+  "coverage": 0.981176,
+  "layers_compute": 240,
+  "compute_on_npu": 240,
+  "coverage_compute": 1.0,
+  "by_type": {
+    "Const": 183,
+    "Add": 44,
+    "Reshape": 36,
+    "Multiply": 32,
+    "Transpose": 32,
+    "MatMul": 24,
+    "ReduceMean": 16,
+    "Divide": 12,
+    "Gather": 12,
+    "Subtract": 8,
+    "Sqrt": 8,
+    "Unsqueeze": 4,
+    "Squeeze": 4,
+    "Softmax": 4,
+    "Erf": 4,
+    "Parameter": 1,
+    "Result": 1
+  },
+  "fallback_by_type": {
+    "Const": 8
+  },
+  "fallback_layers": [
+    {
+      "name": "/layers.0/self_attn/Constant_11_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.0/self_attn/Constant_12_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.1/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.1/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.2/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.2/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.3/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.3/self_attn/Constant_9_output_0",
+      "type": "Const"
+    }
+  ],
+  "dynamic_blocked": false,
+  "suspicious_all_supported": false,
+  "note": "coverage = 落在 NPU 的层数 / 折叠后总层数；口径与 vclQueryNetwork 一致"
+}

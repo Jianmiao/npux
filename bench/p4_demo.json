@@ -1,0 +1,41 @@
+{
+  "model": "resnet18.onnx",
+  "arch": "onnx",
+  "device": "auto",
+  "load_ms": 3189.1,
+  "latency_ms": {
+    "min": 3.2316,
+    "median": 3.3379
+  },
+  "load": 413,
+  "bimodal": false,
+  "output": {
+    "name": "output",
+    "shape": [
+      1,
+      1000
+    ]
+  },
+  "segments": "npu(49)",
+  "buckets": null,
+  "stats": {
+    "name": "resnet18.onnx",
+    "arch": "onnx",
+    "buckets": null,
+    "hit_rate": 1.0,
+    "device": "auto",
+    "stats": {
+      "compiles": 1,
+      "runs": 7,
+      "bucket_hits": {
+        "3": 7
+      },
+      "pad_elems": 0,
+      "last_bucket": 3,
+      "overflow_cpu": 0
+    },
+    "compiled": {
+      "1x3": true
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "dynamic_shape": "ValueError: 输入 x 的 shape 不是完全静态: (-1, 8)；Meteor Lake NPU 不支持动态 shape，请先用 bucketing 固化",
+  "no_backend": {
+    "ok": false,
+    "error": "没有后端支持算子 GridSample（GridSample_0）"
+  },
+  "segments": {
+    "ok": true,
+    "summary": "npu(49)"
+  },
+  "oom": "LoadError: 预计需要 32.00 GiB（权重 16.00 GiB + 峰值激活 16.00 GiB），超过 NPU 可用上限 4 GiB；请减小 batch/seq、减层，或改用 device='cpu'"
+}

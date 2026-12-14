@@ -1,0 +1,83 @@
+{
+  "model": "whisper-tiny",
+  "onnx": "whisper-tiny-encoder.onnx",
+  "onnx_mb": 7.1,
+  "frontend": {
+    "load_ms": 39.7,
+    "nodes": 275,
+    "types": 20,
+    "by_type": {
+      "Reshape": 44,
+      "Identity": 39,
+      "Transpose": 32,
+      "Add": 28,
+      "MatMul": 20,
+      "Mul": 16,
+      "Slice": 12,
+      "Gather": 12,
+      "Sqrt": 12,
+      "LayerNormalization": 8,
+      "Shape": 8,
+      "Cast": 8,
+      "Div": 8,
+      "Mod": 4,
+      "Concat": 4,
+      "Unsqueeze": 4,
+      "Squeeze": 4,
+      "Softmax": 4,
+      "Gemm": 4,
+      "Erf": 4
+    },
+    "weights_mb": 7.1
+  },
+  "coverage": {
+    "total_ops": 275,
+    "union_ops": 275,
+    "union_ratio": 1.0,
+    "executable_ops": 275,
+    "executable_ratio": 1.0,
+    "executable_backends": [
+      "cpu"
+    ],
+    "unsupported": [],
+    "per_backend": {
+      "npu": {
+        "available": true,
+        "can_execute": false,
+        "types": 15,
+        "ratio": 0.7564
+      },
+      "gpu": {
+        "available": true,
+        "can_execute": false,
+        "types": 18,
+        "ratio": 0.8436
+      },
+      "cpu": {
+        "available": true,
+        "can_execute": true,
+        "types": 20,
+        "ratio": 1.0
+      }
+    }
+  },
+  "npuforge_cpu": {
+    "compile_ms": 0.13,
+    "run_ms": 324.25
+  },
+  "openvino_cpu_ms": 148.93,
+  "accuracy": {
+    "cosine": 1.0,
+    "max_abs_err": 1.9073486328125e-06,
+    "mean_abs_err": 2.530115097114402e-07,
+    "p99_abs_err": 8.940696716308594e-07,
+    "ref_absmax": 7.158795356750488
+  },
+  "top1": {
+    "ours": 130,
+    "ref": 130,
+    "match": true
+  },
+  "passed": true,
+  "generated_at": "2026-12-13 00:15:43"
+}

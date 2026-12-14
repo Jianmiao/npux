@@ -1,0 +1,14 @@
+[ids] [[109266, 3709, 113552, 111522, 248044, 248044, 248044, 248044]] real 4
+[weights] embed (248320, 2560) norm (2560,)
+L00 linear_attention cos=0.948175 cos_real=0.941622 npu=1.5s ov=1.0s
+L04 linear_attention cos=0.799622 cos_real=0.818081 npu=0.9s ov=1.0s
+L08 linear_attention cos=0.865846 cos_real=0.893288 npu=0.9s ov=1.0s
+L12 linear_attention cos=0.875912 cos_real=0.908232 npu=0.9s ov=1.0s
+L16 linear_attention cos=0.804548 cos_real=0.852651 npu=0.9s ov=0.9s
+L20 linear_attention cos=0.751915 cos_real=0.813287 npu=0.9s ov=1.1s
+L24 linear_attention cos=0.762283 cos_real=0.847483 npu=0.9s ov=1.0s
+L28 linear_attention cos=0.734020 cos_real=0.817293 npu=0.9s ov=1.1s
+L31 full_attention cos=0.757962 cos_real=0.831258 npu=1.0s ov=0.9s
+[logits] cos_real 0.8967921236618991 max_abs 5.5625
+[top8] [(3709, '，'), (1710, '。'), (10992, '？'), (198, '\n'), (98179, '吗'), (271, '\n\n'), (9616, '（'), (95847, '能')]
+[out] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_4b\npu_vs_ov_seq8.json

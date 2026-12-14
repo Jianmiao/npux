@@ -1,0 +1,174 @@
+{
+  "model": "bert-base",
+  "nodes": 843,
+  "blas": {
+    "openblas": 18,
+    "openmp": 1
+  },
+  "numpy": "2.2.6",
+  "total_node_ms": 1055.07,
+  "by_type": {
+    "Erf": {
+      "ms": 509.69,
+      "n": 12,
+      "pct": 48.3
+    },
+    "MatMul": {
+      "ms": 433.22,
+      "n": 60,
+      "pct": 41.1
+    },
+    "Add": {
+      "ms": 30.15,
+      "n": 84,
+      "pct": 2.9
+    },
+    "Gather": {
+      "ms": 19.5,
+      "n": 36,
+      "pct": 1.8
+    },
+    "Gemm": {
+      "ms": 14.13,
+      "n": 12,
+      "pct": 1.3
+    },
+    "Mul": {
+      "ms": 13.6,
+      "n": 48,
+      "pct": 1.3
+    },
+    "LayerNormalization": {
+      "ms": 13.21,
+      "n": 24,
+      "pct": 1.3
+    },
+    "Softmax": {
+      "ms": 11.86,
+      "n": 12,
+      "pct": 1.1
+    },
+    "Div": {
+      "ms": 5.36,
+      "n": 24,
+      "pct": 0.5
+    },
+    "Reshape": {
+      "ms": 1.59,
+      "n": 132,
+      "pct": 0.2
+    },
+    "Transpose": {
+      "ms": 0.65,
+      "n": 96,
+      "pct": 0.1
+    },
+    "Slice": {
+      "ms": 0.63,
+      "n": 36,
+      "pct": 0.1
+    },
+    "Unsqueeze": {
+      "ms": 0.31,
+      "n": 12,
+      "pct": 0.0
+    },
+    "Cast": {
+      "ms": 0.29,
+      "n": 24,
+      "pct": 0.0
+    },
+    "Shape": {
+      "ms": 0.25,
+      "n": 24,
+      "pct": 0.0
+    },
+    "Concat": {
+      "ms": 0.19,
+      "n": 12,
+      "pct": 0.0
+    },
+    "Sqrt": {
+      "ms": 0.17,
+      "n": 36,
+      "pct": 0.0
+    },
+    "Mod": {
+      "ms": 0.16,
+      "n": 12,
+      "pct": 0.0
+    },
+    "Squeeze": {
+      "ms": 0.08,
+      "n": 12,
+      "pct": 0.0
+    },
+    "Identity": {
+      "ms": 0.04,
+      "n": 135,
+      "pct": 0.0
+    }
+  },
+  "top_nodes": [
+    {
+      "op": "Erf",
+      "name": "/layers.2/Erf",
+      "ms": 45.04280000401195
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.11/Erf",
+      "ms": 44.422100007068366
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.7/Erf",
+      "ms": 44.15950000111479
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.3/Erf",
+      "ms": 43.99020000710152
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.1/Erf",
+      "ms": 43.39669999899343
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.9/Erf",
+      "ms": 43.343600002117455
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.6/Erf",
+      "ms": 42.901199994958006
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.10/Erf",
+      "ms": 42.66369999095332
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.8/Erf",
+      "ms": 42.59130000718869
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.0/Erf",
+      "ms": 41.07859999930952
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.4/Erf",
+      "ms": 38.33709999162238
+    },
+    {
+      "op": "Erf",
+      "name": "/layers.5/Erf",
+      "ms": 37.7606999973068
+    }
+  ]
+}

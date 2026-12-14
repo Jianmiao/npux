@@ -1,0 +1,67 @@
+{
+  "bert": {
+    "nodes": 66,
+    "ops": [
+      "Add",
+      "Erf",
+      "LayerNormalization",
+      "MatMul",
+      "Mul",
+      "Reshape",
+      "Softmax",
+      "Transpose"
+    ],
+    "compile_ms": 602.3,
+    "cosine_vs_cpu": 0.999999463558197,
+    "max_abs": 0.005841493606567383,
+    "blob_bytes": 379952,
+    "steady_ms": 1.283,
+    "status": "ok"
+  },
+  "llama": {
+    "nodes": 112,
+    "ops": [
+      "Add",
+      "Concat",
+      "Div",
+      "Gather",
+      "MatMul",
+      "Mul",
+      "ReduceMean",
+      "Reshape",
+      "Sigmoid",
+      "Softmax",
+      "Sqrt",
+      "Transpose"
+    ],
+    "compile_ms": 630.8,
+    "cosine_vs_cpu": 0.9999998211860657,
+    "max_abs": 0.0022149085998535156,
+    "blob_bytes": 483856,
+    "steady_ms": 1.526,
+    "status": "ok"
+  },
+  "qwen2": {
+    "nodes": 120,
+    "ops": [
+      "Add",
+      "Concat",
+      "Div",
+      "Gather",
+      "MatMul",
+      "Mul",
+      "ReduceMean",
+      "Reshape",
+      "Sigmoid",
+      "Softmax",
+      "Sqrt",
+      "Transpose"
+    ],
+    "compile_ms": 631.1,
+    "cosine_vs_cpu": 0.9999997019767761,
+    "max_abs": 0.0034170150756835938,
+    "blob_bytes": 489488,
+    "steady_ms": 1.506,
+    "status": "ok"
+  }
+}

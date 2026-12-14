@@ -1,0 +1,655 @@
+{
+  "cost_model": {
+    "transfer_us": 700.0
+  },
+  "single_stream": {
+    "resnet18": {
+      "nodes": 49,
+      "single_us": {
+        "cpu": 28555.0,
+        "gpu": 1327.7,
+        "npu": 2461.4
+      },
+      "plans": {
+        "dp_t700": {
+          "summary": "gpu(49)",
+          "segments": 1,
+          "predicted_us": 1261.9,
+          "actual_us": 1249.9,
+          "cos": 0.99999516,
+          "per_segment": [
+            {
+              "dev": "gpu",
+              "ops": 49,
+              "us": 1267.2,
+              "in": [
+                [
+                  1,
+                  3,
+                  224,
+                  224
+                ]
+              ]
+            }
+          ],
+          "ratio_vs_best": 1.062
+        },
+        "dp_t0": {
+          "summary": "gpu(49)",
+          "segments": 1,
+          "predicted_us": 1261.9,
+          "actual_us": 1306.0,
+          "cos": 0.99999516,
+          "per_segment": [
+            {
+              "dev": "gpu",
+              "ops": 49,
+              "us": 1776.6,
+              "in": [
+                [
+                  1,
+                  3,
+                  224,
+                  224
+                ]
+              ]
+            }
+          ],
+          "ratio_vs_best": 1.017
+        }
+      },
+      "cos": {
+        "cpu": 1.0,
+        "gpu": 0.99999516,
+        "npu": 0.999999472
+      },
+      "best_single": {
+        "dev": "gpu",
+        "us": 1327.7
+      }
+    },
+    "mobilenetv2": {
+      "nodes": 100,
+      "single_us": {
+        "cpu": 22555.0,
+        "gpu": 874.8,
+        "npu": 2011.0
+      },
+      "plans": {
+        "dp_t700": {
+          "summary": "gpu(100)",
+          "segments": 1,
+          "predicted_us": 1022.4,
+          "actual_us": 956.5,
+          "cos": 0.999966994,
+          "per_segment": [
+            {
+              "dev": "gpu",
+              "ops": 100,
+              "us": 899.5,
+              "in": [
+                [
+                  1,
+                  3,
+                  224,
+                  224
+                ]
+              ]
+            }
+          ],
+          "ratio_vs_best": 0.915
+        },
+        "dp_t0": {
+          "summary": "gpu(100)",
+          "segments": 1,
+          "predicted_us": 1022.4,
+          "actual_us": 923.2,
+          "cos": 0.999966994,
+          "per_segment": [
+            {
+              "dev": "gpu",
+              "ops": 100,
+              "us": 1496.2,
+              "in": [
+                [
+                  1,
+                  3,
+                  224,
+                  224
+                ]
+              ]
+            }
+          ],
+          "ratio_vs_best": 0.948
+        }
+      },
+      "cos": {
+        "cpu": 1.0,
+        "gpu": 0.999966994,
+        "npu": 0.999968289
+      },
+      "best_single": {
+        "dev": "gpu",
+        "us": 874.8
+      }
+    },
+    "bert-base": {
+      "nodes": 708,
+      "single_us": {
+        "cpu": 233635.4,
+        "gpu": 12233.8,
+        "npu": 13198.6
+      },
+      "plans": {
+        "dp_t700": {
+          "summary": "gpu(708)",
+          "segments": 1,
+          "predicted_us": 12839.5,
+          "actual_us": 12552.1,
+          "cos": 0.99999918,
+          "per_segment": [
+            {
+              "dev": "gpu",
+              "ops": 708,
+              "us": 12281.1,
+              "in": [
+                [
+                  1,
+                  128,
+                  768
+                ]
+              ]
+            }
+          ],
+          "ratio_vs_best": 0.975
+        },
+        "dp_t0": {
+          "summary": "gpu(89) -> npu(88) -> gpu(266) -> npu(88) -> gpu(89) -> npu(88)",
+          "segments": 6,
+          "predicted_us": 12416.1,
+          "actual_us": 22713.0,
+          "cos": 0.9998246,
+          "per_segment": [
+            {
+              "dev": "gpu",
+              "ops": 89,
+              "us": 2756.6,
+              "in": [
+                [
+                  1,
+                  128,
+                  768
+                ]
+              ]
+            },
+            {
+              "dev": "npu",
+              "ops": 88,
+              "us": 4279.5,
+              "in": [
+                [
+                  1
+                ],
+                [
+                  1,
+                  12,
+                  128,
+                  64
+                ],
+                [
+                  1,
+                  12,
+                  128,
+                  64
+                ],
+                [
+                  1,
+                  12,
+                  128,
+                  64
+                ],
+                [
+                  1,
+                  128,
+                  768
+                ]
+              ]
+            },
+            {
+              "dev": "gpu",
+              "ops": 266,
+              "us": 5610.2,
+              "in": [
+                [
+                  1,
+                  128,
+                  768
+                ]
+              ]
+            },
+            {
+              "dev": "npu",
+              "ops": 88,
+              "us": 4371.1,
+              "in": [
+                [
+                  1
+                ],
+                [
+                  1,
+                  12,
+                  128,
+                  64
+                ],
+                [
+                  1,
+                  12,
+                  128,
+                  64
+                ],
+                [
+                  1,
+                  12,
+                  128,
+                  64
+                ],
+                [
+                  1,
+                  128,
+                  768
+                ]
+              ]
+            },
+            {
+              "dev": "gpu",
+              "ops": 89,
+              "us": 2722.9,
+              "in": [
+                [
+                  1,
+                  128,
+                  768
+                ]
+              ]
+            },
+            {
+              "dev": "npu",
+              "ops": 88,
+              "us": 4188.9,
+              "in": [
+                [
+                  1
+                ],
+                [
+                  1,
+                  12,
+                  128,
+                  64
+                ],
+                [
+                  1,
+                  12,
+                  128,
+                  64
+                ],
+                [
+                  1,
+                  12,
+                  128,
+                  64
+                ],
+                [
+                  1,
+                  128,
+                  768
+                ]
+              ]
+            }
+          ],
+          "ratio_vs_best": 0.539
+        }
+      },
+      "cos": {
+        "cpu": 1.0,
+        "gpu": 0.99999918,
+        "npu": 0.999999587
+      },
+      "best_single": {
+        "dev": "gpu",
+        "us": 12233.8
+      }
+    },
+    "whisper-tiny-encoder": {
+      "nodes": 236,
+      "single_us": {
+        "cpu": 319211.2,
+        "gpu": 25329.2,
+        "npu": 33680.0
+      },
+      "plans": {
+        "dp_t700": {
+          "summary": "gpu(236)",
+          "segments": 1,
+          "predicted_us": 25113.9,
+          "actual_us": 25523.3,
+          "cos": 0.999999571,
+          "per_segment": [
+            {
+              "dev": "gpu",
+              "ops": 236,
+              "us": 26985.0,
+              "in": [
+                [
+                  1,
+                  1500,
+                  384
+                ]
+              ]
+            }
+          ],
+          "ratio_vs_best": 0.992
+        },
+        "dp_t0": {
+          "summary": "gpu(236)",
+          "segments": 1,
+          "predicted_us": 25113.9,
+          "actual_us": 26538.4,
+          "cos": 0.999999571,
+          "per_segment": [
+            {
+              "dev": "gpu",
+              "ops": 236,
+              "us": 25612.4,
+              "in": [
+                [
+                  1,
+                  1500,
+                  384
+                ]
+              ]
+            }
+          ],
+          "ratio_vs_best": 0.954
+        }
+      },
+      "cos": {
+        "cpu": 1.0,
+        "gpu": 0.999999571,
+        "npu": 0.999999788
+      },
+      "best_single": {
+        "dev": "gpu",
+        "us": 25329.2
+      }
+    },
+    "qwen2.5-0.5b-prefill": {
+      "nodes": 1416,
+      "single_us": {
+        "cpu": 619179.3,
+        "gpu": 35965.2,
+        "npu": 39135.4
+      },
+      "plans": {
+        "dp_t700": {
+          "summary": "gpu(1416)",
+          "segments": 1,
+          "predicted_us": 35028.1,
+          "actual_us": 36215.4,
+          "cos": 0.999999154,
+          "per_segment": [
+            {
+              "dev": "gpu",
+              "ops": 1416,
+              "us": 36004.9,
+              "in": [
+                [
+                  1,
+                  128,
+                  896
+                ]
+              ]
+            }
+          ],
+          "ratio_vs_best": 0.993
+        },
+        "dp_t0": {
+          "summary": "gpu(1062) -> npu(177) -> gpu(177)",
+          "segments": 3,
+          "predicted_us": 34713.5,
+          "actual_us": 44106.4,
+          "cos": 0.999999176,
+          "per_segment": [
+            {
+              "dev": "gpu",
+              "ops": 1062,
+              "us": 27359.2,
+              "in": [
+                [
+                  1,
+                  128,
+                  896
+                ]
+              ]
+            },
+            {
+              "dev": "npu",
+              "ops": 177,
+              "us": 12328.1,
+              "in": [
+                [
+                  1,
+                  128,
+                  896
+                ]
+              ]
+            },
+            {
+              "dev": "gpu",
+              "ops": 177,
+              "us": 6202.2,
+              "in": [
+                [
+                  1,
+                  128,
+                  896
+                ]
+              ]
+            }
+          ],
+          "ratio_vs_best": 0.815
+        }
+      },
+      "cos": {
+        "cpu": 1.0,
+        "gpu": 0.999999154,
+        "npu": 0.999999467
+      },
+      "best_single": {
+        "dev": "gpu",
+        "us": 35965.2
+      }
+    }
+  },
+  "multi_stream": {
+    "resnet18": {
+      "all_gpu": {
+        "streams": 4,
+        "infer": 2264,
+        "sec": 3.005,
+        "ips": 753.5,
+        "per_stream": [
+          566,
+          566,
+          566,
+          566
+        ],
+        "assignment": [
+          "gpu",
+          "gpu",
+          "gpu",
+          "gpu"
+        ]
+      },
+      "gpu_npu": {
+        "streams": 4,
+        "split": "gpu2+npu2",
+        "infer": 4116,
+        "sec": 3.002,
+        "ips": 1371.0,
+        "per_stream": [
+          1183,
+          1183,
+          875,
+          875
+        ],
+        "assignment": [
+          "gpu",
+          "gpu",
+          "npu",
+          "npu"
+        ],
+        "ratio_vs_all_gpu": 1.82
+      },
+      "three_dev": {
+        "streams": 4,
+        "split": "gpu+npu+cpu+gpu",
+        "infer": 3350,
+        "sec": 3.006,
+        "ips": 1114.4,
+        "per_stream": [
+          1046,
+          1083,
+          80,
+          1141
+        ],
+        "assignment": [
+          "gpu",
+          "npu",
+          "cpu",
+          "gpu"
+        ],
+        "ratio_vs_all_gpu": 1.479
+      }
+    },
+    "mobilenetv2": {
+      "all_gpu": {
+        "streams": 4,
+        "infer": 2796,
+        "sec": 3.003,
+        "ips": 931.0,
+        "per_stream": [
+          693,
+          700,
+          704,
+          699
+        ],
+        "assignment": [
+          "gpu",
+          "gpu",
+          "gpu",
+          "gpu"
+        ]
+      },
+      "gpu_npu": {
+        "streams": 4,
+        "split": "gpu2+npu2",
+        "infer": 6161,
+        "sec": 3.002,
+        "ips": 2052.6,
+        "per_stream": [
+          1635,
+          1639,
+          1444,
+          1443
+        ],
+        "assignment": [
+          "gpu",
+          "gpu",
+          "npu",
+          "npu"
+        ],
+        "ratio_vs_all_gpu": 2.205
+      },
+      "three_dev": {
+        "streams": 4,
+        "split": "gpu+npu+cpu+gpu",
+        "infer": 3557,
+        "sec": 3.017,
+        "ips": 1178.9,
+        "per_stream": [
+          994,
+          1303,
+          75,
+          1185
+        ],
+        "assignment": [
+          "gpu",
+          "npu",
+          "cpu",
+          "gpu"
+        ],
+        "ratio_vs_all_gpu": 1.266
+      }
+    },
+    "bert-base": {
+      "all_gpu": {
+        "streams": 4,
+        "infer": 256,
+        "sec": 3.043,
+        "ips": 84.1,
+        "per_stream": [
+          64,
+          64,
+          64,
+          64
+        ],
+        "assignment": [
+          "gpu",
+          "gpu",
+          "gpu",
+          "gpu"
+        ]
+      },
+      "gpu_npu": {
+        "streams": 4,
+        "split": "gpu2+npu2",
+        "infer": 476,
+        "sec": 3.019,
+        "ips": 157.7,
+        "per_stream": [
+          123,
+          122,
+          116,
+          115
+        ],
+        "assignment": [
+          "gpu",
+          "gpu",
+          "npu",
+          "npu"
+        ],
+        "ratio_vs_all_gpu": 1.875
+      },
+      "three_dev": {
+        "streams": 4,
+        "split": "gpu+npu+cpu+gpu",
+        "infer": 458,
+        "sec": 3.055,
+        "ips": 149.9,
+        "per_stream": [
+          121,
+          204,
+          13,
+          120
+        ],
+        "assignment": [
+          "gpu",
+          "npu",
+          "cpu",
+          "gpu"
+        ],
+        "ratio_vs_all_gpu": 1.782
+      }
+    }
+  }
+}

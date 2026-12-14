@@ -1,0 +1,33 @@
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_parts.py:69: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, (hidden,), p, input_names=["hidden"], output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+E:\Intel NPU推理后端自建\.venv\lib\site-packages\numpy\_core\_methods.py:205: RuntimeWarning: overflow encountered in reduce
+  ret = umr_sum(x, axis, dtype, out, keepdims=keepdims, where=where)
+[norm_in] cos=0.9999999 max_abs=7.812e-03 ref_std=2.031 y_std=inf nodes=9
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qkv] cos=1.0000000 max_abs=3.100e-05 ref_std=0.023 y_std=0.023 nodes=1
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[z] cos=1.0000000 max_abs=3.100e-05 ref_std=0.022 y_std=0.022 nodes=1
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[attn] cos=0.6779872 max_abs=2.812e-02 ref_std=0.000 y_std=0.000 nodes=247
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_parts.py:69: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, (hidden,), p, input_names=["hidden"], output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+E:\Intel NPU推理后端自建\.venv\lib\site-packages\numpy\_core\_methods.py:205: RuntimeWarning: overflow encountered in reduce
+  ret = umr_sum(x, axis, dtype, out, keepdims=keepdims, where=where)
+[post_norm] cos=0.9999999 max_abs=7.812e-03 ref_std=1.885 y_std=inf nodes=9
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[mlp] cos=0.9811320 max_abs=4.460e-04 ref_std=0.000 y_std=0.000 nodes=6

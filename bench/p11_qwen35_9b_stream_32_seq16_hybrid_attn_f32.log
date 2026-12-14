@@ -1,0 +1,230 @@
+
+=== layer 0/31 (linear_attention) ===
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L0] load=12.8s export=14.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L0] attn_cos=1.0000000 out_cos=0.9999997 npu=0.0/576.0MB
+
+=== layer 1/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L1] load=12.9s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L1] attn_cos=0.9999996 out_cos=0.9999997 npu=0.0/576.0MB
+
+=== layer 2/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L2] load=12.7s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L2] attn_cos=0.9999986 out_cos=0.9999995 npu=0.0/576.0MB
+
+=== layer 3/31 (full_attention) ===
+You tried to access the `AttentionInterface` with a `config._attn_implementation` set to `None`. This is expected if you use an Attention Module as a standalone Module. If this is not the case, something went wrong with the dispatch of `config._attn_implementation`
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L3] load=12.8s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L3] attn_cos=0.9999866 out_cos=0.9999988 npu=0.0/576.0MB
+
+=== layer 4/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L4] load=12.7s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L4] attn_cos=0.9999884 out_cos=0.9999985 npu=0.0/576.0MB
+
+=== layer 5/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L5] load=12.6s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L5] attn_cos=0.9999896 out_cos=0.9999982 npu=0.0/576.0MB
+
+=== layer 6/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L6] load=12.6s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L6] attn_cos=0.9999931 out_cos=0.9999979 npu=0.0/576.0MB
+
+=== layer 7/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L7] load=12.3s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L7] attn_cos=0.9999595 out_cos=0.9999963 npu=0.0/576.0MB
+
+=== layer 8/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L8] load=12.7s export=13.7s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L8] attn_cos=0.9999782 out_cos=0.9999959 npu=0.0/576.0MB
+
+=== layer 9/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L9] load=12.5s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L9] attn_cos=0.9999707 out_cos=0.9999954 npu=0.0/576.0MB
+
+=== layer 10/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L10] load=12.5s export=13.8s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L10] attn_cos=0.9999671 out_cos=0.9999949 npu=0.0/576.0MB
+
+=== layer 11/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L11] load=12.3s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L11] attn_cos=0.9997170 out_cos=0.9999877 npu=0.0/576.0MB
+
+=== layer 12/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L12] load=12.6s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L12] attn_cos=0.9999471 out_cos=0.9999868 npu=0.0/576.0MB
+
+=== layer 13/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L13] load=12.6s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L13] attn_cos=0.9999206 out_cos=0.9999860 npu=0.0/576.0MB
+
+=== layer 14/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L14] load=12.4s export=13.7s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L14] attn_cos=0.9999325 out_cos=0.9999850 npu=0.0/576.0MB
+
+=== layer 15/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L15] load=12.5s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L15] attn_cos=0.9994509 out_cos=0.9999721 npu=0.0/576.0MB
+
+=== layer 16/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L16] load=12.6s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L16] attn_cos=0.9997954 out_cos=0.9999697 npu=0.0/576.0MB
+
+=== layer 17/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L17] load=12.6s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L17] attn_cos=0.9996898 out_cos=0.9999680 npu=0.0/576.0MB
+
+=== layer 18/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L18] load=12.9s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L18] attn_cos=0.9998922 out_cos=0.9999673 npu=0.0/576.0MB
+
+=== layer 19/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L19] load=12.4s export=17.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L19] attn_cos=0.9980587 out_cos=0.9999166 npu=0.0/576.0MB
+
+=== layer 20/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L20] load=12.3s export=16.9s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L20] attn_cos=0.9992821 out_cos=0.9999056 npu=0.0/576.0MB
+
+=== layer 21/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L21] load=12.5s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L21] attn_cos=0.9991454 out_cos=0.9998847 npu=0.0/576.0MB
+
+=== layer 22/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L22] load=12.4s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L22] attn_cos=0.9992378 out_cos=0.9998525 npu=0.0/576.0MB
+
+=== layer 23/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L23] load=12.2s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L23] attn_cos=0.9842362 out_cos=0.9993851 npu=0.0/576.0MB
+
+=== layer 24/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L24] load=12.6s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L24] attn_cos=0.9975430 out_cos=0.9993196 npu=0.0/576.0MB
+
+=== layer 25/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L25] load=12.4s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L25] attn_cos=0.9968421 out_cos=0.9992239 npu=0.0/576.0MB
+
+=== layer 26/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L26] load=12.3s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L26] attn_cos=0.9961404 out_cos=0.9990138 npu=0.0/576.0MB
+
+=== layer 27/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L27] load=12.6s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L27] attn_cos=0.9816594 out_cos=0.9977088 npu=0.0/576.0MB
+
+=== layer 28/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L28] load=12.7s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L28] attn_cos=0.9905854 out_cos=0.9971937 npu=0.0/576.0MB
+
+=== layer 29/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L29] load=12.5s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L29] attn_cos=0.9878515 out_cos=0.9965020 npu=0.0/576.0MB
+
+=== layer 30/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L30] load=12.4s export=13.6s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L30] attn_cos=0.9909118 out_cos=0.9956274 npu=0.0/576.0MB
+
+=== layer 31/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[L31] load=12.3s export=13.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=False
+[L31] attn_cos=0.9723132 out_cos=0.9920751 npu=0.0/576.0MB
+
+[done] final_hidden_cos=0.9920751 elapsed=1197.0s -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\stream_seq16_L0-31.json

@@ -1,0 +1,317 @@
+[
+  {
+    "cfg": {
+      "TS": 16,
+      "TM": 4,
+      "TN": 4,
+      "BK": 16
+    },
+    "tile": "64x64",
+    "conv_7x7": {
+      "ok": true,
+      "us": 1948.5,
+      "tflops": 0.119,
+      "cos": 1.0
+    },
+    "conv_14x14": {
+      "ok": true,
+      "us": 3115.7,
+      "tflops": 0.297,
+      "cos": 0.9999999
+    },
+    "ffn_128x3072": {
+      "ok": true,
+      "us": 1541.5,
+      "tflops": 0.392,
+      "cos": 1.0
+    },
+    "gemm_512": {
+      "ok": true,
+      "us": 5061.3,
+      "tflops": 0.477,
+      "cos": 1.0
+    }
+  },
+  {
+    "cfg": {
+      "TS": 16,
+      "TM": 2,
+      "TN": 4,
+      "BK": 16
+    },
+    "tile": "32x64",
+    "conv_7x7": {
+      "ok": false,
+      "err": "数值 cos=0.70524 max=2.15e+00"
+    },
+    "conv_14x14": {
+      "ok": false,
+      "err": "数值 cos=0.70655 max=2.26e+00"
+    },
+    "ffn_128x3072": {
+      "ok": false,
+      "err": "数值 cos=0.70757 max=9.11e-01"
+    },
+    "gemm_512": {
+      "ok": false,
+      "err": "数值 cos=0.70677 max=9.76e-01"
+    }
+  },
+  {
+    "cfg": {
+      "TS": 16,
+      "TM": 8,
+      "TN": 4,
+      "BK": 16
+    },
+    "tile": "128x64",
+    "conv_7x7": {
+      "ok": true,
+      "us": 2555.5,
+      "tflops": 0.09,
+      "cos": 1.0
+    },
+    "conv_14x14": {
+      "ok": true,
+      "us": 3488.8,
+      "tflops": 0.265,
+      "cos": 0.9999999
+    },
+    "ffn_128x3072": {
+      "ok": true,
+      "us": 1646.5,
+      "tflops": 0.367,
+      "cos": 1.0
+    },
+    "gemm_512": {
+      "ok": true,
+      "us": 3857.2,
+      "tflops": 0.626,
+      "cos": 1.0
+    }
+  },
+  {
+    "cfg": {
+      "TS": 16,
+      "TM": 4,
+      "TN": 8,
+      "BK": 16
+    },
+    "tile": "64x128",
+    "conv_7x7": {
+      "ok": false,
+      "err": "数值 cos=0.70524 max=2.15e+00"
+    },
+    "conv_14x14": {
+      "ok": false,
+      "err": "数值 cos=0.70655 max=2.26e+00"
+    },
+    "ffn_128x3072": {
+      "ok": false,
+      "err": "数值 cos=0.70757 max=9.11e-01"
+    },
+    "gemm_512": {
+      "ok": false,
+      "err": "数值 cos=0.70677 max=9.76e-01"
+    }
+  },
+  {
+    "cfg": {
+      "TS": 16,
+      "TM": 2,
+      "TN": 8,
+      "BK": 16
+    },
+    "tile": "32x128",
+    "conv_7x7": {
+      "ok": false,
+      "err": "数值 cos=0.49338 max=2.53e+00"
+    },
+    "conv_14x14": {
+      "ok": false,
+      "err": "数值 cos=0.49671 max=3.20e+00"
+    },
+    "ffn_128x3072": {
+      "ok": false,
+      "err": "数值 cos=0.49936 max=1.07e+00"
+    },
+    "gemm_512": {
+      "ok": false,
+      "err": "数值 cos=0.50012 max=1.23e+00"
+    }
+  },
+  {
+    "cfg": {
+      "TS": 8,
+      "TM": 4,
+      "TN": 4,
+      "BK": 16
+    },
+    "tile": "32x32",
+    "conv_7x7": {
+      "ok": true,
+      "us": 2459.7,
+      "tflops": 0.094,
+      "cos": 1.0
+    },
+    "conv_14x14": {
+      "ok": true,
+      "us": 2568.1,
+      "tflops": 0.36,
+      "cos": 0.9999999
+    },
+    "ffn_128x3072": {
+      "ok": true,
+      "us": 1065.3,
+      "tflops": 0.567,
+      "cos": 1.0
+    },
+    "gemm_512": {
+      "ok": true,
+      "us": 5292.2,
+      "tflops": 0.457,
+      "cos": 1.0
+    }
+  },
+  {
+    "cfg": {
+      "TS": 8,
+      "TM": 4,
+      "TN": 8,
+      "BK": 16
+    },
+    "tile": "32x64",
+    "conv_7x7": {
+      "ok": false,
+      "err": "数值 cos=0.70524 max=2.15e+00"
+    },
+    "conv_14x14": {
+      "ok": false,
+      "err": "数值 cos=0.70655 max=2.26e+00"
+    },
+    "ffn_128x3072": {
+      "ok": false,
+      "err": "数值 cos=0.70757 max=9.11e-01"
+    },
+    "gemm_512": {
+      "ok": false,
+      "err": "数值 cos=0.70677 max=9.76e-01"
+    }
+  },
+  {
+    "cfg": {
+      "TS": 8,
+      "TM": 2,
+      "TN": 4,
+      "BK": 16
+    },
+    "tile": "16x32",
+    "conv_7x7": {
+      "ok": false,
+      "err": "数值 cos=0.70524 max=2.15e+00"
+    },
+    "conv_14x14": {
+      "ok": false,
+      "err": "数值 cos=0.70655 max=2.26e+00"
+    },
+    "ffn_128x3072": {
+      "ok": false,
+      "err": "数值 cos=0.70757 max=9.11e-01"
+    },
+    "gemm_512": {
+      "ok": false,
+      "err": "数值 cos=0.70677 max=9.76e-01"
+    }
+  },
+  {
+    "cfg": {
+      "TS": 16,
+      "TM": 4,
+      "TN": 4,
+      "BK": 32
+    },
+    "tile": "64x64",
+    "conv_7x7": {
+      "ok": true,
+      "us": 2818.4,
+      "tflops": 0.082,
+      "cos": 1.0
+    },
+    "conv_14x14": {
+      "ok": true,
+      "us": 4876.5,
+      "tflops": 0.19,
+      "cos": 0.9999999
+    },
+    "ffn_128x3072": {
+      "ok": true,
+      "us": 1024.2,
+      "tflops": 0.59,
+      "cos": 1.0
+    },
+    "gemm_512": {
+      "ok": true,
+      "us": 4532.1,
+      "tflops": 0.533,
+      "cos": 1.0
+    }
+  },
+  {
+    "cfg": {
+      "TS": 16,
+      "TM": 2,
+      "TN": 4,
+      "BK": 32
+    },
+    "tile": "32x64",
+    "conv_7x7": {
+      "ok": false,
+      "err": "数值 cos=0.70856 max=1.99e+00"
+    },
+    "conv_14x14": {
+      "ok": false,
+      "err": "数值 cos=0.70766 max=2.48e+00"
+    },
+    "ffn_128x3072": {
+      "ok": false,
+      "err": "数值 cos=0.70769 max=9.24e-01"
+    },
+    "gemm_512": {
+      "ok": false,
+      "err": "数值 cos=0.70720 max=9.95e-01"
+    }
+  },
+  {
+    "cfg": {
+      "TS": 8,
+      "TM": 4,
+      "TN": 4,
+      "BK": 32
+    },
+    "tile": "32x32",
+    "conv_7x7": {
+      "ok": true,
+      "us": 2726.5,
+      "tflops": 0.085,
+      "cos": 1.0
+    },
+    "conv_14x14": {
+      "ok": true,
+      "us": 5654.2,
+      "tflops": 0.164,
+      "cos": 0.9999999
+    },
+    "ffn_128x3072": {
+      "ok": true,
+      "us": 2331.8,
+      "tflops": 0.259,
+      "cos": 1.0
+    },
+    "gemm_512": {
+      "ok": true,
+      "us": 5577.3,
+      "tflops": 0.433,
+      "cos": 1.0
+    }
+  }
+]

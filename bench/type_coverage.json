@@ -1,0 +1,139 @@
+{
+  "types_total": 26,
+  "types_supported": 26,
+  "type_coverage": 1.0,
+  "blocked": [],
+  "unverified": [],
+  "by_type": {
+    "Add": {
+      "models": 5,
+      "nodes": 298,
+      "status": "supported"
+    },
+    "Cast": {
+      "models": 3,
+      "nodes": 80,
+      "status": "supported"
+    },
+    "Clip": {
+      "models": 1,
+      "nodes": 35,
+      "status": "supported"
+    },
+    "Concat": {
+      "models": 3,
+      "nodes": 40,
+      "status": "supported"
+    },
+    "Conv": {
+      "models": 2,
+      "nodes": 72,
+      "status": "supported"
+    },
+    "Div": {
+      "models": 3,
+      "nodes": 80,
+      "status": "supported"
+    },
+    "Erf": {
+      "models": 3,
+      "nodes": 40,
+      "status": "supported"
+    },
+    "Flatten": {
+      "models": 2,
+      "nodes": 2,
+      "status": "supported"
+    },
+    "Gather": {
+      "models": 3,
+      "nodes": 120,
+      "status": "supported"
+    },
+    "Gemm": {
+      "models": 5,
+      "nodes": 42,
+      "status": "supported"
+    },
+    "GlobalAveragePool": {
+      "models": 2,
+      "nodes": 2,
+      "status": "supported"
+    },
+    "Identity": {
+      "models": 3,
+      "nodes": 453,
+      "status": "supported"
+    },
+    "LayerNormalization": {
+      "models": 3,
+      "nodes": 80,
+      "status": "supported"
+    },
+    "MatMul": {
+      "models": 3,
+      "nodes": 200,
+      "status": "supported"
+    },
+    "MaxPool": {
+      "models": 1,
+      "nodes": 1,
+      "status": "supported"
+    },
+    "Mod": {
+      "models": 3,
+      "nodes": 40,
+      "status": "supported"
+    },
+    "Mul": {
+      "models": 3,
+      "nodes": 160,
+      "status": "supported"
+    },
+    "Relu": {
+      "models": 1,
+      "nodes": 17,
+      "status": "supported"
+    },
+    "Reshape": {
+      "models": 3,
+      "nodes": 440,
+      "status": "supported"
+    },
+    "Shape": {
+      "models": 3,
+      "nodes": 80,
+      "status": "supported"
+    },
+    "Slice": {
+      "models": 3,
+      "nodes": 120,
+      "status": "supported"
+    },
+    "Softmax": {
+      "models": 3,
+      "nodes": 40,
+      "status": "supported"
+    },
+    "Sqrt": {
+      "models": 3,
+      "nodes": 120,
+      "status": "supported"
+    },
+    "Squeeze": {
+      "models": 3,
+      "nodes": 40,
+      "status": "supported"
+    },
+    "Transpose": {
+      "models": 3,
+      "nodes": 320,
+      "status": "supported"
+    },
+    "Unsqueeze": {
+      "models": 3,
+      "nodes": 40,
+      "status": "supported"
+    }
+  }
+}

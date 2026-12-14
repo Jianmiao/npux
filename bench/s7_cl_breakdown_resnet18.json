@@ -1,0 +1,235 @@
+{
+  "model": "resnet18",
+  "total_us": 8122.5,
+  "per_type_us": {
+    "Conv": 7414.3,
+    "Relu": 364.6,
+    "MaxPool": 45.7,
+    "Add": 213.6,
+    "GlobalAveragePool": 15.9,
+    "Flatten": 0.5,
+    "Gemm": 67.8
+  },
+  "top_ops": [
+    {
+      "us": 1487.8,
+      "type": "Conv",
+      "name": "/layer1/layer1.0/conv2/Conv",
+      "shape": [
+        1,
+        64,
+        56,
+        56
+      ]
+    },
+    {
+      "us": 1159.8,
+      "type": "Conv",
+      "name": "/conv1/Conv",
+      "shape": [
+        1,
+        64,
+        112,
+        112
+      ]
+    },
+    {
+      "us": 1108.4,
+      "type": "Conv",
+      "name": "/conv1/Conv",
+      "shape": [
+        1,
+        64,
+        112,
+        112
+      ]
+    },
+    {
+      "us": 947.4,
+      "type": "Conv",
+      "name": "/conv1/Conv",
+      "shape": [
+        1,
+        64,
+        112,
+        112
+      ]
+    },
+    {
+      "us": 700.8,
+      "type": "Conv",
+      "name": "/layer1/layer1.0/conv2/Conv",
+      "shape": [
+        1,
+        64,
+        56,
+        56
+      ]
+    },
+    {
+      "us": 607.5,
+      "type": "Conv",
+      "name": "/layer1/layer1.0/conv1/Conv",
+      "shape": [
+        1,
+        64,
+        56,
+        56
+      ]
+    },
+    {
+      "us": 520.3,
+      "type": "Conv",
+      "name": "/layer4/layer4.1/conv2/Conv",
+      "shape": [
+        1,
+        512,
+        7,
+        7
+      ]
+    },
+    {
+      "us": 519.4,
+      "type": "Conv",
+      "name": "/layer1/layer1.1/conv1/Conv",
+      "shape": [
+        1,
+        64,
+        56,
+        56
+      ]
+    },
+    {
+      "us": 489.6,
+      "type": "Conv",
+      "name": "/layer3/layer3.1/conv1/Conv",
+      "shape": [
+        1,
+        256,
+        14,
+        14
+      ]
+    },
+    {
+      "us": 480.3,
+      "type": "Conv",
+      "name": "/layer2/layer2.0/conv2/Conv",
+      "shape": [
+        1,
+        128,
+        28,
+        28
+      ]
+    },
+    {
+      "us": 479.5,
+      "type": "Conv",
+      "name": "/layer4/layer4.0/conv2/Conv",
+      "shape": [
+        1,
+        512,
+        7,
+        7
+      ]
+    },
+    {
+      "us": 478.1,
+      "type": "Conv",
+      "name": "/layer4/layer4.1/conv2/Conv",
+      "shape": [
+        1,
+        512,
+        7,
+        7
+      ]
+    },
+    {
+      "us": 461.0,
+      "type": "Conv",
+      "name": "/layer2/layer2.1/conv2/Conv",
+      "shape": [
+        1,
+        128,
+        28,
+        28
+      ]
+    },
+    {
+      "us": 448.8,
+      "type": "Conv",
+      "name": "/layer2/layer2.0/conv2/Conv",
+      "shape": [
+        1,
+        128,
+        28,
+        28
+      ]
+    },
+    {
+      "us": 439.1,
+      "type": "Conv",
+      "name": "/layer3/layer3.1/conv2/Conv",
+      "shape": [
+        1,
+        256,
+        14,
+        14
+      ]
+    },
+    {
+      "us": 438.5,
+      "type": "Conv",
+      "name": "/layer1/layer1.1/conv1/Conv",
+      "shape": [
+        1,
+        64,
+        56,
+        56
+      ]
+    },
+    {
+      "us": 433.5,
+      "type": "Conv",
+      "name": "/layer1/layer1.1/conv2/Conv",
+      "shape": [
+        1,
+        64,
+        56,
+        56
+      ]
+    },
+    {
+      "us": 425.9,
+      "type": "Conv",
+      "name": "/layer1/layer1.0/conv1/Conv",
+      "shape": [
+        1,
+        64,
+        56,
+        56
+      ]
+    },
+    {
+      "us": 411.7,
+      "type": "Conv",
+      "name": "/layer1/layer1.1/conv2/Conv",
+      "shape": [
+        1,
+        64,
+        56,
+        56
+      ]
+    },
+    {
+      "us": 410.7,
+      "type": "Conv",
+      "name": "/layer1/layer1.0/conv2/Conv",
+      "shape": [
+        1,
+        64,
+        56,
+        56
+      ]
+    }
+  ]
+}

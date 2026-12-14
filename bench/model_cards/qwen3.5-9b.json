@@ -1,0 +1,90 @@
+{
+  "name": "qwen3.5-9b",
+  "format": "gguf",
+  "domain": "llm",
+  "path": "H:\\Qwen3.5-9B\\Qwen3.5-9B-Q4_K_M.gguf",
+  "status": "not_run",
+  "failure_code": "F5",
+  "root_cause": "9B Q4 需先展开/量化直通；NPU 当前只吃 f16 静态图",
+  "next_action": "P11-M1：先做单层 f16 探针，再决定逐层流式或 int8 常驻",
+  "params_b": 8.9538,
+  "f16_gb": 17.908,
+  "int8_gb": 8.954,
+  "file_gb": 5.67,
+  "tensors": 427,
+  "layers": 32,
+  "hidden": 4096,
+  "ffn": 12288,
+  "heads": 16,
+  "kv_heads": 4,
+  "full_attention_interval": 4,
+  "arch": "qwen35",
+  "elapsed_s": 10.69,
+  "coverage": null,
+  "m1": {
+    "model": "qwen3.5-9b",
+    "gguf": "H:\\Qwen3.5-9B\\Qwen3.5-9B-Q4_K_M.gguf",
+    "layer": 0,
+    "layer_type": "linear_attention",
+    "weights": "gguf_blk.0_dequant_f16",
+    "params_m": 218.4,
+    "f16_weight_mb": 436.8,
+    "single_graph": {
+      "seq8_npu_cos": 0.847769,
+      "seq8_npu_max_abs": 39.3125,
+      "seq8_ov_cpu_cos": 0.9999992,
+      "seq1_npu_cos_pre_a_log_fix": 0.9891734,
+      "verdict": "fail_gate"
+    },
+    "segmented": {
+      "segments": 2,
+      "seq8": {
+        "attn_cos": 0.9954577,
+        "out_cos": 0.9978287,
+        "attn_max_abs": 0.4375,
+        "out_max_abs": 6.6875
+      },
+      "seq16": {
+        "attn_cos": 0.9977378,
+        "out_cos": 0.9978738,
+        "attn_max_abs": 0.4375,
+        "out_max_abs": 6.6875
+      },
+      "npu_segment_mb": {
+        "attention": 133.9,
+        "mlp": 288.9
+      },
+      "cold_run_s": {
+        "attention": 7.531,
+        "mlp": 7.882
+      },
+      "warm_run_s": {
+        "attention": 0.027,
+        "mlp": 0.012
+      },
+      "compile_s": {
+        "attention": 0.43,
+        "mlp": 0.78
+      },
+      "verdict": "pass_gate"
+    },
+    "root_cause": {
+      "code": "F7",
+      "summary": "单图整层 cos 0.83-0.85；把 attention 输出暴露为图输出后 attn cos 0.9995、out cos 0.9954；两段后 0.9978。证据指向 vpux 跨 linear attention/MLP 融合的数值问题，不是单算子不支持。",
+      "workaround": "attention 段与 MLP 段分开编译，中间 attention 输出经 host 传递。"
+    },
+    "mapping_fix": {
+      "field": "ssm_a",
+      "correct": "A_log = log(max(-ssm_a, 1e-6))",
+      "note": "GGUF ssm_a 实测全为负，是 -A；第一版按 A 处理导致衰减归零。"
+    },
+    "gate": {
+      "seq16_out_cos": 0.9978738,
+      "max_segment_mb": 288.9,
+      "layer_f16_mb": 436.8,
+      "pass": true
+    },
+    "next": "M2：32 层两段流式 + KV/recurrent state + int8 常驻"
+  },
+  "m1_status": "pass_segmented"
+}

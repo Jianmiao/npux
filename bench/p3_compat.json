@@ -1,0 +1,22 @@
+{
+  "real_blob": {
+    "ok": true,
+    "blob": {
+      "compiler": "8.4",
+      "npu": "3720",
+      "raw": "compiler=8.4;npu=3720"
+    },
+    "runtime": {
+      "compiler": "8.4",
+      "npu": "3720"
+    },
+    "unchecked": [
+      "elf",
+      "mi 依赖驱动 UMD 内部版本，公开接口无法比对"
+    ]
+  },
+  "mismatch": {
+    "compiler": "E:\\Intel NPU推理后端自建\\bench\\ir\\resnet18_nf.blob 与当前运行时不兼容：compiler: blob=8.4 运行时=9.9。请用当前驱动版本重新编译 blob（或换回匹配的驱动），不要直接装载。",
+    "platform": "E:\\Intel NPU推理后端自建\\bench\\ir\\resnet18_nf.blob 与当前运行时不兼容：npu: blob=3720 运行时=4000。请用当前驱动版本重新编译 blob（或换回匹配的驱动），不要直接装载。"
+  }
+}

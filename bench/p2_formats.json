@@ -1,0 +1,94 @@
+{
+  "ir_fingerprint": {
+    "same": true,
+    "hashes": {
+      "safetensors": "cedaf241f2b5344d952079bca6003fa2bd5c5634892d60be88287898d9cd10ef",
+      "pth": "cedaf241f2b5344d952079bca6003fa2bd5c5634892d60be88287898d9cd10ef",
+      "gguf": "cedaf241f2b5344d952079bca6003fa2bd5c5634892d60be88287898d9cd10ef"
+    }
+  },
+  "formats_numeric": {
+    "safetensors": {
+      "cpu": {
+        "cos": 0.9999999999999936,
+        "max_abs": 0.0,
+        "shape": [
+          1,
+          16,
+          32
+        ]
+      },
+      "npu": {
+        "cos": 0.9999998966856353,
+        "max_abs": 0.0010762214660644531,
+        "shape": [
+          1,
+          16,
+          32
+        ]
+      }
+    },
+    "pth": {
+      "cpu": {
+        "cos": 0.9999999999999936,
+        "max_abs": 0.0,
+        "shape": [
+          1,
+          16,
+          32
+        ]
+      },
+      "npu": {
+        "cos": 0.9999998966856353,
+        "max_abs": 0.0010762214660644531,
+        "shape": [
+          1,
+          16,
+          32
+        ]
+      }
+    },
+    "gguf": {
+      "cpu": {
+        "cos": 0.9999999999999936,
+        "max_abs": 0.0,
+        "shape": [
+          1,
+          16,
+          32
+        ]
+      },
+      "npu": {
+        "cos": 0.9999998966856353,
+        "max_abs": 0.0010762214660644531,
+        "shape": [
+          1,
+          16,
+          32
+        ]
+      }
+    }
+  },
+  "quant_roundtrip": {
+    "tensors": 36,
+    "bitwise": true,
+    "dtypes": [
+      "float32",
+      "int8"
+    ]
+  },
+  "failure_paths": {
+    "未知扩展名": "LoadError: 不认识的格式 bin：E:\\Intel NPU推理后端自建\\bench\\artifacts\\p2\\llama_tiny.bin，支持 ('onnx', 'safetensors',",
+    "gguf 头损坏": "LoadError: E:\\Intel NPU推理后端自建\\bench\\artifacts\\p2\\bad.gguf 扩展名是 .gguf 但文件头不是 GGUF（b'NOTG'）",
+    "safetensors 头损坏": "LoadError: E:\\Intel NPU推理后端自建\\bench\\artifacts\\p2\\bad.safetensors 的 safetensors header 长度 0 不合理",
+    "缺 config": "LoadError: llama_tiny.safetensors 是纯权重容器，不含连接关系，必须提供 config.json（同目录放一份，或显式传 config=）。找过：E:\\Intel NPU"
+  },
+  "onnx_resnet18": {
+    "cos": 0.9999997628202341,
+    "max_abs": 0.0046749114990234375,
+    "shape": [
+      1,
+      1000
+    ]
+  }
+}

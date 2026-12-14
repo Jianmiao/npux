@@ -1,0 +1,182 @@
+{
+  "rows": [
+    {
+      "model": "resnet18",
+      "cpu": {
+        "ok": true,
+        "cos": 1.0,
+        "base_cos": 1.0,
+        "median_ms": 29.968,
+        "min_ms": 25.325,
+        "base_min_ms": 23.7818,
+        "delta_pct": null,
+        "shape": [
+          1,
+          1000
+        ],
+        "load": 408,
+        "bimodal": false
+      },
+      "npu": {
+        "ok": true,
+        "cos": 0.99999964,
+        "base_cos": 0.99999938,
+        "median_ms": 2.999,
+        "min_ms": 2.961,
+        "base_min_ms": 5.0658,
+        "delta_pct": -41.6,
+        "shape": [
+          1,
+          1000
+        ],
+        "load": 408,
+        "bimodal": false
+      }
+    },
+    {
+      "model": "mobilenetv2",
+      "cpu": {
+        "ok": true,
+        "cos": 1.0,
+        "base_cos": 1.0,
+        "median_ms": 30.537,
+        "min_ms": 20.662,
+        "base_min_ms": 22.5924,
+        "delta_pct": null,
+        "shape": [
+          1,
+          1000
+        ],
+        "load": 408,
+        "bimodal": false
+      },
+      "npu": {
+        "ok": true,
+        "cos": 0.99998446,
+        "base_cos": 0.99999578,
+        "median_ms": 1.915,
+        "min_ms": 1.885,
+        "base_min_ms": 4.0202,
+        "delta_pct": -53.1,
+        "shape": [
+          1,
+          1000
+        ],
+        "load": 408,
+        "bimodal": false
+      }
+    },
+    {
+      "model": "bert-base",
+      "cpu": {
+        "ok": true,
+        "cos": 1.0,
+        "base_cos": 1.0,
+        "median_ms": 202.58,
+        "min_ms": 192.911,
+        "base_min_ms": 206.1732,
+        "delta_pct": null,
+        "shape": [
+          1,
+          128,
+          768
+        ],
+        "load": 408,
+        "bimodal": false
+      },
+      "npu": {
+        "ok": true,
+        "cos": 0.99999956,
+        "base_cos": 0.99999952,
+        "median_ms": 14.616,
+        "min_ms": 12.741,
+        "base_min_ms": 26.7712,
+        "delta_pct": -52.4,
+        "shape": [
+          1,
+          128,
+          768
+        ],
+        "load": 410,
+        "bimodal": false
+      }
+    },
+    {
+      "model": "whisper-tiny-encoder",
+      "cpu": {
+        "ok": true,
+        "cos": 1.0,
+        "base_cos": 1.0,
+        "median_ms": 297.506,
+        "min_ms": 281.36,
+        "base_min_ms": 295.5547,
+        "delta_pct": null,
+        "shape": [
+          1,
+          1500,
+          384
+        ],
+        "load": 408,
+        "bimodal": false
+      },
+      "npu": {
+        "ok": true,
+        "cos": 0.99999979,
+        "base_cos": 0.99999964,
+        "median_ms": 33.161,
+        "min_ms": 32.955,
+        "base_min_ms": 57.9866,
+        "delta_pct": -43.2,
+        "shape": [
+          1,
+          1500,
+          384
+        ],
+        "load": 408,
+        "bimodal": false
+      }
+    },
+    {
+      "model": "qwen2.5-0.5b-prefill",
+      "cpu": {
+        "ok": true,
+        "cos": 1.0,
+        "base_cos": 1.0,
+        "median_ms": 589.207,
+        "min_ms": 552.144,
+        "base_min_ms": 569.025,
+        "delta_pct": null,
+        "shape": [
+          1,
+          128,
+          896
+        ],
+        "load": 408,
+        "bimodal": false
+      },
+      "npu": {
+        "ok": true,
+        "cos": 0.99999945,
+        "base_cos": 0.99999942,
+        "median_ms": 38.495,
+        "min_ms": 38.419,
+        "base_min_ms": 60.9448,
+        "delta_pct": -37.0,
+        "shape": [
+          1,
+          128,
+          896
+        ],
+        "load": 408,
+        "bimodal": false
+      }
+    }
+  ],
+  "fail": [],
+  "devices": [
+    "cpu",
+    "npu"
+  ],
+  "reps": 7,
+  "timing": "bench/harness.compare"
+}

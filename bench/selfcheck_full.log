@@ -1,0 +1,14 @@
+[OK] 单测                5.2s  exit=0
+[OK] blob 兼容预检         0.4s  exit=0
+[OK] 异常语义              5.6s  exit=0
+[OK] CPU 回退            4.2s  exit=0
+[OK] 真实 HF 权重         15.3s  exit=0
+[OK] 代价模型              0.2s  exit=0
+[OK] 覆盖率口径             3.3s  exit=0
+[OK] 四格式               6.1s  exit=0
+[OK] 五模型回归            65.8s  exit=0
+[OK] 桶化 8..600        23.8s  exit=0
+[OK] 三构造器矩阵           44.5s  exit=0
+[OK] 性能报告              0.1s  exit=0
+
+ALL GREEN  12 项  174.5s

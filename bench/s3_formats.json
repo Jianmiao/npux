@@ -1,0 +1,54 @@
+{
+  "ours_roundtrip": {
+    "path": "E:\\Intel NPU推理后端自建\\bench\\artifacts\\s3\\ours.safetensors",
+    "bytes": 8916,
+    "bitwise_equal": {
+      "w.f32": true,
+      "w.f16": true,
+      "w.i8": true,
+      "w.i64": true,
+      "w.scalar": true
+    },
+    "all_equal": true
+  },
+  "ours_to_official": {
+    "bitwise_equal": {
+      "w.f32": true,
+      "w.f16": true,
+      "w.i8": true,
+      "w.i64": true,
+      "w.scalar": true
+    },
+    "all_equal": true
+  },
+  "official_to_ours": {
+    "bitwise_equal": {
+      "w.f32": true,
+      "w.f16": true,
+      "w.i8": true,
+      "w.i64": true
+    },
+    "all_equal": true
+  },
+  "bf16": {
+    "dtype_in_file": "BF16",
+    "shape_ok": true,
+    "max_rel_err": 0.0038010224234312773,
+    "under_2e-2": true
+  },
+  "pth_roundtrip": {
+    "bytes": 10969,
+    "bitwise_equal": {
+      "w.f32": true,
+      "w.f16": true,
+      "w.i8": true,
+      "w.i64": true,
+      "w.scalar": true
+    },
+    "all_equal": true
+  },
+  "reject_garbage": {
+    "ok": true,
+    "error": "ValueError: E:\\Intel NPU推理后端自建\\bench\\artifacts\\s3\\bad.safetensors 不是 safetensors：header 长度 7022006139398418286 不合理"
+  }
+}

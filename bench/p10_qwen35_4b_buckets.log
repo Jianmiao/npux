@@ -1,0 +1,361 @@
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+
+Loading weights:   0%|          | 0/426 [00:00<?, ?it/s]
+Loading weights:   0%|          | 1/426 [00:42<4:58:34, 42.15s/it]
+Loading weights:  18%|█▊        | 75/426 [00:43<02:26,  2.40it/s] 
+Loading weights:  19%|█▉        | 80/426 [00:51<03:00,  1.92it/s]
+Loading weights:  19%|█▉        | 82/426 [00:57<03:33,  1.61it/s]
+Loading weights:  21%|██        | 89/426 [00:59<03:07,  1.80it/s]
+Loading weights:  22%|██▏       | 93/426 [01:10<04:45,  1.17it/s]
+Loading weights:  22%|██▏       | 94/426 [01:11<04:45,  1.16it/s]
+Loading weights:  22%|██▏       | 95/426 [01:13<05:18,  1.04it/s]
+Loading weights:  23%|██▎       | 98/426 [01:14<04:20,  1.26it/s]
+Loading weights:  23%|██▎       | 99/426 [01:22<07:54,  1.45s/it]
+Loading weights:  23%|██▎       | 100/426 [01:22<07:17,  1.34s/it]
+Loading weights:  25%|██▍       | 106/426 [01:29<06:49,  1.28s/it]
+Loading weights:  27%|██▋       | 114/426 [01:37<05:42,  1.10s/it]
+Loading weights:  28%|██▊       | 118/426 [01:43<06:22,  1.24s/it]
+Loading weights:  28%|██▊       | 120/426 [01:44<05:44,  1.13s/it]
+Loading weights:  30%|███       | 128/426 [01:54<05:52,  1.18s/it]
+Loading weights:  31%|███       | 132/426 [02:00<06:09,  1.26s/it]
+Loading weights:  31%|███       | 133/426 [02:05<07:38,  1.57s/it]
+Loading weights:  31%|███▏      | 134/426 [02:07<07:33,  1.55s/it]
+Loading weights:  33%|███▎      | 142/426 [02:11<04:40,  1.01it/s]
+Loading weights:  34%|███▍      | 145/426 [02:15<04:58,  1.06s/it]
+Loading weights:  34%|███▍      | 146/426 [02:21<07:16,  1.56s/it]
+Loading weights:  35%|███▍      | 148/426 [02:23<06:49,  1.47s/it]
+Loading weights:  35%|███▌      | 151/426 [02:26<05:54,  1.29s/it]
+Loading weights:  36%|███▌      | 152/426 [02:34<09:53,  2.17s/it]
+Loading weights:  36%|███▌      | 153/426 [02:34<08:27,  1.86s/it]
+Loading weights:  37%|███▋      | 159/426 [02:42<06:45,  1.52s/it]
+Loading weights:  39%|███▉      | 167/426 [02:49<05:14,  1.21s/it]
+Loading weights:  40%|████      | 171/426 [02:54<05:10,  1.22s/it]
+Loading weights:  41%|████      | 173/426 [02:55<04:30,  1.07s/it]
+Loading weights:  42%|████▏     | 181/426 [03:03<04:21,  1.07s/it]
+Loading weights:  43%|████▎     | 185/426 [03:09<04:43,  1.18s/it]
+Loading weights:  44%|████▎     | 186/426 [03:14<06:04,  1.52s/it]
+Loading weights:  44%|████▍     | 187/426 [03:15<05:44,  1.44s/it]
+Loading weights:  46%|████▌     | 195/426 [03:20<03:48,  1.01it/s]
+Loading weights:  46%|████▋     | 198/426 [03:22<03:32,  1.07it/s]
+Loading weights:  47%|████▋     | 199/426 [03:27<04:58,  1.32s/it]
+Loading weights:  47%|████▋     | 200/426 [03:27<04:25,  1.18s/it]
+Loading weights:  47%|████▋     | 201/426 [03:31<05:52,  1.57s/it]
+Loading weights:  48%|████▊     | 204/426 [03:34<04:45,  1.29s/it]
+Loading weights:  48%|████▊     | 205/426 [03:40<07:35,  2.06s/it]
+Loading weights:  50%|████▉     | 212/426 [03:46<04:35,  1.29s/it]
+Loading weights:  52%|█████▏    | 220/426 [03:55<04:17,  1.25s/it]
+Loading weights:  53%|█████▎    | 224/426 [03:59<03:49,  1.14s/it]
+Loading weights:  53%|█████▎    | 225/426 [04:01<04:04,  1.22s/it]
+Loading weights:  53%|█████▎    | 226/426 [04:01<03:43,  1.12s/it]
+Loading weights:  55%|█████▍    | 234/426 [04:11<03:55,  1.23s/it]
+Loading weights:  56%|█████▌    | 238/426 [04:16<03:49,  1.22s/it]
+Loading weights:  56%|█████▌    | 239/426 [04:18<03:54,  1.25s/it]
+Loading weights:  56%|█████▋    | 240/426 [04:26<06:18,  2.03s/it]
+Loading weights:  58%|█████▊    | 248/426 [04:30<03:23,  1.14s/it]
+Loading weights:  59%|█████▉    | 252/426 [04:38<04:09,  1.43s/it]
+Loading weights:  60%|█████▉    | 254/426 [04:40<03:49,  1.33s/it]
+Loading weights:  60%|██████    | 257/426 [04:42<03:13,  1.15s/it]
+Loading weights:  61%|██████    | 258/426 [04:50<05:33,  1.99s/it]
+Loading weights:  61%|██████    | 259/426 [04:50<04:49,  1.73s/it]
+Loading weights:  62%|██████▏   | 265/426 [04:55<03:06,  1.16s/it]
+Loading weights:  64%|██████▍   | 273/426 [05:07<03:23,  1.33s/it]
+Loading weights:  65%|██████▌   | 277/426 [05:10<03:01,  1.22s/it]
+Loading weights:  65%|██████▌   | 278/426 [05:11<02:52,  1.17s/it]
+Loading weights:  65%|██████▌   | 279/426 [05:12<02:54,  1.19s/it]
+Loading weights:  67%|██████▋   | 287/426 [05:22<02:46,  1.19s/it]
+Loading weights:  68%|██████▊   | 291/426 [05:28<02:57,  1.31s/it]
+Loading weights:  69%|██████▊   | 292/426 [05:30<03:06,  1.39s/it]
+Loading weights:  69%|██████▉   | 293/426 [05:31<02:56,  1.33s/it]
+Loading weights:  71%|███████   | 301/426 [05:38<02:12,  1.06s/it]
+Loading weights:  72%|███████▏  | 305/426 [05:48<02:56,  1.46s/it]
+Loading weights:  72%|███████▏  | 306/426 [05:48<02:44,  1.37s/it]
+Loading weights:  72%|███████▏  | 307/426 [05:51<03:03,  1.54s/it]
+Loading weights:  73%|███████▎  | 310/426 [05:51<02:02,  1.05s/it]
+Loading weights:  73%|███████▎  | 311/426 [05:59<03:39,  1.91s/it]
+Loading weights:  73%|███████▎  | 312/426 [06:00<03:19,  1.75s/it]
+Loading weights:  75%|███████▍  | 318/426 [06:07<02:32,  1.42s/it]
+Loading weights:  77%|███████▋  | 326/426 [06:16<02:07,  1.27s/it]
+Loading weights:  77%|███████▋  | 330/426 [06:21<02:05,  1.31s/it]
+Loading weights:  78%|███████▊  | 332/426 [06:23<01:54,  1.21s/it]
+Loading weights:  80%|███████▉  | 340/426 [06:29<01:25,  1.00it/s]
+Loading weights:  81%|████████  | 344/426 [06:39<01:55,  1.41s/it]
+Loading weights:  81%|████████  | 345/426 [06:44<02:16,  1.68s/it]
+Loading weights:  83%|████████▎ | 354/426 [06:47<01:08,  1.05it/s]
+Loading weights:  84%|████████▍ | 357/426 [06:49<01:03,  1.09it/s]
+Loading weights:  84%|████████▍ | 358/426 [07:07<02:40,  2.36s/it]
+Loading weights:  85%|████████▌ | 364/426 [07:14<01:56,  1.87s/it]
+Loading weights:  86%|████████▌ | 365/426 [07:15<01:51,  1.84s/it]
+Loading weights:  86%|████████▌ | 366/426 [07:16<01:39,  1.66s/it]
+Loading weights:  87%|████████▋ | 371/426 [07:21<01:14,  1.35s/it]
+Loading weights:  89%|████████▉ | 379/426 [07:27<00:51,  1.09s/it]
+Loading weights:  90%|████████▉ | 383/426 [07:34<00:54,  1.28s/it]
+Loading weights:  90%|█████████ | 384/426 [07:35<00:51,  1.22s/it]
+Loading weights:  90%|█████████ | 385/426 [07:39<01:03,  1.55s/it]
+Loading weights:  92%|█████████▏| 393/426 [07:42<00:28,  1.15it/s]
+Loading weights:  93%|█████████▎| 397/426 [08:01<00:57,  1.97s/it]
+Loading weights:  96%|█████████▌| 410/426 [08:04<00:16,  1.00s/it]
+Loading weights:  96%|█████████▋| 411/426 [08:13<00:21,  1.46s/it]
+Loading weights:  97%|█████████▋| 412/426 [08:15<00:20,  1.49s/it]
+Loading weights:  98%|█████████▊| 416/426 [08:17<00:11,  1.16s/it]
+Loading weights:  98%|█████████▊| 417/426 [08:25<00:17,  1.91s/it]
+Loading weights:  98%|█████████▊| 418/426 [08:26<00:13,  1.73s/it]
+Loading weights: 100%|█████████▉| 424/426 [08:27<00:01,  1.11it/s]
+Loading weights: 100%|██████████| 426/426 [08:27<00:00,  1.19s/it]
+[load] 508.2s
+seq8 L00 linear_attention cos=0.9268890 max_abs=1.763e+00 compile+run=8.2s
+seq8 L01 linear_attention cos=0.9911894 max_abs=2.529e-01 compile+run=7.5s
+seq8 L02 linear_attention cos=0.9864363 max_abs=5.020e-01 compile+run=7.0s
+seq8 L03 full_attention   cos=0.9999991 max_abs=3.906e-03 compile+run=6.2s
+seq8 L04 linear_attention cos=0.9944063 max_abs=5.781e-01 compile+run=7.2s
+seq8 L05 linear_attention cos=0.9967225 max_abs=4.414e-01 compile+run=7.5s
+seq8 L06 linear_attention cos=0.9841736 max_abs=6.797e-01 compile+run=7.1s
+seq8 L07 full_attention   cos=0.9999988 max_abs=3.906e-03 compile+run=6.2s
+seq8 L08 linear_attention cos=0.9749811 max_abs=5.156e-01 compile+run=7.6s
+seq8 L09 linear_attention cos=0.9874404 max_abs=4.446e-01 compile+run=7.0s
+seq8 L10 linear_attention cos=0.9719405 max_abs=7.070e-01 compile+run=7.2s
+seq8 L11 full_attention   cos=0.9999982 max_abs=1.953e-03 compile+run=6.4s
+seq8 L12 linear_attention cos=0.9827149 max_abs=4.492e-01 compile+run=7.2s
+seq8 L13 linear_attention cos=0.9901152 max_abs=2.007e-01 compile+run=7.5s
+seq8 L14 linear_attention cos=0.9721469 max_abs=2.168e-01 compile+run=7.0s
+seq8 L15 full_attention   cos=0.9999991 max_abs=2.930e-03 compile+run=6.0s
+seq8 L16 linear_attention cos=0.9579469 max_abs=5.193e-01 compile+run=7.2s
+seq8 L17 linear_attention cos=0.9719671 max_abs=5.420e-01 compile+run=7.6s
+seq8 L18 linear_attention cos=0.9767202 max_abs=4.246e-01 compile+run=7.2s
+seq8 L19 full_attention   cos=0.9999986 max_abs=3.418e-03 compile+run=6.4s
+seq8 L20 linear_attention cos=0.9887722 max_abs=5.830e-01 compile+run=8.1s
+seq8 L21 linear_attention cos=0.9864030 max_abs=1.415e+00 compile+run=7.4s
+seq8 L22 linear_attention cos=0.9882977 max_abs=3.472e-01 compile+run=7.0s
+seq8 L23 full_attention   cos=0.9999975 max_abs=7.812e-03 compile+run=6.1s
+seq8 L24 linear_attention cos=0.9950933 max_abs=4.805e-01 compile+run=7.3s
+seq8 L25 linear_attention cos=0.9965378 max_abs=4.824e-01 compile+run=7.1s
+seq8 L26 linear_attention cos=0.9959931 max_abs=7.207e-01 compile+run=6.9s
+seq8 L27 full_attention   cos=0.9999979 max_abs=6.592e-03 compile+run=6.2s
+seq8 L28 linear_attention cos=0.9961531 max_abs=1.402e+00 compile+run=7.6s
+seq8 L29 linear_attention cos=0.9963433 max_abs=4.609e-01 compile+run=7.3s
+seq8 L30 linear_attention cos=0.9917459 max_abs=1.625e+00 compile+run=9.1s
+seq8 L31 full_attention   cos=0.9999987 max_abs=3.125e-02 compile+run=7.8s
+[seq8] done 238.6s -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_4b\chain_seq8.json
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L00 linear_attention cos=0.9108855 max_abs=1.641e+00 compile+run=8.8s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L01 linear_attention cos=0.9843454 max_abs=5.591e-01 compile+run=8.0s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L02 linear_attention cos=0.9860844 max_abs=5.156e-01 compile+run=7.9s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L03 full_attention   cos=0.9999983 max_abs=7.812e-03 compile+run=6.4s
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L04 linear_attention cos=0.9887657 max_abs=9.688e-01 compile+run=8.0s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L05 linear_attention cos=0.9878816 max_abs=9.395e-01 compile+run=8.0s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L06 linear_attention cos=0.9715612 max_abs=7.305e-01 compile+run=7.7s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L07 full_attention   cos=0.9999985 max_abs=3.906e-03 compile+run=6.5s
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L08 linear_attention cos=0.9623482 max_abs=1.156e+00 compile+run=8.9s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L09 linear_attention cos=0.9761162 max_abs=1.294e+00 compile+run=8.1s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L10 linear_attention cos=0.9716794 max_abs=8.135e-01 compile+run=8.0s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L11 full_attention   cos=0.9999985 max_abs=3.906e-03 compile+run=6.5s
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L12 linear_attention cos=0.9837152 max_abs=7.739e-01 compile+run=7.7s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L13 linear_attention cos=0.9815177 max_abs=5.176e-01 compile+run=7.8s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L14 linear_attention cos=0.9540285 max_abs=7.549e-01 compile+run=8.3s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L15 full_attention   cos=0.9999981 max_abs=5.859e-03 compile+run=6.6s
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L16 linear_attention cos=0.9783527 max_abs=6.152e-01 compile+run=8.2s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L17 linear_attention cos=0.9599889 max_abs=5.352e-01 compile+run=8.3s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L18 linear_attention cos=0.9627044 max_abs=7.725e-01 compile+run=8.2s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L19 full_attention   cos=0.9999988 max_abs=2.930e-03 compile+run=6.6s
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L20 linear_attention cos=0.9902363 max_abs=7.344e-01 compile+run=8.2s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L21 linear_attention cos=0.9878463 max_abs=1.172e+00 compile+run=7.8s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L22 linear_attention cos=0.9880092 max_abs=5.859e-01 compile+run=8.3s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L23 full_attention   cos=0.9999990 max_abs=3.906e-03 compile+run=7.1s
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L24 linear_attention cos=0.9943827 max_abs=7.109e-01 compile+run=8.6s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L25 linear_attention cos=0.9965271 max_abs=1.035e+00 compile+run=8.3s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L26 linear_attention cos=0.9961506 max_abs=7.451e-01 compile+run=7.9s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L27 full_attention   cos=0.9999971 max_abs=8.850e-03 compile+run=6.8s
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L28 linear_attention cos=0.9949771 max_abs=1.766e+00 compile+run=8.3s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L29 linear_attention cos=0.9961720 max_abs=4.844e-01 compile+run=8.3s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L30 linear_attention cos=0.9862967 max_abs=1.953e+00 compile+run=8.0s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq16 L31 full_attention   cos=0.9999978 max_abs=3.125e-02 compile+run=6.8s
+[seq16] done 618.1s -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_4b\chain_seq16.json
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq32 L00 linear_attention cos=0.9155801 max_abs=1.052e+00 compile+run=11.2s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq32 L01 linear_attention cos=0.9854133 max_abs=4.893e-01 compile+run=9.9s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq32 L02 linear_attention cos=0.9802646 max_abs=8.867e-01 compile+run=10.4s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq32 L03 full_attention   cos=0.9999970 max_abs=1.172e-02 compile+run=7.6s
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+seq32 L04 linear_attention cos=0.0000000 max_abs=7.117e+00 compile+run=9.9s
+E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py:95: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+Traceback (most recent call last):
+  File "E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py", line 135, in <module>
+    main()
+  File "E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py", line 110, in main
+    yn = np.asarray(next(iter(net.run({"hidden": hidden.numpy()}).values())))
+  File "E:\Intel NPU推理后端自建\npuforge\loader.py", line 334, in run
+    out = cg.run(f2)
+  File "E:\Intel NPU推理后端自建\npuforge\backends\npu\__init__.py", line 119, in run
+    res = self.graph.run(feeds, copy=copy)
+  File "E:\Intel NPU推理后端自建\npuforge\zero.py", line 304, in run
+    self._ensure_pipeline()
+  File "E:\Intel NPU推理后端自建\npuforge\zero.py", line 255, in _ensure_pipeline
+    raise ZeroError("zeCommandQueueCreate", st)
+npuforge.zero.ZeroError: zeCommandQueueCreate failed: 0x70000002

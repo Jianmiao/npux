@@ -1,0 +1,174 @@
+{
+  "model": "whisper-tiny",
+  "nodes": 275,
+  "blas": {
+    "openblas": 18,
+    "openmp": 1
+  },
+  "numpy": "2.2.6",
+  "total_node_ms": 605.49,
+  "by_type": {
+    "Softmax": {
+      "ms": 295.89,
+      "n": 4,
+      "pct": 48.9
+    },
+    "MatMul": {
+      "ms": 110.54,
+      "n": 20,
+      "pct": 18.3
+    },
+    "LayerNormalization": {
+      "ms": 51.85,
+      "n": 8,
+      "pct": 8.6
+    },
+    "Add": {
+      "ms": 42.18,
+      "n": 28,
+      "pct": 7.0
+    },
+    "Gather": {
+      "ms": 39.05,
+      "n": 12,
+      "pct": 6.4
+    },
+    "Mul": {
+      "ms": 29.53,
+      "n": 16,
+      "pct": 4.9
+    },
+    "Gemm": {
+      "ms": 17.2,
+      "n": 4,
+      "pct": 2.8
+    },
+    "Div": {
+      "ms": 11.92,
+      "n": 8,
+      "pct": 2.0
+    },
+    "Reshape": {
+      "ms": 3.86,
+      "n": 44,
+      "pct": 0.6
+    },
+    "Erf": {
+      "ms": 2.26,
+      "n": 4,
+      "pct": 0.4
+    },
+    "Transpose": {
+      "ms": 0.29,
+      "n": 32,
+      "pct": 0.0
+    },
+    "Slice": {
+      "ms": 0.27,
+      "n": 12,
+      "pct": 0.0
+    },
+    "Cast": {
+      "ms": 0.12,
+      "n": 8,
+      "pct": 0.0
+    },
+    "Sqrt": {
+      "ms": 0.11,
+      "n": 12,
+      "pct": 0.0
+    },
+    "Unsqueeze": {
+      "ms": 0.11,
+      "n": 4,
+      "pct": 0.0
+    },
+    "Shape": {
+      "ms": 0.11,
+      "n": 8,
+      "pct": 0.0
+    },
+    "Mod": {
+      "ms": 0.08,
+      "n": 4,
+      "pct": 0.0
+    },
+    "Concat": {
+      "ms": 0.07,
+      "n": 4,
+      "pct": 0.0
+    },
+    "Squeeze": {
+      "ms": 0.03,
+      "n": 4,
+      "pct": 0.0
+    },
+    "Identity": {
+      "ms": 0.02,
+      "n": 39,
+      "pct": 0.0
+    }
+  },
+  "top_nodes": [
+    {
+      "op": "Softmax",
+      "name": "/layers.2/self_attn/Softmax",
+      "ms": 74.86199999402743
+    },
+    {
+      "op": "Softmax",
+      "name": "/layers.3/self_attn/Softmax",
+      "ms": 74.77820001076907
+    },
+    {
+      "op": "Softmax",
+      "name": "/layers.0/self_attn/Softmax",
+      "ms": 74.70460000331514
+    },
+    {
+      "op": "Softmax",
+      "name": "/layers.1/self_attn/Softmax",
+      "ms": 71.54720000107773
+    },
+    {
+      "op": "MatMul",
+      "name": "/layers.0/self_attn/MatMul_1",
+      "ms": 11.645200007478707
+    },
+    {
+      "op": "LayerNormalization",
+      "name": "/layers.3/norm2/LayerNormalization",
+      "ms": 7.511700008763
+    },
+    {
+      "op": "MatMul",
+      "name": "/layers.3/self_attn/MatMul_1",
+      "ms": 7.421400005114265
+    },
+    {
+      "op": "LayerNormalization",
+      "name": "/layers.3/norm1/LayerNormalization",
+      "ms": 7.134100000257604
+    },
+    {
+      "op": "LayerNormalization",
+      "name": "/layers.2/norm2/LayerNormalization",
+      "ms": 7.048100000247359
+    },
+    {
+      "op": "MatMul",
+      "name": "/layers.1/self_attn/MatMul_1",
+      "ms": 6.9675000122515485
+    },
+    {
+      "op": "LayerNormalization",
+      "name": "/layers.0/norm2/LayerNormalization",
+      "ms": 6.867999996757135
+    },
+    {
+      "op": "LayerNormalization",
+      "name": "/layers.2/norm1/LayerNormalization",
+      "ms": 6.173400004627183
+    }
+  ]
+}

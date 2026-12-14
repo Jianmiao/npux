@@ -1,0 +1,85 @@
+{
+  "name": "qwen2.5-0.5b-prefill",
+  "format": "onnx",
+  "domain": "llm",
+  "path": "E:\\Intel NPU推理后端自建\\models\\qwen2.5-0.5b-prefill.onnx",
+  "status": "full",
+  "strict": {
+    "ok": true,
+    "cos": 0.9999995,
+    "max_abs": 0.059929,
+    "compile_s": 0.341,
+    "run_s": 27.997,
+    "out_shape": [
+      1,
+      128,
+      896
+    ],
+    "summary": {
+      "name": "qwen2.5-0.5b-prefill.onnx",
+      "arch": "onnx",
+      "buckets": null,
+      "hit_rate": 1.0,
+      "device": "npu",
+      "stats": {
+        "compiles": 1,
+        "runs": 1,
+        "bucket_hits": {
+          "128": 1
+        },
+        "pad_elems": 0,
+        "last_bucket": 128,
+        "overflow_cpu": 0
+      },
+      "compiled": {
+        "1x128": true
+      }
+    }
+  },
+  "auto": null,
+  "failure_code": null,
+  "root_cause": null,
+  "next_action": null,
+  "onnx_mb": 48.06,
+  "nodes": 2274,
+  "opset": 17,
+  "inputs": [
+    {
+      "name": "hidden",
+      "shape": [
+        1,
+        128,
+        896
+      ],
+      "dtype": 1
+    }
+  ],
+  "outputs": [
+    {
+      "name": "out",
+      "shape": [
+        1,
+        128,
+        896
+      ]
+    }
+  ],
+  "ref_device": "npuforge-cpu",
+  "ref_run_s": 0.879,
+  "peak_rss_mb": 5197.9,
+  "elapsed_s": 29.3,
+  "coverage": {
+    "layers_total": 2525,
+    "layers_on_npu": 0,
+    "coverage": 0.0,
+    "layers_compute": 1440,
+    "compute_on_npu": 0,
+    "coverage_compute": 0.0,
+    "folded_ops": 663,
+    "ops_before_fold": 1032,
+    "frontend_blocked": null,
+    "blocked_op": null,
+    "error": null,
+    "note": "coverage = 落在 NPU 的层数 / 折叠后总层数；口径与 vclQueryNetwork 一致"
+  }
+}

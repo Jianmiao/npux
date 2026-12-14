@@ -1,0 +1,102 @@
+{
+  "Neg": {
+    "query_ok": true,
+    "layers": [
+      "Neg_0",
+      "Neg_0/neg_one",
+      "x",
+      "y/sink"
+    ],
+    "n_layers": 4,
+    "ir_ops": [
+      "Neg"
+    ]
+  },
+  "Sigmoid": {
+    "query_ok": true,
+    "layers": [
+      "Sigmoid_0",
+      "x",
+      "y/sink"
+    ],
+    "n_layers": 3,
+    "ir_ops": [
+      "Sigmoid"
+    ]
+  },
+  "Tanh": {
+    "query_ok": true,
+    "layers": [
+      "Tanh_0",
+      "x",
+      "y/sink"
+    ],
+    "n_layers": 3,
+    "ir_ops": [
+      "Tanh"
+    ]
+  },
+  "Exp": {
+    "query_ok": true,
+    "layers": [
+      "Exp_0",
+      "x",
+      "y/sink"
+    ],
+    "n_layers": 3,
+    "ir_ops": [
+      "Exp"
+    ]
+  },
+  "ReduceMean": {
+    "query_ok": true,
+    "layers": [
+      "ReduceMean_0",
+      "ReduceMean_0/axes",
+      "x",
+      "y/sink"
+    ],
+    "n_layers": 4,
+    "ir_ops": [
+      "ReduceMean"
+    ]
+  },
+  "Pow": {
+    "query_ok": true,
+    "layers": [
+      "Pow_0",
+      "e",
+      "x",
+      "y/sink"
+    ],
+    "n_layers": 4,
+    "ir_ops": [
+      "Pow"
+    ]
+  },
+  "Erf": {
+    "query_ok": true,
+    "layers": [
+      "Erf_0",
+      "x",
+      "y/sink"
+    ],
+    "n_layers": 3,
+    "ir_ops": [
+      "Erf"
+    ]
+  },
+  "LayerNormalization": {
+    "query_ok": true,
+    "layers": [
+      "LayerNormalization_0/axes",
+      "LayerNormalization_0/center",
+      "LayerNormalization_0/eps",
+      "LayerNormalization_0/mean"
+    ],
+    "n_layers": 11,
+    "ir_ops": [
+      "LayerNormalization"
+    ]
+  }
+}

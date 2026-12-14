@@ -1,0 +1,73 @@
+{
+  "graph": {
+    "nodes": 68,
+    "seq": 16
+  },
+  "backends": {
+    "cpu": {
+      "compile_ms": 0.0,
+      "cos": 0.9999999403953552,
+      "max_abs": 9.5367431640625e-07,
+      "ms": 0.885,
+      "io": {
+        "inputs": [
+          "hidden",
+          "attn_mask"
+        ],
+        "outputs": [
+          "L1.ln2.out"
+        ]
+      }
+    },
+    "gpu": {
+      "compile_ms": 2072.8,
+      "cos": 0.9999992847442627,
+      "max_abs": 0.005193471908569336,
+      "ms": 1.198,
+      "io": {
+        "inputs": [
+          "hidden",
+          "attn_mask"
+        ],
+        "outputs": [
+          "L1.ln2.out"
+        ]
+      }
+    },
+    "npu": {
+      "compile_ms": 647.5,
+      "cos": 0.9999995231628418,
+      "max_abs": 0.00557708740234375,
+      "ms": 1.255,
+      "io": {
+        "inputs": [
+          "hidden",
+          "attn_mask"
+        ],
+        "outputs": [
+          "L1.ln2.out"
+        ]
+      }
+    }
+  },
+  "mixed_gpu_cpu": {
+    "plan": "gpu(22) -> cpu(23) -> gpu(23)",
+    "cos": 0.9999995827674866,
+    "max_abs": 0.005193471908569336,
+    "segments": [
+      [
+        "gpu",
+        22
+      ],
+      [
+        "cpu",
+        23
+      ],
+      [
+        "gpu",
+        23
+      ]
+    ],
+    "ms": 4.827
+  }
+}

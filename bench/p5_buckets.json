@@ -1,0 +1,229 @@
+{
+  "warmed": [
+    16,
+    32,
+    64,
+    128,
+    256,
+    512
+  ],
+  "warm_ms": 2745.9,
+  "rows": [
+    {
+      "seq": 8,
+      "bucket": 16,
+      "ms": 1.2,
+      "out": [
+        1,
+        8,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 12,
+      "bucket": 16,
+      "ms": 1.1,
+      "out": [
+        1,
+        12,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 17,
+      "bucket": 32,
+      "ms": 1.2,
+      "out": [
+        1,
+        17,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 23,
+      "bucket": 32,
+      "ms": 1.2,
+      "out": [
+        1,
+        23,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 31,
+      "bucket": 32,
+      "ms": 1.2,
+      "out": [
+        1,
+        31,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 47,
+      "bucket": 64,
+      "ms": 1.5,
+      "out": [
+        1,
+        47,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 63,
+      "bucket": 64,
+      "ms": 1.4,
+      "out": [
+        1,
+        63,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 65,
+      "bucket": 128,
+      "ms": 1.9,
+      "out": [
+        1,
+        65,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 95,
+      "bucket": 128,
+      "ms": 2.0,
+      "out": [
+        1,
+        95,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 127,
+      "bucket": 128,
+      "ms": 1.9,
+      "out": [
+        1,
+        127,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 129,
+      "bucket": 256,
+      "ms": 3.3,
+      "out": [
+        1,
+        129,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 191,
+      "bucket": 256,
+      "ms": 3.2,
+      "out": [
+        1,
+        191,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 255,
+      "bucket": 256,
+      "ms": 3.2,
+      "out": [
+        1,
+        255,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 257,
+      "bucket": 512,
+      "ms": 5.9,
+      "out": [
+        1,
+        257,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 383,
+      "bucket": 512,
+      "ms": 5.9,
+      "out": [
+        1,
+        383,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 511,
+      "bucket": 512,
+      "ms": 5.8,
+      "out": [
+        1,
+        511,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 512,
+      "bucket": 512,
+      "ms": 5.7,
+      "out": [
+        1,
+        512,
+        32
+      ],
+      "shape_ok": true
+    },
+    {
+      "seq": 600,
+      "bucket": "overflow",
+      "ms": 20.3,
+      "out": [
+        1,
+        600,
+        32
+      ],
+      "shape_ok": true
+    }
+  ],
+  "stats": {
+    "compiles": 6,
+    "runs": 90,
+    "bucket_hits": {
+      "16": 10,
+      "32": 15,
+      "64": 10,
+      "128": 15,
+      "256": 15,
+      "512": 20,
+      "overflow": 5
+    },
+    "pad_elems": 116800,
+    "last_bucket": "overflow",
+    "overflow_cpu": 5
+  },
+  "hit_rate": 0.9444,
+  "pass": true
+}

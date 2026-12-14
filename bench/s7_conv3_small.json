@@ -1,0 +1,32 @@
+[
+  {
+    "H": 7,
+    "Cin": 512,
+    "Cout": 512,
+    "conv3_small_us": 4391.3,
+    "im2col_us": 876.6,
+    "speedup": 0.211,
+    "tflops": 0.053,
+    "cos": 0.99999994
+  },
+  {
+    "H": 14,
+    "Cin": 512,
+    "Cout": 512,
+    "conv3_small_us": 4397.5,
+    "im2col_us": 1578.2,
+    "speedup": 0.361,
+    "tflops": 0.21,
+    "cos": 0.99999964
+  },
+  {
+    "H": 14,
+    "Cin": 256,
+    "Cout": 256,
+    "conv3_small_us": 1036.1,
+    "im2col_us": 509.6,
+    "speedup": 0.507,
+    "tflops": 0.223,
+    "cos": 1.0
+  }
+]

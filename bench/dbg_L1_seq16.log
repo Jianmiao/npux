@@ -1,0 +1,7 @@
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+exported E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\dbg_L1_attn_seq16_chunk_sim.onnx 700n 140.7MB
+ov_cos 0.999999522579589 max_abs 0.005859375 ref_std 0.2211485058069229
+npu_cos 0.9930910777572711 max_abs 0.67041015625

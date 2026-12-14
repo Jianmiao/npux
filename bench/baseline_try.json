@@ -1,0 +1,42 @@
+{
+ "models": {
+  "resnet18": {
+   "model": "resnet18",
+   "inputs": {
+    "input": [
+     1,
+     3,
+     224,
+     224
+    ]
+   },
+   "devices": {
+    "cpu": {
+     "ok": true,
+     "compile_ms": 0.1,
+     "cos": 1.0,
+     "median_ms": 34.708,
+     "min_ms": 30.455,
+     "max_ms": 41.401
+    },
+    "npu": {
+     "ok": true,
+     "compile_ms": 1036.4,
+     "cos": 0.99999938,
+     "median_ms": 3.326,
+     "min_ms": 3.277,
+     "max_ms": 3.529
+    },
+    "gpu": {
+     "ok": true,
+     "compile_ms": 567.1,
+     "cos": 0.9999856,
+     "median_ms": 1.424,
+     "min_ms": 1.214,
+     "max_ms": 2.803
+    }
+   }
+  }
+ },
+ "created": "2026-12-13 13:12:51"
+}

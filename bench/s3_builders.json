@@ -1,0 +1,79 @@
+{
+  "bert": {
+    "ops": 66,
+    "cos": 1.0,
+    "max_abs": 7.152557373046875e-07,
+    "shape": [
+      1,
+      8,
+      64
+    ],
+    "pass": true,
+    "op_types": [
+      "Add",
+      "Erf",
+      "LayerNormalization",
+      "MatMul",
+      "Mul",
+      "Reshape",
+      "Softmax",
+      "Transpose"
+    ],
+    "npu_cover": 1.0,
+    "npu_unsupported": []
+  },
+  "llama": {
+    "ops": 112,
+    "cos": 1.0,
+    "max_abs": 4.76837158203125e-07,
+    "shape": [
+      1,
+      8,
+      64
+    ],
+    "pass": true,
+    "op_types": [
+      "Add",
+      "Concat",
+      "Div",
+      "Gather",
+      "MatMul",
+      "Mul",
+      "ReduceMean",
+      "Reshape",
+      "Sigmoid",
+      "Softmax",
+      "Sqrt",
+      "Transpose"
+    ],
+    "npu_cover": 1.0,
+    "npu_unsupported": []
+  },
+  "qwen2": {
+    "ops": 120,
+    "cos": 1.0000001192092896,
+    "max_abs": 4.76837158203125e-07,
+    "shape": [
+      1,
+      8,
+      64
+    ],
+    "pass": true,
+    "op_types": [
+      "Add",
+      "Concat",
+      "Div",
+      "Gather",
+      "MatMul",
+      "Mul",
+      "ReduceMean",
+      "Reshape",
+      "Sigmoid",
+      "Softmax",
+      "Sqrt",
+      "Transpose"
+    ],
+    "npu_cover": 1.0,
+    "npu_unsupported": []
+  }
+}

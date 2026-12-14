@@ -1,0 +1,109 @@
+{
+  "model": "resnet18",
+  "nodes": 49,
+  "blas": {
+    "openblas": 18,
+    "openmp": 1
+  },
+  "numpy": "2.2.6",
+  "total_node_ms": 25.41,
+  "by_type": {
+    "Conv": {
+      "ms": 16.53,
+      "n": 20,
+      "pct": 65.0
+    },
+    "MaxPool": {
+      "ms": 3.93,
+      "n": 1,
+      "pct": 15.5
+    },
+    "Relu": {
+      "ms": 3.32,
+      "n": 17,
+      "pct": 13.0
+    },
+    "Add": {
+      "ms": 1.08,
+      "n": 8,
+      "pct": 4.2
+    },
+    "Gemm": {
+      "ms": 0.42,
+      "n": 1,
+      "pct": 1.6
+    },
+    "GlobalAveragePool": {
+      "ms": 0.1,
+      "n": 1,
+      "pct": 0.4
+    },
+    "Flatten": {
+      "ms": 0.04,
+      "n": 1,
+      "pct": 0.2
+    }
+  },
+  "top_nodes": [
+    {
+      "op": "MaxPool",
+      "name": "/maxpool/MaxPool",
+      "ms": 3.928899997845292
+    },
+    {
+      "op": "Relu",
+      "name": "/relu/Relu",
+      "ms": 1.4593999949283898
+    },
+    {
+      "op": "Conv",
+      "name": "/conv1/Conv",
+      "ms": 1.3121999945724383
+    },
+    {
+      "op": "Conv",
+      "name": "/layer1/layer1.1/conv1/Conv",
+      "ms": 1.284400001168251
+    },
+    {
+      "op": "Conv",
+      "name": "/layer4/layer4.0/conv2/Conv",
+      "ms": 1.2493999965954572
+    },
+    {
+      "op": "Conv",
+      "name": "/layer4/layer4.1/conv1/Conv",
+      "ms": 1.2028000055579469
+    },
+    {
+      "op": "Conv",
+      "name": "/layer3/layer3.0/conv2/Conv",
+      "ms": 1.0923000081675127
+    },
+    {
+      "op": "Conv",
+      "name": "/layer3/layer3.1/conv1/Conv",
+      "ms": 1.0312999947927892
+    },
+    {
+      "op": "Conv",
+      "name": "/layer4/layer4.1/conv2/Conv",
+      "ms": 0.9971999970730394
+    },
+    {
+      "op": "Conv",
+      "name": "/layer4/layer4.0/conv1/Conv",
+      "ms": 0.9818999969866127
+    },
+    {
+      "op": "Conv",
+      "name": "/layer1/layer1.0/conv1/Conv",
+      "ms": 0.9439999994356185
+    },
+    {
+      "op": "Conv",
+      "name": "/layer3/layer3.1/conv2/Conv",
+      "ms": 0.7803000044077635
+    }
+  ]
+}

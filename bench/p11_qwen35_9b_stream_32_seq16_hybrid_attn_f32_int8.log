@@ -1,0 +1,358 @@
+
+=== layer 0/31 (linear_attention) ===
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py:179: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(mod, inputs, path, input_names=names, output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L0_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L0_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L0] load=14.0s export=16.9s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L0] attn_cos=1.0000000 out_cos=0.9999370 npu=0.0/145.0MB
+
+=== layer 1/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L1_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L1_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L1] load=13.3s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L1] attn_cos=0.9998577 out_cos=0.9999246 npu=0.0/145.0MB
+
+=== layer 2/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L2_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L2_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L2] load=12.6s export=18.0s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L2] attn_cos=0.9995746 out_cos=0.9998792 npu=0.0/145.0MB
+
+=== layer 3/31 (full_attention) ===
+You tried to access the `AttentionInterface` with a `config._attn_implementation` set to `None`. This is expected if you use an Attention Module as a standalone Module. If this is not the case, something went wrong with the dispatch of `config._attn_implementation`
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_40 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_41 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_42 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L3_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L3_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L3] load=12.7s export=17.9s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L3] attn_cos=0.9952609 out_cos=0.9996183 npu=0.0/145.0MB
+
+=== layer 4/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L4_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L4_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L4] load=12.8s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L4] attn_cos=0.9966907 out_cos=0.9995269 npu=0.0/145.0MB
+
+=== layer 5/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L5_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L5_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L5] load=12.5s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L5] attn_cos=0.9961994 out_cos=0.9994208 npu=0.0/145.0MB
+
+=== layer 6/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L6_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L6_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L6] load=13.2s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L6] attn_cos=0.9971399 out_cos=0.9993325 npu=0.0/145.0MB
+
+=== layer 7/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_40 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_41 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_42 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L7_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L7_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L7] load=12.5s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L7] attn_cos=0.9864197 out_cos=0.9988299 npu=0.0/145.0MB
+
+=== layer 8/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L8_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L8_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L8] load=12.6s export=16.3s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L8] attn_cos=0.9922668 out_cos=0.9987406 npu=0.0/145.0MB
+
+=== layer 9/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L9_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L9_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L9] load=12.9s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L9] attn_cos=0.9899678 out_cos=0.9986212 npu=0.0/145.0MB
+
+=== layer 10/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L10_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L10_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L10] load=12.8s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L10] attn_cos=0.9894421 out_cos=0.9985129 npu=0.0/145.0MB
+
+=== layer 11/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_40 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_41 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_42 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L11_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L11_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L11] load=12.5s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L11] attn_cos=0.9691726 out_cos=0.9978241 npu=0.0/145.0MB
+
+=== layer 12/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L12_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L12_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L12] load=12.7s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L12] attn_cos=0.9882839 out_cos=0.9977036 npu=0.0/145.0MB
+
+=== layer 13/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L13_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L13_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L13] load=12.4s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L13] attn_cos=0.9829508 out_cos=0.9976078 npu=0.0/145.0MB
+
+=== layer 14/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L14_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L14_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L14] load=12.7s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L14] attn_cos=0.9843814 out_cos=0.9975059 npu=0.0/145.0MB
+
+=== layer 15/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_40 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_41 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_42 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L15_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L15_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L15] load=12.3s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L15] attn_cos=0.9154848 out_cos=0.9955489 npu=0.0/145.0MB
+
+=== layer 16/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L16_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L16_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L16] load=12.8s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L16] attn_cos=0.9618835 out_cos=0.9953127 npu=0.0/145.0MB
+
+=== layer 17/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L17_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L17_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L17] load=12.7s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L17] attn_cos=0.9694981 out_cos=0.9952185 npu=0.0/145.0MB
+
+=== layer 18/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L18_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L18_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L18] load=12.7s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L18] attn_cos=0.9866665 out_cos=0.9952213 npu=0.0/145.0MB
+
+=== layer 19/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_40 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_41 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_42 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L19_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L19_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L19] load=12.4s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L19] attn_cos=0.9150684 out_cos=0.9931799 npu=0.0/145.0MB
+
+=== layer 20/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L20_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L20_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L20] load=12.8s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L20] attn_cos=0.9400166 out_cos=0.9926008 npu=0.0/145.0MB
+
+=== layer 21/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L21_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L21_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L21] load=12.7s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L21] attn_cos=0.9442570 out_cos=0.9913206 npu=0.0/145.0MB
+
+=== layer 22/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L22_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L22_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L22] load=12.7s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L22] attn_cos=0.9394854 out_cos=0.9895911 npu=0.0/145.0MB
+
+=== layer 23/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_40 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_41 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_42 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L23_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L23_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L23] load=12.5s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L23] attn_cos=0.7728289 out_cos=0.9819870 npu=0.0/145.0MB
+
+=== layer 24/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L24_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L24_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L24] load=12.9s export=19.4s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L24] attn_cos=0.8931651 out_cos=0.9795477 npu=0.0/145.0MB
+
+=== layer 25/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L25_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L25_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L25] load=12.7s export=20.5s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L25] attn_cos=0.8788658 out_cos=0.9761180 npu=0.0/145.0MB
+
+=== layer 26/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L26_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L26_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L26] load=12.8s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L26] attn_cos=0.8612366 out_cos=0.9693525 npu=0.0/145.0MB
+
+=== layer 27/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_40 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_41 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_42 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L27_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L27_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L27] load=12.8s export=16.1s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L27] attn_cos=0.7617294 out_cos=0.9513192 npu=0.0/145.0MB
+
+=== layer 28/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L28_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L28_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L28] load=13.0s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L28] attn_cos=0.8044455 out_cos=0.9424241 npu=0.0/145.0MB
+
+=== layer 29/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L29_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L29_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L29] load=12.8s export=16.3s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L29] attn_cos=0.7642078 out_cos=0.9298618 npu=0.0/145.0MB
+
+=== layer 30/31 (linear_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_43 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_44 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_45 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L30_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L30_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L30] load=13.0s export=16.2s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L30] attn_cos=0.8159809 out_cos=0.9147466 npu=0.0/145.0MB
+
+=== layer 31/31 (full_attention) ===
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[qdq] onnx::MatMul_40 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_41 (4096, 12288) float32->int8 192.0MB
+[qdq] onnx::MatMul_42 (12288, 4096) float32->int8 192.0MB
+[qdq] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L31_mlp_seq16_sim.onnx -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\L31_mlp_seq16_qdq.onnx; f16 576.0MB -> int8+q 144.1MB; nodes=18
+[L31] load=12.5s export=16.3s attn=0n/0.0MB mlp=15n/604.0MB hybrid_linear=False hybrid_attn=True int8=True
+[L31] attn_cos=0.7094927 out_cos=0.8792691 npu=0.0/145.0MB
+
+[done] final_hidden_cos=0.8792691 elapsed=1170.3s -> E:\Intel NPU推理后端自建\bench\artifacts\qwen35_9b\stream\stream_seq16_L0-31.json

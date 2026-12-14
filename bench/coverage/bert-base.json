@@ -1,0 +1,136 @@
+{
+  "model": "models/bert-base.onnx",
+  "fold": true,
+  "folded_ops": 327,
+  "ops_before_fold": 516,
+  "layers_total": 1265,
+  "layers_on_npu": 1241,
+  "layers_fallback": 24,
+  "coverage": 0.981028,
+  "layers_compute": 720,
+  "compute_on_npu": 720,
+  "coverage_compute": 1.0,
+  "by_type": {
+    "Const": 543,
+    "Add": 132,
+    "Reshape": 108,
+    "Multiply": 96,
+    "Transpose": 96,
+    "MatMul": 72,
+    "ReduceMean": 48,
+    "Divide": 36,
+    "Gather": 36,
+    "Subtract": 24,
+    "Sqrt": 24,
+    "Unsqueeze": 12,
+    "Squeeze": 12,
+    "Softmax": 12,
+    "Erf": 12,
+    "Parameter": 1,
+    "Result": 1
+  },
+  "fallback_by_type": {
+    "Const": 24
+  },
+  "fallback_layers": [
+    {
+      "name": "/layers.0/self_attn/Constant_11_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.0/self_attn/Constant_12_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.1/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.1/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.2/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.2/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.3/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.3/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.4/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.4/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.5/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.5/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.6/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.6/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.7/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.7/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.8/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.8/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.9/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.9/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.10/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.10/self_attn/Constant_9_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.11/self_attn/Constant_8_output_0",
+      "type": "Const"
+    },
+    {
+      "name": "/layers.11/self_attn/Constant_9_output_0",
+      "type": "Const"
+    }
+  ],
+  "dynamic_blocked": false,
+  "suspicious_all_supported": false,
+  "note": "coverage = 落在 NPU 的层数 / 折叠后总层数；口径与 vclQueryNetwork 一致"
+}

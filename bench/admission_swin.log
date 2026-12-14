@@ -1,0 +1,17 @@
+
+=== swin_t ===
+E:\Intel NPU推理后端自建\bench\admission.py:306: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(m, x, path, opset_version=17, dynamo=False,
+  fail  code=F3  cos=None  8.18s
+
+-> E:\Intel NPU推理后端自建\bench\admission_matrix.json
+-> E:\Intel NPU推理后端自建\docs\p11_m0_matrix.md
+{
+  "full": 9,
+  "hybrid": 0,
+  "fail": 1,
+  "not_run": 2,
+  "known": 1,
+  "total": 13,
+  "unexplained_fail": []
+}

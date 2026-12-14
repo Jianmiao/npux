@@ -1,0 +1,37 @@
+
+=== vit_b_16 ===
+E:\Intel NPU推理后端自建\bench\admission.py:300: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(m, x, path, opset_version=17, dynamo=False,
+E:\Intel NPU推理后端自建\.venv\lib\site-packages\torch\__init__.py:2674: TracerWarning: Converting a tensor to a Python boolean might cause the trace to be incorrect. We can't record the data flow of Python values, so this value will be treated as a constant in the future. This means that the trace might not generalize to other inputs!
+  if not condition:
+  full  code=None  cos=0.9999986  17.05s
+
+=== convnext_tiny ===
+  full  code=None  cos=0.9999996  4.39s
+
+=== swin_t ===
+  fail  code=F2  cos=None  5.51s
+
+=== deeplabv3_resnet50 ===
+  full  code=None  cos=0.9999994  7.46s
+
+=== gpt2_tiny ===
+E:\Intel NPU推理后端自建\bench\admission.py:342: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(w, (ids, mask), path, opset_version=17, dynamo=False,
+E:\Intel NPU推理后端自建\.venv\lib\site-packages\transformers\cache_utils.py:98: TracerWarning: torch.tensor results are registered as constants in the trace. You can safely ignore this warning if you use this function to create tensors out of constant variables that would be the same every time you call this function. In any other case, this might cause the trace to be incorrect.
+  self.keys = torch.tensor([], dtype=self.dtype, device=self.device)
+E:\Intel NPU推理后端自建\.venv\lib\site-packages\transformers\cache_utils.py:99: TracerWarning: torch.tensor results are registered as constants in the trace. You can safely ignore this warning if you use this function to create tensors out of constant variables that would be the same every time you call this function. In any other case, this might cause the trace to be incorrect.
+  self.values = torch.tensor([], dtype=self.dtype, device=self.device)
+  full  code=None  cos=0.9999991  4.71s
+
+-> E:\Intel NPU推理后端自建\bench\admission_matrix.json
+-> E:\Intel NPU推理后端自建\docs\p11_m0_matrix.md
+{
+  "full": 9,
+  "hybrid": 0,
+  "fail": 1,
+  "not_run": 2,
+  "known": 1,
+  "total": 13,
+  "unexplained_fail": []
+}

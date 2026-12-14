@@ -1,0 +1,9 @@
+The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+[load] blk.0 real weights, params=218.4M
+E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_real_probe.py:111: DeprecationWarning: You are using the legacy TorchScript-based ONNX export. Starting in PyTorch 2.9, the new torch.export-based ONNX exporter has become the default. Learn more about the new export logic: https://docs.pytorch.org/docs/stable/onnx_export.html. For exporting control flow: https://pytorch.org/tutorials/beginner/onnx/export_control_flow_model_to_onnx_tutorial.html
+  torch.onnx.export(wrap, (hidden,), p, input_names=["hidden"], output_names=["out"],
+WARNING: The argument `input_shapes` is deprecated. Please use 
+`overwrite_input_shapes` and/or `test_input_shapes` instead. An error will be 
+raised in the future.
+[export] 439.0 MB -> sim nodes=119 439.0 MB
+[npu] compile=1.1s run=12.44s cos=0.9891734 max_abs=4.625e+00 ref_std=4.4678 y_std=3.8086 rss=3557MB

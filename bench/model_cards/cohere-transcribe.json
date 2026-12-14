@@ -1,0 +1,16 @@
+{
+  "name": "cohere-transcribe",
+  "format": "safetensors",
+  "domain": "asr",
+  "path": "H:\\cohere-transcribe-03-2026",
+  "status": "not_run",
+  "failure_code": "F1",
+  "root_cause": "safetensors 架构构造器未接 Cohere ASR（Conformer/CTC）",
+  "next_action": "P11-W1：读 config/modeling，先让 nf.load 产出可分析图",
+  "params_b": 2.0658,
+  "f16_gb": 4.132,
+  "file_gb": 4.132,
+  "tensors": 2152,
+  "elapsed_s": 1.66,
+  "coverage": null
+}

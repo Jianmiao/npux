@@ -1,0 +1,199 @@
+{
+  "total": 32,
+  "gpu_supported": 32,
+  "device": "Intel(R) Arc(TM) Graphics (iGPU)",
+  "ops": {
+    "Add": {
+      "file": "bench\\ir\\qn\\Add.onnx",
+      "ir_ops": 18,
+      "gpu_nodes": 18,
+      "query_ok": true
+    },
+    "Cast": {
+      "file": "bench\\ir\\qn\\Cast.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "Clip": {
+      "file": "bench\\ir\\qn\\Clip.onnx",
+      "ir_ops": 7,
+      "gpu_nodes": 7,
+      "query_ok": true
+    },
+    "Concat": {
+      "file": "bench\\ir\\qn\\Concat.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "Conv": {
+      "file": "bench\\ir\\qn\\Conv.onnx",
+      "ir_ops": 6,
+      "gpu_nodes": 6,
+      "query_ok": true
+    },
+    "Div": {
+      "file": "bench\\ir\\qn\\Div.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "Erf": {
+      "file": "bench\\ir\\qn\\Erf.onnx",
+      "ir_ops": 98,
+      "gpu_nodes": 98,
+      "query_ok": true
+    },
+    "Flatten": {
+      "file": "bench\\ir\\qn\\Flatten.onnx",
+      "ir_ops": 112,
+      "gpu_nodes": 112,
+      "query_ok": true
+    },
+    "Gather": {
+      "file": "bench\\ir\\qn\\Gather.onnx",
+      "ir_ops": 5,
+      "gpu_nodes": 5,
+      "query_ok": true
+    },
+    "Gemm": {
+      "file": "bench\\ir\\qn\\Gemm.onnx",
+      "ir_ops": 116,
+      "gpu_nodes": 116,
+      "query_ok": true
+    },
+    "GlobalAveragePool": {
+      "file": "bench\\ir\\qn\\GlobalAveragePool.onnx",
+      "ir_ops": 110,
+      "gpu_nodes": 110,
+      "query_ok": true
+    },
+    "Identity": {
+      "file": "bench\\ir\\qn\\Identity.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "LayerNormalization": {
+      "file": "bench\\ir\\qn\\LayerNormalization.onnx",
+      "ir_ops": 15,
+      "gpu_nodes": 15,
+      "query_ok": true
+    },
+    "MatMul": {
+      "file": "bench\\ir\\qn\\MatMul.onnx",
+      "ir_ops": 19,
+      "gpu_nodes": 19,
+      "query_ok": true
+    },
+    "MaxPool": {
+      "file": "bench\\ir\\qn\\MaxPool.onnx",
+      "ir_ops": 8,
+      "gpu_nodes": 8,
+      "query_ok": true
+    },
+    "Mod": {
+      "file": "bench\\ir\\qn\\Mod.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "Mul": {
+      "file": "bench\\ir\\qn\\Mul.onnx",
+      "ir_ops": 40,
+      "gpu_nodes": 40,
+      "query_ok": true
+    },
+    "Relu": {
+      "file": "bench\\ir\\qn\\Relu.onnx",
+      "ir_ops": 7,
+      "gpu_nodes": 7,
+      "query_ok": true
+    },
+    "Reshape": {
+      "file": "bench\\ir\\qn\\Reshape.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "Shape": {
+      "file": "bench\\ir\\qn\\Shape.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "Slice": {
+      "file": "bench\\ir\\qn\\Slice.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "Softmax": {
+      "file": "bench\\ir\\qn\\Softmax.onnx",
+      "ir_ops": 55,
+      "gpu_nodes": 55,
+      "query_ok": true
+    },
+    "Sqrt": {
+      "file": "bench\\ir\\qn\\Sqrt.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "Squeeze": {
+      "file": "bench\\ir\\qn\\Squeeze.onnx",
+      "ir_ops": 4,
+      "gpu_nodes": 4,
+      "query_ok": true
+    },
+    "Transpose": {
+      "file": "bench\\ir\\qn\\Transpose.onnx",
+      "ir_ops": 17,
+      "gpu_nodes": 17,
+      "query_ok": true
+    },
+    "Unsqueeze": {
+      "file": "bench\\ir\\qn\\Unsqueeze.onnx",
+      "ir_ops": 4,
+      "gpu_nodes": 4,
+      "query_ok": true
+    },
+    "Exp": {
+      "file": "bench\\ir\\probe3\\Exp.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "Neg": {
+      "file": "bench\\ir\\probe3\\Neg.onnx",
+      "ir_ops": 4,
+      "gpu_nodes": 4,
+      "query_ok": true
+    },
+    "Pow": {
+      "file": "bench\\ir\\probe3\\Pow.onnx",
+      "ir_ops": 4,
+      "gpu_nodes": 4,
+      "query_ok": true
+    },
+    "ReduceMean": {
+      "file": "bench\\ir\\probe3\\ReduceMean.onnx",
+      "ir_ops": 4,
+      "gpu_nodes": 4,
+      "query_ok": true
+    },
+    "Sigmoid": {
+      "file": "bench\\ir\\probe3\\Sigmoid.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    },
+    "Tanh": {
+      "file": "bench\\ir\\probe3\\Tanh.onnx",
+      "ir_ops": 3,
+      "gpu_nodes": 3,
+      "query_ok": true
+    }
+  }
+}
