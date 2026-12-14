@@ -223,3 +223,53 @@ latent 从 NPU 搬到 GPU 只有 253 KB，单次 0.26 ms，忽略不计——
 落地：`npuforge/diffusion/vae.py`，`VaeDecoder(dtype="bfloat16")`，
 `DEFAULT_DTYPE = "bfloat16"`，另一档 `float16` / `float32` 随时可切。
 权重直接从 checkpoint 读，不落盘、不留第二份副本。
+
+## 十一、真实 UNet 靶子：范围不是问题，算力才是
+
+真权重跑通了。`bench/probe_unet_down.py` 按 checkpoint 的键名还原 down 路径
+（conv_in → ResBlock320×2 → down → [ResBlock640+Transformer]×2 → down →
+[ResBlock1280+Transformer]×2），逐算子记 absmax。
+
+这条 checkpoint 的实际布局和"教科书 SDXL"有两处不同，实现时踩过：
+320 这一级**没有注意力**（attention 从 640 才开始），BasicTransformerBlock 的
+norm 是 LayerNorm 不是 GroupNorm，注意力投影**不带 bias**，proj_in/proj_out 是
+Linear（use_linear_projection）而不是 1×1 卷积，ResBlock 的 out conv 落在
+`out_layers.3`（中间插了 Dropout）。
+
+激活范围（t=800，随机 latent / 随机 context）：
+
+| 分辨率 | 记录张量 | absmax 中位数 | 最大 | 离 65504 | 超限张量 |
+|---|---|---|---|---|---|
+| 96×96 | 142 | 5.47 | 147.1 | 445× | 0 |
+| 135×240 | 142 | 5.65 | 240.4 | 272× | 0 |
+
+结论翻转了一半：**真实 UNet 的激活比 VAE 还温和**，最大 240，离 f16 上限差
+两个半数量级。之前 ResBlock 探针要 gain=3e4 才溢出，现在看那个 3e4 确实是
+人造的——真模型里没有这么陡的地方。范围平衡在 UNet 上同样只是兜底。
+
+最热的位置是时间嵌入那一支（`emb_layers.1` / `plus_emb`，峰均比只有 1.8~2.2，
+说明是"整体抬高"而不是"少数尖峰"），卷积和注意力输出反而小。
+
+### 真块上 NPU
+
+`bench/probe_unet_npu.py`：ResBlock 用 torch.onnx.export 导到 **BytesIO**
+（8.6 MB，0.31 s，不落盘），`OnnxFrontend.load_proto` 吃 ModelProto，
+`NpuBackend.compile` 直接编译。
+
+| 项目 | 64×64 | 128×128 |
+|---|---|---|
+| IR 节点 | 24（Conv×2/Gemm/InstanceNorm×2/Sigmoid×3/Mul×5/Add×4/Reshape×4/Unsqueeze×2/Shape） | 同 |
+| 编译耗时 | 0.6 s | 1.2 s |
+| NPU 稳态 | **14.2 ms** | **38.1 ms** |
+| GPU 稳态 | 9.65 ms | 34.50 ms |
+| 相对误差 | 4.27e-4 | 4.53e-4 |
+
+两件事值得记：
+
+1. **编译很便宜**。单块 0.6~1.2 秒，之前那个"8 分钟不可接受"是全模型冷启动的
+   账，不是单块的账。分块编译 + 并行，8 分钟是可以压下去的。
+2. **NPU 不比 GPU 快**（64² 慢 1.47×，128² 慢 1.10×），但**同一个量级**。
+   对并行来说这反而是好消息：NPU 和 GPU 各跑一半块，理论吞吐接近翻倍，
+   不需要谁比谁快，只需要两边都别闲着。
+
+精度 4.3e-4 的相对误差是 f16 通路该有的水平，没看到 f16 特有的塌陷。
