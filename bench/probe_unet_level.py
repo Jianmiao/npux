@@ -62,6 +62,10 @@ class ResBlock(nn.Module):
         return (self.skip(x) if self.skip is not None else x) + h
 
 
+ATTN_SCALE = 1.0
+ATTN_MODE = "prenorm"
+
+
 class Attn(nn.Module):
     def __init__(self, dim, ctx_dim, heads):
         super().__init__()
@@ -77,7 +81,18 @@ class Attn(nn.Module):
         k = self.k(ctx).view(b, -1, self.h, self.d).transpose(1, 2)
         v = self.v(ctx).view(b, -1, self.h, self.d).transpose(1, 2)
         logits = torch.matmul(q, k.transpose(-1, -2)) * (self.d ** -0.5)
-        o = torch.matmul(torch.softmax(logits, dim=-1), v)
+        if ATTN_MODE == "div":
+            # 不预先归一化：p 保持在 [0,1]，把 1/sum 挪到 matmul 之后只除一次
+            p = torch.exp(logits - logits.max(dim=-1, keepdim=True).values)
+            o = torch.matmul(p, v) / p.sum(dim=-1, keepdim=True)
+            return self.o(o.transpose(1, 2).reshape(b, n, c))
+        p = torch.softmax(logits, dim=-1)
+        if ATTN_SCALE != 1.0:
+            # 概率量级 1/N，长序列下会掉进 f16 非规格化区；
+            # 乘 2^k 只是搬指数（f16/f32 上都精确），乘完再除回来
+            o = torch.matmul(p * ATTN_SCALE, v) / ATTN_SCALE
+        else:
+            o = torch.matmul(p, v)
         return self.o(o.transpose(1, 2).reshape(b, n, c))
 
 
@@ -138,6 +153,102 @@ class Level(nn.Module):
         return self.down(h) if self.down is not None else h
 
 
+class ResOnly(nn.Module):
+    def __init__(self, lv):
+        super().__init__()
+        self.lv = lv
+
+    def forward(self, x, emb):
+        return self.lv.res(x, emb)
+
+
+class TrOnly(nn.Module):
+    def __init__(self, lv):
+        super().__init__()
+        self.lv = lv
+
+    def forward(self, x, ctx):
+        return self.lv.tr(x, ctx)
+
+
+class DownOnly(nn.Module):
+    def __init__(self, lv):
+        super().__init__()
+        self.lv = lv
+
+    def forward(self, x):
+        return self.lv.down(x)
+
+
+class GnPin(nn.Module):
+    """transformer 入口的 GroupNorm + proj_in + proj_out。"""
+
+    def __init__(self, lv):
+        super().__init__()
+        self.tr = lv.tr
+
+    def forward(self, x):
+        b, c, hh, ww = (int(v) for v in x.shape)
+        h = self.tr.pin(self.tr.norm(x).flatten(2).transpose(1, 2))
+        return self.tr.pout(h).transpose(1, 2).reshape(b, c, hh, ww)
+
+
+class A1(nn.Module):
+    """self-attention 支路（含前置 LayerNorm 与残差）。"""
+
+    def __init__(self, blk):
+        super().__init__()
+        self.b = blk
+
+    def forward(self, x):
+        return x + self.b.a1(self.b.n1(x), x)
+
+
+class A2(nn.Module):
+    """cross-attention 支路。"""
+
+    def __init__(self, blk):
+        super().__init__()
+        self.b = blk
+
+    def forward(self, x, ctx):
+        return x + self.b.a2(self.b.n2(x), ctx)
+
+
+class Ffn(nn.Module):
+    """GeGLU 前馈支路。"""
+
+    def __init__(self, blk):
+        super().__init__()
+        self.b = blk
+
+    def forward(self, x):
+        h = self.b.proj(self.b.n3(x))
+        a, g = h.chunk(2, dim=-1)
+        return x + self.b.ff(a * F.gelu(g))
+
+
+def build_part(level_module, part):
+    """返回 (模块, 输入元组, 输入名)。part 用于逐段定位精度。"""
+    lv = level_module
+    blk = lv.tr.blocks[0]
+    if part == "res":
+        return ResOnly(lv), "emb"
+    if part == "tr":
+        return TrOnly(lv), "ctx"
+    if part == "down":
+        return DownOnly(lv), None
+    if part == "gn":
+        return GnPin(lv), None
+    if part == "a1":
+        return A1(blk), None
+    if part == "a2":
+        return A2(blk), "ctx"
+    if part == "ffn":
+        return Ffn(blk), None
+    return lv, "full"
+
+
 def _g(f, name):
     k = PREFIX + name
     if k not in f.keys():
@@ -194,25 +305,48 @@ def main():
     ap.add_argument("--layers", type=int, default=2)
     ap.add_argument("--size", type=int, default=32)
     ap.add_argument("--no-down", action="store_true")
-    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--part", choices=["full", "res", "tr", "down", "gn", "a1", "a2", "ffn"], default="full",
+                    help="只跑其中一段，用来逐段定位精度")
+    ap.add_argument('--attn-mode', choices=['prenorm', 'div'], default='prenorm')
+    ap.add_argument('--attn-scale', type=float, default=0.0, help='softmax 概率的放大 2^k 的 k')
+    ap.add_argument('--device', default='cpu')
     args = ap.parse_args()
 
+    global ATTN_SCALE, ATTN_MODE
+    ATTN_MODE = args.attn_mode
+    if args.attn_scale:
+        ATTN_SCALE = 2.0 ** args.attn_scale
+        print(f"attention 概率放大 2^{args.attn_scale:g} = {ATTN_SCALE:g}")
     dev = args.device if (args.device != "xpu" or torch.xpu.is_available()) else "cpu"
     with safe_open(CKPT, framework="pt") as f:
         m = load_level(f, args.level, args.ch_in, args.ch, args.heads, args.layers, not args.no_down).to(dev)
 
     torch.manual_seed(0)
-    x = torch.randn(1, args.ch_in, args.size, args.size, device=dev)
+    ci = args.ch_in if args.part in ("full", "res") else args.ch
+    if args.part in ("a1", "a2", "ffn"):   # 这几个吃 token 布局 (1, N, C)
+        x = torch.randn(1, args.size * args.size, ci, device=dev)
+    else:
+        x = torch.randn(1, ci, args.size, args.size, device=dev)
     emb = torch.randn(1, 1280, device=dev) * 2
     ctx = torch.randn(1, 77, 2048, device=dev) * 0.5
 
+    net, extra = build_part(m, args.part)
+    if extra == "full":
+        inputs, inames = (x, emb, ctx), ["x", "emb", "ctx"]
+    elif extra == "emb":
+        inputs, inames = (x, emb), ["x", "emb"]
+    elif extra == "ctx":
+        inputs, inames = (x, ctx), ["x", "ctx"]
+    else:
+        inputs, inames = (x,), ["x"]
+
     with torch.no_grad():
-        ref = m(x, emb, ctx)
-    print(f"torch 输出 {tuple(ref.shape)}  absmax {float(ref.abs().max()):.3f}")
+        ref = net(*inputs)
+    print(f"[{args.part}] torch 输出 {tuple(ref.shape)}  absmax {float(ref.abs().max()):.3f}")
 
     buf = io.BytesIO()
     t0 = time.perf_counter()
-    torch.onnx.export(m, (x, emb, ctx), buf, input_names=["x", "emb", "ctx"],
+    torch.onnx.export(net, inputs, buf, input_names=inames,
                       output_names=["y"], opset_version=17, do_constant_folding=True, dynamo=False)
     print(f"ONNX {len(buf.getvalue())/1024/1024:.1f} MB  导出 {time.perf_counter()-t0:.2f}s（内存内）")
 
@@ -232,8 +366,7 @@ def main():
     comp = be.compile(graph)
     print(f"编译 {time.perf_counter()-t0:.1f}s")
 
-    feeds = {k: v.detach().cpu().numpy().astype(np.float32)
-             for k, v in (("x", x), ("emb", emb), ("ctx", ctx))}
+    feeds = {nm: t.detach().cpu().numpy().astype(np.float32) for nm, t in zip(inames, inputs)}
     comp.run(feeds)
     t0 = time.perf_counter()
     for _ in range(5):
@@ -248,6 +381,10 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+
+
 
 
 
