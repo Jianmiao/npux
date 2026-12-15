@@ -1,29 +1,3 @@
-# 虚拟环境与工具缓存
-.venv/
-.torch/
-.hf/
-.npuforge/
-.pytest_cache/
-__pycache__/
-*.py[cod]
-*.egg-info/
-
-# 大体积产物（不进仓库）
-bench/artifacts/
-bench/ir/
-gguf_decode/
-models/
-third_party/
-build/
-dist/
-
-# 编译产物与临时文件
-*.blob
-*.onnx.data
-probe/*.bin
-probe/*.blob
-_*.json
-_*.txt
-_*.onnx
-_*.xml
-_*.bin
+bench/_*
+bench/_ovmap_tmp/
+_dump_exports.py
