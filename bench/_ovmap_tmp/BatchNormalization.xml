@@ -1,0 +1,168 @@
+<?xml version="1.0"?>
+<net name="onnx_Frontend_IR" version="11">
+	<layers>
+		<layer id="0" name="x" type="Parameter" version="opset1">
+			<data shape="1,4,16,16" element_type="f32" />
+			<output>
+				<port id="0" precision="FP32" names="x">
+					<dim>1</dim>
+					<dim>4</dim>
+					<dim>16</dim>
+					<dim>16</dim>
+				</port>
+			</output>
+		</layer>
+		<layer id="1" name="s_compressed" type="Const" version="opset1">
+			<data element_type="f16" shape="4" offset="0" size="8" />
+			<output>
+				<port id="0" precision="FP16" names="s">
+					<dim>4</dim>
+				</port>
+			</output>
+		</layer>
+		<layer id="2" name="s" type="Convert" version="opset1">
+			<data destination_type="f32" />
+			<rt_info>
+				<attribute name="decompression" version="0" />
+			</rt_info>
+			<input>
+				<port id="0" precision="FP16">
+					<dim>4</dim>
+				</port>
+			</input>
+			<output>
+				<port id="1" precision="FP32">
+					<dim>4</dim>
+				</port>
+			</output>
+		</layer>
+		<layer id="3" name="b_compressed" type="Const" version="opset1">
+			<data element_type="f16" shape="4" offset="8" size="8" />
+			<output>
+				<port id="0" precision="FP16" names="b">
+					<dim>4</dim>
+				</port>
+			</output>
+		</layer>
+		<layer id="4" name="b" type="Convert" version="opset1">
+			<data destination_type="f32" />
+			<rt_info>
+				<attribute name="decompression" version="0" />
+			</rt_info>
+			<input>
+				<port id="0" precision="FP16">
+					<dim>4</dim>
+				</port>
+			</input>
+			<output>
+				<port id="1" precision="FP32">
+					<dim>4</dim>
+				</port>
+			</output>
+		</layer>
+		<layer id="5" name="m_compressed" type="Const" version="opset1">
+			<data element_type="f16" shape="4" offset="8" size="8" />
+			<output>
+				<port id="0" precision="FP16" names="m">
+					<dim>4</dim>
+				</port>
+			</output>
+		</layer>
+		<layer id="6" name="m" type="Convert" version="opset1">
+			<data destination_type="f32" />
+			<rt_info>
+				<attribute name="decompression" version="0" />
+			</rt_info>
+			<input>
+				<port id="0" precision="FP16">
+					<dim>4</dim>
+				</port>
+			</input>
+			<output>
+				<port id="1" precision="FP32">
+					<dim>4</dim>
+				</port>
+			</output>
+		</layer>
+		<layer id="7" name="v_compressed" type="Const" version="opset1">
+			<data element_type="f16" shape="4" offset="0" size="8" />
+			<output>
+				<port id="0" precision="FP16" names="v">
+					<dim>4</dim>
+				</port>
+			</output>
+		</layer>
+		<layer id="8" name="v" type="Convert" version="opset1">
+			<data destination_type="f32" />
+			<rt_info>
+				<attribute name="decompression" version="0" />
+			</rt_info>
+			<input>
+				<port id="0" precision="FP16">
+					<dim>4</dim>
+				</port>
+			</input>
+			<output>
+				<port id="1" precision="FP32">
+					<dim>4</dim>
+				</port>
+			</output>
+		</layer>
+		<layer id="9" name="o" type="BatchNormInference" version="opset5">
+			<data epsilon="1.0000000000000001e-05" />
+			<input>
+				<port id="0" precision="FP32">
+					<dim>1</dim>
+					<dim>4</dim>
+					<dim>16</dim>
+					<dim>16</dim>
+				</port>
+				<port id="1" precision="FP32">
+					<dim>4</dim>
+				</port>
+				<port id="2" precision="FP32">
+					<dim>4</dim>
+				</port>
+				<port id="3" precision="FP32">
+					<dim>4</dim>
+				</port>
+				<port id="4" precision="FP32">
+					<dim>4</dim>
+				</port>
+			</input>
+			<output>
+				<port id="5" precision="FP32" names="o">
+					<dim>1</dim>
+					<dim>4</dim>
+					<dim>16</dim>
+					<dim>16</dim>
+				</port>
+			</output>
+		</layer>
+		<layer id="10" name="o/sink_port_0" type="Result" version="opset1" output_names="o">
+			<input>
+				<port id="0" precision="FP32">
+					<dim>1</dim>
+					<dim>4</dim>
+					<dim>16</dim>
+					<dim>16</dim>
+				</port>
+			</input>
+		</layer>
+	</layers>
+	<edges>
+		<edge from-layer="0" from-port="0" to-layer="9" to-port="0" />
+		<edge from-layer="1" from-port="0" to-layer="2" to-port="0" />
+		<edge from-layer="2" from-port="1" to-layer="9" to-port="1" />
+		<edge from-layer="3" from-port="0" to-layer="4" to-port="0" />
+		<edge from-layer="4" from-port="1" to-layer="9" to-port="2" />
+		<edge from-layer="5" from-port="0" to-layer="6" to-port="0" />
+		<edge from-layer="6" from-port="1" to-layer="9" to-port="3" />
+		<edge from-layer="7" from-port="0" to-layer="8" to-port="0" />
+		<edge from-layer="8" from-port="1" to-layer="9" to-port="4" />
+		<edge from-layer="9" from-port="5" to-layer="10" to-port="0" />
+	</edges>
+	<rt_info>
+		<info name="OpenVINO Runtime" value="2026.4.1-22982-e213a147257-releases/2026/4" />
+	</rt_info>
+</net>

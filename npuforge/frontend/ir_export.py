@@ -1153,9 +1153,15 @@ class IrExporter:
             if gdt in ("int32", "float32", "float16", "int8", "uint8", "bool"):
                 et = {"int32": "i32", "float32": "f32", "float16": "f16",
                       "int8": "i8", "uint8": "u8", "bool": "boolean"}[gdt]
+        # 权重存 f16 时，torch 导出的图里还散落着「整数形状 → Cast 到 f32」的
+        # 标量链（var 的 1/N 就是这条链）。它们会和已经被存成 f16 的常量直接做
+        # 减法/乘法，vpux 的元素类型合并直接拒（f32 vs f16）。所以除真实权重
+        # 外的浮点 Cast 一律并到权重精度，图上只留一种浮点类型。
+        if et == "f32" and self.weight_dtype in ("float16", "bfloat16"):
+            et = "f16" if self.weight_dtype == "float16" else "bf16"
         lay = self._new_layer("Convert", op.name, data={"destination_type": et})
         self._bind_inputs(lay, op.inputs[:1])
-        dt = {"f32": "float32", "f16": "float16", "i32": "int32",
+        dt = {"f32": "float32", "f16": "float16", "bf16": "bfloat16", "i32": "int32",
               "i64": "int64", "u8": "uint8", "i8": "int8"}.get(et, "float32")
         self._bind_out(lay, op.outputs[0], self._shape_of_op_out(op), dt)
 
