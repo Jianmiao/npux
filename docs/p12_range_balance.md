@@ -388,3 +388,28 @@ key 更长才拆成算后除。self-attention 吃这个红利，cross-attention 
 剩 tr 整段还有 5.43e-3（两块串联的复合误差），比单段高一个档，
 但已经从 9.35e-3 下来近一半。要不要继续压，等出图看了再说——
 数值上的最后一位，比不上真图上一块色块重要。
+
+## 十五、8×8 golden 对拍：库里的 SDXLUNet 与 ComfyUI 原生 UNet 不一致（2026-12-16）
+
+### 事实
+- 用 `bench/comfy_unet_golden.py`（ComfyUI python，真 CLIP 条件、y=2816、t=800、seed 0、8×8）导出 golden，
+  `bench/unet_vs_golden.py`（项目 venv，`load_sdxl_unet` 同一份权重）对拍：
+  - ComfyUI 输出 absmax **3.234**，库里输出 absmax **1.403**
+  - 最大差 **2.90**，相对 **8.97e-1**，平均 6.89e-1
+- 结论：**此前「参数 2.567B 与 checkpoint 逐项对齐」只证明了参数量/键名一致，没有证明数值一致**。
+  这条要在文档里纠正：结构逆推对了，算子/细节仍有偏差。
+- `bench/comfy_unet_structure.py` 打印真实结构，与我们逆推的拓扑**完全一致**：
+  - in: conv_in / res320 / res320 / down / [res640+ST(depth2,h10)] ×2 / down / [res1280+ST(depth10,h20)] ×2
+  - mid: res + ST(depth10,h20) + res
+  - out: [res1280+ST10] ×3（第 3 个带 up）/ [res640+ST2] ×3（第 3 个带 up）/ res320 ×3
+  - out head: GroupNorm(32,320) + SiLU + Conv(4,320,3,3)
+  ⇒ 差异不在拓扑，在**算子细节**。
+
+### 已确认的第一处细节差异
+- ComfyUI 全部 norm 的 eps 都是 **1e-5**（resblock GroupNorm、out head GroupNorm、Transformer 的 LayerNorm 都是 1e-5）；
+  库里 `StaticGN` 默认 **1e-6**。需要全局改成 1e-5。
+
+### 待做
+- ComfyUI 的执行走的是 ModelPatcher 复制出来的模块，实例/类级 forward 钩子都抓不到中间量；
+  改法：自写 driver，按 `UNetModel._forward` 的顺序**自己调用** `unet.input_blocks/middle_block/output_blocks`，
+  记录逐段 absmax 与张量，再与库里逐段对拍，定位首个发散段。

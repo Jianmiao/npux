@@ -35,7 +35,7 @@ ADM = 2816
 class StaticGN(nn.Module):
     """GroupNorm 的静态写法：不走 torch 的动态 reshape。"""
 
-    def __init__(self, ch, groups=32, eps=1e-6):
+    def __init__(self, ch, groups=32, eps=1e-5):
         super().__init__()
         self.g, self.eps = groups, eps
         self.weight = nn.Parameter(torch.ones(ch))
@@ -105,7 +105,8 @@ class BasicBlock(nn.Module):
         self.ff = nn.Linear(dim * 4, dim)
 
     def forward(self, x, ctx):
-        x = x + self.a1(self.n1(x), x)
+        h = self.n1(x)
+        x = x + self.a1(h, h)      # self-attn 的 q/k/v 都来自归一化后的 n1(x)
         x = x + self.a2(self.n2(x), ctx)
         h = self.proj(self.n3(x))
         a, g = h.chunk(2, dim=-1)
@@ -130,12 +131,14 @@ class SpatialTransformer(nn.Module):
 
 
 class Downsample(nn.Module):
+    """ComfyUI：conv 3x3 stride2 padding=1（对称补零），不是「右下补边 + 无 pad」。"""
+
     def __init__(self, ch):
         super().__init__()
-        self.op = nn.Conv2d(ch, ch, 3, stride=2)
+        self.op = nn.Conv2d(ch, ch, 3, stride=2, padding=1)
 
     def forward(self, x):
-        return self.op(F.pad(x, (0, 1, 0, 1)))
+        return self.op(x)
 
 
 class Upsample(nn.Module):
