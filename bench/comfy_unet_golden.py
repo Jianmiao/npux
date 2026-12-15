@@ -17,6 +17,8 @@ CKPT = r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「�
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--latent", type=int, default=8)
+    ap.add_argument("--latent-h", type=int, default=0, help="非方图时给高（已按 8 的倍数补好）")
+    ap.add_argument("--latent-w", type=int, default=0, help="非方图时给宽")
     args = ap.parse_args()
 
     import numpy as np
@@ -38,7 +40,9 @@ def main():
     y = torch.cat([pooled.cpu(), flat], dim=1).float()
 
     torch.manual_seed(0)
-    x = torch.randn(1, 4, args.latent, args.latent)
+    lh = args.latent_h or args.latent
+    lw = args.latent_w or args.latent
+    x = torch.randn(1, 4, lh, lw)
 
     # 逐块量级：ComfyUI 的执行走的是「原始模块」，实例钩子抓不到，
     # 所以直接类级替换 TimestepEmbedSequential.forward

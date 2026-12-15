@@ -454,3 +454,21 @@ in5 10.388(9.445) / in6 12.847(12.992) / in7 5669.5(14.547!) / FINAL 1.403(3.234
 ### 提交
 `7552c33` 修 SDXL UNet 三处与真值不符的算子细节；新增 `comfy_unet_stages.py / comfy_unet_tensors.py /
 comfy_unet_structure.py / unet_stages_mine.py / unet_cmp_stages.py / unet_vs_golden.py` 六个对拍脚本。
+
+## 十七、真尺寸 NPU(f16) vs GPU(f16) 整条 UNet 对拍：相对 5.1e-3（2026-12-16）
+
+新脚本 `bench/npu_vs_gpu_unet.py`：stdin 收 `comfy_unet_golden.py --latent-h 136 --latent-w 240`
+打出的 base64(npz)（同一份 x/ctx/y 与 ComfyUI 原生 UNet 在 xpu fp16 上的输出），这边用同一份输入在真 NPU 上跑 24 段。
+
+| 项 | 数值 |
+|---|---|
+| 编译 | 659 s（3 进程） |
+| blob | 5319 MB |
+| 整条 UNet 一次前向 | **28.7 s** |
+| NPU 输出 absmax | 4.602（无 NaN） |
+| 对 GPU 最大差 / 相对 | 2.344e-2 / **5.10e-3** |
+| 平均差 / RMS | 2.13e-3 / 2.83e-3 |
+
+即整条 SDXL UNet 在真 NPU 上（f16 存储 + f16 计算）与 GPU fp16 的差在 0.5% 量级，
+**已经具备接采样器的精度条件**。下一步：LoRA 感知编译（把 Hyper-SDXL 8 步 LoRA 0.8 与月狐娘 LoRA 0.8 合进权重再编 blob）+ 采样循环，
+再谈 NPU/GPU 分工并行。
