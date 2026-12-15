@@ -413,3 +413,44 @@ key 更长才拆成算后除。self-attention 吃这个红利，cross-attention 
 - ComfyUI 的执行走的是 ModelPatcher 复制出来的模块，实例/类级 forward 钩子都抓不到中间量；
   改法：自写 driver，按 `UNetModel._forward` 的顺序**自己调用** `unet.input_blocks/middle_block/output_blocks`，
   记录逐段 absmax 与张量，再与库里逐段对拍，定位首个发散段。
+
+## 十六、定位并修掉三处算子 bug：8×8 与真值相对误差 2.1e-3，真尺寸 NaN 消失（2026-12-16）
+
+### 定位手段（可复用）
+- `bench/comfy_unet_stages.py`：**自己驱动** ComfyUI 的 UNet（按 `UNetModel._forward` 顺序手调
+  `input_blocks/middle_block/output_blocks`），逐段打 absmax。与官方 `unet(...)` 输出的差是 **0.000e+00**，
+  说明驱动忠实，逐段表可信。这绕开了「实例/类级 forward 钩子都抓不到」的问题。
+- `bench/comfy_unet_tensors.py` → `bench/unet_cmp_stages.py`：把 in4/in5/in6/in7 及
+  `in4_res/in4_tr/in7_res/in7_tr` 的张量跨进程导出（base64 npz 走 stdout，不落盘），逐段算相对误差。
+- `bench/unet_stages_mine.py`：项目侧同样的逐段表。
+
+### 第一个发散段（旧实现，8×8）
+```
+in0 1.669 / in1 3.179 / in2 3.275 / in3 5.789(真值 4.953) / in4 10.520(8.898)
+in5 10.388(9.445) / in6 12.847(12.992) / in7 5669.5(14.547!) / FINAL 1.403(3.234)
+```
+- `in2` 相对误差 2.3e-3 → 到此还是对的；`in3`（=Downsample）相对 1.3 → **Downsample 错**。
+- 修完 Downsample 后 `in4_res` 对得上（3.6e-3），`in4_tr` 相对 21% → **SpatialTransformer 错**；
+  1280 级 `in7_tr` 放大到 4009（真值 14.5），即 NaN 的真正来源。
+
+### 三处 bug（全部修在 `npuforge/diffusion/unet.py`）
+1. **Downsample**：ComfyUI 是 `conv3x3 stride2 padding=1`（对称补零）；我们原来是「右下补边 + conv 无 pad」。
+   → 改成 `nn.Conv2d(..., stride=2, padding=1)`，forward 直通。
+2. **self-attention 的 k/v 取错**：`BasicTransformerBlock` 里 ComfyUI 是
+   `n = norm1(x); attn1(q=n, kv=n)`；我们写成 `attn1(self.n1(x), x)`（q 归一化了、k/v 用的是原始 x）。
+   → 改成 `h = self.n1(x); x = x + self.a1(h, h)`。这一处就是 4000 倍放大的元凶。
+3. **GroupNorm eps**：ComfyUI 的 norm 实测 eps 全是 1e-5，`StaticGN` 默认从 1e-6 改成 1e-5（数值影响很小，2e-3 量级）。
+
+### 修后结果
+- 8×8 逐段全部对上（相对 4e-3 ~ 9e-3，残差是 golden 用 fp16、我们 f32 的舍入差）：
+  `in7 14.580(真值 14.547) / mid 24.621(24.625) / out2 61.459(61.563) / FINAL 3.231(3.234)`
+- 8×8 最终输出对 golden：**最大差 6.92e-3，相对 2.14e-3，平均 1.26e-3**。
+- 真尺寸 136×240（1080×1920 补边）在真 NPU 上重编译 24 段（3 进程 **652 s**，blob 5319 MB，全部常驻），
+  整条 UNet 一次前向 **26.2 s**，输出 absmax **5.402**，**无 NaN、无饱和**（修前是 in8_tr 全 NaN）。
+  作为对照，ComfyUI GPU fp16 同尺寸整链最终输出 max 4.95。
+- 注：`in7_tr` 那类「torch f32 也放大到 8.4e5」的现象随着 bug 修掉一并消失——它本来就是实现错误造成的，
+  不是 SDXL 固有性质，之前「该段输入离开训练分布」的猜测作废。
+
+### 提交
+`7552c33` 修 SDXL UNet 三处与真值不符的算子细节；新增 `comfy_unet_stages.py / comfy_unet_tensors.py /
+comfy_unet_structure.py / unet_stages_mine.py / unet_cmp_stages.py / unet_vs_golden.py` 六个对拍脚本。
