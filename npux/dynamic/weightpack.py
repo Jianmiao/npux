@@ -21,10 +21,36 @@ import json
 import os
 import shutil
 
-from .manifest import ALIGN, MANIFEST_VERSION, load_manifest, save_manifest
+import numpy as np
+
+from .manifest import ALIGN, MANIFEST_VERSION, align_up, load_manifest, save_manifest
 
 PACK_FORMAT = "npupack"
 PACK_VERSION = 1
+
+
+def _decode_entry_bytes(raw: bytes, w: dict, default_dtype: str, scale_raw: bytes | None = None):
+    """把池里一个权重条目的原始字节还原成 numpy 数组。
+
+    float16/float32 保持原生 dtype；bfloat16/int8 反量化/展开成 float32。
+    """
+    from .weight_codec import decode_bf16, decode_int8
+
+    dtype = str(w.get("dtype") or default_dtype)
+    shape = tuple(int(x) for x in (w.get("shape") or []))
+    if dtype == "float16":
+        return np.frombuffer(raw, dtype=np.float16).reshape(shape).copy()
+    if dtype == "float32":
+        return np.frombuffer(raw, dtype=np.float32).reshape(shape).copy()
+    if dtype in ("bfloat16", "bf16"):
+        return decode_bf16(raw, shape)
+    if dtype == "int8":
+        if scale_raw is None:
+            raise WeightPackError(
+                f"int8 权重 {w.get('name')!r} 缺少 per-channel scale（scale_offset/scale_nbytes）"
+            )
+        return decode_int8(raw, shape, scale_raw, w.get("scale_shape"))
+    raise WeightPackError(f"权重 {w.get('name')!r} 的存储 dtype {dtype!r} 暂不支持读取")
 
 
 class WeightPackError(ValueError):
@@ -347,6 +373,13 @@ class WeightPack:
                     raise WeightPackError(
                         f"segment {nm!r} 权重 {w.get('name')!r} 越界：offset={off} nbytes={nb} > pool={pool_bytes}"
                     )
+                if "scale_offset" in w:
+                    so, sn = int(w.get("scale_offset", 0)), int(w.get("scale_nbytes", 0))
+                    if so < 0 or sn <= 0 or (pool_bytes and so + sn > pool_bytes):
+                        raise WeightPackError(
+                            f"segment {nm!r} 权重 {w.get('name')!r} scale 越界："
+                            f"offset={so} nbytes={sn} > pool={pool_bytes}"
+                        )
         return {
             "name": self.name,
             "architecture": self.architecture,
@@ -383,6 +416,181 @@ class WeightPack:
             "transforms": d.get("transforms") or [],
             "metadata": d.get("metadata") or {},
         }
+
+    # ------------------------------------------------------------------ 权重读取 / 重打包
+    def _entry(self, name: str, segment: str | None = None) -> dict:
+        for seg in self.segments:
+            if segment is not None and seg.get("name") != segment:
+                continue
+            for w in seg.get("weights", []):
+                if w.get("name") == name or w.get("input") == name:
+                    return w
+        raise KeyError(f"WeightPack 里没有权重 {name!r}")
+
+    def read_weight_entry(self, w: dict, fp=None) -> np.ndarray:
+        """读取并解码单个权重条目（f16/f32 原生，bf16/int8 还原为 f32）。"""
+        if self.runtime_filled or not self.pool_path:
+            raise WeightPackError("runtime_filled 权重包的权重池在运行时才填充，无法静态读取")
+        own = fp is None
+        if own:
+            fp = open(self.pool_path, "rb")
+        try:
+            off, nb = int(w.get("offset", 0)), int(w.get("nbytes", 0))
+            fp.seek(off)
+            raw = fp.read(nb)
+            if len(raw) != nb:
+                raise WeightPackError(f"权重 {w.get('name')!r} 读取越界：offset={off} nbytes={nb}")
+            scale_raw = None
+            if "scale_offset" in w:
+                so, sn = int(w["scale_offset"]), int(w.get("scale_nbytes", 0))
+                fp.seek(so)
+                scale_raw = fp.read(sn)
+                if len(scale_raw) != sn:
+                    raise WeightPackError(f"权重 {w.get('name')!r} scale 读取越界")
+            return _decode_entry_bytes(raw, w, self.weight_dtype, scale_raw)
+        finally:
+            if own:
+                fp.close()
+
+    def read_weight(self, name: str, segment: str | None = None) -> np.ndarray:
+        """按权重名读取权重；bfloat16 与 int8 自动反量化成 float32。"""
+        return self.read_weight_entry(self._entry(name, segment))
+
+    def repack(
+        self,
+        out_dir: str,
+        weight_dtype: str = "bfloat16",
+        *,
+        bits: int = 8,
+        min_numel: int = 256,
+        log=None,
+    ) -> "WeightPack":
+        """按新的存储精度重新写一份自包含 WeightPack（blob/IR 原样复制）。
+
+        * ``float16`` / ``float32``：全部权重统一转成该浮点格式；
+        * ``bfloat16``：权重存 bf16 位模式（2 字节/元素），读取时还原为 f32；
+        * ``int8``：2D 且元素数 >= ``min_numel`` 的权重做 per-output-channel 对称量化，
+          int8 数据与 f32 scale 都放进 weights.bin（条目带 scale_offset/scale_nbytes）；
+          其余权重保留 float16（源 f32 则 float32）。
+        """
+        if self.runtime_filled:
+            raise WeightPackError("runtime_filled 权重包没有静态权重池，不能 repack")
+        if weight_dtype not in ("float16", "float32", "bfloat16", "int8"):
+            raise WeightPackError(f"repack 目标精度只支持 float16/float32/bfloat16/int8，收到 {weight_dtype!r}")
+        if bits != 8 and weight_dtype == "int8":
+            raise WeightPackError("当前 WeightPack repack 的 int8 只支持 8 bit（int4 仍是离线量化实验）")
+        out_abs = os.path.abspath(out_dir)
+        if out_abs == self.base_dir:
+            raise WeightPackError("repack 输出目录不能与源 pack 相同")
+        os.makedirs(out_abs, exist_ok=True)
+        if log is None:
+            log = lambda _m: None  # noqa: E731
+
+        new_data = json.loads(json.dumps(self.data, ensure_ascii=False))
+        pool = bytearray()
+        stats = {"weights": 0, "bf16": 0, "int8": 0, "kept_float": 0, "src_bytes": 0, "dst_bytes": 0}
+
+        def put(raw: bytes) -> int:
+            off = align_up(len(pool), ALIGN)
+            if off > len(pool):
+                pool.extend(b"\x00" * (off - len(pool)))
+            pool.extend(raw)
+            return int(off)
+
+        src_pool = open(self.pool_path, "rb")
+        try:
+            for seg in new_data.get("segments", []):
+                for w in seg.get("weights", []):
+                    arr = self.read_weight_entry(w, fp=src_pool)
+                    stats["weights"] += 1
+                    stats["src_bytes"] += arr.nbytes
+                    w.pop("scale_offset", None)
+                    w.pop("scale_nbytes", None)
+                    w.pop("scale_dtype", None)
+                    w.pop("scale_shape", None)
+                    shape = [int(x) for x in w.get("shape", arr.shape)]
+                    if weight_dtype == "bfloat16":
+                        from .weight_codec import encode_bf16
+
+                        raw = encode_bf16(arr)
+                        w["dtype"] = "bfloat16"
+                        stats["bf16"] += 1
+                    elif weight_dtype == "int8":
+                        from .weight_codec import encode_int8
+
+                        q = encode_int8(arr, bits=8, min_numel=min_numel)
+                        if q is not None:
+                            qraw, sraw, rows = q
+                            w["offset"] = put(qraw)
+                            w["nbytes"] = len(qraw)
+                            w["dtype"] = "int8"
+                            w["scale_offset"] = put(sraw)
+                            w["scale_nbytes"] = len(sraw)
+                            w["scale_dtype"] = "float32"
+                            w["scale_shape"] = [rows, 1]
+                            stats["int8"] += 1
+                            stats["dst_bytes"] += len(qraw) + len(sraw)
+                            continue
+                        keep = "float16" if arr.dtype == np.float16 else "float32"
+                        raw = np.ascontiguousarray(arr, dtype=np.float16 if keep == "float16" else np.float32).tobytes()
+                        w["dtype"] = keep
+                        stats["kept_float"] += 1
+                    elif weight_dtype == "float16":
+                        raw = np.ascontiguousarray(arr, dtype=np.float16).tobytes()
+                        w["dtype"] = "float16"
+                    else:
+                        raw = np.ascontiguousarray(arr, dtype=np.float32).tobytes()
+                        w["dtype"] = "float32"
+                    w["offset"] = put(raw)
+                    w["nbytes"] = len(raw)
+                    stats["dst_bytes"] += len(raw)
+        finally:
+            src_pool.close()
+        if len(pool) < ALIGN:
+            pool.extend(b"\x00" * (ALIGN - len(pool)))
+
+        # blob / IR 文件原样复制到新目录（保持相对路径）
+        for seg in new_data.get("segments", []):
+            for field in ("blob", "ir"):
+                rel = seg.get(field)
+                if not rel:
+                    continue
+                if os.path.isabs(rel):
+                    rel = os.path.basename(rel)
+                    seg[field] = rel
+                src = os.path.join(self.base_dir, rel)
+                dst = os.path.join(out_abs, rel)
+                if not os.path.isfile(src):
+                    raise WeightPackError(f"segment {seg.get('name')!r} 的 {field} 文件不存在：{src}")
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if os.path.abspath(src) != os.path.abspath(dst):
+                    shutil.copyfile(src, dst)
+
+        with open(os.path.join(out_abs, "weights.bin"), "wb") as f:
+            f.write(pool)
+        new_data["pool"] = "weights.bin"
+        new_data["pool_bytes"] = len(pool)
+        new_data["weight_dtype"] = weight_dtype
+        new_data["runtime_filled"] = False
+        new_data["total_weight_bytes"] = int(stats["dst_bytes"])
+        meta = dict(new_data.get("metadata") or {})
+        meta["repack"] = {
+            "from": self.weight_dtype, "to": weight_dtype, "bits": bits,
+            "min_numel": min_numel, "source_pool_bytes": self.pool_bytes,
+            "pool_bytes": len(pool), **{k: stats[k] for k in ("bf16", "int8", "kept_float")},
+        }
+        new_data["metadata"] = meta
+        new_data["fingerprint"] = _fingerprint(new_data)
+        pack_path = os.path.join(out_abs, "pack.json")
+        save_manifest(new_data, pack_path)
+        out = WeightPack(new_data, out_abs, pack_path=pack_path)
+        out.validate()
+        log(
+            f"[pack] repack {self.name}: {self.weight_dtype}->{weight_dtype}，"
+            f"pool {self.pool_bytes/1e6:.2f}MB -> {len(pool)/1e6:.2f}MB，"
+            f"int8={stats['int8']} bf16={stats['bf16']} kept={stats['kept_float']} → {pack_path}"
+        )
+        return out
 
     def open_runtime(self, **kwargs):
         """按本 pack 构造 DynamicModelRuntime（NPU 零拷贝池）。"""

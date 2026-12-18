@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## Unreleased — WeightPack 存储精度 bfloat16 / int8
+
+- 新增 `npux/dynamic/weight_codec.py`（bf16 位模式编解码、int8 per-channel 量化/反量化）；
+  `WeightPack` 新增 `read_weight()` / `read_weight_entry()` 与 `repack(out_dir, weight_dtype=...)`，
+  支持把 pack 重打包为 `bfloat16` 或 `int8`（scale 存同池并在条目记录 `scale_offset` 等）；
+  `IRSegmentExecutor` 可在 CPU/GPU 回退读取 bf16/int8 并反量化执行。
+- 实测：tiny pack repack 后 CPU IR 输出对比 f32：bf16/int8 均 cos > 0.9999；真实
+  `bert-base_ir` 14.17MB → int8 7.11MB（0.502×，4/9 权重被量化），`mobilenetv2_ir`
+  6.98MB → 5.71MB（0.817×，1/106 权重为 2D 被量化）。
+- 回归：新增 `tests/test_weight_codec.py` 4 项；全量 `pytest tests -q` **92 passed**。
+
 ## Unreleased — LLM WeightPack 会话与显式 KV cache 张量接口
 
 - 新增 `npux/llm/pack_session.py`：`build_llm_pack()` 把 prefill 序列桶与 decode cache

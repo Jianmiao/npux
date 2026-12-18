@@ -139,14 +139,33 @@ class IRSegmentExecutor(SegmentExecutor):
                 if not orig:
                     continue
                 dtype_name = str(w.get("dtype") or self.pack.weight_dtype)
+                shape = tuple(int(x) for x in (w.get("shape") or []))
+                offset = int(w.get("offset", 0))
+                nbytes = int(w.get("nbytes", 0))
+                if dtype_name in ("bfloat16", "bf16", "int8") or "scale_offset" in w:
+                    from .weightpack import _decode_entry_bytes
+
+                    f.seek(offset)
+                    raw = f.read(nbytes)
+                    if len(raw) != nbytes:
+                        raise IRSegmentError(
+                            f"segment {seg.get('name')!r} 权重 {orig!r} 读取越界："
+                            f"offset={offset} nbytes={nbytes} 实际={len(raw)}"
+                        )
+                    scale_raw = None
+                    if "scale_offset" in w:
+                        so, sn = int(w["scale_offset"]), int(w.get("scale_nbytes", 0))
+                        f.seek(so)
+                        scale_raw = f.read(sn)
+                        if len(scale_raw) != sn:
+                            raise IRSegmentError(f"segment {seg.get('name')!r} 权重 {orig!r} scale 读取越界")
+                    graph.weights[orig] = _decode_entry_bytes(raw, w, self.pack.weight_dtype, scale_raw)
+                    continue
                 np_dt = _WEIGHT_DTYPE.get(dtype_name)
                 if np_dt is None:
                     raise IRSegmentError(
                         f"segment {seg.get('name')!r} 权重 {orig!r} 的 dtype {dtype_name!r} 不支持在 CPU/GPU 执行"
                     )
-                shape = tuple(int(x) for x in (w.get("shape") or []))
-                nbytes = int(w.get("nbytes", int(np.prod(shape, dtype=np.int64)) * np.dtype(np_dt).itemsize))
-                offset = int(w.get("offset", 0))
                 f.seek(offset)
                 raw = f.read(nbytes)
                 if len(raw) != nbytes:
