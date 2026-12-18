@@ -94,6 +94,7 @@ def build_weightpack(
     transforms=None,
     metadata: dict | None = None,
     allow_missing_pool: bool = False,
+    include_onnx: bool = True,
     log=None,
 ) -> "WeightPack":
     """把动态 manifest 目录固化成 WeightPack。
@@ -174,6 +175,27 @@ def build_weightpack(
                 f"segment {seg.get('name')!r} blob_bytes={seg.get('blob_bytes')} "
                 f"与实际文件 {os.path.getsize(blob_abs)} 不一致"
             )
+
+    # 源 ONNX：保留进 onnx/<safe>.onnx，供 CPU/GPU OnnxSegmentExecutor 做跨设备执行/回退。
+    used_onnx: set[str] = set()
+    for i, seg in enumerate(pack.get("segments", [])):
+        onnx_rel = seg.get("onnx")
+        if not onnx_rel:
+            continue
+        if not include_onnx:
+            seg.pop("onnx", None)
+            seg.pop("onnx_bytes", None)
+            continue
+        safe = "".join(c if (c.isalnum() or c in "._-") else "_" for c in seg["name"] or f"seg{i}")
+        cand = safe + ".onnx"
+        k = 1
+        while cand in used_onnx:
+            cand = f"{safe}_{k}.onnx"
+            k += 1
+        used_onnx.add(cand)
+        seg["onnx"] = _rel_or_copied(onnx_rel, base_dir, out_dir, f"onnx/{cand}", log=log)
+        onnx_abs = os.path.join(out_dir, seg["onnx"])
+        seg["onnx_bytes"] = os.path.getsize(onnx_abs)
 
     # metadata / transforms
     meta_out = dict(m.get("metadata") or {})
@@ -309,6 +331,16 @@ class WeightPack:
                         f"segment {nm!r} blob_bytes={seg['blob_bytes']} 与文件 "
                         f"{os.path.getsize(bp)} 不一致"
                     )
+                onnx_rel = seg.get("onnx")
+                if onnx_rel:
+                    op = onnx_rel if os.path.isabs(onnx_rel) else os.path.join(self.base_dir, onnx_rel)
+                    if not os.path.isfile(op):
+                        raise WeightPackError(f"segment {nm!r} 的源 ONNX 不存在：{op}")
+                    if seg.get("onnx_bytes") and os.path.getsize(op) != int(seg["onnx_bytes"]):
+                        raise WeightPackError(
+                            f"segment {nm!r} onnx_bytes={seg['onnx_bytes']} 与文件 "
+                            f"{os.path.getsize(op)} 不一致"
+                        )
             for w in seg.get("weights", []):
                 n_tensors += 1
                 off = int(w.get("offset", 0))
@@ -351,6 +383,7 @@ class WeightPack:
             "segments": [s.get("name") for s in self.segments],
             "num_segments": len(self.segments),
             "num_tensors": sum(len(s.get("weights", [])) for s in self.segments),
+            "onnx_segments": [s.get("name") for s in self.segments if s.get("onnx")],
             "transforms": d.get("transforms") or [],
             "metadata": d.get("metadata") or {},
         }

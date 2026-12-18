@@ -1,6 +1,6 @@
 # NPUX — Intel NPU × XPU 自建推理后端
 
-[![tests](https://img.shields.io/badge/tests-62%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![tests](https://img.shields.io/badge/tests-69%20passed-brightgreen)](https://github.com/Jianmiao/npux)
 [![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
 
 NPUX 是一个面向 Intel Meteor Lake 平台的自研推理后端：核心路径绕开 OpenVINO runtime，
@@ -26,8 +26,8 @@ ONNX / safetensors / pth / gguf
 | 算子类型覆盖 | **59/62 = 95.16%**（口径见 `docs/coverage_gap.md`） |
 | 四格式加载 | `.onnx` / `.safetensors` / `.pth` / `.gguf`；同一权重重建出同一 SHA256 IR 指纹 |
 | 三端执行 | `device="cpu" / "npu" / "gpu"`；`"auto"` 按能力 + 代价模型切分 |
-| 通用权重包 | **WeightPack**：`pack.json + weights.bin + blobs/*.blob`，与模型架构解耦 |
-| 通用图与路由 | **SegmentGraph / RoutePlan / SegmentExecutor**；独立 CLI 与 HTTP 服务（Phase 1） |
+| 通用权重包 | **WeightPack**：`pack.json + weights.bin + blobs/*.blob + onnx/*.onnx`，与模型架构解耦 |
+| 通用图与路由 | **SegmentGraph / RoutePlan / OnnxSegmentExecutor**：NPU/CPU/GPU 跨设备 DAG、自动回退、多段合并打包、CLI 与 HTTP 服务 |
 | SDXL + ComfyUI | 共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
 | 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关） |
 | KV cache / 量化 | llama/qwen 构造器支持增量解码；int8 读取与反量化往返逐位一致 |
@@ -42,7 +42,10 @@ ONNX / safetensors / pth / gguf
   成图对纯 GPU PSNR 25.95 dB；10 步并行 API wall **155.56 s**、采样 117.41 s。
 - 通用 WeightPack（独立 CLI / HTTP）与原子图运行时逐位一致（maxabs=0.0）：
   mobilenetv2 池 6.98 MB / 106 张量 / 11.83 ms；bert-base 池 14.17 MB / 9 张量 / 49.09 ms。
-- 测试：`.\.venv\Scripts\python.exe -m pytest tests -q` → **62 passed**。
+- Phase 2 跨设备 DAG：真实 mobilenetv2 / bert-base 重打包含源 ONNX 后，新 pack NPU 输出与原 pack
+  **bit-exact（maxabs=0.0）**；CPU（OpenVINO）与 NPU 对拍 cos 0.999990 / 0.999999
+  （maxabs 1.2e-2 / 1.8e-2，来自 f16 权重与 CPU 浮点路径差异）。
+- 测试：`.\.venv\Scripts\python.exe -m pytest tests -q` → **69 passed**。
 
 ## 安装与跑通
 
@@ -54,7 +57,7 @@ cd npux
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,formats,hf]"
 .\.venv\Scripts\python.exe examples\mlp_e2e.py          # 最小端到端 + numpy 对拍
-.\.venv\Scripts\python.exe -m pytest tests -q            # 62 passed
+.\.venv\Scripts\python.exe -m pytest tests -q            # 69 passed
 ```
 
 `openvino` 可选，仅用于基线对照，不参与 NPU 运行路径。`models/` 与 `bench/artifacts/`
@@ -104,20 +107,30 @@ print(m.summary())
 .\.venv\Scripts\python.exe -m npux.dynamic.cli export-onnx model.onnx --out-dir out\pack_my `
     --name my_model --architecture my-arch --weight-dtype float16
 
+# 多段 ONNX → 单个 WeightPack（段间按张量名连线）
+.\.venv\Scripts\python.exe -m npux.dynamic.cli export-segments --out-dir out\pack_dag `
+    --segment seg_a=a.onnx --segment seg_b=b.onnx --name my_dag
+
 # 查看 / 校验
 .\.venv\Scripts\python.exe -m npux.dynamic.cli info out\pack_my\pack.json
 .\.venv\Scripts\python.exe -m npux.dynamic.cli validate out\pack_my\pack.json
 
-# 独立推理（输入输出均为 .npy）
+# 独立推理：默认 NPU，可指定 CPU/GPU 或逐段混合 plan，失败自动回退 CPU
 .\.venv\Scripts\python.exe -m npux.dynamic.cli run out\pack_my\pack.json `
     --input x=in\x.npy --out out\y.npy --repeat 3
+.\.venv\Scripts\python.exe -m npux.dynamic.cli run out\pack_dag\pack.json `
+    --plan '{"default":"npu","segments":{"seg_b":"cpu"}}' --fallback cpu `
+    --input x=in\x.npy --out out\y.npy
 
-# 本机 HTTP 服务（GET /health、GET /info、POST /run）
-.\.venv\Scripts\python.exe -m npux.dynamic.cli serve out\pack_my\pack.json --port 8765
+# 本机 HTTP 服务（GET /health、GET /info、POST /run；同样支持 --plan / --fallback）
+.\.venv\Scripts\python.exe -m npux.dynamic.cli serve out\pack_my\pack.json --port 8765 --plan cpu
 ```
 
-打包格式、SegmentGraph / RoutePlan 与 Phase 1 边界见
-[docs/generic_weightpack_phase1_2026-12-18.md](docs/generic_weightpack_phase1_2026-12-18.md)。
+Python 侧可直接用 `WeightPack`、`SegmentGraph`、`OnnxSegmentExecutor`、`build_segment_pack` 和
+`run_pack` 组合跨设备 DAG；打包格式、SegmentGraph / RoutePlan 与 Phase 1 边界见
+[docs/generic_weightpack_phase1_2026-12-18.md](docs/generic_weightpack_phase1_2026-12-18.md)，
+Phase 2 跨设备执行/回退/多段合并见
+[docs/generic_weightpack_phase2_2026-12-18.md](docs/generic_weightpack_phase2_2026-12-18.md)。
 
 ### ComfyUI 插件（SDXL，NPU + GPU 并行）
 
@@ -158,7 +171,7 @@ print(m.summary())
 .\.venv\Scripts\python.exe bench\p7_duel.py --reps 50     # vs OpenVINO NPU，同轮打乱顺序
 .\.venv\Scripts\python.exe bench\selfcheck.py             # 快检 7 项
 .\.venv\Scripts\python.exe bench\selfcheck.py --full      # 全量 12 项（发布闸）
-.\.venv\Scripts\python.exe -m pytest tests -q             # 62 项
+.\.venv\Scripts\python.exe -m pytest tests -q             # 69 项
 ```
 
 每个基准脚本会落一份同名 `.json`，数字以文件为准；进度与取舍记录在
@@ -175,18 +188,19 @@ npux/
   backends/         npu / cpu / gpu
   schedule/         代价模型与 DP 切分
   diffusion/        SDXL 动态 UNet、共享权重池、分段/布局/LoRA
-  dynamic/          WeightPack、SegmentGraph、RoutePlan、CLI、HTTP、ComfyUI hooks
+  dynamic/          WeightPack、SegmentGraph、RoutePlan、OnnxSegmentExecutor、多段打包、CLI、HTTP、ComfyUI hooks
 comfy_plugin/
   ComfyUI-NPUX/     ComfyUI 插件：prestartup、节点、配置模板
 bench/              可复现脚本与结果
-docs/               roadmap（进度权威）、goal、coverage_gap、blob_re、generic_weightpack_phase1
-tests/              62 项单测
+docs/               roadmap（进度权威）、goal、coverage_gap、blob_re、generic_weightpack_phase1/2
+tests/              69 项单测
 ```
 
 ## 已知限制
 
-- 任意模型通用路径目前只接了独立 NPU executor；通用段级 GPU/CPU executor 与自动 RoutePlan
-  仍在 Phase 2，当前真正的 NPU+GPU 并行由 SDXL/ComfyUI 专用路径提供。
+- 通用路径的跨设备执行/回退/多段合并已在 Phase 2 打通，但 **自动** 生成 RoutePlan 的代价模型尚未接入，
+  目前需显式指定设备或逐段 plan；CPU/GPU 执行依赖 pack 内保留的源 ONNX 与 OpenVINO（或 onnxruntime）。
+- SDXL ComfyUI 插件仍走专用路径，尚未切到通用 WeightPack + SegmentGraph 薄适配层。
 - SDXL ComfyUI 插件绑定单一 SDXL checkpoint、单一池与 240×135 latent（1080×1920 竖图）；
   换 checkpoint/LoRA 需要重新建池并重启 ComfyUI。
 - Meteor Lake NPU **不支持动态 shape**，必须 bucketing；桶外默认回 CPU。

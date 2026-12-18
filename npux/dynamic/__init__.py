@@ -29,6 +29,12 @@ def __getattr__(name):
     if name == "build_dynamic_onnx":
         from .exporter import build_dynamic_onnx
         return build_dynamic_onnx
+    if name == "build_segment_pack":
+        from .multi_export import build_segment_pack
+        return build_segment_pack
+    if name in ("OnnxSegmentExecutor", "OnnxSegmentError"):
+        from . import onnx_executor
+        return getattr(onnx_executor, name)
     if name == "XpuWeightStager":
         from .xpu_bridge import XpuWeightStager
         return XpuWeightStager
@@ -56,6 +62,9 @@ __all__ = [
     "load_manifest",
     "save_manifest",
     "build_dynamic_onnx",
+    "build_segment_pack",
+    "OnnxSegmentExecutor",
+    "OnnxSegmentError",
     "DynamicModelRuntime",
     "WeightPack",
     "WeightPackError",

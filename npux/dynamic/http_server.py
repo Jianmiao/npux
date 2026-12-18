@@ -71,11 +71,15 @@ class PackService:
     """把 WeightPack + SegmentGraph + 后端 executor 封成线程内可调用的服务对象。
 
     HTTP handler 之外也可直接被其他 Python 服务/测试复用。
+    - 不传 executors 时按 plan 按需创建 NPU runtime 与 CPU/GPU OnnxSegmentExecutor；
+      只有 plan 真的用到 NPU 才打开 NPU runtime；
+    - 默认 ``fallback="cpu"``：NPU 段执行失败时自动回退 CPU ONNX（需 pack 含源 ONNX）；
+      传 ``fallback=None`` 可关闭。
     """
 
     def __init__(self, pack: WeightPack | str | None = None, *,
                  executors=None, runtime=None, plan=None,
-                 runtime_kwargs: dict | None = None, log=print):
+                 runtime_kwargs: dict | None = None, fallback=None, log=print):
         if pack is None:
             raise ValueError("PackService 需要 pack 或 executors")
         self.pack = pack if isinstance(pack, WeightPack) else WeightPack.load(pack)
@@ -85,22 +89,66 @@ class PackService:
         self.plan = RoutePlan.from_obj(plan)
         self.plan.validate(self.graph.seg_by_name.keys())
         self.log = log or (lambda _s: None)
-        self.runtime = None
+        self.runtime = runtime
         self._owns_runtime = False
-        if executors is None:
-            self.runtime = runtime or DynamicModelRuntime(
-                self.pack.pack_path or self.pack.base_dir, **(runtime_kwargs or {})
-            )
-            self._owns_runtime = runtime is None
-            executors = {"npu": NPUExecutor(self.runtime)}
-        self.executors = executors
+        self._runtime_kwargs = dict(runtime_kwargs or {})
+        self._custom_executors = executors
+        if executors is None and fallback is None:
+            fallback = "cpu"
+        self.fallback = fallback
+        self._onnx_execs: dict[str, object] = {}
+        self.executors = executors if executors is not None else {}
+
+    def _get_onnx_exec(self, dev: str):
+        from .onnx_executor import OnnxSegmentExecutor
+
+        dev = str(dev).lower()
+        if dev not in ("cpu", "gpu"):
+            raise ValueError(f"PackService fallback/plan 只支持 cpu/gpu，收到 {dev!r}")
+        if dev not in self._onnx_execs:
+            self._onnx_execs[dev] = OnnxSegmentExecutor(self.pack, device=dev, log=self.log)
+        return self._onnx_execs[dev]
+
+    def _resolve_fallback(self, plan: RoutePlan):
+        fb = self.fallback
+        if not fb:
+            return None
+        if isinstance(fb, str):
+            fdev = fb.lower()
+            if fdev not in ("cpu", "gpu"):
+                raise ValueError(f"fallback 只支持 cpu/gpu 或 executor，收到 {fb!r}")
+            try:
+                return self._get_onnx_exec(fdev)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"[service] 警告：{fdev} 回退执行器不可用（{exc}）")
+                return None
+        return fb
+
+    def _ensure_executors(self, plan: RoutePlan):
+        if self._custom_executors is not None:
+            return self._custom_executors, self._resolve_fallback(plan)
+        needed = {plan.device_for(nm) for nm in self.graph.seg_by_name}
+        ex_map: dict[str, object] = {}
+        if "npu" in needed:
+            if self.runtime is None:
+                self.runtime = DynamicModelRuntime(
+                    self.pack.pack_path or self.pack.base_dir, **self._runtime_kwargs
+                )
+                self._owns_runtime = True
+            ex_map["npu"] = NPUExecutor(self.runtime)
+        for dev in sorted(needed - {"npu"}):
+            if dev not in ("cpu", "gpu"):
+                raise ValueError(f"RoutePlan 使用了未知设备 {dev!r}；可用：npu / cpu / gpu")
+            ex_map[dev] = self._get_onnx_exec(dev)
+        return ex_map, self._resolve_fallback(plan)
 
     def run(self, feeds: dict[str, np.ndarray], plan=None):
         use_plan = RoutePlan.from_obj(plan) if plan is not None else self.plan
         use_plan.validate(self.graph.seg_by_name.keys())
         rec: list[dict] = []
+        ex_map, fb = self._ensure_executors(use_plan)
         t0 = time.perf_counter()
-        outs = self.graph.run(self.executors, feeds, plan=use_plan, record=rec)
+        outs = self.graph.run(ex_map, feeds, plan=use_plan, record=rec, fallback=fb)
         wall = time.perf_counter() - t0
         return outs, {"avg_wall_s": round(wall, 6), "record": rec, "plan": use_plan.to_dict()}
 
@@ -108,6 +156,13 @@ class PackService:
         if self.runtime is not None and self._owns_runtime:
             self.runtime.close()
             self.runtime = None
+            self._owns_runtime = False
+        for ex in list(self._onnx_execs.values()):
+            try:
+                ex.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._onnx_execs.clear()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -179,9 +234,9 @@ class PackHTTPServer(HTTPServer):
 
 def make_server(pack: WeightPack | str, host: str = "127.0.0.1", port: int = 8765, *,
                 plan=None, executors=None, runtime=None, runtime_kwargs=None,
-                log=print, verbose: bool = False) -> PackHTTPServer:
+                fallback=None, log=print, verbose: bool = False) -> PackHTTPServer:
     svc = PackService(pack, executors=executors, runtime=runtime, plan=plan,
-                      runtime_kwargs=runtime_kwargs, log=log)
+                      runtime_kwargs=runtime_kwargs, fallback=fallback, log=log)
     return PackHTTPServer((host, int(port)), svc, verbose=verbose)
 
 

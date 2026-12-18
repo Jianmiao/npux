@@ -241,6 +241,10 @@ def build_dynamic_onnx(
                 "outputs": output_meta,
                 "weights": extracted,
                 "lazy": False,
+                # 保留源 ONNX 路径；build_weightpack 会按需把它复制进包的 onnx/ 目录，
+                # 供 GPU/CPU OnnxSegmentExecutor 做跨设备执行与回退。
+                "onnx": onnx_path,
+                "onnx_bytes": os.path.getsize(onnx_path),
             }
         ],
         "metadata": {

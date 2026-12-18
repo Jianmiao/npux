@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## Unreleased — 通用化 Phase 2（跨设备 DAG / CPU/GPU 执行回退 / 多段合并打包）
+
+- WeightPack 默认保留每段源 ONNX 到 `onnx/<safe>.onnx`（`include_onnx`，CLI `--no-onnx` 可关闭），
+  `validate()` 校验源 ONNX 存在与字节数，`info()` 增加 `onnx_segments`。
+- 新增 `OnnxSegmentExecutor`（OpenVINO 优先 / ONNX Runtime 备选）在 CPU/GPU 上执行 pack 内 ONNX segment；
+  输入输出语义名与 `SegmentGraph` 对齐，OpenVINO 融合改名时按端口位置映射。
+- `SegmentGraph.run(..., fallback=...)` 支持单 executor 或按段/设备映射的 fallback，失败时在 record 写入
+  `fallback_from` / `fallback_error`；`open_pack_executors` / `run_pack` 按 RoutePlan 按需创建执行器，
+  仅 plan 用到 NPU 时才打开 NPU runtime，默认 NPU 失败回退 CPU。
+- 新增 `build_segment_pack()`：多段 ONNX → 单个自包含 WeightPack（256B 对齐合并权重池、`<seg>::`
+  权重前缀、保留 blob/源 ONNX、自动校验 SegmentGraph DAG）；CLI 新增 `export-segments` 子命令。
+- CLI `run` 支持 `--plan`（设备名/JSON/JSON 文件）与 `--fallback cpu|gpu|none`；`serve` 与 `PackService`
+  同步支持多设备 plan、懒创建执行器与默认 CPU 回退。
+- 回归：新增 `tests/test_phase2_dynamic.py` 7 项，`pytest tests -q` **69 passed**；真实 mobilenetv2 /
+  bert-base 重导出 pack NPU 输出与原 pack bit-exact（maxabs=0.0），CPU(OpenVINO) 对拍 cos ≥0.99999。
+
 ## Unreleased — 更名 NPUX
 
 - 项目/品牌统一更名为 **NPUX**（NPU × XPU）；Python 包名统一为 `npux`，所有 import、CLI `python -m npux...`、环境变量 `NPUX_*`、缓存目录 `.npux` 同步更新。

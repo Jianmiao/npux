@@ -6,6 +6,10 @@
     python -m npux.dynamic.cli export-onnx model.onnx --out-dir out/pack_my \
         --name my_model --architecture my-arch --weight-dtype float16
 
+    # 多个 ONNX segment → 单个 WeightPack
+    python -m npux.dynamic.cli export-segments --out-dir out/pack_dag \
+        --segment seg_a=a.onnx --segment seg_b=b.onnx --architecture my-dag
+
     # 已有 manifest.json → 固化进新目录
     python -m npux.dynamic.cli pack manifest.json --out-dir out/pack_my \
         --name my_model --architecture my-arch
@@ -83,7 +87,44 @@ def cmd_export_onnx(args) -> int:
         architecture=args.architecture,
         metadata=_parse_kv(args.metadata),
         transforms=transforms,
+        include_onnx=not args.no_onnx,
         log=_stderr_log if args.verbose else (lambda _s: None),
+    )
+    print(json.dumps(pack.info(), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _parse_segments(specs: list[str]) -> list[dict]:
+    out = []
+    for item in specs or []:
+        if "=" in item:
+            name, path = item.split("=", 1)
+            name = name.strip()
+            path = path.strip()
+            if not name or not path:
+                raise SystemExit(f"--segment 需要 name=path.onnx，收到 {item!r}")
+            out.append({"name": name, "onnx": path})
+        else:
+            out.append({"onnx": item})
+    return out
+
+
+def cmd_export_segments(args) -> int:
+    from .multi_export import build_segment_pack
+
+    specs = _parse_segments(args.segment)
+    log = _stderr_log if args.verbose else (lambda _s: None)
+    transforms = _parse_transforms(args.transform)
+    pack = build_segment_pack(
+        specs,
+        args.out_dir,
+        name=args.name,
+        architecture=args.architecture or "generic-multi-segment",
+        weight_dtype=args.weight_dtype,
+        metadata=_parse_kv(args.metadata),
+        include_onnx=not args.no_onnx,
+        transforms=transforms,
+        log=log,
     )
     print(json.dumps(pack.info(), ensure_ascii=False, indent=2))
     return 0
@@ -100,6 +141,7 @@ def cmd_pack(args) -> int:
         metadata=_parse_kv(args.metadata),
         transforms=_parse_transforms(args.transform),
         allow_missing_pool=args.allow_missing_pool,
+        include_onnx=not args.no_onnx,
         log=_stderr_log,
     )
     print(json.dumps(pack.info(), ensure_ascii=False, indent=2))
@@ -147,8 +189,7 @@ def _load_plan(spec: str | None):
 
 
 def cmd_run(args) -> int:
-    from .runtime import DynamicModelRuntime
-    from .segment_graph import NPUExecutor, RoutePlan, SegmentGraph
+    from .segment_graph import RoutePlan, SegmentGraph, open_pack_executors
     from .weightpack import WeightPack
 
     pack = WeightPack.load(args.pack)
@@ -164,19 +205,23 @@ def cmd_run(args) -> int:
     if extra:
         print(f"[warn] 输入里有多余张量，将被忽略：{extra}", file=sys.stderr)
 
-    rt = DynamicModelRuntime(pack.pack_path or pack.base_dir, log=_stderr_log if args.verbose else (lambda _s: None))
-    records: list[dict] = []
+    log_fn = _stderr_log if args.verbose else (lambda _s: None)
+    fallback = None if args.fallback == "none" else args.fallback
+    rec: list[dict] = []
+    outs = None
+    _, graph, plan_obj, ex_map, fb_obj, close_fn, devices = open_pack_executors(
+        pack, plan=plan, fallback=fallback, log=log_fn,
+    )
     try:
-        ex = {"npu": NPUExecutor(rt)}
         t0 = time.perf_counter()
-        outs = None
         for _ in range(max(1, args.repeat)):
-            records.clear()
-            outs = graph.run(ex, feeds, plan=plan, record=records)
+            rec.clear()
+            outs = graph.run(ex_map, feeds, plan=plan_obj, record=rec, fallback=fb_obj)
         wall = (time.perf_counter() - t0) / max(1, args.repeat)
     finally:
-        rt.close()
+        close_fn()
     assert outs is not None
+    records = list(rec)
 
     if args.out:
         if args.out.lower().endswith(".npy"):
@@ -196,6 +241,9 @@ def cmd_run(args) -> int:
         "outputs": {k: {"shape": list(v.shape), "dtype": str(v.dtype)} for k, v in outs.items()},
         "avg_wall_s": round(wall, 6),
         "repeat": max(1, args.repeat),
+        "plan": plan_obj.to_dict(),
+        "devices": devices,
+        "fallback": fallback,
         "record": records,
     }
     if args.record_out:
@@ -213,6 +261,7 @@ def cmd_serve(args) -> int:
         host=args.host,
         port=args.port,
         plan=_load_plan(args.plan),
+        fallback=None if args.fallback == "none" else args.fallback,
         log=_stderr_log,
         verbose=args.verbose,
     )
@@ -234,8 +283,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save-dynamic-onnx", action="store_true")
     p.add_argument("--metadata", action="append", default=[], help="key=value，可重复")
     p.add_argument("--transform", action="append", default=[], help="JSON 对象，可重复")
+    p.add_argument("--no-onnx", action="store_true", help="打包时不保留源 ONNX（不允许 CPU/GPU 回退）")
     p.add_argument("--verbose", action="store_true")
     p.set_defaults(func=cmd_export_onnx)
+
+    p = sub.add_parser("export-segments", help="多个 ONNX segment → 单个 WeightPack（跨设备 DAG）")
+    p.add_argument("--out-dir", required=True)
+    p.add_argument("--segment", action="append", required=True,
+                   help="name=path.onnx 或 path.onnx，可重复（顺序即拓扑提示）")
+    p.add_argument("--name", default=None)
+    p.add_argument("--architecture", default="generic-multi-segment")
+    p.add_argument("--weight-dtype", default="float16", choices=["float16", "float32"])
+    p.add_argument("--metadata", action="append", default=[])
+    p.add_argument("--transform", action="append", default=[])
+    p.add_argument("--no-onnx", action="store_true")
+    p.add_argument("--verbose", action="store_true")
+    p.set_defaults(func=cmd_export_segments)
 
     p = sub.add_parser("pack", help="已有 manifest.json → WeightPack")
     p.add_argument("manifest")
@@ -246,6 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--transform", action="append", default=[])
     p.add_argument("--allow-missing-pool", action="store_true",
                    help="允许 runtime_filled 模型（如 SDXL 运行时从 checkpoint 灌池）")
+    p.add_argument("--no-onnx", action="store_true", help="打包时不保留源 ONNX")
     p.set_defaults(func=cmd_pack)
 
     p = sub.add_parser("info", help="查看 pack 元信息")
@@ -262,6 +326,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--input", action="append", default=[], help="name=path.npy，可重复")
     p.add_argument("--out", default=None, help="单输出 .npy 文件或输出目录")
     p.add_argument("--plan", default=None, help="设备路由 JSON 文件/字符串/设备名（默认 npu）")
+    p.add_argument("--fallback", default="cpu", choices=["cpu", "gpu", "none"],
+                   help="主设备失败时的回退（默认 cpu；none 关闭）")
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--record-out", default=None)
     p.add_argument("--verbose", action="store_true")
@@ -272,6 +338,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--plan", default=None)
+    p.add_argument("--fallback", default="cpu", choices=["cpu", "gpu", "none"],
+                   help="主设备失败时的回退（默认 cpu；none 关闭）")
     p.add_argument("--verbose", action="store_true")
     p.set_defaults(func=cmd_serve)
     return ap

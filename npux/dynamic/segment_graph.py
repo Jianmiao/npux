@@ -241,17 +241,36 @@ class SegmentGraph:
 
     def run(self, executors, feeds: Mapping[str, np.ndarray],
             plan: RoutePlan | str | dict | None = None,
-            *, record: list[dict] | None = None) -> dict[str, np.ndarray]:
+            *, record: list[dict] | None = None,
+            fallback: SegmentExecutor | Mapping[str, SegmentExecutor] | None = None,
+            ) -> dict[str, np.ndarray]:
         """按拓扑顺序执行全图。
 
         ``executors``:
           - 单个 executor（所有段共用；plan 被忽略）；
           - ``{设备名: executor}``：按 plan 的 ``device_for(seg)`` 选后端；
           - ``{段名: executor}``：逐段直派（未出现的段缺省走 plan）。
+        ``fallback``:
+          - 单个 executor 或 ``{段名/设备名: executor}``；某段主执行器抛异常时
+            自动改走 fallback，并在 record 里标记 ``fallback_from`` / ``fallback_error``。
         """
         plan = RoutePlan.from_obj(plan)
         plan.validate(self.seg_by_name.keys())
         by_seg, universal = self.resolve_executors(executors)
+        fb_any = None
+        fb_by_seg: dict[str, SegmentExecutor] = {}
+        fb_by_dev: dict[str, SegmentExecutor] = {}
+        if fallback is not None:
+            if isinstance(fallback, SegmentExecutor) or hasattr(fallback, "run_segment"):
+                fb_any = fallback
+            elif isinstance(fallback, Mapping):
+                for k, v in fallback.items():
+                    if k in self.seg_by_name:
+                        fb_by_seg[str(k)] = v
+                    else:
+                        fb_by_dev[str(k)] = v
+            else:
+                raise TypeError(f"不支持的 fallback 类型：{type(fallback).__name__}")
         vals: dict[str, np.ndarray] = {}
         missing = [t for t in self.inputs if t not in feeds]
         if missing:
@@ -279,7 +298,28 @@ class SegmentGraph:
                         f"可用设备/段：{list(by_seg)}"
                     )
             t0 = time.perf_counter()
-            out = ex.run_segment(seg, seg_feeds)
+            fb_info: dict | None = None
+            try:
+                out = ex.run_segment(seg, seg_feeds)
+                actual_dev = dev
+            except Exception as primary_err:  # noqa: BLE001
+                fb = fb_by_seg.get(seg_name) or fb_by_dev.get(dev) or fb_any
+                if fb is None or fb is ex:
+                    raise
+                fb_dev = getattr(fb, "name", "fallback")
+                try:
+                    out = fb.run_segment(seg, seg_feeds)
+                except Exception as fb_err:  # noqa: BLE001
+                    raise SegmentGraphError(
+                        f"segment {seg_name!r} 在 {dev!r} 执行失败"
+                        f"（{type(primary_err).__name__}: {primary_err}），"
+                        f"回退到 {fb_dev!r} 也失败（{type(fb_err).__name__}: {fb_err}）"
+                    ) from fb_err
+                actual_dev = fb_dev
+                fb_info = {
+                    "fallback_from": dev,
+                    "fallback_error": f"{type(primary_err).__name__}: {primary_err}",
+                }
             if not isinstance(out, Mapping):
                 raise SegmentGraphError(f"segment {seg_name!r} 的 executor 未返回 dict")
             seg_out = [_io_name(o) for o in seg.get("outputs", [])]
@@ -288,35 +328,133 @@ class SegmentGraph:
                     raise SegmentGraphError(f"segment {seg_name!r} 未返回输出 {t!r}（实际 {list(out)}）")
                 vals[t] = np.asarray(out[t])
             if record is not None:
-                record.append({
+                entry = {
                     "segment": seg_name,
-                    "device": dev,
+                    "device": actual_dev,
                     "wall_s": round(time.perf_counter() - t0, 6),
                     "outputs": list(seg_out),
-                })
+                }
+                if fb_info:
+                    entry.update(fb_info)
+                record.append(entry)
         missing_out = [t for t in self.outputs if t not in vals]
         if missing_out:
             raise SegmentGraphError(f"缺少图输出：{missing_out}")
         return {t: vals[t] for t in self.outputs}
 
 
+def open_pack_executors(pack, plan=None, *, fallback="cpu", executors=None,
+                        runtime_kwargs: dict | None = None, log=print):
+    """按 WeightPack + RoutePlan 构造执行器集合，返回可复用的一次会话资源。
+
+    返回 ``(pack, graph, plan_obj, ex_map, fallback_obj, close_fn, devices)``；
+    ``close_fn()`` 负责关闭本次打开的 NPU runtime / ONNX executor。
+    """
+    from .weightpack import WeightPack
+
+    pack_obj = pack if isinstance(pack, WeightPack) else WeightPack.load(pack)
+    graph = SegmentGraph.from_manifest(pack_obj.to_manifest())
+    plan_obj = RoutePlan.from_obj(plan)
+    plan_obj.validate(graph.seg_by_name.keys())
+    log_fn = log or (lambda _s: None)
+
+    from .onnx_executor import OnnxSegmentExecutor
+
+    rt = None
+    onnx_execs: dict[str, OnnxSegmentExecutor] = {}
+
+    def _get_onnx(dev: str) -> OnnxSegmentExecutor:
+        if dev not in onnx_execs:
+            onnx_execs[dev] = OnnxSegmentExecutor(pack_obj, device=dev, log=log_fn)
+        return onnx_execs[dev]
+
+    def _resolve_fallback():
+        if not fallback:
+            return None
+        if isinstance(fallback, str):
+            fdev = fallback.lower()
+            if fdev not in ("cpu", "gpu"):
+                raise ValueError(f"fallback 只支持 cpu/gpu 或 executor/mapping，收到 {fallback!r}")
+            try:
+                return _get_onnx(fdev)
+            except Exception as exc:  # noqa: BLE001
+                log_fn(f"[run_pack] 警告：{fdev} 回退执行器不可用（{exc}），继续按 plan 执行")
+                return None
+        return fallback
+
+    def _close():
+        if rt is not None:
+            try:
+                rt.close()
+            except Exception:  # noqa: BLE001
+                pass
+        for ex in onnx_execs.values():
+            try:
+                ex.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    try:
+        if executors is not None:
+            ex_map = executors
+            fb_obj = _resolve_fallback()
+            devices = list(ex_map) if isinstance(ex_map, Mapping) else ["custom"]
+        else:
+            needed = {plan_obj.device_for(nm) for nm in graph.seg_by_name}
+            ex_map = {}
+            if "npu" in needed:
+                rt = pack_obj.open_runtime(**(runtime_kwargs or {}))
+                ex_map["npu"] = NPUExecutor(rt)
+            for dev in sorted(needed - {"npu"}):
+                if dev not in ("cpu", "gpu"):
+                    _close()
+                    raise SegmentGraphError(
+                        f"RoutePlan 使用了未知设备 {dev!r}；可用：npu / cpu / gpu"
+                    )
+                ex_map[dev] = _get_onnx(dev)
+            fb_obj = _resolve_fallback()
+            devices = sorted(needed)
+    except Exception:
+        _close()
+        raise
+    return pack_obj, graph, plan_obj, ex_map, fb_obj, _close, devices
+
+
 def run_pack(pack_path: str, feeds: Mapping[str, np.ndarray], *,
              plan: RoutePlan | str | dict | None = None,
              record: list[dict] | None = None,
              runtime_kwargs: dict | None = None,
+             fallback: str | SegmentExecutor | Mapping | None = "cpu",
+             executors=None,
              log=print) -> tuple[dict[str, np.ndarray], dict]:
-    """独立 CLI/脚本入口：加载 WeightPack → NPU 池 runtime → 执行全图 → 关闭。"""
+    """独立 CLI/脚本入口：加载 WeightPack → 按 RoutePlan 调度设备 → 执行全图。
+
+    - plan 默认 ``npu``；路由到 ``cpu``/``gpu`` 的段用 ``OnnxSegmentExecutor``
+      （从 pack 内保留的源 ONNX 执行，需 openvino 或 onnxruntime）；
+    - ``fallback`` 默认 ``"cpu"``：NPU 段失败时自动回退到 CPU ONNX 执行；
+      传 ``None``/``False`` 可关闭；
+    - 只有 plan 确实用到 ``npu`` 时才打开 NPU runtime，纯 CPU/GPU 计划不需要 NPU。
+    """
     from .weightpack import WeightPack
 
-    pack = WeightPack.load(pack_path)
-    info = pack.validate()
-    graph = SegmentGraph.from_manifest(pack.to_manifest())
-    rt = pack.open_runtime(**(runtime_kwargs or {}))
+    pack_obj = pack_path if isinstance(pack_path, WeightPack) else WeightPack.load(pack_path)
+    info = pack_obj.validate()
+    rec = record if record is not None else []
+    pack_obj, graph, plan_obj, ex_map, fb_obj, close_fn, devices = open_pack_executors(
+        pack_obj, plan=plan, fallback=fallback, executors=executors,
+        runtime_kwargs=runtime_kwargs, log=log,
+    )
     try:
-        rec = record if record is not None else []
-        outs = graph.run({"npu": NPUExecutor(rt)}, feeds, plan=plan, record=rec)
-        stats = {"pack": info, "graph_inputs": graph.inputs, "graph_outputs": graph.outputs,
-                 "topo_order": graph.topo_order, "record": rec}
-        return outs, stats
+        outs = graph.run(ex_map, feeds, plan=plan_obj, record=rec, fallback=fb_obj)
     finally:
-        rt.close()
+        close_fn()
+    stats = {
+        "pack": info,
+        "graph_inputs": graph.inputs,
+        "graph_outputs": graph.outputs,
+        "topo_order": graph.topo_order,
+        "plan": plan_obj.to_dict(),
+        "devices": devices,
+        "record": rec,
+    }
+    return outs, stats
