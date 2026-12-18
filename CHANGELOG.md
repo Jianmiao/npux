@@ -1,6 +1,13 @@
 # CHANGELOG
 
 
+## Unreleased — 注意力精度收口：Softmax 算后除 IR pass
+
+- 新增 `npux/ir/softmax_div.py::rewrite_softmax_matmul(graph, min_key_len=512)`：把长 key 的 `Softmax→MatMul` 改写为 `ReduceMax→Sub→Exp→ReduceSum→MatMul→Div`（`(exp(S-max)@V)/sum(exp)`）；短 key/非 MatMul 消费/图输出保留原样。
+- `build_dynamic_graph(..., softmax_div_min_key=None)` 接入该 pass 并写入 `metadata.softmax_div`。
+- 验证：新增 `tests/test_softmax_div.py` 4 项（CPU 等价 maxabs<1e-4；短 key 不拆；非 MatMul 消费跳过；真实 NPU 改写后 cos>0.999）；真实 NPU (1,1,4,4096)@V(4096,32) f16：原融合 Softmax cos=0.9988123 / relL2=4.888e-2 → 算后除 **cos=0.9999997 / relL2=8.451e-4（约 58× 改善）**；全量 `pytest tests` **105 passed**。详录 `docs/softmax_div_ir_2026-12-18.md`。
+
+
 ## Unreleased — QDQ per-channel scale 提升 int8 精度
 
 - `npux/dynamic/qdq.py`：`quantize_graph_qdq(..., per_channel=True)` 默认按输出通道量化（MatMul 最后一维 / Gemm 看 transB / Conv O 维），scale 为 1D f32 向量，`DequantizeLinear` 带 `axis` attr；`per_channel=False` 保留 per-tensor。

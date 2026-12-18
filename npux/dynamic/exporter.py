@@ -101,6 +101,7 @@ def build_dynamic_graph(
     kind: str = "npux-dynamic",
     extra_metadata: dict | None = None,
     extract_int8: bool = False,
+    softmax_div_min_key: int | None = None,
 ) -> dict:
     """导出一个原生 IR segment：``<name>.blob + weights.bin + graph.json + manifest.json``。"""
     if weight_dtype not in ("float16", "float32"):
@@ -113,6 +114,13 @@ def build_dynamic_graph(
         raise ValueError(f"{name}: graph 没有用户输入")
     if not graph.outputs:
         raise ValueError(f"{name}: graph 没有输出")
+    softmax_div_stats = None
+    if softmax_div_min_key is not None:
+        from ..ir.softmax_div import rewrite_softmax_matmul
+
+        graph, softmax_div_stats = rewrite_softmax_matmul(
+            graph, min_key_len=int(softmax_div_min_key), log=log,
+        )
     np_dtype = np.float16 if weight_dtype == "float16" else np.float32
 
     input_meta = [_tensor_meta(t, weight_dtype) for t in graph.inputs]
@@ -250,6 +258,8 @@ def build_dynamic_graph(
     }
     if int8_count:
         metadata["num_int8_weights"] = int8_count
+    if softmax_div_stats is not None:
+        metadata["softmax_div"] = softmax_div_stats
     if extra_metadata:
         metadata.update(extra_metadata)
 
