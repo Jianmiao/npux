@@ -206,6 +206,17 @@ def _collect_placeholders(ep, with_stats: bool = False):
                 if k in state:
                     t = state[k]
                     break
+        if t is None and kind == "CONSTANT_TENSOR":
+            # torch.export 把字面量常量放在 ep.constants（key 不带 c_ 前缀）
+            consts = getattr(ep, "constants", {}) or {}
+            key = str(target)
+            if key in consts:
+                t = consts[key]
+            else:
+                for k, v in consts.items():
+                    if name.endswith(k) or k.endswith(key):
+                        t = v
+                        break
         if t is None:
             continue
         params[name] = t
@@ -241,6 +252,115 @@ def _collect_tensor_args(value, out: list) -> None:
             _collect_tensor_args(v, out)
 
 
+
+
+_MASK_USERS = {"aten.where.self", "aten.masked_fill.Scalar", "aten.masked_fill.Tensor"}
+
+
+_SPLIT_TARGETS = {
+    "aten.split.Tensor",
+    "aten.split.sizes",
+    "aten.split_with_sizes.default",
+    "aten.chunk.default",
+}
+_INDEX_CONSUMERS = {"aten.index_select.default", "aten.embedding.default"}
+# 多输出算子：只取 values（getitem 0）时可以吸收，取 indices 不行
+_MULTI_OUT_ABSORB = {"aten.max.dim", "aten.min.dim", "aten.adaptive_max_pool2d.default"}
+# 索引常量链上允许出现的「原样传递」算子（导出器会插 lift_fresh_copy / detach_）
+_INDEX_PASSTHROUGH = {
+    "aten.lift_fresh_copy.default",
+    "aten.detach_.default",
+    "aten.detach.default",
+    "aten._to_copy.default",
+    "aten.clone.default",
+    "aten.t.default",
+}
+
+
+def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
+    """不需要自己产出的节点：它们要么被下游 lowering 直接消化，要么是纯索引常量。
+
+    * ``split``/``chunk``：真正干活的是下游的 getitem（各切一段 Slice），
+      split 节点本身没有值，IR 里也不需要它。
+    * int64 索引常量链（``lift_fresh_copy``/``_to_copy``）：索引会被直接内联成
+      Gather 的权重，NPU 上没有 int64 激活张量这回事。
+    """
+    targets = {n.name: str(n.target) for n in ep.graph.nodes}
+    _by_name = {n.name: n for n in ep.graph.nodes}
+
+    def _dead(name: str) -> bool:
+        return name not in graph_outputs and not consumers.get(name)
+
+    absorbed: set[str] = set()
+    for node in ep.graph.nodes:
+        if node.op != "call_function":
+            continue
+        tgt = str(node.target)
+        users = consumers.get(node.name, [])
+        if tgt == "<built-in function getitem>" and _dead(node.name):
+            absorbed.add(node.name)  # 死节点：多输出算子另一项的 getitem 常见
+            continue
+        if not users:
+            continue
+        if tgt in _SPLIT_TARGETS:
+            if all(targets.get(u) == "<built-in function getitem>" for u in users):
+                absorbed.add(node.name)
+            continue
+        if tgt in _MULTI_OUT_ABSORB:
+            # 所有消费者都只取第 0 项（values）才吸收；取 indices 的留给回退
+            ok = True
+            for u in users:
+                if targets.get(u) != "<built-in function getitem>":
+                    ok = False
+                    break
+                user = _by_name.get(u)
+                if user is None or len(user.args) < 2:
+                    ok = False
+                    break
+                if int(user.args[1]) != 0 and not _dead(u):
+                    ok = False
+                    break
+            if ok:
+                absorbed.add(node.name)
+            continue
+        val = node.meta.get("val")
+        if _dtype_name(val) == "int64" and all(
+            targets.get(u) in _INDEX_CONSUMERS or targets.get(u) in _INDEX_PASSTHROUGH for u in users
+        ):
+            absorbed.add(node.name)
+    return absorbed
+
+
+def _annotate_mask_nodes(ep, consumers, graph_outputs, tensor_dtypes) -> list[str]:
+    """给「只喂 where/masked_fill 的布尔节点」打数值掩码标记。
+
+    这台 NPU 建不出布尔链，掩码只能以 0/1 数值表示。但只有当布尔值不会逃逸
+    （不是图输出、所有消费者都是 where/masked_fill）时，换成数值才不改变语义。
+    """
+    targets = {n.name: str(n.target) for n in ep.graph.nodes}
+    marked: list[str] = []
+    for node in ep.graph.nodes:
+        if node.op != "call_function":
+            continue
+        if _dtype_name(node.meta.get("val")) != "bool":
+            continue
+        users = consumers.get(node.name, [])
+        if not users or node.name in graph_outputs:
+            continue
+        if not all(targets.get(u) in _MASK_USERS for u in users):
+            continue
+        dt = "float16"
+        for ref in node.args:
+            if hasattr(ref, "meta"):
+                cand = _dtype_name(ref.meta.get("val"))
+                if cand in ("float16", "float32"):
+                    dt = cand
+                    break
+        node.meta["npux_mask_node"] = True
+        node.meta["npux_mask_dtype"] = dt
+        tensor_dtypes[node.name] = dt
+        marked.append(node.name)
+    return marked
 
 
 def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
@@ -393,35 +513,61 @@ def partition_exported(
             graph_outputs.update(r.name for r in refs)
             break
 
-    decisions: list[tuple[Any, str, LoweredNode | None, str]] = []
-    for node in ep.graph.nodes:
-        if node.op != "call_function":
-            continue
-        try:
-            low = lower_aten(node, weight_arrays)
-        except LoweringUnsupported as exc:
-            decisions.append((node, "fallback", None, f"unsupported_lowering: {exc}"))
-            continue
-        unsupported: list[str] = []
-        for i, op_spec in enumerate(low.ops):
-            op = Op(
-                op_spec.ir_type,
-                node.name if i == 0 else op_spec.outputs[0],
-                op_spec.inputs,
-                op_spec.outputs,
-                op_spec.attrs,
-            )
+    by_name_all = {n.name: n for n in ep.graph.nodes}
+
+    absorbed = _absorbed_nodes(ep, consumers, graph_outputs)
+    mask_nodes = _annotate_mask_nodes(ep, consumers, graph_outputs, tensor_dtypes)
+
+    def _decide() -> list[tuple[Any, str, LoweredNode | None, str]]:
+        out: list[tuple[Any, str, LoweredNode | None, str]] = []
+        for node in ep.graph.nodes:
+            if node.op != "call_function":
+                continue
+            if node.name in absorbed:
+                continue  # 被下游 lowering 消化，不单独占节点
             try:
-                ok = bool(backend.supports(op))
-            except Exception:
-                ok = False
-            if not ok:
-                unsupported.append(op_spec.ir_type)
-        if unsupported:
-            decisions.append((node, "fallback", low,
-                              f"unsupported_capability: IR {','.join(unsupported)} 未通过 NPU 能力表"))
-        else:
-            decisions.append((node, "npu", low, ""))
+                low = lower_aten(node, weight_arrays)
+            except LoweringUnsupported as exc:
+                out.append((node, "fallback", None, f"unsupported_lowering: {exc}"))
+                continue
+            unsupported: list[str] = []
+            for i, op_spec in enumerate(low.ops):
+                op = Op(
+                    op_spec.ir_type,
+                    node.name if i == 0 else op_spec.outputs[0],
+                    op_spec.inputs,
+                    op_spec.outputs,
+                    op_spec.attrs,
+                )
+                try:
+                    ok = bool(backend.supports(op))
+                except Exception:
+                    ok = False
+                if not ok:
+                    unsupported.append(op_spec.ir_type)
+            if unsupported:
+                out.append((node, "fallback", low,
+                            f"unsupported_capability: IR {','.join(unsupported)} 未通过 NPU 能力表"))
+            else:
+                out.append((node, "npu", low, ""))
+        return out
+
+    decisions = _decide()
+    if mask_nodes:
+        # 数值掩码只有在「掩码节点和它的消费者都上了 NPU」时才自洽；
+        # 任何一个掉回 PyTorch，bool 与 float16 的表示就对不上，必须撤销标记重切。
+        kind = {node.name: k for node, k, _low, _why in decisions}
+        bad = [
+            m for m in mask_nodes
+            if kind.get(m) != "npu" or any(kind.get(u) != "npu" for u in consumers.get(m, []))
+        ]
+        if bad:
+            for m in bad:
+                node = by_name_all[m]
+                node.meta.pop("npux_mask_node", None)
+                node.meta.pop("npux_mask_dtype", None)
+                tensor_dtypes[m] = "bool"
+            decisions = _decide()
 
     pruned_nodes: list[str] = []
     pruned_reasons: dict[str, str] = {}

@@ -108,7 +108,20 @@ class _Builder:
         val = node.meta.get("val") if hasattr(node, "meta") else None
         self.out_shape = _static_shape(val, f"节点 {node.name}")
         self.out_dtype = _dtype_name(val)
-        if self.out_dtype not in ("float32", "float16"):
+        # X8-1：布尔节点只在「数值掩码」模式下允许——此时它的 IR 表示是 0/1 的
+        # float16/float32，而不是真正的 i1（vpux 建不出布尔链）。是否允许由
+        # torch_export 的分区器打 meta 标记决定：只有当该布尔值的所有消费者都是
+        # where/masked_fill、且它不是图输出时才会打上。
+        self.mask_mode = False
+        self.mask_dtype = None
+        meta = getattr(node, "meta", {}) or {}
+        if self.out_dtype == "bool":
+            if not meta.get("npux_mask_node"):
+                raise LoweringUnsupported("输出 dtype bool 暂不支持（仅 where/masked_fill 掩码位置例外）")
+            self.mask_mode = True
+            self.mask_dtype = meta.get("npux_mask_dtype") or "float16"
+            self.out_dtype = self.mask_dtype
+        elif self.out_dtype not in ("float32", "float16"):
             raise LoweringUnsupported(f"输出 dtype {self.out_dtype} 暂不支持")
         self.ops: list[LoweredOp] = []
         self.shapes: dict[str, tuple] = {}
@@ -1063,8 +1076,44 @@ def _lower_getitem_split(node, weights):
         end = min(start + chunk, dim_size)
         if chunk <= 0 or start >= dim_size:
             raise LoweringUnsupported(f"chunk 第 {idx} 段不存在")
+    elif pkey in ("max.dim", "min.dim", "max.default", "min.default"):
+        # 多输出算子的「只取 values」用法：直接做一次 ReduceMax/ReduceMin。
+        # 取 indices（getitem 1）不支持——NPU 侧产不出索引张量。
+        if idx != 0:
+            raise LoweringUnsupported(f"{pkey} 的 indices 输出暂不支持")
+        if pkey in ("max.default", "min.default"):
+            dim = None
+            keep = False
+        else:
+            dim = int(pa[1]) if len(pa) > 1 and pa[1] is not None else None
+            keep = bool(pa[2]) if len(pa) > 2 else False
+        base = pa[0]
+        b = _Builder(node, weights)
+        x = _operand(b, base, "x")
+        attrs: dict = {"keepdims": int(keep)}
+        if dim is not None:
+            in_shape = _arg_shape(base, "max/min 输入")
+            attrs["axes"] = [dim % len(in_shape)]
+        b.op("ReduceMax" if pkey.startswith("max") else "ReduceMin", [x], attrs=attrs)
+        return b.finish()
+    elif pkey in ("adaptive_max_pool2d.default", "adaptive_max_pool2d"):
+        if idx != 0:
+            raise LoweringUnsupported("adaptive_max_pool2d 的 indices 输出暂不支持")
+        out_size = pa[1]
+        if isinstance(out_size, (list, tuple)):
+            want = [int(v) for v in out_size]
+        else:
+            want = [int(out_size)] * 2
+        if want != [1, 1]:
+            raise LoweringUnsupported(f"adaptive_max_pool2d 只支持 (1,1)，收到 {want}")
+        base = pa[0]
+        b = _Builder(node, weights)
+        x = _operand(b, base, "x")
+        b.op("ReduceMax", [x],
+             attrs={"axes": [-2, -1], "keepdims": 1})
+        return b.finish()
     else:
-        raise LoweringUnsupported(f"getitem 的生产者不是 split/chunk: {pkey}")
+        raise LoweringUnsupported(f"getitem 的生产者不是 split/chunk/max: {pkey}")
 
     b = _Builder(node, weights)
     x = _operand(b, base, "x")
@@ -1851,6 +1900,27 @@ def _lower_stack(node, weights):
     return b.finish()
 
 
+def _const_index_array(v, weights, depth: int = 3):
+    """从索引节点往上追常量：lifted 权重 / lift_fresh_copy / _to_copy / tensor 常量。"""
+    if depth < 0:
+        return None
+    if not _is_node(v):
+        if hasattr(v, "detach"):
+            return v.detach().cpu().numpy()
+        return None
+    if v.name in weights:
+        return weights[v.name]
+    key = _op_key(v)
+    if key in ("lift_fresh_copy.default", "lift_fresh_copy", "_to_copy.default", "_to_copy",
+               "detach.default", "detach_.default", "detach", "detach_",
+               "t.default", "t", "clone.default", "clone"):
+        for arg in v.args:
+            arr = _const_index_array(arg, weights, depth - 1)
+            if arr is not None:
+                return arr
+    return None
+
+
 @register("index_select.default", "index_select")
 def _lower_index_select(node, weights):
     b = _Builder(node, weights)
@@ -1859,7 +1929,12 @@ def _lower_index_select(node, weights):
     x = _operand(b, x_val, "x")
     in_shape = _arg_shape(x_val, "index_select 输入")
     dim = int(_arg(args, node.kwargs, 1, "dim")) % len(in_shape)
-    idx = _operand(b, _arg(args, node.kwargs, 2, "index"), "index", allow_scalar=False)
+    idx_val = _arg(args, node.kwargs, 2, "index")
+    arr = _const_index_array(idx_val, weights)
+    if arr is None:
+        # 动态索引在 NPU 上需要 int64 激活，当前不支持
+        raise LoweringUnsupported("index_select 的索引不是常量，暂不展开")
+    idx = b.const(np.ascontiguousarray(np.asarray(arr).astype(np.int64)), "index", dtype=np.int64)
     b.op("Gather", [x, idx], attrs={"axis": dim, "batch_dims": 0})
     return b.finish()
 
@@ -1920,6 +1995,137 @@ def _guard_input_dtypes(node) -> None:
             raise LoweringUnsupported(
                 f"输入 {ref.name} dtype={dt} 暂不支持（混合精度不静默截断，回退 PyTorch）"
             )
+
+
+
+# ---------------------------------------------------------------------------
+# X8-1 数值掩码：比较类 / where / masked_fill
+# ---------------------------------------------------------------------------
+# 这台 NPU 建不出布尔链（见 ``ir_export._emit_round`` 的注释：Greater/Equal/Select
+# 三者凑一起编译不出来），所以掩码全程走数值 0/1：
+#   gt : m = clamp((x - t) * BIG + 0.5, 0, 1)
+#   lt : m = clamp((t - x) * BIG + 0.5, 0, 1)
+#   eq : m = 1 - clamp(|x - t| * BIG, 0, 1)
+#   ne : m = 1 - eq
+#   where(c, a, b)       = b + (a - b) * m
+#   masked_fill(x, c, v) = x + (v - x) * m
+# BIG 取 4096，与 Round 的实现同口径：f16 在 0.5 附近的最小间隔约 4.9e-4，
+# 乘 4096 之后约 2，不会把「接近阈值但不是」判反。恰好等于阈值的样本按
+# round-to-nearest 处理，与 PyTorch 的严格比较在边界上可能差一节（已知边界）。
+
+_MASK_BIG = 4096.0
+
+_CMP_SCALAR = ("gt.Scalar", "lt.Scalar", "ge.Scalar", "le.Scalar", "eq.Scalar", "ne.Scalar")
+_CMP_TENSOR = ("gt.Tensor", "lt.Tensor", "ge.Tensor", "le.Tensor", "eq.Tensor", "ne.Tensor")
+
+
+def _mask_const(b: _Builder, v, what: str, dtype: str) -> str:
+    """布尔/数值常量 → 同 shape 的 0/1 常量。"""
+    arr = v.detach().cpu().numpy() if hasattr(v, "detach") else np.asarray(v)
+    arr = np.asarray(arr)
+    if arr.dtype == np.bool_:
+        arr = arr.astype(np.float32)
+    return b.const(np.ascontiguousarray(arr.astype(np.float32)),
+                   tag=what, dtype=np.float16 if dtype == "float16" else np.float32)
+
+
+def _lower_compare(node, weights):
+    key = _op_key(node)
+    b = _Builder(node, weights)
+    if not b.mask_mode:
+        raise LoweringUnsupported(f"{key} 的布尔结果只支持喂给 where/masked_fill")
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    other = _arg(args, node.kwargs, 1, "other")
+    if key.endswith(".Tensor"):
+        ref = _operand(b, other, "y")
+    else:
+        if not isinstance(other, (int, float, np.number)):
+            raise LoweringUnsupported(f"{key} 的阈值不是标量")
+        ref = b.const(np.float32(float(other)), "thr", dtype=np.float32)
+    dtype = b.mask_dtype
+    big = b.const(np.float32(_MASK_BIG), "big", dtype=np.float32)
+    half = b.const(np.float32(0.5), "half", dtype=np.float32)
+    base = key.split(".")[0]
+    negate = base in ("eq", "ne")
+    swapped = base == "lt"
+    d = b._tmp("d")
+    b.op("Sub", [ref, x] if swapped else [x, ref], output=d, dtype=dtype)
+    if negate:
+        a = b._tmp("absd")
+        b.op("Abs", [d], output=a, dtype=dtype)
+        d = a
+    sc = b._tmp("sc")
+    b.op("Mul", [d, big], output=sc, dtype=dtype)
+    if negate:
+        cl = b._tmp("cl")
+        b.op("Clip", [sc], output=cl, attrs={"min": 0.0, "max": 1.0}, dtype=dtype)
+        if base == "ne":
+            # ne 直接用 clamp 的结果：|d| 明显大于 0 才是「不等」
+            b.op("Identity", [cl], output=b.node_name, dtype=dtype)
+        else:
+            one = b.const(np.float32(1.0), "one", dtype=np.float32)
+            b.op("Sub", [one, cl], output=b.node_name, dtype=dtype)
+    else:
+        sh = b._tmp("sh")
+        b.op("Add", [sc, half], output=sh, dtype=dtype)
+        b.op("Clip", [sh], output=b.node_name, attrs={"min": 0.0, "max": 1.0}, dtype=dtype)
+    return b.finish()
+
+
+@register(*_CMP_SCALAR, *_CMP_TENSOR)
+def _lower_cmp_dispatch(node, weights):
+    return _lower_compare(node, weights)
+
+
+def _mask_operand(b: _Builder, v, what: str) -> str:
+    """掩码位置：边内算出来的布尔节点直接引用；常量布尔张量转成 0/1 常量。"""
+    if _is_node(v):
+        # 外部喂进来的 bool 张量（placeholder）没有 i1 表示可走，必须回退
+        if getattr(v, "op", "") == "placeholder":
+            raise LoweringUnsupported(f"{what} 是外部 bool 输入，边界上没有 i1 张量")
+        val = v.meta.get("val") if hasattr(v, "meta") else None
+        if not (hasattr(v, "meta") and v.meta.get("npux_mask_node")):
+            raise LoweringUnsupported(f"{what} 不是边内布尔掩码节点（dtype={_dtype_name(val)}）")
+        return v.name
+    if hasattr(v, "detach") and hasattr(v, "shape"):
+        return _mask_const(b, v, what, b.out_dtype)
+    raise LoweringUnsupported(f"{what} 既不是掩码节点也不是常量: {type(v).__name__}")
+
+
+@register("where.self", "where")
+def _lower_where(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    m = _mask_operand(b, _arg(args, node.kwargs, 0, "condition"), "where condition")
+    a = _operand(b, _arg(args, node.kwargs, 1, "input"), "a")
+    c = _operand(b, _arg(args, node.kwargs, 2, "other"), "b")
+    d = b._tmp("diff")
+    b.op("Sub", [a, c], output=d)
+    p = b._tmp("prod")
+    b.op("Mul", [d, m], output=p)
+    b.op("Add", [c, p], output=b.node_name)
+    return b.finish()
+
+
+@register("masked_fill_.Scalar", "masked_fill_.Tensor", "masked_fill.Scalar", "masked_fill.Tensor")
+def _lower_masked_fill(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    m = _mask_operand(b, _arg(args, node.kwargs, 1, "mask"), "masked_fill mask")
+    val = _arg(args, node.kwargs, 2, "value")
+    if _is_node(val):
+        raise LoweringUnsupported("masked_fill 的 value 是张量，暂不展开")
+    if not isinstance(val, (int, float, np.number)):
+        raise LoweringUnsupported(f"masked_fill 的 value 不是标量: {type(val).__name__}")
+    v = b.const(np.float32(float(val)), "fill", dtype=np.float32)
+    d = b._tmp("diff")
+    b.op("Sub", [v, x], output=d)
+    p = b._tmp("prod")
+    b.op("Mul", [d, m], output=p)
+    b.op("Add", [x, p], output=b.node_name)
+    return b.finish()
 
 
 def lower_aten(node, weight_arrays: dict[str, np.ndarray]) -> LoweredNode:

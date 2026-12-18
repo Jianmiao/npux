@@ -1,11 +1,11 @@
 {
   "torch": "2.14.1+cpu",
   "cases": 80,
-  "all_npu": 70,
-  "partial": 4,
-  "fallback": 6,
+  "all_npu": 76,
+  "partial": 2,
+  "fallback": 2,
   "export_fail": 0,
-  "all_npu_coverage": 87.5,
+  "all_npu_coverage": 95.0,
   "rows": [
     {
       "group": "activation",
@@ -435,33 +435,31 @@
       "case": "where",
       "export_ok": true,
       "nodes": 3,
-      "npu_nodes": 0,
-      "fallback_nodes": 3,
-      "pruned": [
-        "zeros_like"
-      ],
-      "fallback_reasons": {
-        "gt": "unsupported_lowering: 未适配的 ATen 算子 gt.Scalar",
-        "zeros_like": "cost_model_pruned: 1 节点估算收益 0.50ms < 边界代价 1.00ms",
-        "where": "unsupported_lowering: 未适配的 ATen 算子 where.self"
+      "npu_nodes": 3,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "gt": "Sub,Mul,Add,Clip,Expand,Sub,Mul,Add",
+        "zeros_like": "Sub,Mul,Add,Clip,Expand,Sub,Mul,Add",
+        "where": "Sub,Mul,Add,Clip,Expand,Sub,Mul,Add"
       },
-      "npu_ir_ops": {},
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "elementwise",
       "case": "masked_fill",
       "export_ok": true,
       "nodes": 2,
-      "npu_nodes": 0,
-      "fallback_nodes": 2,
+      "npu_nodes": 2,
+      "fallback_nodes": 0,
       "pruned": [],
-      "fallback_reasons": {
-        "lt": "unsupported_lowering: 未适配的 ATen 算子 lt.Scalar",
-        "masked_fill": "unsupported_lowering: 未适配的 ATen 算子 masked_fill.Scalar"
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "lt": "Sub,Mul,Add,Clip,Sub,Mul,Add",
+        "masked_fill": "Sub,Mul,Add,Clip,Sub,Mul,Add"
       },
-      "npu_ir_ops": {},
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "matmul",
@@ -761,17 +759,15 @@
       "group": "reduce",
       "case": "max_dim",
       "export_ok": true,
-      "nodes": 3,
-      "npu_nodes": 0,
-      "fallback_nodes": 3,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
       "pruned": [],
-      "fallback_reasons": {
-        "max_1": "unsupported_lowering: 未适配的 ATen 算子 max.dim",
-        "getitem": "unsupported_lowering: getitem 的生产者不是 split/chunk: max.dim",
-        "getitem_1": "unsupported_lowering: getitem 的生产者不是 split/chunk: max.dim"
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "getitem": "ReduceMax"
       },
-      "npu_ir_ops": {},
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "reduce",
@@ -875,17 +871,15 @@
       "group": "conv",
       "case": "adaptive_max_pool2d",
       "export_ok": true,
-      "nodes": 3,
-      "npu_nodes": 0,
-      "fallback_nodes": 3,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
       "pruned": [],
-      "fallback_reasons": {
-        "adaptive_max_pool2d": "unsupported_lowering: 未适配的 ATen 算子 adaptive_max_pool2d.default",
-        "getitem": "unsupported_lowering: getitem 的生产者不是 split/chunk: adaptive_max_pool2d.default",
-        "getitem_1": "unsupported_lowering: getitem 的生产者不是 split/chunk: adaptive_max_pool2d.default"
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "getitem": "ReduceMax"
       },
-      "npu_ir_ops": {},
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "conv",
@@ -1032,18 +1026,15 @@
       "group": "shape",
       "case": "split",
       "export_ok": true,
-      "nodes": 3,
-      "npu_nodes": 2,
-      "fallback_nodes": 1,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
       "pruned": [],
-      "fallback_reasons": {
-        "split": "unsupported_lowering: 未适配的 ATen 算子 split.Tensor"
-      },
+      "fallback_reasons": {},
       "npu_ir_ops": {
-        "getitem": "Slice,Slice",
-        "getitem_1": "Slice,Slice"
+        "getitem_1": "Slice"
       },
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "shape",
@@ -1078,18 +1069,15 @@
       "group": "shape",
       "case": "index_select",
       "export_ok": true,
-      "nodes": 3,
+      "nodes": 1,
       "npu_nodes": 1,
-      "fallback_nodes": 2,
+      "fallback_nodes": 0,
       "pruned": [],
-      "fallback_reasons": {
-        "lift_fresh_copy": "unsupported_lowering: 输出 dtype int64 暂不支持",
-        "detach_": "unsupported_lowering: 输出 dtype int64 暂不支持"
-      },
+      "fallback_reasons": {},
       "npu_ir_ops": {
         "index_select": "Gather"
       },
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "shape",
