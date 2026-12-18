@@ -68,12 +68,27 @@ def _gemm(node, v):
     return {node.outputs[0]: y}
 
 
+def _qdq_broadcast_param(param, ndim, axis, dtype):
+    """QDQ 参数按 axis 对齐到输入形状（支持 per-tensor 标量与 per-channel 向量）。"""
+    a = np.asarray(param, dtype)
+    if a.ndim == 1 and a.size > 1 and ndim >= 2:
+        ax = int(axis) % ndim
+        shape = [1] * ndim
+        shape[ax] = a.size
+        a = a.reshape(shape)
+    return a
+
+
 @op("DequantizeLinear")
 def _dequantize_linear(node, v):
     xq = v[node.inputs[0]]
     scale = v[node.inputs[1]] if len(node.inputs) > 1 and node.inputs[1] in v else np.asarray(1.0, np.float32)
     zp = v[node.inputs[2]] if len(node.inputs) > 2 and node.inputs[2] in v else np.asarray(0, np.float32)
-    y = (xq.astype(np.float32) - np.asarray(zp, np.float32)) * np.asarray(scale, np.float32)
+    axis = int((getattr(node, "attrs", None) or {}).get("axis", 1))
+    ndim = np.asarray(xq).ndim
+    sc = _qdq_broadcast_param(scale, ndim, axis, np.float32)
+    z = _qdq_broadcast_param(zp, ndim, axis, np.float32)
+    y = (np.asarray(xq, np.float32) - z) * sc
     return {node.outputs[0]: y.astype(np.float32)}
 
 
@@ -82,7 +97,10 @@ def _quantize_linear(node, v):
     x = v[node.inputs[0]].astype(np.float32)
     scale = v[node.inputs[1]] if len(node.inputs) > 1 and node.inputs[1] in v else np.asarray(1.0, np.float32)
     zp = v[node.inputs[2]] if len(node.inputs) > 2 and node.inputs[2] in v else np.asarray(0, np.float32)
-    q = np.clip(np.round(x / np.asarray(scale, np.float32)) + np.asarray(zp, np.float32), -128, 127)
+    axis = int((getattr(node, "attrs", None) or {}).get("axis", 1))
+    sc = _qdq_broadcast_param(scale, x.ndim, axis, np.float32)
+    z = _qdq_broadcast_param(zp, x.ndim, axis, np.float32)
+    q = np.clip(np.round(x / sc) + z, -128, 127)
     return {node.outputs[0]: q.astype(np.int8)}
 
 

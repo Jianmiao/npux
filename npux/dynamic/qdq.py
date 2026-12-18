@@ -21,11 +21,24 @@ _QDQ_WEIGHT_OPS = {
 }
 
 
-def quantize_graph_qdq(graph: Graph, *, min_numel: int = 256,
-                       ops=("MatMul", "Gemm", "Conv")) -> tuple[Graph, dict]:
-    """按 per-tensor 对称量化把目标算子的权重替换为 int8 + DequantizeLinear。
+def _channel_axis(op: Op, arr: np.ndarray) -> int:
+    """权重按输出通道量化的轴：MatMul 取最后一维，Gemm 看 transB，Conv 取第 0 维。"""
+    if op.type == "Conv":
+        return 0
+    if op.type == "Gemm":
+        trans_b = int(op.attrs.get("transB", 0)) if op.attrs else 0
+        return 0 if trans_b else arr.ndim - 1
+    return arr.ndim - 1
 
-    返回新的 Graph（原图不变）与统计 dict。缩放为零的权重跳过（不量化）。
+
+def quantize_graph_qdq(graph: Graph, *, min_numel: int = 256,
+                       ops=("MatMul", "Gemm", "Conv"),
+                       per_channel: bool = True) -> tuple[Graph, dict]:
+    """对称量化把目标算子的权重替换为 int8 + DequantizeLinear。
+
+    per_channel=True（默认）按输出通道分别给 scale（MatMul 沿输出维、Conv 沿 O 维），
+    否则退化为旧的 per-tensor 标量 scale。返回新的 Graph（原图不变）与统计 dict。
+    缩放为零的权重跳过（不量化）。
     """
     target_ops = set(ops)
     weights = dict(graph.weights)
@@ -36,6 +49,7 @@ def quantize_graph_qdq(graph: Graph, *, min_numel: int = 256,
     stats = {
         "quantized": 0, "skipped": 0, "worst_rel": 0.0,
         "float_bytes": 0, "int8_bytes": 0, "names": [],
+        "granularity": "per_channel" if per_channel else "per_tensor",
     }
     taken = set(graph.weights) | {t.name for t in graph.inputs} | {t.name for t in graph.outputs}
     for op in graph.ops:
@@ -59,10 +73,23 @@ def quantize_graph_qdq(graph: Graph, *, min_numel: int = 256,
             stats["skipped"] += 1
             new_ops.append(op)
             continue
-        scale = float(amax / 127.0)
-        q = np.clip(np.round(w / scale), -127, 127).astype(np.int8)
-        deq = q.astype(np.float32) * scale
-        rel = float(np.abs(deq - w).max() / amax)
+        axis = _channel_axis(op, w)
+        if per_channel and w.ndim >= 2:
+            red = tuple(i for i in range(w.ndim) if i != axis)
+            amax_ch = np.max(np.abs(w), axis=red, keepdims=True).astype(np.float32)
+            scale_arr = np.where(amax_ch > 0, amax_ch / 127.0, 1.0).astype(np.float32)
+            q = np.clip(np.round(w / scale_arr), -127, 127).astype(np.int8)
+            deq = q.astype(np.float32) * scale_arr
+            scale_const = scale_arr.reshape(-1).astype(np.float32)
+            rel = float(np.abs(deq - w).max() / amax)
+            attrs_dq = {"axis": int(axis)}
+        else:
+            scale = float(amax / 127.0)
+            q = np.clip(np.round(w / scale), -127, 127).astype(np.int8)
+            deq = q.astype(np.float32) * scale
+            scale_const = np.asarray(scale, dtype=np.float32)
+            rel = float(np.abs(deq - w).max() / amax)
+            attrs_dq = {}
         stats["worst_rel"] = max(stats["worst_rel"], rel)
 
         if wname not in inserted:
@@ -81,18 +108,18 @@ def quantize_graph_qdq(graph: Graph, *, min_numel: int = 256,
                 zp_name += "_"
             taken.add(zp_name)
             weights[wname] = q
-            weights[scale_name] = np.asarray(scale, dtype=np.float32)
+            weights[scale_name] = scale_const
             weights[zp_name] = np.asarray(0, dtype=np.int8)
             shapes[dq_name] = tuple(arr.shape)
             dtypes[dq_name] = "float32"
             new_ops.append(Op(
                 "DequantizeLinear", f"{op.name}/dq", [wname, scale_name, zp_name],
-                [dq_name], {},
+                [dq_name], attrs_dq,
             ))
             inserted[wname] = dq_name
             stats["quantized"] += 1
             stats["float_bytes"] += int(arr.nbytes)
-            stats["int8_bytes"] += int(q.nbytes) + 4 + 1
+            stats["int8_bytes"] += int(q.nbytes) + int(scale_const.nbytes) + 1
             stats["names"].append(wname)
 
         dq_name = inserted[wname]
@@ -118,6 +145,7 @@ def export_qdq_pack(
     min_numel: int = 256,
     min_weight_elems: int = 1,
     ops=("MatMul", "Gemm", "Conv"),
+    per_channel: bool = True,
     log=print,
 ):
     """量化图里的 MatMul/Gemm/Conv 权重并导出成 WeightPack（int8 权重进动态池）。"""
@@ -126,7 +154,7 @@ def export_qdq_pack(
 
     out_abs = os.path.abspath(out_dir)
     os.makedirs(out_abs, exist_ok=True)
-    qg, stats = quantize_graph_qdq(graph, min_numel=min_numel, ops=ops)
+    qg, stats = quantize_graph_qdq(graph, min_numel=min_numel, ops=ops, per_channel=per_channel)
     if stats["quantized"] == 0:
         raise ValueError("export_qdq_pack: 图中没有可量化的 MatMul/Gemm/Conv 浮点权重")
     manifest = build_dynamic_graph(

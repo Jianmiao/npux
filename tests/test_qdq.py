@@ -29,11 +29,13 @@ def test_quantize_graph_qdq_rewires_and_keeps_stats():
     qg, stats = quantize_graph_qdq(g, min_numel=128)
     assert stats["quantized"] == 1 and stats["names"] == ["w"]
     assert stats["worst_rel"] < 0.01
-    assert stats["ratio"] < 0.27
+    assert stats["granularity"] == "per_channel"
+    assert stats["ratio"] < 0.30
     assert qg.weights["w"].dtype == np.int8
-    assert "w__scale" in qg.weights and qg.weights["w__scale"].dtype == np.float32
+    assert "w__scale" in qg.weights and qg.weights["w__scale"].shape == (64,)
     dq = [op for op in qg.ops if op.type == "DequantizeLinear"]
     assert len(dq) == 1 and dq[0].inputs[0] == "w" and dq[0].outputs == ["w__dq"]
+    assert dq[0].attrs.get("axis") == 1
     mm = [op for op in qg.ops if op.type == "MatMul"][0]
     assert mm.inputs == ["x", "w__dq"]
     # 原图不被修改
@@ -64,3 +66,40 @@ def test_export_qdq_pack_npu_and_cpu_exec(tmp_path):
     assert _cos(out_npu["y"], ref) > 0.9999
     # NPU 与 CPU QDQ 结果一致（验证 NPU QDQ 路径本身没算错）
     assert _cos(out_npu["y"], out_cpu["y"]) > 0.99999
+
+def test_per_channel_beats_per_tensor_on_uneven_columns(tmp_path):
+    """列幅值差 1000× 的 MatMul 权重：per-channel 应显著优于 per-tensor。"""
+    rng = np.random.default_rng(11)
+    w = (rng.standard_normal((32, 64)) * 0.3).astype(np.float32)
+    col_scale = np.logspace(-1.5, 1.5, 64).astype(np.float32)
+    w = w * col_scale[None, :]
+    gb = GraphBuilder("qdq_uneven")
+    gb.add_input("x", (1, 32), "float32")
+    gb.add_weight("w", w)
+    gb.add_op("MatMul", ["x", "w"], ["y"], name="mm")
+    gb.set_shape("y", (1, 64), "float32")
+    gb.add_output("y", (1, 64), "float32")
+    g = gb.build()
+    x = rng.standard_normal((1, 32)).astype(np.float32)
+    ref = x @ w
+    outs = {}
+    for tag, pc in (("per_channel", True), ("per_tensor", False)):
+        p = export_qdq_pack(
+            g, str(tmp_path / tag), name="uneven", weight_dtype="float16",
+            min_numel=128, per_channel=pc, log=lambda _s: None,
+        )
+        out, _ = run_pack(p, {"x": x}, plan="cpu", log=lambda _s: None)
+        outs[tag] = out["y"]
+    assert _cos(outs["per_channel"], ref) > 0.999
+    # 小列在 per-tensor 下被整列量成 0，逐元素相对误差能区分两种粒度
+    rel_pc = np.mean(np.abs(outs["per_channel"] - ref) / (np.abs(ref) + 1e-3))
+    rel_pt = np.mean(np.abs(outs["per_tensor"] - ref) / (np.abs(ref) + 1e-3))
+    assert rel_pc < 0.02 and rel_pt > 0.05 and rel_pc < rel_pt / 3
+    # NPU 上 per-channel QDQ 同样可执行
+    p = export_qdq_pack(
+        g, str(tmp_path / "pc_npu"), name="uneven", weight_dtype="float16",
+        min_numel=128, per_channel=True, log=lambda _s: None,
+    )
+    out_npu, st = run_pack(p, {"x": x}, plan="npu", log=lambda _s: None)
+    assert st["record"][0]["device"] == "npu"
+    assert _cos(out_npu["y"], outs["per_channel"]) > 0.9999

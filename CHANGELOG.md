@@ -1,6 +1,13 @@
 # CHANGELOG
 
 
+## Unreleased — QDQ per-channel scale 提升 int8 精度
+
+- `npux/dynamic/qdq.py`：`quantize_graph_qdq(..., per_channel=True)` 默认按输出通道量化（MatMul 最后一维 / Gemm 看 transB / Conv O 维），scale 为 1D f32 向量，`DequantizeLinear` 带 `axis` attr；`per_channel=False` 保留 per-tensor。
+- `IrExporter._emit_dequantize` 与 CPU `DequantizeLinear`/`QuantizeLinear` 支持 per-channel scale 按 axis 广播（Multiply auto_broadcast=numpy）。
+- 验证：`tests/test_qdq.py` 3 项（列幅值差 1000× 时 per-channel 相对误差 <0.02 vs per-tensor >0.05；NPU per-channel QDQ vs CPU cos>0.9999）；真实 mobilenetv2 QDQ：per-channel vs float f16 参考 **cos=0.99713 / maxabs=0.373 / top1 一致**（per-tensor cos 0.9467、top1 不一致），NPU vs CPU cos=0.9999945，pool 3.52MB，5 次中位 wall 29.89ms；全量 `pytest tests` **101 passed**。详录 `docs/qdq_int8_2026-12-18.md`。
+
+
 ## Unreleased — BF16 精度边界（2^k 缩放）接入通用 WeightPack
 
 - 新增 `npux/dynamic/bf16_boundary.py`：`scale_to_f16` 把 bf16 语义权重按 2^k 只缩不放压进 f16，记录 scale/k/lossless/flushed/worst_rel；`scale_bf16_graph` 对 MatMul/Gemm/Conv 权重（含 bias）缩放并插 2^(-k) Mul 链恢复尺度；`export_bf16_pack` 导出 architecture=bf16_boundary 的 WeightPack；`WeightPack.precision_boundary()` 读取元数据。

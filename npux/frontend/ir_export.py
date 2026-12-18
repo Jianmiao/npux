@@ -386,15 +386,28 @@ class IrExporter:
         只有输入是图上张量时才走 Convert→Subtract→Multiply。
         """
         xq = op.inputs[0]
-        scale, zp = 1.0, 0
+        in_shape = tuple(self._shape_of(xq))
+        scale_raw, zp = np.asarray(1.0, dtype=np.float32), 0
         if len(op.inputs) > 1 and op.inputs[1]:
             self._ensure_const(op.inputs[1])
-            scale = np.asarray(self._const_vals[op.inputs[1]], dtype=np.float32).reshape(-1)
-            if scale.size == 1:
-                scale = float(scale[0])
+            scale_raw = np.asarray(self._const_vals[op.inputs[1]], dtype=np.float32).reshape(-1)
         if len(op.inputs) > 2 and op.inputs[2]:
             self._ensure_const(op.inputs[2])
             zp = int(np.asarray(self._const_vals[op.inputs[2]]).ravel()[0])
+        axis = int((op.attrs or {}).get("axis", 1))
+        if scale_raw.size == 1:
+            scale = float(scale_raw[0])
+        else:
+            ndim = len(in_shape)
+            ax = axis % ndim if ndim else axis
+            if ndim == 0 or scale_raw.size != int(in_shape[ax]):
+                raise IrExportError(
+                    f"DequantizeLinear 节点 {op.name} 的 per-channel scale 长度 "
+                    f"{scale_raw.size} 与输入 shape {in_shape} 的 axis={ax} 不匹配"
+                )
+            bshape = [1] * ndim
+            bshape[ax] = int(scale_raw.size)
+            scale = scale_raw.reshape(bshape)
 
         if xq in self._const_vals and os.environ.get("NPUX_KEEP_QDQ", "0") != "1":
             xqv = np.asarray(self._const_vals[xq], dtype=np.float32)
@@ -403,7 +416,6 @@ class IrExporter:
             self._alias_out(cn, op.outputs[0])
             return
 
-        in_shape = tuple(self._shape_of(xq))
         qdq_wd = "float16" if os.environ.get("NPUX_QDQ_F16", "0") == "1" else self.weight_dtype
         dst_dt = {"float16": "f16", "float32": "f32", "bfloat16": "bf16"}.get(qdq_wd, "f16")
         cv1 = self._new_layer("Convert", f"{op.name}/cv1", data={"destination_type": dst_dt})
@@ -418,7 +430,8 @@ class IrExporter:
         self._bind_out(sub, s1, in_shape, qdq_wd)
         scc = self._const(f"{op.name}/scale", np.asarray(scale, dtype=np.float32),
                           force_dtype=qdq_wd)
-        mul = self._new_layer("Multiply", f"{op.name}/mul")
+        mul_data = {} if np.isscalar(scale) else {"auto_broadcast": "numpy"}
+        mul = self._new_layer("Multiply", f"{op.name}/mul", data=mul_data)
         self._bind_inputs(mul, [s1, scc])
         out = f"{op.name}/out"
         self._bind_out(mul, out, in_shape, qdq_wd)
