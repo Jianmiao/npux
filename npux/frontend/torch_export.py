@@ -271,6 +271,7 @@ _SPLIT_TARGETS = {
     "aten.split.sizes",
     "aten.split_with_sizes.default",
     "aten.chunk.default",
+    "aten.unbind.int",
 }
 # 导出器插入的「形状断言」节点：运行期不产出张量，吸收后不参与切分
 _ASSERT_OPS = {
@@ -280,7 +281,8 @@ _ASSERT_OPS = {
 }
 _INDEX_CONSUMERS = {"aten.index_select.default", "aten.embedding.default", "aten.gather.default"}
 # 多输出算子：只取 values（getitem 0）时可以吸收，取 indices 不行
-_MULTI_OUT_ABSORB = {"aten.max.dim", "aten.min.dim", "aten.adaptive_max_pool2d.default"}
+_MULTI_OUT_ABSORB = {"aten.max.dim", "aten.min.dim", "aten.adaptive_max_pool2d.default",
+                     "aten.topk.default"}
 # 索引常量链上允许出现的「原样传递」算子（导出器会插 lift_fresh_copy / detach_）
 _INDEX_PASSTHROUGH = {
     "aten.lift_fresh_copy.default",
@@ -1660,6 +1662,17 @@ class TorchExportRunner:
                         )
                     arr = np.ascontiguousarray(outs[name])
                     tensor, used = self._stager.from_host_numpy(arr)
+                    # NPU 侧整型只有 i32：argmax/topk-indices 这类算子的图元 dtype 是
+                    # int64，边界处按 export 记录的原 dtype 抬回去，语义才对得上。
+                    node_obj = nodes_by_name.get(name)
+                    want_dtype = None
+                    if node_obj is not None:
+                        want_dtype = getattr((node_obj.meta or {}).get("val"), "dtype", None)
+                    if want_dtype is not None and tensor.dtype != want_dtype:
+                        try:
+                            tensor = tensor.to(want_dtype)
+                        except Exception:
+                            pass
                     env[name] = tensor
                     staging_used = staging_used or used
                 stage_out_ms = (perf_counter() - t_out0) * 1000.0

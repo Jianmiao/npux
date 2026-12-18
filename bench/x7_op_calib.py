@@ -159,18 +159,90 @@ def _(gb, x):
     return "y", (1, 2)
 
 
+# --- X13 批次 A：统计 / 取整 / 三角 / TopK 家族的 IR 算子 ---
+
+@case("Round", (1, 8))
+def _(gb, x):
+    gb.add_op("Round", [x], ["y"])
+    return "y"
+
+
+@case("Max", (1, 8))
+def _(gb, x):
+    other = np.zeros((1, 8), dtype=np.float16)
+    gb.add_weight("other", other)
+    gb.add_op("Max", [x, "other"], ["y"])
+    return "y"
+
+
+@case("Min", (1, 8))
+def _(gb, x):
+    other = np.zeros((1, 8), dtype=np.float16)
+    gb.add_weight("other", other)
+    gb.add_op("Min", [x, "other"], ["y"])
+    return "y"
+
+
+@case("ReduceProd", (1, 16))
+def _(gb, x):
+    ax = _axes(gb, [1])
+    gb.add_op("ReduceProd", [x, ax], ["y"], keep_dims=True)
+    return "y"
+
+
+@case("Trilu", (1, 4, 4))
+def _(gb, x):
+    k = np.asarray(0, dtype=np.int64).reshape(())
+    gb.add_weight("k", k)
+    gb.add_op("Trilu", [x, "k"], ["y"], upper=1)
+    return "y"
+
+
+@case("ArgMax", (1, 16))
+def _(gb, x):
+    k = np.asarray(1, dtype=np.int64).reshape(())
+    gb.add_weight("k", k)
+    gb.add_op("TopK", [x, "k"], ["values", "indices"],
+              axis=1, mode="max", sort="value", index_element_type="i32", stable=False)
+    return "indices", (1, 1), "int32"
+
+
+@case("TopK", (1, 16))
+def _(gb, x):
+    k = np.asarray(2, dtype=np.int64).reshape(())
+    gb.add_weight("k", k)
+    gb.add_op("TopK", [x, "k"], ["values", "indices"],
+              axis=1, mode="max", sort="value", index_element_type="i32", stable=False)
+    # indices 只声明形状、不挂成图输出（标定只看 values 这条路）
+    gb.set_shape("indices", (1, 2), dtype="int32")
+    return "values", (1, 2)
+
+
+@case("Tile", (1, 8))
+def _(gb, x):
+    rp = np.asarray([1, 2], dtype=np.int64)
+    gb.add_weight("reps", rp)
+    gb.add_op("Tile", [x, "reps"], ["y"])
+    return "y", (1, 16)
+
+
 def _build(ir_type):
     shape, fn = CASES[ir_type]
     gb = GraphBuilder(f"x7_calib_{ir_type.lower()}")
     x = gb.add_input("x", shape, dtype="float16")
     out = fn(gb, x.name)
-    if isinstance(out, tuple):  # 输出 shape 与输入不同的用例（Gather/GatherElements 等）
-        out, out_shape = out
+    out_dtype = "float16"
+    if isinstance(out, tuple):
+        if len(out) >= 3:  # 输出 dtype 与输入不同（ArgMax/TopK 的索引是 i32）
+            out, out_shape, out_dtype = out[0], out[1], out[2]
+        else:
+            out, out_shape = out
     else:
         out_shape = shape
-    gb.set_shape(out, out_shape)
-    gb.add_output(out, out_shape, dtype="float16")
-    return gb.build()
+    # 所有用例统一由这里挂图输出：多输出算子（TopK）只在用例里额外声明形状
+    gb.set_shape(out, out_shape, dtype=out_dtype)
+    gb.add_output(out, out_shape, dtype=out_dtype)
+    return gb.build(), tuple(out_shape), out_dtype
 
 
 def main() -> int:
@@ -201,7 +273,7 @@ def main() -> int:
         rec = {"query_ok": False, "compile_ok": False, "ir_ops": [ir_type],
                "input_shape": list(shape)}
         try:
-            graph = _build(ir_type)
+            graph, out_shape, out_dtype = _build(ir_type)
             xml, wbin = export_ir(graph, weight_dtype="float16")
         except Exception as exc:  # noqa: BLE001
             rec["error"] = f"export: {type(exc).__name__}: {exc}"
@@ -209,7 +281,7 @@ def main() -> int:
             print(f"[EXPORT_FAIL] {ir_type:22s} {rec['error'][:110]}")
             continue
         ins = [vcl.TensorSpec(0, "f16", rank)]
-        outs = [vcl.TensorSpec(0, "f16", rank)]
+        outs = [vcl.TensorSpec(0, "i32" if out_dtype == "int32" else "f16", len(out_shape))]
         try:
             layers = compiler.query_network(xml, wbin, ins, outs)
             rec["query_ok"] = bool(layers)

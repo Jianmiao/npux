@@ -344,5 +344,174 @@
     ],
     "blob_bytes": 38128,
     "ok": true
+  },
+  "Round": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Round"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 30,
+    "layers": [
+      "round_0/a0",
+      "round_0/a1",
+      "round_0/am",
+      "round_0/ap",
+      "round_0/big1",
+      "round_0/big2",
+      "round_0/d2",
+      "round_0/eq",
+      "round_0/fl2",
+      "round_0/floor",
+      "round_0/frac",
+      "round_0/gt"
+    ],
+    "blob_bytes": 111048,
+    "ok": true
+  },
+  "Max": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Max"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 4,
+    "layers": [
+      "max_0",
+      "other",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 53928,
+    "ok": true
+  },
+  "Min": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Min"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 4,
+    "layers": [
+      "min_0",
+      "other",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 41640,
+    "ok": true
+  },
+  "ReduceProd": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "ReduceProd"
+    ],
+    "input_shape": [
+      1,
+      16
+    ],
+    "n_layers": 4,
+    "layers": [
+      "reduceprod_0",
+      "reduceprod_0/axes",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 51264,
+    "ok": true
+  },
+  "Trilu": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Trilu"
+    ],
+    "input_shape": [
+      1,
+      4,
+      4
+    ],
+    "n_layers": 4,
+    "layers": [
+      "trilu_0",
+      "trilu_0/mask",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 62064,
+    "ok": true
+  },
+  "ArgMax": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "ArgMax"
+    ],
+    "input_shape": [
+      1,
+      16
+    ],
+    "n_layers": 4,
+    "layers": [
+      "indices/sink",
+      "topk_0",
+      "topk_0/k",
+      "x"
+    ],
+    "blob_bytes": 69616,
+    "ok": true
+  },
+  "TopK": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "TopK"
+    ],
+    "input_shape": [
+      1,
+      16
+    ],
+    "n_layers": 4,
+    "layers": [
+      "topk_0",
+      "topk_0/k",
+      "values/sink",
+      "x"
+    ],
+    "blob_bytes": 69616,
+    "ok": true
+  },
+  "Tile": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Tile"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 4,
+    "layers": [
+      "reps",
+      "tile_0",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 23912,
+    "ok": true
   }
 }

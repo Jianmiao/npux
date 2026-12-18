@@ -82,6 +82,8 @@ class _LoopNet(nn.Module):
 
 
 class _CumsumNet(nn.Module):
+    """X13 之前 cumsum 是「未适配」样本；现在它已下沉，改由 _UnsupportedNet 承担负向角色。"""
+
     def __init__(self):
         super().__init__()
         self.fc = nn.Linear(8, 8)
@@ -89,6 +91,18 @@ class _CumsumNet(nn.Module):
     def forward(self, x):
         h = self.fc(x)
         return torch.cumsum(h, dim=-1)
+
+
+class _UnsupportedNet(nn.Module):
+    """仍是已知回退：adaptive_avg_pool2d(7×7) 在 H/W 不整除时无法用单层 AvgPool 表达。"""
+
+    def __init__(self):
+        super().__init__()
+        self.fc = nn.Linear(8, 8)
+
+    def forward(self, x):
+        h = self.fc(x).view(2, 1, 2, 4)
+        return torch.nn.functional.adaptive_avg_pool2d(h, (7, 7)).flatten(1)
 
 
 class _InplaceNet(nn.Module):
@@ -294,7 +308,7 @@ def test_optional_input_fallback_and_unknown_op_fallback():
     finally:
         r_opt.close()
 
-    cum = _CumsumNet().eval()
+    cum = _UnsupportedNet().eval()
     r_cum = TorchExportRunner.from_module(
         cum, (x,), backend=_npu_backend(), fallback_device="cpu"
     )

@@ -810,8 +810,31 @@ def _lower_avg_pool2d(node, weights):
     ceil_mode = bool(_arg(args, node.kwargs, 4, "ceil_mode", False))
     count_include_pad = bool(_arg(args, node.kwargs, 5, "count_include_pad", True))
     divisor = _arg(args, node.kwargs, 6, "divisor_override")
-    if ceil_mode or divisor is not None:
-        raise LoweringUnsupported("avg_pool2d 的 ceil_mode/divisor_override 暂不展开")
+    if divisor is not None:
+        raise LoweringUnsupported("avg_pool2d divisor_override 暂不展开")
+    if ceil_mode:
+        # X13：torch 的 ceil_mode 会把窗口右下越界部分补出来算，但**分母只用窗口内
+        # 真实落进输入的个数**（count_include_pad 只管显式 padding）。等价写法是
+        # AvgPool 的 pads_end 只补右下、且 exclude-pad=True（分母剔除补出来的部分）。
+        # 显式 padding>0 且 count_include_pad=True 时两套口径没法同时表达，直接拒绝。
+        if any(pad):
+            raise LoweringUnsupported("avg_pool2d ceil_mode 仅支持 padding=0")
+        in_shape = _arg_shape(_arg(args, node.kwargs, 0, "self"), "avg_pool2d 输入")
+        if len(in_shape) != 4:
+            raise LoweringUnsupported(f"avg_pool2d 输入不是 4D: {in_shape}")
+        h, w = int(in_shape[2]), int(in_shape[3])
+        oh = -(-(h - kernel[0]) // stride[0]) + 1
+        ow = -(-(w - kernel[1]) // stride[1]) + 1
+        need_h = max(0, (oh - 1) * stride[0] + kernel[0] - h)
+        need_w = max(0, (ow - 1) * stride[1] + kernel[1] - w)
+        b.op("AveragePool", [x], attrs={
+            "kernel_shape": kernel,
+            "strides": stride,
+            "pads": [0, 0, need_h, need_w],
+            "count_include_pad": 0,
+            "auto_pad": "NOTSET",
+        }, shape=(int(in_shape[0]), int(in_shape[1]), oh, ow))
+        return b.finish()
     b.op("AveragePool", [x], attrs={
         "kernel_shape": kernel,
         "strides": stride,
@@ -829,16 +852,29 @@ def _lower_upsample(node, weights, mode: str):
     x = _operand(b, x_val, "x")
     in_shape = _arg_shape(x_val, "upsample 输入")
     out_shape = b.out_shape
-    if len(in_shape) != 4 or len(out_shape) != 4:
-        raise LoweringUnsupported(f"仅支持 4D upsample，收到 {in_shape} -> {out_shape}")
-    scales = [1.0, 1.0,
-              float(out_shape[2]) / float(in_shape[2]),
-              float(out_shape[3]) / float(in_shape[3])]
+    if len(in_shape) != len(out_shape):
+        raise LoweringUnsupported(f"upsample 输入输出秩不同: {in_shape} -> {out_shape}")
+    # X13：不再限 4D——1D/3D/5D 一样发 scales（N/C 维比例天然是 1）
+    scales = [float(o) / float(i) if i else 1.0 for i, o in zip(in_shape, out_shape)]
     sc = b.const(np.asarray(scales, dtype=np.float32), "scales", dtype=np.float32)
     if mode == "nearest":
         attrs = {
             "mode": "nearest",
             "coordinate_transformation_mode": "asymmetric",
+            "nearest_mode": "floor",
+        }
+    elif mode == "nearest-exact":
+        # torch 的 nearest-exact = floor((i + 0.5) * scale)
+        attrs = {
+            "mode": "nearest",
+            "coordinate_transformation_mode": "tf_half_pixel_for_nn",
+            "nearest_mode": "floor",
+        }
+    elif mode == "cubic":
+        align = bool(_arg(args, node.kwargs, 2, "align_corners", False))
+        attrs = {
+            "mode": "cubic",
+            "coordinate_transformation_mode": "align_corners" if align else "half_pixel",
             "nearest_mode": "floor",
         }
     else:
@@ -994,8 +1030,6 @@ def _lower_embedding(node, weights):
 
 
 def _lower_pad_common(node, weights, pad, value, mode: str = "constant"):
-    if mode != "constant":
-        raise LoweringUnsupported(f"pad mode={mode!r} 暂不展开")
     b = _Builder(node, weights)
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
@@ -1012,6 +1046,41 @@ def _lower_pad_common(node, weights, pad, value, mode: str = "constant"):
         dim = nd - 1 - k
         begins[dim] = int(pad_l[2 * k])
         ends[dim] = int(pad_l[2 * k + 1])
+    if mode != "constant":
+        # X13：reflect / replicate / circular 都等价于"沿该维按索引表做一次 Gather"，
+        # vpux 没有对应 Pad 模式，但 Gather 是稳的。
+        if mode not in ("reflect", "replicate", "circular"):
+            raise LoweringUnsupported(f"pad mode={mode!r} 暂不展开")
+        if any(v < 0 for v in begins + ends):
+            raise LoweringUnsupported("负 padding（裁剪）暂不展开")
+        cur, cur_shape = x, list(in_shape)
+        for dim in range(nd):
+            l, r = begins[dim], ends[dim]
+            if l == 0 and r == 0:
+                continue
+            n = int(in_shape[dim])
+            base = np.arange(n, dtype=np.int32)
+            if mode == "circular":
+                if l > n or r > n:
+                    raise LoweringUnsupported(f"circular pad {l}/{r} 超过维度 {n}")
+                left = np.arange(n - l, n, dtype=np.int32)
+                right = np.arange(0, r, dtype=np.int32)
+            else:
+                if mode == "reflect":
+                    if l >= n or r >= n:
+                        raise LoweringUnsupported(f"reflect pad {l}/{r} 需要小于维度 {n}")
+                    left = np.arange(l, 0, -1, dtype=np.int32)
+                    right = np.arange(n - 2, n - 2 - r, -1, dtype=np.int32)
+                else:  # replicate
+                    left = np.zeros(l, dtype=np.int32)
+                    right = np.full(r, n - 1, dtype=np.int32)
+            idx = np.concatenate([left, base, right])
+            new_shape = list(cur_shape)
+            new_shape[dim] = int(idx.size)
+            cur = _gather_index(b, cur, dim, idx, "pidx", tuple(new_shape))
+            cur_shape = new_shape
+        b.op("Identity", [cur], output=b.node_name, shape=tuple(cur_shape))
+        return b.finish()
     full = begins + ends
     pc = b.const(np.asarray(full, dtype=np.int64), "pads", dtype=np.int64)
     fc = b.const(value, "fill", dtype=np.float32)
@@ -1118,6 +1187,7 @@ def _lower_getitem_split(node, weights):
     idx = int(args[1])
     pkey = _op_key(producer)
     pa = producer.args
+    sq_dim = None  # unbind 切完还要把这维 Squeeze 掉（unbind 的本义就是降维）
     if pkey in ("split.Tensor", "split"):
         base = pa[0]
         chunk = int(pa[1])
@@ -1173,6 +1243,31 @@ def _lower_getitem_split(node, weights):
             attrs["axes"] = [dim % len(in_shape)]
         b.op("ReduceMax" if pkey.startswith("max") else "ReduceMin", [x], attrs=attrs)
         return b.finish()
+    elif pkey in ("unbind.int", "unbind"):
+        # unbind(dim) 的第 idx 项 = 沿该维切 [idx, idx+1) 的一段
+        base = pa[0]
+        dim = int(pa[1]) if len(pa) > 1 and pa[1] is not None else 0
+        in_shape = _arg_shape(base, "unbind 输入")
+        dim %= len(in_shape)
+        if idx < 0 or idx >= int(in_shape[dim]):
+            raise LoweringUnsupported(f"unbind 第 {idx} 项越界（dim={dim} 长度 {in_shape[dim]}）")
+        start = idx
+        end = idx + 1
+        sq_dim = dim
+    elif pkey in ("topk.default", "topk"):
+        # topk(values, indices) 的「只取 values」用法：直接发 TopK，输出绑到 getitem 名。
+        if idx != 0:
+            raise LoweringUnsupported("topk 的 indices 输出暂不支持")
+        base = pa[0]
+        k = pa[1]
+        dim = int(pa[2]) if len(pa) > 2 and pa[2] is not None else -1
+        largest = bool(pa[3]) if len(pa) > 3 else True
+        srt = bool(pa[4]) if len(pa) > 4 else True
+        b = _Builder(node, weights)
+        x = _operand(b, base, "x")
+        kk = b.const(np.asarray(int(k), dtype=np.int64), "k", dtype=np.int64)
+        b.op("TopK", [x, kk], attrs={"axis": dim, "largest": int(largest), "sorted": int(srt)})
+        return b.finish()
     elif pkey in ("adaptive_max_pool2d.default", "adaptive_max_pool2d"):
         if idx != 0:
             raise LoweringUnsupported("adaptive_max_pool2d 的 indices 输出暂不支持")
@@ -1194,7 +1289,16 @@ def _lower_getitem_split(node, weights):
 
     b = _Builder(node, weights)
     x = _operand(b, base, "x")
-    _add_slice_op(b, x, [start], [end], [dim], [1])
+    if sq_dim is None:
+        _add_slice_op(b, x, [start], [end], [dim], [1])
+    else:
+        sl = b._tmp("sl")
+        in_shape = _arg_shape(base, "unbind 输入")
+        keep_shape = list(in_shape)
+        keep_shape[dim] = 1
+        _add_slice_op(b, x, [start], [end], [dim], [1], output=sl,
+                      shape=tuple(int(v) for v in keep_shape))
+        b.op("Squeeze", [sl], output=b.node_name, attrs={"axes": [sq_dim]})
     return b.finish()
 
 
@@ -1642,8 +1746,21 @@ def _lower_vector_norm(node, weights):
     args = node.args
     x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
     ordv = _arg(args, node.kwargs, 1, "ord", 2)
+    if float(ordv) == 1.0:
+        # X13：ord=1 走 |x| 的 ReduceSum（Abs/ReduceSum 都已标定）
+        dims1 = _arg(args, node.kwargs, 2, "dim")
+        keep1 = bool(_arg(args, node.kwargs, 3, "keepdim", False))
+        attrs1: dict = {"keepdims": int(keep1)}
+        if dims1 is not None:
+            dl1 = _dims(dims1, "norm dim")
+            if dl1:
+                attrs1["axes"] = dl1
+        ab = b._tmp("abs")
+        b.op("Abs", [x], output=ab, shape=_arg_shape(_arg(args, node.kwargs, 0, "self"), "norm x"))
+        b.op("ReduceSum", [ab], attrs=attrs1)
+        return b.finish()
     if float(ordv) != 2.0:
-        raise LoweringUnsupported(f"linalg_vector_norm ord={ordv} 仅支持 2")
+        raise LoweringUnsupported(f"linalg_vector_norm ord={ordv} 仅支持 1/2")
     dims = _arg(args, node.kwargs, 2, "dim")
     keep = bool(_arg(args, node.kwargs, 3, "keepdim", False))
     attrs: dict = {"keepdims": int(keep)}
@@ -2311,6 +2428,639 @@ def _lower_masked_fill(node, weights):
         m2 = m
     b.op("Mul", [d, m2], output=p)
     b.op("Add", [x, p], output=b.node_name)
+    return b.finish()
+
+
+# ---------------------------------------------------------------------------
+# X13 批次 A：取整 / 余数 / 统计归约 / argmax / topk / triu
+# ---------------------------------------------------------------------------
+
+
+def _axes_attrs(b: _Builder, dims, keep: bool, what: str) -> dict:
+    attrs: dict = {"keepdims": int(bool(keep))}
+    if dims is not None:
+        dl = _dims(dims, what)
+        if dl:
+            attrs["axes"] = dl
+    return attrs
+
+
+@register("round.default")
+def _lower_round(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b.op("Round", [x])
+    return b.finish()
+
+
+@register("silu_.default", "silu_")
+def _lower_silu_inplace(node, weights):
+    return _lower_silu(node, weights)
+
+
+@register("threshold.default", "threshold_")
+def _lower_threshold(node, weights):
+    """threshold(x, t, v) = x (x > t) / v：数值掩码，不建布尔链。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    thr = _arg(args, node.kwargs, 1, "threshold")
+    val = _arg(args, node.kwargs, 2, "value")
+    dtype = b.out_dtype
+    t = b.const(np.float32(float(thr)), "thr", dtype=np.float32)
+    d = b._tmp("d")
+    b.op("Sub", [x, t], output=d, dtype=dtype)
+    big = b.const(np.float32(_MASK_BIG), "big", dtype=np.float32)
+    sc = b._tmp("sc")
+    b.op("Mul", [d, big], output=sc, dtype=dtype)
+    m = b._tmp("m")
+    b.op("Clip", [sc], output=m, attrs={"min": 0.0, "max": 1.0}, dtype=dtype)
+    keep = b._tmp("keep")
+    b.op("Mul", [x, m], output=keep, dtype=dtype)
+    rest = b._tmp("rest")
+    b.op("Sub", [b.const(np.float32(1.0), "one", dtype=np.float32), m], output=rest, dtype=dtype)
+    dropped = b._tmp("drop")
+    v = b.const(np.float32(float(val)), "val", dtype=np.float32)
+    b.op("Mul", [rest, v], output=dropped, dtype=dtype)
+    b.op("Add", [keep, dropped], output=b.node_name, dtype=dtype)
+    return b.finish()
+
+
+@register("div.Tensor_mode")
+def _lower_div_mode(node, weights):
+    """div(x, y, rounding_mode="floor") → Floor(Div(x, y))；trunc 暂不展开。"""
+    b = _Builder(node, weights)
+    args = node.args
+    mode = _arg(args, node.kwargs, 2, "rounding_mode")
+    mode = None if mode is None else str(mode)
+    if mode not in (None, "floor"):
+        raise LoweringUnsupported(f"div rounding_mode={mode!r} 暂不展开")
+    x_val = _arg(args, node.kwargs, 0, "self")
+    y_val = _arg(args, node.kwargs, 1, "other")
+    x = _operand(b, x_val, "x")
+    if _is_node(y_val):
+        y = _operand(b, y_val, "y")
+        xs, ys = _arg_shape(x_val, "div x"), _arg_shape(y_val, "div y")
+        x, y = _broadcast_pair(b, x, xs, y, ys, b.out_dtype)
+    elif isinstance(y_val, (int, float, np.number)):
+        # div(x, 2.0, rounding_mode="floor")：y 是标量字面量
+        y = b.const(np.float32(float(y_val)), "y", dtype=np.float32)
+    else:
+        raise LoweringUnsupported(f"div 的 other 不认识: {type(y_val).__name__}")
+    d = b._tmp("div")
+    b.op("Div", [x, y], output=d)
+    if mode is None:
+        b.op("Identity", [d], output=b.node_name)
+    else:
+        b.op("Floor", [d], output=b.node_name)
+    return b.finish()
+
+
+@register("fmod.Scalar", "fmod.Tensor", "remainder.Scalar", "remainder.Tensor")
+def _lower_mod_scalar(node, weights):
+    """fmod（截断余数）与 remainder（向下取整余数）都落 IR Mod，靠 fmod 属性区分。"""
+    key = _op_key(node)
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    other = _arg(args, node.kwargs, 1, "other")
+    x = _operand(b, x_val, "x")
+    if _is_node(other):
+        y = _operand(b, other, "other")
+        x, y = _broadcast_pair(b, x, _arg_shape(x_val, "x"), y, _arg_shape(other, "other"),
+                               b.out_dtype)
+    else:
+        y = b.const(np.float32(float(other)), "mod", dtype=np.float32)
+    if key.startswith("fmod"):
+        b.op("Mod", [x, y], attrs={"fmod": 1})
+        return b.finish()
+    # remainder 是向下取整语义（结果的符号跟着除数）：IR Mod 的 fmod=0 在 vpux 上
+    # 实测仍按 C 的 fmod 算（负输入出负余数），所以改成 x − floor(x/y)·y。
+    shape = tuple(b.out_shape)
+    dv = b._tmp("div")
+    b.op("Div", [x, y], output=dv, shape=shape)
+    fl = b._tmp("floor")
+    b.op("Floor", [dv], output=fl, shape=shape)
+    ml = b._tmp("mul")
+    b.op("Mul", [fl, y], output=ml, shape=shape)
+    b.op("Sub", [x, ml])
+    return b.finish()
+
+
+@register("clamp.Tensor")
+def _lower_clamp_tensor(node, weights):
+    """clamp(x, min_t, max_t)：Min(Max(x, lo), hi)，两端显式 Expand。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    xs = _arg_shape(x_val, "clamp x")
+    lo = _arg(args, node.kwargs, 1, "min")
+    hi = _arg(args, node.kwargs, 2, "max")
+    cur = x
+    if lo is not None:
+        if _is_node(lo):
+            lname = _operand(b, lo, "min")
+            cur, lname = _broadcast_pair(b, cur, xs, lname, _arg_shape(lo, "clamp min"))
+        else:
+            lname = b.const(np.float32(float(lo)), "lo", dtype=np.float32)
+        o = b._tmp("mx")
+        b.op("Max", [cur, lname], output=o)
+        cur = o
+    if hi is not None:
+        if _is_node(hi):
+            hname = _operand(b, hi, "max")
+            cur, hname = _broadcast_pair(b, cur, xs, hname, _arg_shape(hi, "clamp max"))
+        else:
+            hname = b.const(np.float32(float(hi)), "hi", dtype=np.float32)
+        o = b._tmp("mn")
+        b.op("Min", [cur, hname], output=o)
+        cur = o
+    b.op("Identity", [cur], output=b.node_name)
+    return b.finish()
+
+
+def _keep_shape(shape, axes) -> tuple:
+    """keepdims=1 时的归约结果形状。"""
+    out = list(shape)
+    for a in axes:
+        out[int(a) % len(shape)] = 1
+    return tuple(out)
+
+
+@register("logsumexp.default", "logsumexp")
+def _lower_logsumexp(node, weights):
+    """logsumexp = log(sum(exp(x − max))) + max：先减最大值，避免 exp 溢出。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "logsumexp x")
+    dims = _arg(args, node.kwargs, 1, "dim")
+    keep = bool(_arg(args, node.kwargs, 2, "keepdim", False))
+    attrs = _axes_attrs(b, dims, True, "logsumexp dim")
+    ax = attrs.get("axes") or list(range(len(shape)))
+    kshape = _keep_shape(shape, ax)
+    mx = b._tmp("mx")
+    b.op("ReduceMax", [x], output=mx, attrs=attrs, shape=kshape)
+    mxb = _expand_to(b, mx, kshape, shape)
+    d = b._tmp("sub")
+    b.op("Sub", [x, mxb], output=d, shape=shape)
+    e = b._tmp("exp")
+    b.op("Exp", [d], output=e, shape=shape)
+    s = b._tmp("sum")
+    b.op("ReduceSum", [e], output=s, attrs=attrs, shape=kshape)
+    l = b._tmp("log")
+    b.op("Log", [s], output=l, shape=kshape)
+    o = b._tmp("add")
+    b.op("Add", [l, mx], output=o, shape=kshape)
+    if keep:
+        b.op("Identity", [o], output=b.node_name, shape=kshape)
+    else:
+        b.op("Squeeze", [o], output=b.node_name, attrs={"axes": ax})
+    return b.finish()
+
+
+def _lower_var_std(node, weights, sqrt: bool) -> LoweredNode:
+    """var = E[x²] − E[x]²（再乘 n/(n−c) 做无偏修正）；std 再开方。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "var x")
+    dims = _arg(args, node.kwargs, 1, "dim")
+    key = _op_key(node)
+    if key.endswith(".correction"):
+        correction = _arg(args, node.kwargs, 2, "correction")
+        keep = bool(_arg(args, node.kwargs, 3, "keepdim", False))
+    else:  # var.dim / std.dim：(self, dim, unbiased=True, keepdim=False)
+        unbiased = bool(_arg(args, node.kwargs, 2, "unbiased", True))
+        correction = 1.0 if unbiased else 0.0
+        keep = bool(_arg(args, node.kwargs, 3, "keepdim", False))
+    attrs = _axes_attrs(b, dims, True, "var dim")
+    ax = attrs.get("axes") or list(range(len(shape)))
+    kshape = _keep_shape(shape, ax)
+    n = 1
+    for a in ax:
+        n *= int(shape[int(a) % len(shape)])
+    mean = b._tmp("mean")
+    b.op("ReduceMean", [x], output=mean, attrs=attrs, shape=kshape)
+    sq = b._tmp("sq")
+    b.op("Mul", [x, x], output=sq, shape=shape)
+    msq = b._tmp("msq")
+    b.op("ReduceMean", [sq], output=msq, attrs=attrs, shape=kshape)
+    m2 = b._tmp("m2")
+    b.op("Mul", [mean, mean], output=m2, shape=kshape)
+    v = b._tmp("var")
+    b.op("Sub", [msq, m2], output=v, shape=kshape)
+    c = 0.0 if correction is None else float(correction)
+    if c:
+        if n <= c:
+            raise LoweringUnsupported(f"var correction={c} 不小于样本数 {n}")
+        k = b.const(np.float32(n / (n - c)), "corr", dtype=np.float32)
+        vv = b._tmp("varc")
+        b.op("Mul", [v, k], output=vv, shape=kshape)
+        v = vv
+    if sqrt:
+        s = b._tmp("std")
+        b.op("Sqrt", [v], output=s, shape=kshape)
+        v = s
+    if keep:
+        b.op("Identity", [v], output=b.node_name, shape=kshape)
+    else:
+        b.op("Squeeze", [v], output=b.node_name, attrs={"axes": ax})
+    return b.finish()
+
+
+@register("var.dim", "var.correction")
+def _lower_var(node, weights):
+    return _lower_var_std(node, weights, sqrt=False)
+
+
+@register("std.dim", "std.correction")
+def _lower_std(node, weights):
+    return _lower_var_std(node, weights, sqrt=True)
+
+
+@register("prod.dim_int")
+def _lower_prod_dim(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    dims = _arg(args, node.kwargs, 1, "dim")
+    keep = bool(_arg(args, node.kwargs, 2, "keepdim", False))
+    b.op("ReduceProd", [x], attrs=_axes_attrs(b, dims, keep, "prod dim"))
+    return b.finish()
+
+
+@register("argmax.default", "argmax")
+def _lower_argmax(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    dim = _arg(args, node.kwargs, 1, "dim")
+    keep = bool(_arg(args, node.kwargs, 2, "keepdim", False))
+    if dim is None:
+        raise LoweringUnsupported("argmax 不带 dim（全局摊平）暂不展开")
+    b.op("ArgMax", [x], attrs={"axis": int(dim), "keepdims": int(keep)})
+    return b.finish()
+
+
+@register("topk.default", "topk")
+def _lower_topk(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    k = _arg(args, node.kwargs, 1, "k")
+    dim = _arg(args, node.kwargs, 2, "dim", -1)
+    largest = bool(_arg(args, node.kwargs, 3, "largest", True))
+    srt = bool(_arg(args, node.kwargs, 4, "sorted", True))
+    kk = b.const(np.asarray(int(k), dtype=np.int64), "k", dtype=np.int64)
+    b.op("TopK", [x, kk], attrs={"axis": int(dim), "largest": int(largest),
+                                 "sorted": int(srt)})
+    return b.finish()
+
+
+@register("triu.default", "tril.default")
+def _lower_triu(node, weights):
+    key = _op_key(node)
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    diag = _arg(args, node.kwargs, 1, "diagonal", 0)
+    k = b.const(np.asarray(int(diag), dtype=np.int64), "k", dtype=np.int64)
+    b.op("Trilu", [x, k], attrs={"upper": 1 if key.startswith("triu") else 0})
+    return b.finish()
+
+
+# ---------------------------------------------------------------------------
+# X13 批次 B：形状族（flip/roll/repeat/repeat_interleave/unbind/pixel_shuffle/
+# unfold）、conv1d、上采样变体、非零 pad 模式
+# ---------------------------------------------------------------------------
+
+
+def _reshape_to(b: _Builder, x: str, shape, tag: str = "rs", out: str | None = None,
+                dtype: str | None = None) -> str:
+    """发一次显式 Reshape（静态目标形状，pattern 是常量）。"""
+    pat = b.const(np.asarray(list(shape), dtype=np.int64), tag, dtype=np.int64)
+    o = out or b._tmp("rs")
+    b.op("Reshape", [x, pat], o, shape=tuple(shape), dtype=dtype)
+    return o
+
+
+def _gather_index(b: _Builder, x: str, axis: int, idx: np.ndarray, tag: str = "gidx",
+                  shape=None) -> str:
+    """沿 axis 按常量索引表做一次 Gather（flip/roll/pad 模式都用它）。"""
+    i = b.const(np.asarray(idx, dtype=np.int32), tag, dtype=np.int32)
+    o = b._tmp("gth")
+    b.op("Gather", [x, i], o, attrs={"axis": int(axis), "batch_dims": 0}, shape=shape)
+    return o
+
+
+@register("flip.default", "flip")
+def _lower_flip(node, weights):
+    """flip = 沿每个 dim 用倒序索引做 Gather（vpux 没有 Reverse 层）。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "flip 输入")
+    dims = _dims(_arg(args, node.kwargs, 1, "dims"), "flip dims")
+    cur, cur_shape = x, list(shape)
+    for d in dims:
+        d %= len(shape)
+        rev = np.arange(int(shape[d]) - 1, -1, -1, dtype=np.int32)
+        cur = _gather_index(b, cur, d, rev, "rev", tuple(cur_shape))
+    b.op("Identity", [cur], output=b.node_name, shape=tuple(shape))
+    return b.finish()
+
+
+@register("roll.default", "roll")
+def _lower_roll(node, weights):
+    """roll = 沿 dim 切两段再拼：cat(x[..., -n:], x[..., :-n])。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "roll 输入")
+    shifts = _arg(args, node.kwargs, 1, "shifts")
+    dims = _arg(args, node.kwargs, 2, "dims")
+    if not isinstance(shifts, (list, tuple)):
+        shifts = [shifts]
+        if dims is None:
+            dims = [0]
+        else:
+            dims = [dims]
+    if dims is None:
+        dims = list(range(len(shape)))
+    dims = _dims(dims, "roll dims")
+    if len(shifts) != len(dims):
+        raise LoweringUnsupported("roll 的 shifts/dims 长度不一致")
+    cur, cur_shape = x, list(shape)
+    for sh, d in zip(shifts, dims):
+        d %= len(shape)
+        n = int(sh) % int(shape[d])
+        if n == 0:
+            continue
+        tail = list(cur_shape)
+        tail[d] = n
+        head = list(cur_shape)
+        head[d] = int(shape[d]) - n
+        t = _add_slice_op(b, cur, [int(shape[d]) - n], [int(shape[d])], [d], [1],
+                          shape=tuple(tail))
+        h = _add_slice_op(b, cur, [0], [int(shape[d]) - n], [d], [1], shape=tuple(head))
+        cur = b._tmp("cat")
+        b.op("Concat", [t, h], cur, attrs={"axis": d}, shape=tuple(cur_shape))
+    b.op("Identity", [cur], output=b.node_name, shape=tuple(shape))
+    return b.finish()
+
+
+@register("repeat_interleave.self_int", "repeat_interleave.self_Tensor")
+def _lower_repeat_interleave(node, weights):
+    """repeat_interleave(x, r, dim) = 沿 dim 用 [0,0,1,1,...] 索引 Gather。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "repeat_interleave 输入")
+    r = _arg(args, node.kwargs, 1, "repeats")
+    if _is_node(r):
+        raise LoweringUnsupported("repeat_interleave 的 repeats 是张量，暂不展开")
+    dim = _arg(args, node.kwargs, 2, "dim")
+    out_shape = _arg_shape(node, "repeat_interleave 输出") if False else b.out_shape
+    if dim is None:
+        # 摊平后重复：先 flatten 再按一维索引，最后 reshape 回输出形状
+        flat = _reshape_to(b, x, (int(np.prod(shape)),), "flat")
+        r_int = int(r)
+        idx = np.repeat(np.arange(int(np.prod(shape)), dtype=np.int32), r_int)
+        g = _gather_index(b, flat, 0, idx, "rep", (int(np.prod(shape)) * r_int,))
+        _reshape_to(b, g, out_shape, "back", out=b.node_name)
+        return b.finish()
+    d = int(dim) % len(shape)
+    r_int = int(r)
+    idx = np.repeat(np.arange(int(shape[d]), dtype=np.int32), r_int)
+    new_shape = list(shape)
+    new_shape[d] = int(shape[d]) * r_int
+    g = _gather_index(b, x, d, idx, "rep", tuple(new_shape))
+    b.op("Identity", [g], output=b.node_name, shape=tuple(new_shape))
+    return b.finish()
+
+
+@register("repeat.default", "repeat")
+def _lower_repeat(node, weights):
+    """repeat = Tile（重复次数是常量；Tile 已在能力表里）。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "repeat 输入")
+    repeats = _dims(_arg(args, node.kwargs, 1, "repeats"), "repeat repeats")
+    if len(repeats) != len(shape):
+        raise LoweringUnsupported(f"repeat 维度不符: {shape} × {repeats}")
+    rp = b.const(np.asarray(repeats, dtype=np.int64), "reps", dtype=np.int64)
+    b.op("Tile", [x, rp], attrs=None,
+         shape=tuple(int(s) * int(r) for s, r in zip(shape, repeats)))
+    return b.finish()
+
+
+@register("pixel_shuffle.default", "pixel_shuffle")
+def _lower_pixel_shuffle(node, weights):
+    """pixel_shuffle：(N, C·r², H, W) → Reshape → Transpose → Reshape。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "pixel_shuffle 输入")
+    if len(shape) != 4:
+        raise LoweringUnsupported(f"pixel_shuffle 仅支持 4D，收到 {shape}")
+    r = int(_arg(args, node.kwargs, 1, "upscale_factor"))
+    n, c, h, w = (int(v) for v in shape)
+    if c % (r * r):
+        raise LoweringUnsupported(f"pixel_shuffle C={c} 不能被 r²={r * r} 整除")
+    c2 = c // (r * r)
+    mid = _reshape_to(b, x, (n, c2, r, r, h, w), "mid")
+    tr = b._tmp("tr")
+    b.op("Transpose", [mid], tr, attrs={"perm": [0, 1, 4, 2, 5, 3]},
+         shape=(n, c2, h, r, w, r))
+    _reshape_to(b, tr, (n, c2, h * r, w * r), "out", out=b.node_name)
+    return b.finish()
+
+
+@register("unfold.default", "unfold")
+def _lower_unfold(node, weights):
+    """unfold(dim, size, step)：size 次带步长切片 + 末轴 Unsqueeze + Concat。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "unfold 输入")
+    dim = int(_arg(args, node.kwargs, 1, "dimension")) % len(shape)
+    size = int(_arg(args, node.kwargs, 2, "size"))
+    step = int(_arg(args, node.kwargs, 3, "step"))
+    if size <= 0 or step <= 0 or size > int(shape[dim]):
+        raise LoweringUnsupported(f"unfold size={size} step={step} 与 dim 长度 {shape[dim]} 不符")
+    n = (int(shape[dim]) - size) // step + 1
+    pieces = []
+    for o in range(size):
+        sl_shape = list(shape)
+        sl_shape[dim] = n
+        piece = _add_slice_op(b, x, [o], [o + n * step], [dim], [step], shape=tuple(sl_shape))
+        up_shape = list(sl_shape) + [1]
+        u = b._tmp("usq")
+        b.op("Unsqueeze", [piece], u, attrs={"axes": [-1]}, shape=tuple(up_shape))
+        pieces.append(u)
+    out_shape = tuple(list(shape[:dim]) + [n] + list(shape[dim + 1:]) + [size])
+    if len(pieces) == 1:
+        b.op("Identity", [pieces[0]], output=b.node_name, shape=out_shape)
+    else:
+        b.op("Concat", pieces, attrs={"axis": -1}, shape=out_shape)
+    return b.finish()
+
+
+@register("conv1d.default", "conv1d")
+def _lower_conv1d(node, weights):
+    """conv1d = im2col + MatMul。
+
+    不走 4D Conv：把 (N,C,L) 补成 (N,C,1,L) 交给 Conv 时，vpux 在 H=1 的
+    布局上只算对 batch 0（实测 batch1 全错，误差 ~2.1）。改成 unfold 展开
+    感受野再乘权重，全程只有 Pad/Unfold/Reshape/Permute/MatMul/Add。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "input")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "conv1d 输入")
+    if len(in_shape) != 3:
+        raise LoweringUnsupported(f"conv1d 输入不是 3D: {in_shape}")
+    n, c, length = (int(v) for v in in_shape)
+    w = _tensor_node(_arg(args, node.kwargs, 1, "weight"), "conv1d weight")
+    if w.name not in weights:
+        raise LoweringUnsupported("conv1d 权重不是 lifted parameter/buffer")
+    w_arr = np.asarray(weights[w.name], dtype=np.float32)
+    if w_arr.ndim != 3:
+        raise LoweringUnsupported(f"conv1d 权重不是 3D: {w_arr.shape}")
+    o_ch, c_in, k = (int(v) for v in w_arr.shape)
+    if c_in * int(_arg(args, node.kwargs, 6, "groups", 1)) != c:
+        raise LoweringUnsupported(f"conv1d groups 不匹配: C={c} weight={w_arr.shape}")
+
+    dil_v = _arg(args, node.kwargs, 5, "dilation", 1)
+    dil = int(dil_v[0]) if isinstance(dil_v, (list, tuple)) else int(dil_v)
+    if dil != 1:
+        raise LoweringUnsupported(f"conv1d dilation={dil} 暂不展开")
+    st_v = _arg(args, node.kwargs, 3, "stride", 1)
+    stride = int(st_v[0]) if isinstance(st_v, (list, tuple)) else int(st_v)
+    pad_v = _arg(args, node.kwargs, 4, "padding", 0)
+    pad = int(pad_v[0]) if isinstance(pad_v, (list, tuple)) else int(pad_v)
+    groups = int(_arg(args, node.kwargs, 6, "groups", 1))
+    if groups != 1:
+        raise LoweringUnsupported("conv1d groups != 1 暂不展开")
+
+    xin = x
+    if pad:
+        pc = b.const(np.asarray([0, 0, pad, 0, 0, pad], dtype=np.int64), "pads", dtype=np.int64)
+        fc = b.const(0.0, "fill", dtype=np.float32)
+        padded = b._tmp("pad")
+        b.op("Pad", [xin, pc, fc], padded,
+             attrs={"pads": [0, 0, pad, 0, 0, pad], "mode": "constant", "value": 0.0},
+             shape=(n, c, length + 2 * pad))
+        xin = padded
+    lp = length + 2 * pad
+    n_win = (lp - k) // stride + 1
+    if n_win <= 0:
+        raise LoweringUnsupported(f"conv1d 窗口算不出输出长度: L={lp} k={k} s={stride}")
+    # im2col：(N,C,L) → (N,C,n_win,k) → (N,C,k,n_win) → (N, C·k, n_win)
+    pieces = []
+    for off in range(k):
+        sl_shape = (n, c, n_win)
+        piece = _add_slice_op(b, xin, [off], [off + n_win * stride], [2], [stride],
+                              shape=sl_shape)
+        u = b._tmp("usq")
+        b.op("Unsqueeze", [piece], u, attrs={"axes": [-1]}, shape=(n, c, n_win, 1))
+        pieces.append(u)
+    pat = b._tmp("pat")
+    b.op("Concat", pieces, pat, attrs={"axis": -1}, shape=(n, c, n_win, k))
+    tr = b._tmp("tr")
+    b.op("Transpose", [pat], tr, attrs={"perm": [0, 1, 3, 2]}, shape=(n, c, k, n_win))
+    col = _reshape_to(b, tr, (n, c * k, n_win), "col")
+    w2 = np.ascontiguousarray(w_arr.reshape(o_ch, c * k).T)
+    wname = b.const(w2, "w2", dtype=np.float32)
+    mm = b._tmp("mm")
+    b.op("MatMul", [col, wname], mm, shape=(n, o_ch, n_win))
+    bias = _arg(args, node.kwargs, 2, "bias")
+    if bias is not None:
+        bn = _tensor_node(bias, "conv1d bias")
+        if bn.name not in weights:
+            raise LoweringUnsupported("conv1d bias 不是 lifted parameter/buffer")
+        bc = b.const(np.asarray(weights[bn.name], dtype=np.float32).reshape(1, o_ch, 1),
+                     "bias", dtype=np.float32)
+        hit = b._tmp("bias")
+        b.op("Add", [mm, bc], hit, shape=(n, o_ch, n_win))
+        b.op("Identity", [hit], output=b.node_name)
+    else:
+        b.op("Identity", [mm], output=b.node_name)
+    return b.finish()
+
+
+@register("upsample_bicubic2d.vec", "upsample_bicubic2d.default", "upsample_bicubic2d")
+def _lower_upsample_bicubic(node, weights):
+    return _lower_upsample(node, weights, "cubic")
+
+
+@register("_upsample_nearest_exact2d.vec", "_upsample_nearest_exact2d.default",
+          "upsample_nearest_exact2d")
+def _lower_upsample_nearest_exact(node, weights):
+    return _lower_upsample(node, weights, "nearest-exact")
+
+
+@register("upsample_nearest1d.vec", "upsample_nearest1d.default", "upsample_nearest1d")
+def _lower_upsample_nearest1d(node, weights):
+    return _lower_upsample(node, weights, "nearest")
+
+
+@register("sign.default", "sign")
+def _lower_sign(node, weights):
+    """sign = clamp(x·BIG, 0, 1) − clamp(−x·BIG, 0, 1)。
+
+    已知边界：|x| < 1/BIG（约 1e-4）时给出的是中间值而不是 ±1；f16 上本来就
+    没有比这更细的分辨能力。
+    """
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    dtype = b.out_dtype
+    big = b.const(np.float32(1e4), "big", dtype=np.float32)
+    pos = b._tmp("pos")
+    b.op("Mul", [x, big], output=pos, dtype=dtype)
+    m1 = b._tmp("m1")
+    b.op("Clip", [pos], output=m1, attrs={"min": 0.0, "max": 1.0}, dtype=dtype)
+    neg = b._tmp("neg")
+    b.op("Mul", [pos, b.const(np.float32(-1.0), "neg1", dtype=np.float32)], output=neg, dtype=dtype)
+    m2 = b._tmp("m2")
+    b.op("Clip", [neg], output=m2, attrs={"min": 0.0, "max": 1.0}, dtype=dtype)
+    b.op("Sub", [m1, m2], output=b.node_name, dtype=dtype)
+    return b.finish()
+
+
+@register("cumsum.default", "cumsum")
+def _lower_cumsum(node, weights):
+    """cumsum（只支持最后一维）= x @ triu(ones) 矩阵乘。
+
+    注意方向：cumsum[j] = Σ_{i≤j} x_i，需要**上三角**权重；用 tril 得到的是
+    后缀和（x·L 的第 j 项 = Σ_{i≥j} x_i），X13 首版就栽在这里。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "cumsum 输入")
+    dim = _arg(args, node.kwargs, 1, "dim")
+    dim = 0 if dim is None else int(dim) % len(shape)
+    if dim != len(shape) - 1:
+        raise LoweringUnsupported(f"cumsum 仅支持最后一维，收到 dim={dim}")
+    n = int(shape[-1])
+    mat = np.triu(np.ones((n, n), dtype=np.float32))
+    w = b.const(mat, "tri", dtype=np.float32)
+    b.op("MatMul", [x, w])
     return b.finish()
 
 

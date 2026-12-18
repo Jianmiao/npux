@@ -1,6 +1,6 @@
 # NPUX — Intel NPU × XPU 自建推理后端
 
-[![tests](https://img.shields.io/badge/tests-274%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![tests](https://img.shields.io/badge/tests-295%20passed-brightgreen)](https://github.com/Jianmiao/npux)
 [![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
 
 NPUX 是一个面向 Intel Meteor Lake 平台的自研推理后端：核心路径绕开 OpenVINO runtime，
@@ -45,10 +45,10 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | SDXL + ComfyUI | SDXL 23 段整条 UNet 全 NPU；共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
 | 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关）；Swin-T shape 链折叠通过 |
 | KV cache | llama/qwen 构造器与 WeightPack 会话支持增量解码与显式 cache 张量 |
-| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 274 项为门禁 |
+| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 295 项为门禁 |
 | PyTorch 图接入 PoC | `torch.export` ATen 图自动切 NPU 子图 + PyTorch XPU/CPU 回退，TinyNet 实测 NPU→XPU→NPU cos=0.99999994（`docs/poc_torch_export_npu_2026-12-18.md`） |
 | XPU 生态接入 X1–X6 | ATen lowering 注册表 + `TorchExportRunner` 产品化（动态分桶/混合段/权重零副本）+ `torch.compile(backend="npux")` 自动接入 + ComfyUI 通用子模块节点；X6 矩阵 CPU/XPU × 四基准 × 静态/动态 **16/16** 全绿 |
-| 算子覆盖（X7–X12） | torch.export 探针 82 用例 **100%** 整段落 NPU（partial/fallback/export_fail 全 0）；注册表 230 个 ATen 键；bool 掩码走数值 0/1（vpux 无布尔链）；SDPA 支持 causal 与 float/bool attn_mask；`gather` 走 IR `GatherElements`、int64 索引常量内联为 i32、`f32↔f16` 走 `Cast` |
+| 算子覆盖（X7–X13） | 最小集探针 82 用例 **100%** + 真实用法探针 64 用例 **98.4%**（63/64，唯一保留 `adaptive_avg_pool2d(7×7)`） 整段落 NPU（partial/fallback/export_fail 全 0）；注册表 281 个 ATen 键；bool 掩码走数值 0/1（vpux 无布尔链）；SDPA 支持 causal 与 float/bool attn_mask；`gather` 走 IR `GatherElements`、int64 索引常量内联为 i32、`f32↔f16` 走 `Cast` |
 | blob 兼容预检 | `npux.compat.check_blob()`，编译前拦版本不匹配 |
 
 ### 实测结果（本机，非对外基准）
@@ -56,7 +56,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - 五模型 NPU 延迟（min of 7）：resnet18 3.40 ms、mobilenetv2 2.27 ms、bert 15.57 ms、
   whisper-tiny 33.73 ms、qwen2.5-0.5b prefill 39.24 ms，cos 全部 ≥0.99998。
 - G6 泛化矩阵（ONNX 清理前历史记录，`--reps 3`，62.47s）：**24/24 cells 全绿**；清理后 ONNX 入口、
-  相关资产与基准脚本已删除，当前回归以单测 274 项为准。
+  相关资产与基准脚本已删除，当前回归以单测 295 项为准。
 - SDXL 1080×1920，8 步（ComfyUI 0.19.3）：纯 GPU API wall 159.44 s、采样约 131 s；
   NPU+GPU 并行 API wall **134.95 s**、采样合计 **97.35 s**（稳态约 11.9 s/步），
   成图对纯 GPU PSNR 25.95 dB；10 步并行 API wall **155.56 s**、采样 117.41 s。
@@ -75,6 +75,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - 归一化收口（X10）：`F.normalize` / `linalg_vector_norm(ord=2)` 改走 `sqrt(sum(x^2))`（`ReduceL2` 在 vpux 上 QueryNetwork 直接失败），补 `expand_as` → `Expand`，`F.normalize` 整图 3 段全 NPU、cos=1.0 / maxabs=0；探针覆盖率 **97.5%**（78/80，partial 清零），全量 **254 passed**。
 - SDPA 掩码下沉（X11）：`scaled_dot_product_attention` 支持 `is_causal=True`（常量下三角偏置）与 float/bool `attn_mask`，整段落 NPU，cos=0.9999999 / maxabs=1.3e-3；同轮修掉两个会算错值的 bug——`ge`/`le` 极性写反且等号处给 0.5、IR 非标量隐式广播把首行复制到所有行（改为显式 `Expand`）；探针 82 用例 **97.6%**、全量 **266 passed**，报告 `docs/x11_sdpa_mask_2026-12-18.md`。
 - 算子覆盖收口（X12）：`gather` 改走逐元素语义的 `GatherElements`（字面量 int64 索引内联为 i32 权重，NPU 无 i64 激活），`f32↔f16` 跨精度转换走 `Cast`（单向位精确）；探针 **82/82 = 100.0%**（partial/fallback/export_fail 全 0），全量 **274 passed**；顺带修掉常量索引链 `lift_fresh_copy`/`detach_` 未吸收导致段输入悬空的真 bug；报告 `docs/x12_gather_cast_2026-12-18.md`。
+- 真实用法算子覆盖（X13）：新建 `bench/x13_op_probe.py`（64 个取自真实模型的用例：SDXL UNet / ResNet / BERT-LLM / whisper），首测真实覆盖率仅 **46.9%**；两批补齐后 **63/64 = 98.4%**——统计/取整/余数/var-std/logsumexp/argmax/topk/triu、形状族（flip/roll/repeat/repeat_interleave/unbind/pixel_shuffle/unfold）、conv1d（im2col+MatMul）、上采样变体、pad reflect/replicate/circular、ceil_mode 池化、cumsum（x@triu）。注册表 230→**281** 键，全量 **295 passed**；唯一保留 `adaptive_avg_pool2d(7×7)`；报告 `docs/x13_op_coverage_2026-12-18.md`。
 - 清理：自研 OpenCL GPU 后端与离线 QDQ 实验已移除（`docs/cleanup_gpu_qdq_2026-12-18.md`）；
   ONNX 前端 / `.onnx` 加载分支 / Qwen3.5 ONNX 图生成链路 / 相关测试、文档与资产已移除
   （`docs/cleanup_onnx_2026-12-18.md`）；设备收敛为 CPU/NPU，SDXL 并行保留 PyTorch XPU。
@@ -108,6 +109,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | X10 | `linalg_vector_norm` 改走 `Sqrt(ReduceSum(x²))` 绕开 vpux 建不出的 `ReduceL2`，补 `expand_as`；探针 **97.5%**、partial 清零 | `docs/x8_coverage_report_2026-12-18.md` |
 | X11 | SDPA 支持 causal 与 float/bool attn_mask；修 `ge/le` 极性与等号 0.5、IR 非标量隐式广播两个真 bug；探针 **97.6%**（82 用例） | `docs/x11_sdpa_mask_2026-12-18.md` |
 | X12 | `gather`→IR `GatherElements`（int64 字面量索引内联成 i32 权重）、`f32↔f16` 跨精度 `Cast`；探针 82 用例 **100.0%**（82/82，partial/fallback 全 0） | `docs/x12_gather_cast_2026-12-18.md` |
+| X13 | 真实模型用法口径扩覆盖：新建 64 用例探针（46.9%→**98.4%**），补统计/形状族/conv1d/上采样/pad 模式/ceil 池化/cumsum；注册表 230→281 键，全量 295 passed | `docs/x13_op_coverage_2026-12-18.md` |
 
 ## 安装与跑通
 

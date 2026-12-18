@@ -49,20 +49,20 @@
       "npu_ratio": 0.8333,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 252.503,
+      "compile_total_ms": 234.876,
       "compile_parts_ms": [
-        252.503
+        234.876
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 2,
-      "first_call_ms": 925.814,
-      "steady_ms_base": 1.5112,
-      "steady_ms_last": 1.5112,
-      "eager_ms": 0.059,
+      "first_call_ms": 936.094,
+      "steady_ms_base": 1.6175,
+      "steady_ms_last": 1.6175,
+      "eager_ms": 0.0589,
       "eager_device": "cpu",
-      "boundary_ms": 0.0489,
-      "stage_in_ms": 0.0249,
-      "stage_out_ms": 0.024,
+      "boundary_ms": 0.0705,
+      "stage_in_ms": 0.0256,
+      "stage_out_ms": 0.0449,
       "staging_bytes_peak": 0,
       "trace": [
         [
@@ -87,7 +87,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "cpu",
-      "last_runner_compile_total_ms": 252.503
+      "last_runner_compile_total_ms": 234.876
     },
     {
       "fallback": "cpu",
@@ -108,13 +108,13 @@
           "batch": 1,
           "cos": 0.9999999945,
           "maxabs": 8.217e-05,
-          "first_call_ms": 210.359
+          "first_call_ms": 226.763
         },
         {
           "batch": 3,
           "cos": 0.9999998184,
           "maxabs": 0.00025873,
-          "first_call_ms": 294.692
+          "first_call_ms": 301.821
         }
       ],
       "npu_nodes": 5,
@@ -122,22 +122,22 @@
       "npu_ratio": 0.8333,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 407.383,
+      "compile_total_ms": 423.526,
       "compile_parts_ms": [
-        136.83,
-        126.999,
-        143.554
+        135.893,
+        134.201,
+        153.432
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 2,
-      "first_call_ms": 206.229,
-      "steady_ms_base": 1.695,
-      "steady_ms_last": 1.7901,
-      "eager_ms": 0.2829,
+      "first_call_ms": 206.688,
+      "steady_ms_base": 1.6471,
+      "steady_ms_last": 1.7312,
+      "eager_ms": 0.0609,
       "eager_device": "cpu",
-      "boundary_ms": 0.14,
-      "stage_in_ms": 0.0957,
-      "stage_out_ms": 0.0443,
+      "boundary_ms": 0.0809,
+      "stage_in_ms": 0.0335,
+      "stage_out_ms": 0.0474,
       "staging_bytes_peak": 0,
       "trace": [
         [
@@ -162,7 +162,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "cpu",
-      "last_runner_compile_total_ms": 143.554
+      "last_runner_compile_total_ms": 153.432
     },
     {
       "fallback": "cpu",
@@ -185,20 +185,20 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 110.97,
+      "compile_total_ms": 113.623,
       "compile_parts_ms": [
-        110.97
+        113.623
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 236.709,
-      "steady_ms_base": 0.9137,
-      "steady_ms_last": 0.9137,
-      "eager_ms": 0.2832,
+      "first_call_ms": 261.871,
+      "steady_ms_base": 1.0347,
+      "steady_ms_last": 1.0347,
+      "eager_ms": 0.1947,
       "eager_device": "cpu",
-      "boundary_ms": 0.0264,
-      "stage_in_ms": 0.0106,
-      "stage_out_ms": 0.0158,
+      "boundary_ms": 0.0338,
+      "stage_in_ms": 0.0121,
+      "stage_out_ms": 0.0217,
       "staging_bytes_peak": 0,
       "trace": [
         [
@@ -213,7 +213,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "cpu",
-      "last_runner_compile_total_ms": 110.97
+      "last_runner_compile_total_ms": 113.623
     },
     {
       "fallback": "cpu",
@@ -234,13 +234,13 @@
           "batch": 1,
           "cos": 0.9999999354,
           "maxabs": 0.00059676,
-          "first_call_ms": 216.408
+          "first_call_ms": 206.616
         },
         {
           "batch": 3,
           "cos": 0.9999996336,
           "maxabs": 0.00108618,
-          "first_call_ms": 288.327
+          "first_call_ms": 285.187
         }
       ],
       "npu_nodes": 6,
@@ -248,22 +248,22 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 329.433,
+      "compile_total_ms": 332.415,
       "compile_parts_ms": [
-        111.79,
-        118.145,
-        99.498
+        126.812,
+        106.01,
+        99.593
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 198.102,
-      "steady_ms_base": 0.9724,
-      "steady_ms_last": 0.978,
-      "eager_ms": 0.2159,
+      "first_call_ms": 206.692,
+      "steady_ms_base": 1.1105,
+      "steady_ms_last": 1.0425,
+      "eager_ms": 0.3573,
       "eager_device": "cpu",
-      "boundary_ms": 0.0353,
-      "stage_in_ms": 0.0133,
-      "stage_out_ms": 0.022,
+      "boundary_ms": 0.0289,
+      "stage_in_ms": 0.0103,
+      "stage_out_ms": 0.0186,
       "staging_bytes_peak": 0,
       "trace": [
         [
@@ -278,7 +278,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "cpu",
-      "last_runner_compile_total_ms": 99.498
+      "last_runner_compile_total_ms": 99.593
     },
     {
       "fallback": "cpu",
@@ -301,20 +301,20 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 118.407,
+      "compile_total_ms": 112.978,
       "compile_parts_ms": [
-        118.407
+        112.978
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 210.76,
-      "steady_ms_base": 0.9414,
-      "steady_ms_last": 0.9414,
-      "eager_ms": 0.3227,
+      "first_call_ms": 211.1,
+      "steady_ms_base": 1.0535,
+      "steady_ms_last": 1.0535,
+      "eager_ms": 0.4074,
       "eager_device": "cpu",
-      "boundary_ms": 0.039,
-      "stage_in_ms": 0.0145,
-      "stage_out_ms": 0.0245,
+      "boundary_ms": 0.0337,
+      "stage_in_ms": 0.0125,
+      "stage_out_ms": 0.0212,
       "staging_bytes_peak": 0,
       "trace": [
         [
@@ -329,7 +329,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "cpu",
-      "last_runner_compile_total_ms": 118.407
+      "last_runner_compile_total_ms": 112.978
     },
     {
       "fallback": "cpu",
@@ -350,13 +350,13 @@
           "batch": 1,
           "cos": 0.9999999583,
           "maxabs": 0.00106382,
-          "first_call_ms": 213.971
+          "first_call_ms": 219.263
         },
         {
           "batch": 3,
           "cos": 0.9999999275,
           "maxabs": 0.0019784,
-          "first_call_ms": 280.741
+          "first_call_ms": 285.039
         }
       ],
       "npu_nodes": 7,
@@ -364,22 +364,22 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 350.622,
+      "compile_total_ms": 360.075,
       "compile_parts_ms": [
-        124.905,
-        115.386,
-        110.331
+        128.477,
+        108.567,
+        123.031
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 225.337,
-      "steady_ms_base": 0.9664,
-      "steady_ms_last": 1.1538,
-      "eager_ms": 0.3021,
+      "first_call_ms": 217.682,
+      "steady_ms_base": 0.9189,
+      "steady_ms_last": 1.1355,
+      "eager_ms": 0.4553,
       "eager_device": "cpu",
-      "boundary_ms": 0.0341,
-      "stage_in_ms": 0.0117,
-      "stage_out_ms": 0.0224,
+      "boundary_ms": 0.0359,
+      "stage_in_ms": 0.0106,
+      "stage_out_ms": 0.0253,
       "staging_bytes_peak": 0,
       "trace": [
         [
@@ -394,7 +394,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "cpu",
-      "last_runner_compile_total_ms": 110.331
+      "last_runner_compile_total_ms": 123.031
     },
     {
       "fallback": "cpu",
@@ -417,20 +417,20 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 212.089,
+      "compile_total_ms": 221.471,
       "compile_parts_ms": [
-        212.089
+        221.471
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 462.22,
-      "steady_ms_base": 1.2028,
-      "steady_ms_last": 1.2028,
-      "eager_ms": 0.5013,
+      "first_call_ms": 471.322,
+      "steady_ms_base": 1.2007,
+      "steady_ms_last": 1.2007,
+      "eager_ms": 0.4733,
       "eager_device": "cpu",
-      "boundary_ms": 0.027,
-      "stage_in_ms": 0.0118,
-      "stage_out_ms": 0.0152,
+      "boundary_ms": 0.052,
+      "stage_in_ms": 0.0191,
+      "stage_out_ms": 0.0329,
       "staging_bytes_peak": 0,
       "trace": [
         [
@@ -445,7 +445,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "cpu",
-      "last_runner_compile_total_ms": 212.089
+      "last_runner_compile_total_ms": 221.471
     },
     {
       "fallback": "cpu",
@@ -466,13 +466,13 @@
           "batch": 1,
           "cos": 0.9999999336,
           "maxabs": 0.00192833,
-          "first_call_ms": 385.973
+          "first_call_ms": 402.732
         },
         {
           "batch": 3,
           "cos": 0.9999999392,
           "maxabs": 0.00196385,
-          "first_call_ms": 612.406
+          "first_call_ms": 607.807
         }
       ],
       "npu_nodes": 24,
@@ -480,22 +480,22 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 636.738,
+      "compile_total_ms": 660.491,
       "compile_parts_ms": [
-        216.218,
-        162.579,
-        257.941
+        228.311,
+        173.547,
+        258.633
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 388.36,
-      "steady_ms_base": 1.1026,
-      "steady_ms_last": 1.2949,
-      "eager_ms": 0.4458,
+      "first_call_ms": 394.365,
+      "steady_ms_base": 1.1694,
+      "steady_ms_last": 1.2781,
+      "eager_ms": 0.2841,
       "eager_device": "cpu",
-      "boundary_ms": 0.0322,
-      "stage_in_ms": 0.0109,
-      "stage_out_ms": 0.0213,
+      "boundary_ms": 0.0385,
+      "stage_in_ms": 0.012,
+      "stage_out_ms": 0.0265,
       "staging_bytes_peak": 0,
       "trace": [
         [
@@ -510,7 +510,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "cpu",
-      "last_runner_compile_total_ms": 257.941
+      "last_runner_compile_total_ms": 258.633
     },
     {
       "fallback": "xpu",
@@ -533,20 +533,20 @@
       "npu_ratio": 0.8333,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 159.262,
+      "compile_total_ms": 167.252,
       "compile_parts_ms": [
-        159.262
+        167.252
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 2,
-      "first_call_ms": 281.476,
-      "steady_ms_base": 2.572,
-      "steady_ms_last": 2.572,
-      "eager_ms": 0.2886,
+      "first_call_ms": 281.611,
+      "steady_ms_base": 3.2488,
+      "steady_ms_last": 3.2488,
+      "eager_ms": 0.4488,
       "eager_device": "xpu",
-      "boundary_ms": 0.7173,
-      "stage_in_ms": 0.256,
-      "stage_out_ms": 0.4613,
+      "boundary_ms": 0.8689,
+      "stage_in_ms": 0.3393,
+      "stage_out_ms": 0.5296,
       "staging_bytes_peak": 96,
       "trace": [
         [
@@ -571,7 +571,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "xpu:0",
-      "last_runner_compile_total_ms": 159.262
+      "last_runner_compile_total_ms": 167.252
     },
     {
       "fallback": "xpu",
@@ -592,13 +592,13 @@
           "batch": 1,
           "cos": 0.9999999945,
           "maxabs": 8.217e-05,
-          "first_call_ms": 203.072
+          "first_call_ms": 212.236
         },
         {
           "batch": 3,
           "cos": 0.9999998184,
           "maxabs": 0.00025873,
-          "first_call_ms": 251.754
+          "first_call_ms": 232.313
         }
       ],
       "npu_nodes": 5,
@@ -606,22 +606,22 @@
       "npu_ratio": 0.8333,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 413.753,
+      "compile_total_ms": 414.86,
       "compile_parts_ms": [
-        143.145,
-        131.178,
-        139.43
+        143.911,
+        134.697,
+        136.252
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 2,
-      "first_call_ms": 379.642,
-      "steady_ms_base": 2.3673,
-      "steady_ms_last": 2.3388,
-      "eager_ms": 0.3132,
+      "first_call_ms": 376.258,
+      "steady_ms_base": 2.3901,
+      "steady_ms_last": 2.1518,
+      "eager_ms": 0.2746,
       "eager_device": "xpu",
-      "boundary_ms": 0.5789,
-      "stage_in_ms": 0.2144,
-      "stage_out_ms": 0.3645,
+      "boundary_ms": 2.2221,
+      "stage_in_ms": 1.8656,
+      "stage_out_ms": 0.3565,
       "staging_bytes_peak": 144,
       "trace": [
         [
@@ -646,7 +646,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "xpu:0",
-      "last_runner_compile_total_ms": 139.43
+      "last_runner_compile_total_ms": 136.252
     },
     {
       "fallback": "xpu",
@@ -669,20 +669,20 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 115.88,
+      "compile_total_ms": 110.329,
       "compile_parts_ms": [
-        115.88
+        110.329
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 203.205,
-      "steady_ms_base": 1.1927,
-      "steady_ms_last": 1.1927,
-      "eager_ms": 0.437,
+      "first_call_ms": 215.785,
+      "steady_ms_base": 1.235,
+      "steady_ms_last": 1.235,
+      "eager_ms": 1.2266,
       "eager_device": "xpu",
-      "boundary_ms": 0.3123,
-      "stage_in_ms": 0.0118,
-      "stage_out_ms": 0.3005,
+      "boundary_ms": 0.3215,
+      "stage_in_ms": 0.0121,
+      "stage_out_ms": 0.3094,
       "staging_bytes_peak": 128,
       "trace": [
         [
@@ -697,7 +697,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "xpu:0",
-      "last_runner_compile_total_ms": 115.88
+      "last_runner_compile_total_ms": 110.329
     },
     {
       "fallback": "xpu",
@@ -718,13 +718,13 @@
           "batch": 1,
           "cos": 0.9999999354,
           "maxabs": 0.00059676,
-          "first_call_ms": 199.718
+          "first_call_ms": 201.001
         },
         {
           "batch": 3,
           "cos": 0.9999996336,
           "maxabs": 0.00108618,
-          "first_call_ms": 271.746
+          "first_call_ms": 278.537
         }
       ],
       "npu_nodes": 6,
@@ -732,22 +732,22 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 350.3,
+      "compile_total_ms": 358.44,
       "compile_parts_ms": [
-        126.1,
-        113.65,
-        110.55
+        134.368,
+        114.967,
+        109.105
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 216.207,
-      "steady_ms_base": 2.1507,
-      "steady_ms_last": 1.3128,
-      "eager_ms": 0.4415,
+      "first_call_ms": 273.255,
+      "steady_ms_base": 1.284,
+      "steady_ms_last": 1.2872,
+      "eager_ms": 0.4288,
       "eager_device": "xpu",
-      "boundary_ms": 0.3489,
-      "stage_in_ms": 0.0107,
-      "stage_out_ms": 0.3382,
+      "boundary_ms": 0.2326,
+      "stage_in_ms": 0.0131,
+      "stage_out_ms": 0.2195,
       "staging_bytes_peak": 192,
       "trace": [
         [
@@ -762,7 +762,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "xpu:0",
-      "last_runner_compile_total_ms": 110.55
+      "last_runner_compile_total_ms": 109.105
     },
     {
       "fallback": "xpu",
@@ -785,20 +785,20 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 116.796,
+      "compile_total_ms": 120.818,
       "compile_parts_ms": [
-        116.796
+        120.818
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 220.183,
-      "steady_ms_base": 1.2558,
-      "steady_ms_last": 1.2558,
-      "eager_ms": 0.604,
+      "first_call_ms": 214.918,
+      "steady_ms_base": 1.2899,
+      "steady_ms_last": 1.2899,
+      "eager_ms": 0.5525,
       "eager_device": "xpu",
-      "boundary_ms": 0.3793,
-      "stage_in_ms": 0.0114,
-      "stage_out_ms": 0.3679,
+      "boundary_ms": 0.2585,
+      "stage_in_ms": 0.0259,
+      "stage_out_ms": 0.2326,
       "staging_bytes_peak": 4096,
       "trace": [
         [
@@ -813,7 +813,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "xpu:0",
-      "last_runner_compile_total_ms": 116.796
+      "last_runner_compile_total_ms": 120.818
     },
     {
       "fallback": "xpu",
@@ -834,13 +834,13 @@
           "batch": 1,
           "cos": 0.9999999583,
           "maxabs": 0.00106382,
-          "first_call_ms": 201.57
+          "first_call_ms": 209.99
         },
         {
           "batch": 3,
           "cos": 0.9999999275,
           "maxabs": 0.0019784,
-          "first_call_ms": 297.112
+          "first_call_ms": 281.495
         }
       ],
       "npu_nodes": 7,
@@ -848,22 +848,22 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 368.266,
+      "compile_total_ms": 360.088,
       "compile_parts_ms": [
-        138.663,
-        108.912,
-        120.691
+        125.063,
+        115.455,
+        119.57
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 262.252,
-      "steady_ms_base": 1.3607,
-      "steady_ms_last": 1.2122,
-      "eager_ms": 0.4803,
+      "first_call_ms": 220.99,
+      "steady_ms_base": 1.267,
+      "steady_ms_last": 1.3161,
+      "eager_ms": 0.4754,
       "eager_device": "xpu",
-      "boundary_ms": 0.272,
-      "stage_in_ms": 0.0211,
-      "stage_out_ms": 0.2509,
+      "boundary_ms": 0.3327,
+      "stage_in_ms": 0.0102,
+      "stage_out_ms": 0.3225,
       "staging_bytes_peak": 6144,
       "trace": [
         [
@@ -878,7 +878,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "xpu:0",
-      "last_runner_compile_total_ms": 120.691
+      "last_runner_compile_total_ms": 119.57
     },
     {
       "fallback": "xpu",
@@ -901,20 +901,20 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 233.958,
+      "compile_total_ms": 236.135,
       "compile_parts_ms": [
-        233.958
+        236.135
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 415.155,
-      "steady_ms_base": 1.5709,
-      "steady_ms_last": 1.5709,
-      "eager_ms": 1.2482,
+      "first_call_ms": 408.653,
+      "steady_ms_base": 1.4353,
+      "steady_ms_last": 1.4353,
+      "eager_ms": 1.0408,
       "eager_device": "xpu",
-      "boundary_ms": 0.3472,
-      "stage_in_ms": 0.0169,
-      "stage_out_ms": 0.3303,
+      "boundary_ms": 0.3173,
+      "stage_in_ms": 0.0117,
+      "stage_out_ms": 0.3056,
       "staging_bytes_peak": 2048,
       "trace": [
         [
@@ -929,7 +929,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "xpu:0",
-      "last_runner_compile_total_ms": 233.958
+      "last_runner_compile_total_ms": 236.135
     },
     {
       "fallback": "xpu",
@@ -950,13 +950,13 @@
           "batch": 1,
           "cos": 0.9999999336,
           "maxabs": 0.00192833,
-          "first_call_ms": 343.543
+          "first_call_ms": 353.94
         },
         {
           "batch": 3,
           "cos": 0.9999999392,
           "maxabs": 0.00196385,
-          "first_call_ms": 589.316
+          "first_call_ms": 631.252
         }
       ],
       "npu_nodes": 24,
@@ -964,22 +964,22 @@
       "npu_ratio": 1.0,
       "status": "compiled",
       "degraded": false,
-      "compile_total_ms": 691.453,
+      "compile_total_ms": 716.527,
       "compile_parts_ms": [
-        256.718,
-        174.441,
-        260.294
+        231.976,
+        194.488,
+        290.063
       ],
       "compile_cache_hits": 0,
       "compile_cache_misses": 1,
-      "first_call_ms": 445.756,
-      "steady_ms_base": 1.5954,
-      "steady_ms_last": 1.5702,
-      "eager_ms": 0.9604,
+      "first_call_ms": 409.39,
+      "steady_ms_base": 1.4438,
+      "steady_ms_last": 1.7971,
+      "eager_ms": 1.3946,
       "eager_device": "xpu",
-      "boundary_ms": 0.3464,
-      "stage_in_ms": 0.0108,
-      "stage_out_ms": 0.3356,
+      "boundary_ms": 0.444,
+      "stage_in_ms": 0.0127,
+      "stage_out_ms": 0.4313,
       "staging_bytes_peak": 3072,
       "trace": [
         [
@@ -994,7 +994,7 @@
       "disk_weight_bytes_written": 0,
       "weight_files_written": 0,
       "out_device": "xpu:0",
-      "last_runner_compile_total_ms": 260.294
+      "last_runner_compile_total_ms": 290.063
     }
   ]
 }

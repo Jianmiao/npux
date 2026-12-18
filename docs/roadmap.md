@@ -2133,3 +2133,45 @@ ViT/ConvNeXt/DeepLab/RegNet/ShuffleNet/DenseNet 目前是随机权重结构验�
 ⑤ 回归口径同步更新（负向用例跟着事实改）：`tests/test_xpu_x3_weights.py` 的“mixed cast 必须回退”改成“下沉且语义保持（cos≥0.9999、maxabs≤5e-3）”；`tests/test_xpu_x7_coverage.py` 的“f32→f16 必须回退”改成“bf16 仍回退”，“gather 语义不一致必须拒绝”改成“必须落 `GatherElements`、不能落 `Gather`”。
 
 验收：`tests/test_xpu_x12_gather_cast.py` 7 项全过（gather dim1/dim0 数值、单段全 NPU、f16 单向位精确、f16 中间段真算 f16、相邻互转折叠、cast 到 int 仍拒绝）；**探针 82 用例 all_npu 82 / partial 0 / fallback 0 / export_fail 0 = 100.0%**；全量 `pytest tests` **274 passed**；selfcheck ALL GREEN 3 项；X6 矩阵 **16/16**。
+
+## X13：真实模型用法口径的算子覆盖（2026-12-18）
+
+X12 的 82 用例 100% 只是「每个算子的最简形态」。真实模型会带参数形态：`var(dim=,keepdim=)`、
+`avg_pool2d(ceil_mode=True)`、`F.pad(mode="reflect")`、`conv1d`、`unfold`、`cumsum`……于是新建
+`bench/x13_op_probe.py`（64 例，取自 SDXL UNet / ResNet / BERT-LLM / whisper 的实际写法），
+**首测真实覆盖率只有 46.9%（30/64）**。
+
+批次 A（统计/取整/余数/三角函数/TopK，59.4%）：`round`/`silu_`/`threshold`/`div.Tensor_mode(floor)`/
+`fmod`/`remainder`/`clamp.Tensor`/`logsumexp`/`var|std(dim,correction)`/`prod.dim_int`/
+`linalg_vector_norm(ord=1)`/`argmax`/`topk`/`triu|tril`。IR 侧新标定 `Round`/`Max`/`Min`/
+`ReduceProd`/`Trilu`/`ArgMax`/`TopK`/`Tile`（25 项 24 ok）。两个坑：① IR op 名是 `Max`/`Min`，
+层名才是 Maximum/Minimum；② `_build` 给 ArgMax/TopK 特判「用例自己挂输出」会让图无输出，
+**VCL 编译器直接崩溃 exit -1073741819**（不是异常，整个进程死掉），改成统一由 `_build` 挂输出。
+
+批次 B（形状族/conv1d/上采样/pad 模式/ceil 池化，98.4%）：`flip` 用倒序 `Gather`（vpux 无 Reverse）、
+`roll` 切两段 `Concat`、`repeat`→`Tile`、`repeat_interleave`→索引 `Gather`、`pixel_shuffle`→
+Reshape+Transpose+Reshape、`unfold`→多次 `Slice`+`Concat`、`conv1d`→**im2col+MatMul**、
+`upsample` 三变体统一 `_lower_upsample`、`pad(reflect|replicate|circular)`→按维索引 `Gather`、
+`avg_pool2d(ceil_mode)`→`pads_end`+`exclude-pad`、`sign`→两次 clamp 相减、`cumsum`→**x@triu**、
+`unbind`→`Slice+Squeeze`。
+
+实测得到的四个硬结论：
+
+① **4D Conv 在 H=1 时只算对 batch 0**：`conv1d` 首版把 `(N,C,L)` 补成 `(N,C,1,L)` 交给 `Conv`，
+IR 结构完全正确但 batch 1 全错（maxabs 2.15），改 im2col+MatMul 才正常。
+
+② **cumsum 要用上三角**：`x@tril(ones)` 是后缀和（第 j 项 = Σ_{i≥j} x_i），首版 cos=0.21。
+
+③ **torch 的 ceil_mode 分母只算真实落进输入的元素**：先补零再按 9 平均与 torch 差 0.32；
+`AvgPool(pads_end=need, exclude-pad=True)` 才等价（显式 padding>0 且 `count_include_pad=True`
+两种口径冲突，直接拒绝）。
+
+④ `b.op(...)` 中间张量默认继承 `self.out_shape`，形状不同的中间量必须显式传 `shape=`
+（logsumexp / var / norm 的 `Abs` 各错过一次）。另：`Mod(fmod=0)` 在 vpux 上实测仍按 C 的 fmod 算，
+`remainder` 改 `Div→Floor→Mul→Sub`；`var.dim` 的参数位是 `(self,dim,unbiased,keepdim)`，
+`var.correction` 才是 `(self,dim,correction,keepdim)`。
+
+验收：`tests/test_xpu_x13_op_bank.py` 21 项全过（真实 NPU 对拍）；**X13 探针 63/64 = 98.4%**
+（唯一保留 `adaptive_avg_pool2d(7×7)`，H/W 不整除时单层 AvgPool 表达不了不等宽窗口）；
+X7 探针仍 82/82；注册表 230→**281** 键；全量 `pytest tests` **295 passed**；selfcheck ALL GREEN；
+X6 矩阵 16/16；报告 `docs/x13_op_coverage_2026-12-18.md`。
