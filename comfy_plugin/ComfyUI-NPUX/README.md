@@ -29,6 +29,10 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
 - `warmup_gpu`：true（加载器返回后后台线程先跑一遍完整 UNet 预热 GPU 内核；与后续 CLIP 编码重叠，
   采样 hook/纯 GPU 前向前会 join，确保不与共享 staging 争用）
 - `log_file`：启动与采样日志
+- `pack_dir`（可选）：SDXL `WeightPack`（`manifest.json/pack.json`）输出目录；默认写到
+  `index` 所在目录（不复制 blob）。prestartup 会把旧索引转成带 skip 接线的通用
+  `SegmentGraph`，NPU 采样与 hybrid 前缀切分走 `SDXLThinRuntime` 薄适配层执行
+  （旧 `DynamicUNetRuntime` 仍负责灌池/建图，另保留作兜底）。
 
 `enabled=false` 或环境变量 `NPUX_PLUGIN_DISABLE=1` 可跳过 prestartup（此时节点
 会提示共享池未就绪；需要重启 ComfyUI 才能重新预建）。

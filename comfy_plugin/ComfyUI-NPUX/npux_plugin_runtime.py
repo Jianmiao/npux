@@ -270,6 +270,28 @@ def init_runtime_from_config():
             )
             rt.load(with_graphs=True)
 
+            # 通用 WeightPack + SegmentGraph 薄适配层：旧 index→带 skip 接线的通用
+            # manifest，固化成 runtime_filled=True 的 pack；执行/前缀切分走通用 DAG。
+            from npux.dynamic.sdxl_adapter import write_legacy_sdxl_pack
+            from npux.dynamic.sdxl_thin import SDXLThinRuntime
+
+            t_pack0 = time.perf_counter()
+            pack_dir = cfg.get("pack_dir") or os.path.dirname(index)
+            pack = write_legacy_sdxl_pack(
+                index, pack_dir, ckpt_path=ckpt,
+                log=lambda m: plugin_log(m, cfg),
+            )
+            pack_info = pack.validate()
+            thin = SDXLThinRuntime(pack=pack, runtime=rt)
+            pack_build_s = time.perf_counter() - t_pack0
+            plugin_log(
+                f"thin adapter ready: segments={len(thin.graph.seg_by_name)} "
+                f"skips={len(thin.skip_order)} inputs={thin.inputs} outputs={thin.outputs} "
+                f"runtime_filled={pack_info.get('runtime_filled')} "
+                f"fingerprint={pack_info.get('fingerprint')} pack_build={pack_build_s:.2f}s",
+                cfg,
+            )
+
             n_pre = 0
             if cfg.get("prewarm", True):
                 for _nm, net in rt.nets.items():
@@ -316,12 +338,15 @@ def init_runtime_from_config():
                 graph_load_s=round(float(getattr(rt, "graph_load_time", 0.0)), 2),
                 resident_count=resident,
                 pool_bytes=int(getattr(rt, "total_bytes", 0)),
+                pack=pack,
+                thin=thin,
             )
             plugin_log(
                 f"prestartup READY total={_STATE['init_time_s']:.2f}s "
                 f"pool_fill={_STATE['pool_fill_s']:.2f}s graph_load={_STATE['graph_load_s']:.2f}s "
                 f"resident={resident} lazy={lazy} "
-                f"pool={_STATE['pool_bytes'] / 1e6:.1f}MB",
+                f"pool={_STATE['pool_bytes'] / 1e6:.1f}MB "
+                f"dag_segments={len(thin.graph.seg_by_name)} pack_build={pack_build_s:.2f}s",
                 cfg,
             )
         except Exception:
@@ -652,6 +677,7 @@ def make_npu_hook(parallel=True, log=None):
             raise RuntimeError(runtime_error_message())
         cfg = dict(_STATE.get("config") or {})
         rt = _STATE["rt"]
+        thin = _STATE.get("thin")
         te = _STATE["te"]
         le = _STATE["le"]
         npu_lock = _STATE["npu_lock"]
@@ -725,7 +751,10 @@ def make_npu_hook(parallel=True, log=None):
                     np.float32, copy=True
                 )
                 with npu_lock:
-                    out = rt.run(xp, 0.0, ctx_np, emb=emb_np)
+                    if thin is not None:
+                        out = thin.run(xp, 0.0, ctx_np, emb=emb_np)
+                    else:
+                        out = rt.run(xp, 0.0, ctx_np, emb=emb_np)
                 eps = (
                     torch.from_numpy(np.ascontiguousarray(out))[:, :, :lat_w, :lat_h]
                     .transpose(-1, -2)
@@ -762,9 +791,14 @@ def make_npu_hook(parallel=True, log=None):
                             )
                             res["stop"] = stop
                             with npu_lock:
-                                res["prefix_h"], res["prefix_hs"] = rt.run_prefix(
-                                    xp, pos[0], emb=emb_np, stop_after=stop
-                                )
+                                if thin is not None:
+                                    res["prefix_h"], res["prefix_hs"] = thin.run_prefix(
+                                        xp, pos[0], emb=emb_np, stop_after=stop
+                                    )
+                                else:
+                                    res["prefix_h"], res["prefix_hs"] = rt.run_prefix(
+                                        xp, pos[0], emb=emb_np, stop_after=stop
+                                    )
                         else:
                             res["eps"] = npu_eps(pos[0], pos[1])
                     except Exception as e:  # noqa: BLE001

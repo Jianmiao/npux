@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## Unreleased — SDXL/ComfyUI 切 WeightPack + SegmentGraph 薄适配层
+
+- `sdxl_adapter.py`：`legacy_index_to_manifest()` 现在把旧 SDXL 动态索引的 23 段还原成
+  通用 DAG：段输出使用唯一全局张量名（最终 `out` 段仍为 `out`），段输入同时记录全局
+  `name` 与 blob 局部 `port`，按旧运行时 `reversed(hs)+pop` 规则接好 9 个 skip 与
+  `out45=up3(skip0/skip1)`，并在 `source.graph` 保存 `skip_order`/`order`；支持
+  `ckpt_path` 用 `seg_compile.scan` 的 emit 标记校正拓扑。
+- 新增 `write_legacy_sdxl_pack()`（CLI `--pack-dir`）：旧索引 → runtime_filled=True 的
+  通用 WeightPack；同目录就地写 `manifest.json/pack.json`，其他目录复制 blob 到
+  `blobs/`，保持 `pool=None`（池仍由 `DynamicUNetRuntime` 从 checkpoint+LoRA 灌入）。
+- 新增 `npux/dynamic/sdxl_thin.py`：`SDXLSegmentExecutor` 把通用 `SegmentGraph` 的全局
+  张量 feeds 映射回旧运行时 blob 端口，兼容 `DynamicUNetRuntime`（ndarray）与
+  `DynamicModelRuntime`（dict）；`SDXLThinRuntime` 提供 `run()` 与 `run_prefix()`
+  （返回 `(h, remaining_skips)`，剩余 skip 按早期→晚期排列，GPU `pop()` 语义不变）。
+- ComfyUI 插件 prestartup 构建/校验 SDXL WeightPack 并创建 `SDXLThinRuntime`；采样 hook
+  的整图 NPU 分支与混合模式前缀切分改走薄适配层（未就绪时保留旧运行时兜底）。
+- 回归：新增 4 项测试（DAG 接线、pack 固化与校验、`run/run_prefix` skip 语义、
+  `DynamicModelRuntime` 语义输入）；全量 `pytest tests -q` **82 passed**。真实
+  `136x240_dyn` 索引转换结果：23 段、1672 权重、pool 5120.34MB、9 skips、校验通过；
+  详录 `docs/sdxl_thin_adapter_2026-12-18.md`。
+
 ## Unreleased — 清理历史 bench OpenVINO 对照
 
 - 删除 `bench/` 下 93 个 tracked 文件（79 个 `.py`，含 71 个 `import openvino` 脚本、OV
