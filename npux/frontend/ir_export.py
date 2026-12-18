@@ -647,7 +647,8 @@ class IrExporter:
         if t == "Neg":
             # vpux 的 opset1 里没有 Neg 层（实测报 "Opset opset1 doesn't contain ... Neg"）
             return self._emit_neg(op)
-        if t in ("ReduceMean", "ReduceSum", "ReduceMax"):
+        if t in ("ReduceMean", "ReduceSum", "ReduceMax", "ReduceMin",
+                 "ReduceProd", "ReduceL2"):
             return self._emit_reduce_generic(op, t)
         if t == "Mod":
             return self._emit_mod(op)
@@ -674,8 +675,6 @@ class IrExporter:
             return self._emit_scalar2(op, "HardSigmoid",
                                       float(op.attrs.get("alpha", 0.2)),
                                       float(op.attrs.get("beta", 0.5)))
-        if t == "ReduceProd":
-            return self._emit_reduce_generic(op, "ReduceProd")
         if t == "Split":
             return self._emit_split(op)
         if t == "AveragePool":

@@ -270,6 +270,40 @@ def _reduce_max(node, v):
     return {node.outputs[0]: x.max(axis=tuple(axes) if axes else None, keepdims=keep)}
 
 
+def _reduce_axes(node, v, ndim):
+    """Reduce* 轴的统一取法：opset13 走输入张量，旧 opset 走 axes 属性。"""
+    axes = node.attrs.get("axes")
+    if axes is None and len(node.inputs) > 1 and node.inputs[1] in v:
+        axes = np.asarray(v[node.inputs[1]]).astype(np.int64).ravel().tolist()
+    if axes is None or (isinstance(axes, (list, tuple)) and len(axes) == 0):
+        return None
+    return tuple(int(a) % ndim for a in np.atleast_1d(axes).ravel().tolist())
+
+
+@op("ReduceMin")
+def _reduce_min(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    axes = _reduce_axes(node, v, x.ndim)
+    keep = bool(node.attrs.get("keepdims", 1))
+    return {node.outputs[0]: x.min(axis=axes, keepdims=keep)}
+
+
+@op("ReduceProd")
+def _reduce_prod(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    axes = _reduce_axes(node, v, x.ndim)
+    keep = bool(node.attrs.get("keepdims", 1))
+    return {node.outputs[0]: x.prod(axis=axes, keepdims=keep)}
+
+
+@op("ReduceL2")
+def _reduce_l2(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    axes = _reduce_axes(node, v, x.ndim)
+    keep = bool(node.attrs.get("keepdims", 1))
+    return {node.outputs[0]: np.sqrt((x * x).sum(axis=axes, keepdims=keep))}
+
+
 @op("LayerNormalization")
 def _layernorm(node, v):
     x = v[node.inputs[0]].astype(np.float32, copy=False)
@@ -690,6 +724,246 @@ def _greater(node, v):
 @op("Less")
 def _less(node, v):
     return {node.outputs[0]: np.less(v[node.inputs[0]], v[node.inputs[1]])}
+
+
+@op("LeakyRelu")
+def _leaky_relu(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    alpha = float(node.attrs.get("alpha", 0.01))
+    return {node.outputs[0]: np.where(x >= 0, x, alpha * x).astype(np.float32)}
+
+
+@op("HardSigmoid")
+def _hard_sigmoid(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    alpha = float(node.attrs.get("alpha", 0.2))
+    beta = float(node.attrs.get("beta", 0.5))
+    return {node.outputs[0]: np.clip(alpha * x + beta, 0.0, 1.0).astype(np.float32)}
+
+
+@op("HardSwish")
+def _hard_swish(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    return {node.outputs[0]: (x * np.clip(x + 3.0, 0.0, 6.0) / 6.0).astype(np.float32)}
+
+
+@op("Softplus")
+def _softplus(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    return {node.outputs[0]: np.logaddexp(0.0, x).astype(np.float32)}
+
+
+@op("Softsign")
+def _softsign(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    return {node.outputs[0]: (x / (1.0 + np.abs(x))).astype(np.float32)}
+
+
+@op("Round")
+def _round(node, v):
+    return {node.outputs[0]: np.round(v[node.inputs[0]].astype(np.float32, copy=False))}
+
+
+@op("Reciprocal")
+def _reciprocal(node, v):
+    return {node.outputs[0]: 1.0 / v[node.inputs[0]].astype(np.float32, copy=False)}
+
+
+@op("LogSoftmax")
+def _log_softmax(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    axis = int(node.attrs.get("axis", -1))
+    m = x.max(axis=axis, keepdims=True)
+    z = x - m
+    return {node.outputs[0]: (z - np.log(np.exp(z).sum(axis=axis, keepdims=True))).astype(np.float32)}
+
+
+@op("InstanceNormalization")
+def _instance_norm(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    scale = v[node.inputs[1]].astype(np.float32, copy=False)
+    bias = v[node.inputs[2]].astype(np.float32, copy=False) if len(node.inputs) > 2 else 0.0
+    eps = float(node.attrs.get("epsilon", 1e-5))
+    spatial = tuple(range(2, x.ndim))
+    mu = x.mean(axis=spatial, keepdims=True)
+    var = ((x - mu) ** 2).mean(axis=spatial, keepdims=True)
+    y = (x - mu) / np.sqrt(var + eps)
+    shape = (1, -1) + (1,) * (x.ndim - 2)
+    return {node.outputs[0]: (y * scale.reshape(shape) + np.reshape(bias, shape)).astype(np.float32)}
+
+
+@op("LRN")
+def _lrn(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    size = int(node.attrs.get("size", 5))
+    alpha = float(node.attrs.get("alpha", 1e-4))
+    beta = float(node.attrs.get("beta", 0.75))
+    bias = float(node.attrs.get("bias", 1.0))
+    sq = x * x
+    # 沿通道维滑动窗口求和：prefix[c+1] - prefix[c-1-half]
+    c = x.shape[1]
+    half_lo = (size - 1) // 2
+    half_hi = size // 2
+    prefix = np.concatenate(
+        [np.zeros((x.shape[0], 1) + x.shape[2:], np.float32), np.cumsum(sq, axis=1)], axis=1)
+    lo = np.clip(np.arange(c) - half_lo, 0, c)
+    hi = np.clip(np.arange(c) + half_hi + 1, 0, c)
+    window = prefix[:, hi] - prefix[:, lo]
+    denom = (bias + (alpha / size) * window) ** beta
+    return {node.outputs[0]: (x / denom).astype(np.float32)}
+
+
+@op("ConstantOfShape")
+def _constant_of_shape(node, v):
+    shape = np.asarray(v[node.inputs[0]]).astype(np.int64).ravel().tolist()
+    val = node.attrs.get("value", None)
+    if val is None:
+        arr = np.zeros(shape, np.float32)
+    else:
+        va = np.asarray(val)
+        arr = np.full(shape, va.reshape(-1)[0], dtype=va.dtype if va.dtype.kind != "f" else np.float32)
+    return {node.outputs[0]: arr}
+
+
+@op("Trilu")
+def _trilu(node, v):
+    x = v[node.inputs[0]]
+    upper = int(node.attrs.get("upper", 1))
+    k = 0
+    if len(node.inputs) > 1 and node.inputs[1] in v:
+        k = int(np.asarray(v[node.inputs[1]]).reshape(-1)[0])
+    h, w = x.shape[-2], x.shape[-1]
+    rows = np.arange(h).reshape(-1, 1)
+    cols = np.arange(w).reshape(1, -1)
+    mask = (cols - rows >= k) if upper else (cols - rows <= k)
+    return {node.outputs[0]: np.where(mask, x, 0).astype(x.dtype)}
+
+
+def _arg_reduce(node, v, fn, name):
+    x = v[node.inputs[0]]
+    axis = int(node.attrs.get("axis", 0))
+    keep = bool(node.attrs.get("keepdims", 1))
+    last = int(node.attrs.get("select_last_index", 0))
+    if last:
+        rev = np.flip(x, axis=axis)
+        idx = fn(rev, axis=axis)
+        n = x.shape[axis]
+        idx = (n - 1 - idx).astype(np.int64)
+    else:
+        idx = fn(x, axis=axis).astype(np.int64)
+    if keep:
+        idx = np.expand_dims(idx, axis=axis)
+    return {node.outputs[0]: idx}
+
+
+@op("ArgMax")
+def _argmax(node, v):
+    return _arg_reduce(node, v, np.argmax, "ArgMax")
+
+
+@op("ArgMin")
+def _argmin(node, v):
+    return _arg_reduce(node, v, np.argmin, "ArgMin")
+
+
+@op("TopK")
+def _topk(node, v):
+    x = v[node.inputs[0]]
+    k = int(np.asarray(v[node.inputs[1]]).reshape(-1)[0])
+    axis = int(node.attrs.get("axis", -1))
+    largest = int(node.attrs.get("largest", 1))
+    sorted_out = int(node.attrs.get("sorted", 1))
+    xm = np.moveaxis(x, axis, -1)
+    key = -xm if largest else xm
+    idx = np.argsort(key, axis=-1, kind="stable")[..., :k]
+    if not sorted_out:
+        pass  # argsort 已按值有序，保持即可
+    val = np.take_along_axis(xm, idx, axis=-1)
+    val = np.moveaxis(val, -1, axis)
+    idx = np.moveaxis(idx, -1, axis).astype(np.int64)
+    return {node.outputs[0]: val, node.outputs[1]: idx}
+
+
+def _resize_index(dst, in_len, out_len, scale, coord, nearest):
+    if coord == "align_corners":
+        src = np.arange(out_len, dtype=np.float64) * ((in_len - 1) / max(out_len - 1, 1))
+    elif coord == "asymmetric":
+        src = np.arange(out_len, dtype=np.float64) / scale
+    else:  # half_pixel / pytorch_half_pixel
+        src = (np.arange(out_len, dtype=np.float64) + 0.5) / scale - 0.5
+    if nearest == "floor":
+        return np.floor(src).astype(np.int64)
+    if nearest == "ceil":
+        return np.ceil(src).astype(np.int64)
+    if nearest == "round_prefer_ceil":
+        return np.floor(src + 0.5).astype(np.int64)
+    return np.ceil(src - 0.5).astype(np.int64)  # round_prefer_floor (ONNX 默认)
+
+
+@op("Resize")
+def _resize(node, v):
+    x = v[node.inputs[0]].astype(np.float32, copy=False)
+    mode = str(node.attrs.get("mode", "nearest"))
+    coord = str(node.attrs.get("coordinate_transformation_mode", "half_pixel"))
+    nearest = str(node.attrs.get("nearest_mode", "round_prefer_floor"))
+    sizes = None
+    scales = None
+    # OnnxFrontend 会丢掉空输入名（roi 常为空），所以不能按 ONNX 固定下标取：
+    # 在所有非 x 输入里找长度等于 rank 的整型向量(sizes) / 浮点向量(scales)。
+    for nm in reversed(node.inputs[1:]):
+        if not nm or nm not in v:
+            continue
+        arr = np.asarray(v[nm]).ravel()
+        if arr.size != x.ndim:
+            continue
+        if arr.dtype.kind in "iu" and sizes is None:
+            sizes = arr.astype(np.int64).tolist()
+        elif arr.dtype.kind == "f" and scales is None:
+            scales = arr.astype(np.float64).tolist()
+    if sizes is None and len(node.inputs) > 3 and node.inputs[3] in v:
+        sz = np.asarray(v[node.inputs[3]]).astype(np.int64).ravel()
+        if sz.size:
+            sizes = sz.tolist()
+    if sizes is None and len(node.inputs) > 2 and node.inputs[2] in v:
+        sc = np.asarray(v[node.inputs[2]]).astype(np.float64).ravel()
+        if sc.size:
+            scales = sc.tolist()
+    if sizes is not None:
+        out_shape = sizes
+        eff = [out_shape[i] / x.shape[i] for i in range(x.ndim)]
+    elif scales is not None:
+        eff = scales
+        out_shape = [int(np.floor(x.shape[i] * eff[i])) for i in range(x.ndim)]
+    else:
+        return {node.outputs[0]: x.copy()}
+    # 只对最后两维（空间）做重采样；其余维必须不变
+    if any(out_shape[i] != x.shape[i] for i in range(x.ndim - 2)):
+        raise NotImplementedError("Resize 只支持空间维(H,W)缩放")
+    out_h, out_w = out_shape[-2], out_shape[-1]
+    if mode == "nearest":
+        ih = np.clip(_resize_index(None, x.shape[-2], out_h, eff[-2], coord, nearest), 0, x.shape[-2] - 1)
+        iw = np.clip(_resize_index(None, x.shape[-1], out_w, eff[-1], coord, nearest), 0, x.shape[-1] - 1)
+        return {node.outputs[0]: x[..., ih[:, None], iw[None, :]].astype(np.float32)}
+    if mode == "linear":
+        def _axis_weights(in_len, out_len, scale):
+            if coord == "align_corners":
+                src = np.arange(out_len, dtype=np.float64) * ((in_len - 1) / max(out_len - 1, 1))
+            elif coord == "asymmetric":
+                src = np.arange(out_len, dtype=np.float64) / scale
+            else:
+                src = (np.arange(out_len, dtype=np.float64) + 0.5) / scale - 0.5
+            src = np.clip(src, 0, in_len - 1)
+            i0 = np.floor(src).astype(np.int64)
+            i1 = np.minimum(i0 + 1, in_len - 1)
+            return i0, i1, src - i0
+        h0, h1, wh = _axis_weights(x.shape[-2], out_h, eff[-2])
+        w0, w1, ww = _axis_weights(x.shape[-1], out_w, eff[-1])
+        wh = wh.reshape((1,) * (x.ndim - 2) + (out_h, 1))
+        ww = ww.reshape((1,) * (x.ndim - 2) + (1, out_w))
+        top = x[..., h0, :][..., :, w0] * (1 - ww) + x[..., h0, :][..., :, w1] * ww
+        bot = x[..., h1, :][..., :, w0] * (1 - ww) + x[..., h1, :][..., :, w1] * ww
+        return {node.outputs[0]: (top * (1 - wh) + bot * wh).astype(np.float32)}
+    raise NotImplementedError(f"Resize 不支持 mode={mode!r}")
 
 
 def run_graph(graph, feeds: dict, shapes: dict = None) -> dict:

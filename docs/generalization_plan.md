@@ -19,8 +19,13 @@
 - 内容：把 SDXL UNet 的 `middle_block` 与 `up_blocks` 段接入 NPU 执行，打通与既有 down/mid 段的 skip 接线，跑 1080×1920 NPU+GPU 并行采样端到端。
 - 验收：NPU+GPU 并行跑完 10 步采样，成图相对单 GPU 基线肉眼无差（无色块/结构崩坏）；记录并行相对单 GPU 加速比；各段输出 cos 与 CPU/GPU 参考对齐（≥0.999）。
 
-## G2 算子覆盖清单与长尾算子补齐
+## G2 算子覆盖清单与长尾算子补齐 ✅ 2026-12-18 完成
 
+- 状态：CPU 后端算子注册 54 → 73（新增 19 个长尾算子：ReduceMin/ReduceProd/ReduceL2、LeakyRelu/HardSigmoid/HardSwish/Softplus/Softsign/Round/Reciprocal、LogSoftmax/InstanceNormalization/LRN、ConstantOfShape/Trilu/ArgMax/ArgMin/TopK/Resize）；
+  IR 导出器补齐 ReduceMin/ReduceL2；修复 CPU Resize 在 IR 去掉空输入后的 scales/sizes 识别。
+  审计脚本 `bench/g2_op_coverage.py` 扫描 2 真实 ONNX（mobilenetv2 100 节点、bert-base 651 节点）+ 2 张合成长尾模型：
+  IR 算子种类 39、CPU 支持 39（缺失 0）、节点覆盖 100%、4/4 模型 NPU IR 导出通过；`pytest tests` **107 passed**。
+  详录 `docs/g2_op_coverage_2026-12-18.md`。边界：whisper/resnet18/Swin-T ONNX 本地尚未落盘，并入 G3/G6 补扫。
 - 内容：建立算子支持矩阵（已支持 / 可降级 fallback / 明确拒绝），用基准模型集（SDXL、bert、mobilenetv2、whisper、resnet18、Swin-T 等）跑整图扫描，按实际缺口补算子（重点补齐真实模型中出现的 Norm/激活/索引/Gather/Slice/Pad/Resize 等长尾）。
 - 验收：基准模型集上 IR 导出整图可执行算子占比 ≥95%（其余显式走切段/回退而不是报错），扫描结果落盘为矩阵文档。
 
