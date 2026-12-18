@@ -1,4 +1,4 @@
-"""兼容层：GGUF 派生已搬到 npuforge/decoders/qwen35（build_gguf）。
+"""兼容层：GGUF 派生已搬到 npux/decoders/qwen35（build_gguf）。
 
     python bench/build_gguf_decode.py --out DIR [--gguf X.gguf] [--keep k1,k2]
 """
@@ -8,8 +8,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from npuforge.decoders.qwen35 import build_gguf  # noqa: E402
-from npuforge.decoders.qwen35.graphs import DEC  # noqa: E402
+from npux.decoders.qwen35 import build_gguf  # noqa: E402
+from npux.decoders.qwen35.graphs import DEC  # noqa: E402
 
 GGUF = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b\Qwen3.5-4B-Q4_K_M.gguf"
 

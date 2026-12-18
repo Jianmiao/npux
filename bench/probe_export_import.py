@@ -6,7 +6,7 @@ import numpy as np
 import openvino as ov
 import psutil
 
-DEC = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npuforge_decode"
+DEC = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npux_decode"
 
 
 def rss():

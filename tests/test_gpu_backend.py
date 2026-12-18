@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-import npuforge as nf
-from npuforge.backends.gpu import GpuBackend, gpu_query_table
-from npuforge.ir import GraphBuilder
+import npux as nf
+from npux.backends.gpu import GpuBackend, gpu_query_table
+from npux.ir import GraphBuilder
 
 HAS_GPU = GpuBackend().available()
 pytestmark = pytest.mark.skipif(not HAS_GPU, reason="GPU 后端不可用")
@@ -60,7 +60,7 @@ def test_compile_and_run_matches_numpy():
 
 def test_loader_device_gpu():
     """nf.load(device='gpu') 走单设备直连，不经过切分器。"""
-    from npuforge.frontend.builders import bert as B
+    from npux.frontend.builders import bert as B
 
     sd = {}
     H, I, LAY, HEADS = 32, 64, 1, 2
@@ -79,7 +79,7 @@ def test_loader_device_gpu():
     g = B.build(cfg, sd, batch=1, seq=16, mask_input=True)
 
     import tempfile, os
-    from npuforge.formats import safetensors_fmt
+    from npux.formats import safetensors_fmt
     import json as _json
 
     d = tempfile.mkdtemp()

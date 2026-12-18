@@ -10,10 +10,10 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.cl import CL
-from npuforge.cl.kernels import GEMM2_SRC, IM2COLH_SRC, IM2COL_SRC
-from npuforge.cl.kernels import GEMMO_TM4_SRC, GEMMO_TM8_SRC
-from npuforge.cl.kernels import _round
+from npux.cl import CL
+from npux.cl.kernels import GEMM2_SRC, IM2COLH_SRC, IM2COL_SRC
+from npux.cl.kernels import GEMMO_TM4_SRC, GEMMO_TM8_SRC
+from npux.cl.kernels import _round
 
 # (H, Cin, Cout, kh, stride) -> 覆盖 resnet18 的四类 3x3
 CFGS = [

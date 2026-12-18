@@ -7,10 +7,10 @@ import time
 
 import psutil
 
-from npuforge.coldstart import compile_all
+from npux.coldstart import compile_all
 
 GGUF = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b\Qwen3.5-4B-Q4_K_M.gguf"
-TPL = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npuforge_decode"
+TPL = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npux_decode"
 
 
 def main():
@@ -38,7 +38,7 @@ def main():
         print(f"  失败 {nm}: {err}")
 
     # 抽样验证 blob 真能加载
-    from npuforge import zero
+    from npux import zero
 
     rt = zero.Runtime()
     k = "dec_prefix_L0"

@@ -14,8 +14,8 @@ import numpy as np
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
 import openvino as ov
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 SRC = [os.path.join(ROOT, "bench", "ir", "qn"), os.path.join(ROOT, "bench", "ir", "probe3")]
 core = ov.Core()

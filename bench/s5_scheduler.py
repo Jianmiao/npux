@@ -21,13 +21,13 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.backends.cpu import CpuBackend, CpuCompiled
-from npuforge.backends.gpu import GpuBackend
-from npuforge.backends.npu import NpuBackend
-from npuforge.engine import MultiSegCompiled
-from npuforge.frontend.onnx_frontend import OnnxFrontend
-from npuforge.schedule import partition_cost
-from npuforge.schedule.cost import CostModel
+from npux.backends.cpu import CpuBackend, CpuCompiled
+from npux.backends.gpu import GpuBackend
+from npux.backends.npu import NpuBackend
+from npux.engine import MultiSegCompiled
+from npux.frontend.onnx_frontend import OnnxFrontend
+from npux.schedule import partition_cost
+from npux.schedule.cost import CostModel
 
 MODELS = ["resnet18.onnx", "mobilenetv2.onnx", "bert-base.onnx",
           "whisper-tiny-encoder.onnx", "qwen2.5-0.5b-prefill.onnx"]
@@ -137,7 +137,7 @@ for fname in MODELS:
 
 
 # ---------------- B. 多流吞吐 ----------------
-from npuforge.pipeline import StreamPool
+from npux.pipeline import StreamPool
 
 MULTI_MODELS = ["resnet18", "mobilenetv2", "bert-base"]
 graphs, feeds = {}, {}

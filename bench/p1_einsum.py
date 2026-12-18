@@ -57,8 +57,8 @@ CASES = [
 
 
 def main():
-    import npuforge as nf
-    from npuforge.coverage import report
+    import npux as nf
+    from npux.coverage import report
 
     rows = {}
     for name, eq, shapes, note in CASES:

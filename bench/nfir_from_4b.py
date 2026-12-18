@@ -10,7 +10,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from qwen35_4b_probe import MODEL, OUT  # noqa: E402
-from npuforge.nfir import NFGraph, Segment, Link, Verdict, TensorSpec, artifact_of  # noqa: E402
+from npux.nfir import NFGraph, Segment, Link, Verdict, TensorSpec, artifact_of  # noqa: E402
 from transformers import Qwen3_5Config  # noqa: E402
 
 H = 2560

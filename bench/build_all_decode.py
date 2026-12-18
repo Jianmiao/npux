@@ -1,4 +1,4 @@
-"""兼容层：构造器已搬到 npuforge/decoders/qwen35/，这里只转发并保留原 CLI。
+"""兼容层：构造器已搬到 npux/decoders/qwen35/，这里只转发并保留原 CLI。
 
     python bench/build_all_decode.py --layers all --kv 32 [--outdir DIR]
 """
@@ -8,9 +8,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from npuforge.decoders.qwen35 import FULL, LINEAR, build_all  # noqa: E402,F401
-from npuforge.decoders.qwen35.graphs import DEC, OUT  # noqa: E402,F401
-from npuforge.decoders.qwen35.norm_init import (  # noqa: E402,F401
+from npux.decoders.qwen35 import FULL, LINEAR, build_all  # noqa: E402,F401
+from npux.decoders.qwen35.graphs import DEC, OUT  # noqa: E402,F401
+from npux.decoders.qwen35.norm_init import (  # noqa: E402,F401
     norm_weight_from_recur, set_norm_weight)
 
 

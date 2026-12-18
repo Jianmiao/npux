@@ -12,10 +12,10 @@ Traceback (most recent call last):
     sys.exit(main())
   File "E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_probe.py", line 163, in main
     y = np.asarray(next(iter(net.run({"hidden": hidden.numpy()}).values())))
-  File "E:\Intel NPU推理后端自建\npuforge\loader.py", line 314, in run
+  File "E:\Intel NPU推理后端自建\npux\loader.py", line 314, in run
     cg = self._compile(batch, bucket)
-  File "E:\Intel NPU推理后端自建\npuforge\loader.py", line 282, in _compile
+  File "E:\Intel NPU推理后端自建\npux\loader.py", line 282, in _compile
     cg = CpuCompiled(g, {})
-  File "E:\Intel NPU推理后端自建\npuforge\backends\cpu\__init__.py", line 32, in __init__
+  File "E:\Intel NPU推理后端自建\npux\backends\cpu\__init__.py", line 32, in __init__
     raise NotImplementedError(
 NotImplementedError: numpy 执行器未实现算子 Softplus（节点 /layer/linear_attn/Softplus）

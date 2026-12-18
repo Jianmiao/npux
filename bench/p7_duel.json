@@ -11,7 +11,7 @@
       ],
       "cos_vs_ov": 0.9999998,
       "compile_ms": {
-        "npuforge": 94.2,
+        "npux": 94.2,
         "openvino": 124.0
       },
       "results": {
@@ -63,7 +63,7 @@
       ],
       "cos_vs_ov": 1.0,
       "compile_ms": {
-        "npuforge": 3245.3,
+        "npux": 3245.3,
         "openvino": 120.2
       },
       "results": {
@@ -115,7 +115,7 @@
       ],
       "cos_vs_ov": 1.0,
       "compile_ms": {
-        "npuforge": 49.3,
+        "npux": 49.3,
         "openvino": 74.9
       },
       "results": {
@@ -166,7 +166,7 @@
       ],
       "cos_vs_ov": 0.9999999,
       "compile_ms": {
-        "npuforge": 38.5,
+        "npux": 38.5,
         "openvino": 52.3
       },
       "results": {
@@ -217,7 +217,7 @@
       ],
       "cos_vs_ov": 0.9999998,
       "compile_ms": {
-        "npuforge": 168.2,
+        "npux": 168.2,
         "openvino": 231.8
       },
       "results": {

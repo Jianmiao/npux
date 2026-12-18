@@ -91,7 +91,7 @@ def main():
     # Level Zero 设备
     try:
         sys.path.insert(0, ROOT)
-        from npuforge.device import open_devices
+        from npux.device import open_devices
 
         devs = open_devices()
         info["l0_devices"] = {f"0x{did:04X}": d.label for did, d in devs.items()}

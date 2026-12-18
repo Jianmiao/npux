@@ -25,8 +25,8 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-import npuforge as nf
-from npuforge.zero import (_CommandListDesc, _CommandQueueDesc, _ContextDesc,
+import npux as nf
+from npux.zero import (_CommandListDesc, _CommandQueueDesc, _ContextDesc,
                            _GraphArgProps3, _GraphProps2, _HostMemAllocDesc,
                            NPU_DTYPE, PRECISION, STYPE_CMD_LIST_DESC,
                            STYPE_CMD_QUEUE_DESC, STYPE_CONTEXT_DESC,

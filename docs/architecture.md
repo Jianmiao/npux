@@ -10,11 +10,11 @@
 │   ONNX / PyTorch / GGUF → 自有图 → OpenVINO IR(xml+bin)      │
 │   + shape bucketing + 算子级切分                              │
 ├─────────────────────────────────────────────────────────────┤
-│ 编译层  npuforge/vcl.py                       ★ 已验证        │
+│ 编译层  npux/vcl.py                       ★ 已验证        │
 │   IR 打包 → vclExecutableCreate → blob(ELF64)                │
 │   直接 LoadLibrary openvino_intel_npu_compiler_loader.dll     │
 ├─────────────────────────────────────────────────────────────┤
-│ 运行时  npuforge/zero.py                      ★ 已验证        │
+│ 运行时  npux/zero.py                      ★ 已验证        │
 │   ze_loader → NPU driver → ZE_extension_graph DDI 表          │
 │   zeMemAllocHost 绑 IO → zeCommandListAppendGraphExecute      │
 ├─────────────────────────────────────────────────────────────┤
@@ -148,7 +148,7 @@ layout:    NCHW=0x01  NHWC=0x02  NCDHW=0x03  CHW=0x80  NC=0xC1  C=0x60
 
 ### 2.4 IR v11 格式事实（S2 实测，全部会导致静默错误或 `node.cpp index out of range`）
 
-导出器（`npuforge/frontend/ir_export.py`）完全自建，只借 IR 的文件格式，
+导出器（`npux/frontend/ir_export.py`）完全自建，只借 IR 的文件格式，
 不经过 `ov.Model` / `opset13` / `ov.save_model`。以下每一条都是踩过的：
 
 1. **Transpose 的 `order`、Unsqueeze/Squeeze 的 `axes`、Reshape 的 `pattern`、
@@ -356,7 +356,7 @@ cm([x1, x2]) -> 按 cg.outputs 名字映射回图上的张量名
 架构上的应对：
 
 1. 混合执行时，**统一内存池由 NPU 的 context 分配**，GPU 与 CPU 都是借用方。
-   `npuforge/memory/UnifiedPool` 的 `owner="npu"` 就是这个语义。
+   `npux/memory/UnifiedPool` 的 `owner="npu"` 就是这个语义。
 2. 设备集合里没有 NPU 时降级为 GPU/CPU 自管池，跨设备走 `StagingPool` 中转。
 3. 这条约束只影响「谁分配」，不影响流水线重叠：NPU 算第 k 段、GPU 算第 k+1 段
    仍然可以靠 event 串起来，中间张量始终在 NPU 池里不被搬动。

@@ -1,6 +1,6 @@
 """P9-4：未适配的文本模型（GPT-2 结构，随机权重）整图上 NPU。
 
-不是 npuforge 的架构构造器产物，而是 transformers 原生 GPT2LMHeadModel 导出：
+不是 npux 的架构构造器产物，而是 transformers 原生 GPT2LMHeadModel 导出：
 固定 batch=1 / seq=32，无 past_key_values，输入只有 input_ids + attention_mask。
 transformers 5.5.4 的 create_causal_mask 在固定 seq 下会传 0 维 q_length 直接报错，
 这里用等价的静态下三角 mask 替换，只影响 mask 构造，不改变模型结构。
@@ -30,7 +30,7 @@ def _fixed_causal_mask(config, inputs_embeds=None, attention_mask=None,
 
 gpt2mod.create_causal_mask = _fixed_causal_mask
 
-import npuforge as nf  # noqa: E402
+import npux as nf  # noqa: E402
 
 OUT = os.path.join(ROOT, "bench", "p9_gpt2.json")
 ART = os.path.join(ROOT, "bench", "artifacts", "wild")

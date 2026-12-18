@@ -27,15 +27,15 @@ Traceback (most recent call last):
     hidden_ref, hidden_npu, rec = run_one(
   File "E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_stream.py", line 226, in run_one
     attn = np.asarray(next(iter(na.run({"hidden": hidden_npu}).values())))
-  File "E:\Intel NPU推理后端自建\npuforge\loader.py", line 314, in run
+  File "E:\Intel NPU推理后端自建\npux\loader.py", line 314, in run
     cg = self._compile(batch, bucket)
-  File "E:\Intel NPU推理后端自建\npuforge\loader.py", line 292, in _compile
+  File "E:\Intel NPU推理后端自建\npux\loader.py", line 292, in _compile
     cg = self._single.compile(g)
-  File "E:\Intel NPU推理后端自建\npuforge\backends\npu\__init__.py", line 217, in compile
+  File "E:\Intel NPU推理后端自建\npux\backends\npu\__init__.py", line 217, in compile
     blob = self.compiler.compile(xml, wbin, ins, outs,
-  File "E:\Intel NPU推理后端自建\npuforge\vcl.py", line 320, in compile
+  File "E:\Intel NPU推理后端自建\npux\vcl.py", line 320, in compile
     raise VclError("vclExecutableCreate", st, self._read_log())
-npuforge.vcl.VclError: vclExecutableCreate failed: INVALID_ARGUMENT
+npux.vcl.VclError: vclExecutableCreate failed: INVALID_ARGUMENT
 [NPU_VCL] Compiler returned msg:
 Exception from src\inference\src\cpp\core.cpp:105:
 Check 'element::Type::merge(result_et, node->get_input_element_type(0), node->get_input_element_type(1))' failed at src\core\src\op\util\elementwise_args.cpp:25:

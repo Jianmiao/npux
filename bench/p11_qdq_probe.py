@@ -1,7 +1,7 @@
 """QDQ 单段 NPU 探针：f16 图 vs int8+DequantizeLinear 图。
 
 用法：
-  $env:NPUFORGE_KEEP_QDQ='1'
+  $env:NPUX_KEEP_QDQ='1'
   .venv\\Scripts\\python.exe bench\\p11_qdq_probe.py
 """
 import os
@@ -11,9 +11,9 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-os.environ["NPUFORGE_KEEP_QDQ"] = "1"
-os.environ["NPUFORGE_QDQ_F16"] = "1"
-import npuforge as nf  # noqa: E402
+os.environ["NPUX_KEEP_QDQ"] = "1"
+os.environ["NPUX_QDQ_F16"] = "1"
+import npux as nf  # noqa: E402
 
 F16 = os.path.join(ROOT, "bench", "artifacts", "qwen35_9b", "segmented", "mlp_seq8_sim.onnx")
 QDQ = os.path.join(ROOT, "bench", "artifacts", "qwen35_9b", "segmented", "mlp_seq8_qdq.onnx")

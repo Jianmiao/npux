@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "npuforge"
+name = "npux"
 version = "0.7.0"
-description = "Intel Meteor Lake 自研推理后端：VCL 编译 + Level Zero 执行 + 三端调度"
+description = "NPUX — Intel NPU × XPU 自研推理后端：VCL 编译 + Level Zero 执行 + 通用 WeightPack + 三端调度"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 
@@ -14,19 +14,8 @@ formats = ["safetensors", "torch", "gguf"]
 hf = ["transformers>=4.40", "torch", "safetensors"]
 dev = ["pytest>=7.4", "pefile", "pyelftools", "onnx"]
 
-[tool.setuptools]
-packages = [
-    "npuforge",
-    "npuforge.ir",
-    "npuforge.frontend",
-    "npuforge.frontend.builders",
-    "npuforge.backends",
-    "npuforge.backends.npu",
-    "npuforge.backends.gpu",
-    "npuforge.backends.cpu",
-    "npuforge.schedule",
-    "npuforge.memory",
-]
+[tool.setuptools.packages.find]
+include = ["npux*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

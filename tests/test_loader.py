@@ -10,8 +10,8 @@ import os
 import numpy as np
 import pytest
 
-import npuforge as nf
-from npuforge.formats import gguf_fmt, safetensors_fmt, torch_fmt
+import npux as nf
+from npux.formats import gguf_fmt, safetensors_fmt, torch_fmt
 
 H, HEADS, KV, I, LAY, HD = 32, 2, 1, 64, 1, 16
 
@@ -75,7 +75,7 @@ def test_missing_config_rejected(assets):
 
 
 def test_bucket_pick():
-    from npuforge.loader import Model
+    from npux.loader import Model
 
     m = Model(lambda b, s: None, "bert", [16, 32, 64])
     assert m.pick_bucket(1) == 16
@@ -99,7 +99,7 @@ def test_bucketing_crops_and_reuses(assets):
 
 
 def test_gguf_key_alias():
-    from npuforge.loader import _gguf_cfg
+    from npux.loader import _gguf_cfg
 
     cfg = _gguf_cfg({"attention.head_count": 4, "attention.head_count_kv": 2,
                      "embedding_length": 64})

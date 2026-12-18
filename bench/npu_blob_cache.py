@@ -1,6 +1,6 @@
 """NPU blob 磁盘缓存：同一张静态 ONNX 只编译一次，后续直接装 blob。
 
-只针对已静态化的 ONNX（Qwen3.5 分层产物）。不改变 npuforge 的默认行为。
+只针对已静态化的 ONNX（Qwen3.5 分层产物）。不改变 npux 的默认行为。
 """
 import os
 
@@ -19,7 +19,7 @@ def _io_prec(t):
 
 class BlobCache:
     def __init__(self, root: str):
-        from npuforge.backends.npu import NpuBackend
+        from npux.backends.npu import NpuBackend
 
         self.root = root
         os.makedirs(root, exist_ok=True)
@@ -32,10 +32,10 @@ class BlobCache:
 
     def load(self, onnx_path: str, tag: str, dtype: str = "float32"):
         """返回 (NpuCompiled, 是否命中缓存)。"""
-        from npuforge.backends.npu import NpuCompiled
-        from npuforge.frontend.ir_export import export_ir
-        from npuforge.frontend.onnx_frontend import OnnxFrontend
-        from npuforge import vcl
+        from npux.backends.npu import NpuCompiled
+        from npux.frontend.ir_export import export_ir
+        from npux.frontend.onnx_frontend import OnnxFrontend
+        from npux import vcl
 
         bp = self.path(onnx_path, tag)
         if os.path.exists(bp):

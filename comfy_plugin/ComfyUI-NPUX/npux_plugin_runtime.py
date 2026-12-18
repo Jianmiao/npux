@@ -1,0 +1,905 @@
+"""NPUX ComfyUI 插件共享状态与运行时（prestartup 与自定义节点共用）。
+
+关键约束：
+  * ``DynamicUNetRuntime`` 必须在任何 ``torch.xpu`` 初始化 / ComfyUI 导入之前构造，
+    所以由 ``prestartup_script.py`` 在本模块里预建共享 DRAM 权重池与 NPU 图；
+  * 自定义节点加载时只是从 ``_STATE`` 里取已建好的 runtime，不在节点执行阶段新建；
+  * GPU 分支通过 ``npux.dynamic.comfy_loader`` 从同一块池拿到权重（块级 staging），
+    NPU 分支直接零拷贝使用这块池；
+  * 界面开关只决定采样时走哪种分支：
+      - enable_npu=False：纯 GPU（两份 CFG 分支顺序在 GPU 上跑，权重仍来自共享池）；
+      - enable_npu=True, parallel=False：正负两分支都顺序走 NPU；
+      - enable_npu=True, parallel=True：正向分支走 NPU，负向分支走 GPU，并行执行。
+"""
+from __future__ import annotations
+
+import gc
+import json
+import logging
+import math
+import os
+import sys
+import threading
+import time
+import traceback
+
+PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_CONFIG_PATH = os.path.join(PLUGIN_DIR, "npux_config.json")
+
+_LOG_LOCK = threading.Lock()
+_STATE_LOCK = threading.RLock()
+_STATE = {
+    "initialized": False,
+    "ready": False,
+    "error": None,
+    "config": None,
+    "config_path": None,
+    "log_path": None,
+    "rt": None,
+    "te": None,
+    "le": None,
+    "npu_lock": threading.Lock(),
+    "init_time_s": None,
+    "pool_fill_s": None,
+    "graph_load_s": None,
+    "resident_count": None,
+    "pool_bytes": None,
+    "bundles": {},
+}
+
+_SAFE_DTYPE = {
+    "BOOL": "bool",
+    "U8": "uint8",
+    "I8": "int8",
+    "I16": "int16",
+    "I32": "int32",
+    "I64": "int64",
+    "F16": "float16",
+    "BF16": "bfloat16",
+    "F32": "float32",
+    "F64": "float64",
+    "F8_E4M3": "float8_e4m3fn",
+    "F8_E5M2": "float8_e5m2",
+}
+
+
+def _torch_dtype(s, torch):
+    name = _SAFE_DTYPE.get(s)
+    if name is None:
+        raise ValueError(f"unsupported safetensors dtype {s!r}")
+    return getattr(torch, name)
+
+
+def _abs_path(path, base):
+    path = os.path.expanduser(os.path.expandvars(str(path)))
+    if not os.path.isabs(path):
+        path = os.path.join(base, path)
+    return os.path.abspath(path)
+
+
+def find_config_path():
+    env = os.environ.get("NPUX_PLUGIN_CONFIG")
+    if env:
+        env = os.path.abspath(os.path.expandvars(os.path.expanduser(env)))
+        return env if os.path.isfile(env) else None
+    if os.path.isfile(DEFAULT_CONFIG_PATH):
+        return DEFAULT_CONFIG_PATH
+    return None
+
+
+def load_config(path=None):
+    if path is None:
+        path = find_config_path()
+    if path is None:
+        return None
+    path = os.path.abspath(path)
+    with open(path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    base = os.path.dirname(path)
+    cfg["_config_path"] = path
+    if cfg.get("project_root"):
+        cfg["project_root"] = _abs_path(cfg["project_root"], base)
+    if cfg.get("checkpoint"):
+        cfg["checkpoint"] = _abs_path(cfg["checkpoint"], base)
+    if cfg.get("index"):
+        cfg["index"] = _abs_path(cfg["index"], base)
+    if cfg.get("log_file"):
+        cfg["log_file"] = _abs_path(cfg["log_file"], base)
+    else:
+        cfg["log_file"] = os.path.join(base, "npux_plugin.log")
+    loras = []
+    for item in cfg.get("loras") or []:
+        if isinstance(item, dict):
+            p = _abs_path(item["path"], base)
+            s = float(item.get("scale", item.get("strength", 1.0)))
+        else:
+            p = _abs_path(item[0], base)
+            s = float(item[1]) if len(item) > 1 else 1.0
+        loras.append((p, s))
+    cfg["loras"] = loras
+    cfg.setdefault("transpose", True)
+    cfg.setdefault("keep_heavy", False)
+    cfg.setdefault("keep_segs", [])
+    cfg.setdefault("hybrid_positive", True)
+    cfg.setdefault("hybrid_stop_after", "out1")
+    # 首步 GPU 需冷启动（首次负向分支 kernel 编译/预热约多 7s）；
+    # 首步可让 NPU 多跑几段（如 out2/out3），避免 GPU 冷启动结束后还要串行跑
+    # 较长的 GPU suffix。留空表示首步与后续一致。
+    cfg.setdefault("hybrid_first_stop_after", "")
+    cfg.setdefault("warmup_gpu", True)
+    cfg.setdefault("prewarm", True)
+    cfg.setdefault("latent_height", 240)
+    cfg.setdefault("latent_width", 135)
+    return cfg
+
+
+def plugin_log(msg, config=None):
+    """写插件日志文件（若配置）+ Python logging。"""
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] [NPUX] {msg}"
+    cfg = config if config is not None else _STATE.get("config")
+    path = None
+    if isinstance(cfg, dict):
+        path = cfg.get("log_file")
+    if not path:
+        path = _STATE.get("log_path")
+    if path:
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with _LOG_LOCK:
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+        except Exception:
+            pass
+    try:
+        logging.getLogger("NPUX").info(msg)
+    except Exception:
+        pass
+
+
+def get_state():
+    return _STATE
+
+
+def _error_summary():
+    err = _STATE.get("error")
+    if not err:
+        return "尚未执行 prestartup 初始化"
+    text = str(err)
+    if len(text) > 1200:
+        text = text[:600] + "\n...\n" + text[-600:]
+    return text
+
+
+def runtime_error_message():
+    cfg = _STATE.get("config") or {}
+    log_path = cfg.get("log_file") or DEFAULT_CONFIG_PATH.replace("npux_config.json", "npux_plugin.log")
+    return (
+        "NPUX 共享池运行时未就绪（prestartup 未成功初始化）。\n"
+        f"配置: {_STATE.get('config_path') or find_config_path() or '未找到 npux_config.json'}\n"
+        f"日志: {log_path}\n"
+        f"错误: {_error_summary()}"
+    )
+
+
+def runtime_status_text():
+    if _STATE.get("ready"):
+        cfg = _STATE.get("config") or {}
+        pool_mb = (_STATE.get("pool_bytes") or 0) / 1e6
+        loras = ", ".join(
+            f"{os.path.basename(p)}@{s}" for p, s in (cfg.get("loras") or [])
+        ) or "无"
+        return (
+            f"NPUX runtime READY | checkpoint={os.path.basename(cfg.get('checkpoint', ''))} | "
+            f"pool={pool_mb:.1f}MB | loras={loras} | transpose={cfg.get('transpose')} | "
+            f"keep_heavy={cfg.get('keep_heavy')} | hybrid={cfg.get('hybrid_positive')}:{cfg.get('hybrid_stop_after')} | "
+            f"resident={_STATE.get('resident_count')} | prestartup={_STATE.get('init_time_s')}s | "
+            f"log={cfg.get('log_file')}"
+        )
+    return f"NPUX runtime NOT READY | {runtime_error_message()}"
+
+
+def init_runtime_from_config():
+    """由 prestartup_script.py 调用；异常记录到状态与日志，不抛出以免拖垮 ComfyUI 启动。"""
+    with _STATE_LOCK:
+        if _STATE.get("initialized"):
+            return _STATE
+        _STATE["initialized"] = True
+        _STATE["init_time_s"] = None
+        t_all = time.perf_counter()
+        try:
+            cfg_path = find_config_path()
+            _STATE["config_path"] = cfg_path
+            if cfg_path is None:
+                _STATE["error"] = "未找到 npux_config.json（可用环境变量 NPUX_PLUGIN_CONFIG 指定）"
+                return _STATE
+            cfg = load_config(cfg_path)
+            _STATE["config"] = cfg
+            _STATE["log_path"] = cfg["log_file"]
+            if os.environ.get("NPUX_PLUGIN_DISABLE", "").lower() in ("1", "true", "yes", "on"):
+                _STATE["error"] = "NPUX_PLUGIN_DISABLE 已设置，prestartup 跳过"
+                plugin_log(_STATE["error"], cfg)
+                return _STATE
+            if not cfg.get("enabled", False):
+                _STATE["error"] = "npux_config.json 中 enabled=false"
+                plugin_log(_STATE["error"], cfg)
+                return _STATE
+
+            project_root = cfg.get("project_root")
+            ckpt = cfg.get("checkpoint")
+            index = cfg.get("index")
+            if not project_root or not os.path.isdir(project_root):
+                raise FileNotFoundError(f"project_root 不存在: {project_root}")
+            if not ckpt or not os.path.isfile(ckpt):
+                raise FileNotFoundError(f"checkpoint 不存在: {ckpt}")
+            if not index or not os.path.isfile(index):
+                raise FileNotFoundError(f"index 不存在: {index}")
+            for p, _s in cfg.get("loras") or []:
+                if not os.path.isfile(p):
+                    raise FileNotFoundError(f"LoRA 不存在: {p}")
+
+            if project_root not in sys.path:
+                sys.path.insert(0, project_root)
+
+            plugin_log(
+                f"prestartup init start pid={os.getpid()} python={sys.version.split()[0]} "
+                f"checkpoint={os.path.basename(ckpt)} loras={len(cfg.get('loras') or [])} "
+                f"transpose={cfg.get('transpose')}",
+                cfg,
+            )
+
+            # 这里的 torch import 发生在任何 torch.xpu 初始化之前，这是必须的；
+            # ComfyUI main.py 之后可能打印 "Torch already imported" 警告，不影响本插件。
+            import torch  # noqa: F401
+            from safetensors import safe_open
+            from npux.diffusion.dyn_runtime import DynamicUNetRuntime
+            from npux.diffusion.unet import LabelEmb, TimestepEmb
+
+            t0 = time.perf_counter()
+            rt = DynamicUNetRuntime(
+                ckpt,
+                index,
+                loras=cfg.get("loras") or None,
+                log=lambda m: plugin_log(m, cfg),
+                load_graphs=False,
+                keep_heavy=bool(cfg.get("keep_heavy", False)),
+                keep_segs=list(cfg.get("keep_segs") or []),
+                transpose=bool(cfg.get("transpose", True)),
+            )
+            rt.load(with_graphs=True)
+
+            n_pre = 0
+            if cfg.get("prewarm", True):
+                for _nm, net in rt.nets.items():
+                    if net is None:
+                        continue
+                    net._ensure_pipeline()
+                    net._exec_list()
+                    n_pre += 1
+                # 共享拓扑组（in4_tr/in5_tr）的图不在 rt.nets 里，单独预热
+                for _gid, grp in getattr(rt, "_shared", {}).items():
+                    g_ = grp.get("graph")
+                    if g_ is None:
+                        continue
+                    g_._ensure_pipeline()
+                    g_._exec_list()
+                    n_pre += 1
+
+            te, le = TimestepEmb(), LabelEmb()
+            with safe_open(ckpt, framework="pt") as f:
+                g = lambda nm: f.get_tensor("model.diffusion_model." + nm).float()  # noqa: E731
+                te.l0.weight.data, te.l0.bias.data = g("time_embed.0.weight"), g("time_embed.0.bias")
+                te.l2.weight.data, te.l2.bias.data = g("time_embed.2.weight"), g("time_embed.2.bias")
+                le.l0.weight.data, le.l0.bias.data = g("label_emb.0.0.weight"), g("label_emb.0.0.bias")
+                le.l2.weight.data, le.l2.bias.data = g("label_emb.0.2.weight"), g("label_emb.0.2.bias")
+            te.eval()
+            le.eval()
+            for p in list(te.parameters()) + list(le.parameters()):
+                p.requires_grad_(False)
+
+            resident = (sum(1 for g_ in rt.nets.values() if g_ is not None)
+                        + sum(1 for grp in getattr(rt, "_shared", {}).values()
+                              if grp.get("graph") is not None))
+            lazy = (sum(1 for g_ in rt.nets.values() if g_ is None)
+                    + sum(1 for grp in getattr(rt, "_shared", {}).values()
+                          if grp.get("graph") is None))
+            _STATE.update(
+                ready=True,
+                error=None,
+                rt=rt,
+                te=te,
+                le=le,
+                init_time_s=round(time.perf_counter() - t_all, 2),
+                pool_fill_s=round(float(getattr(rt, "pool_fill_time", 0.0)), 2),
+                graph_load_s=round(float(getattr(rt, "graph_load_time", 0.0)), 2),
+                resident_count=resident,
+                pool_bytes=int(getattr(rt, "total_bytes", 0)),
+            )
+            plugin_log(
+                f"prestartup READY total={_STATE['init_time_s']:.2f}s "
+                f"pool_fill={_STATE['pool_fill_s']:.2f}s graph_load={_STATE['graph_load_s']:.2f}s "
+                f"resident={resident} lazy={lazy} "
+                f"pool={_STATE['pool_bytes'] / 1e6:.1f}MB",
+                cfg,
+            )
+        except Exception:
+            err = traceback.format_exc()
+            _STATE["ready"] = False
+            _STATE["error"] = err
+            plugin_log("prestartup FAILED:\n" + err)
+        return _STATE
+
+
+def _load_clip_vae_without_unet(ckpt_path, log=None):
+    """只实读 conditioner / first_stage_model / denoiser 小键，UNet 键用 meta 占位。
+
+    避免为了拿 CLIP/VAE 又把 5.1GB UNet 读进 CPU；返回 ``(clip, vae)``。
+    """
+    import torch
+    import folder_paths
+    import comfy.sd
+    from safetensors import safe_open
+
+    log = log or (lambda m: plugin_log(m))
+    actual_prefixes = ("conditioner.", "first_stage_model.", "denoiser.")
+    t0 = time.perf_counter()
+    sd = {}
+    n_actual = 0
+    actual_bytes = 0
+    with safe_open(ckpt_path, framework="pt", device="cpu") as f:
+        metadata = f.metadata()
+        for k in f.keys():
+            if k.startswith(actual_prefixes):
+                t = f.get_tensor(k)
+                sd[k] = t
+                n_actual += 1
+                actual_bytes += int(t.numel() * t.element_size())
+            else:
+                sl = f.get_slice(k)
+                sd[k] = torch.empty(
+                    sl.get_shape(), dtype=_torch_dtype(sl.get_dtype(), torch), device="meta"
+                )
+    out = comfy.sd.load_state_dict_guess_config(
+        sd,
+        output_vae=True,
+        output_clip=True,
+        output_clipvision=False,
+        embedding_directory=folder_paths.get_folder_paths("embeddings"),
+        output_model=False,
+        metadata=metadata,
+    )
+    if out is None:
+        raise RuntimeError("CLIP/VAE 加载失败：load_state_dict_guess_config 返回 None")
+    _model, clip, vae, _clipvision = out
+    if clip is None:
+        raise RuntimeError("CLIP/VAE 加载失败：checkpoint 中没有 CLIP 权重")
+    if vae is None:
+        raise RuntimeError("CLIP/VAE 加载失败：checkpoint 中没有 VAE 权重")
+    del sd
+    gc.collect()
+    log(
+        f"CLIP/VAE 已加载（跳过 UNet）: actual_keys={n_actual} "
+        f"{actual_bytes / 1e6:.1f}MB in {time.perf_counter() - t0:.2f}s"
+    )
+    return clip, vae
+
+
+def load_model_bundle(ckpt_path, log=None):
+    """取预建共享池，构建/缓存 ComfyUI MODEL(meta 池加载器) + CLIP + VAE。"""
+    with _STATE_LOCK:
+        if not _STATE.get("ready"):
+            raise RuntimeError(runtime_error_message())
+        cfg = _STATE.get("config") or {}
+        expected = os.path.normcase(os.path.abspath(cfg.get("checkpoint", "")))
+        actual = os.path.normcase(os.path.abspath(ckpt_path))
+        if expected != actual:
+            raise RuntimeError(
+                "所选 checkpoint 与 prestartup 预建的共享池不一致。\n"
+                f"池绑定: {cfg.get('checkpoint')}\n"
+                f"当前选择: {ckpt_path}\n"
+                "请修改 npux_config.json 的 checkpoint/index/loras 后重启 ComfyUI。"
+            )
+        key = actual
+        bundle = _STATE["bundles"].get(key)
+        if bundle is not None:
+            return bundle
+
+        log = log or (lambda m: plugin_log(m, cfg))
+        from npux.dynamic.comfy_loader import load_sdxl_unet_from_pool
+
+        t0 = time.perf_counter()
+        patcher, unet, info = load_sdxl_unet_from_pool(
+            _STATE["rt"], ckpt_path, log=log
+        )
+        log(
+            f"池加载器完成 {time.perf_counter() - t0:.2f}s "
+            f"(meta_left={info.get('meta_params_left')} extra_params={info.get('extra_params_replaced')} "
+            f"extra={info.get('extra_bytes_loaded', 0) / 1e6:.1f}MB "
+            f"xpu_mem_after={info.get('xpu_mem_after_load_mb')}MB)"
+        )
+        if cfg.get("warmup_gpu", False):
+            _start_gpu_warmup(patcher, unet, cfg, log)
+        clip, vae = _load_clip_vae_without_unet(ckpt_path, log=log)
+        bundle = (patcher, clip, vae, info)
+        _STATE["bundles"][key] = bundle
+        log(f"MODEL+CLIP+VAE 就绪 total={time.perf_counter() - t0:.2f}s")
+        return bundle
+
+
+def _start_gpu_warmup(patcher, unet, cfg, log):
+    """在加载器返回后、首次采样前，后台线程先跑一遍完整 UNet 预热 GPU 内核。
+
+    首步负向 GPU 分支冷启动约 14.7s（稳态 8.15s），多出的 ~6.5s 是 XPU 首次
+    执行各块 kernel 的开销；这段预热与 ComfyUI 后续的 CLIP 文本编码/排队重叠，
+    不占采样计时。hook 进入采样前会 join 该线程确保 GPU 空闲。
+    """
+    import threading
+
+    with _STATE_LOCK:
+        old = _STATE.get("gpu_warmup")
+        if old is not None:
+            return
+        rec = {"thread": None, "err": None, "ok": False, "dt": None}
+        _STATE["gpu_warmup"] = rec
+
+    def worker():
+        t0 = time.perf_counter()
+        rec["tid"] = threading.get_ident()
+        try:
+            import torch
+            dev = getattr(patcher, "load_device", None) or torch.device("xpu")
+            dtype = None
+            fn = getattr(patcher, "get_dtype_inference", None)
+            if callable(fn):
+                try:
+                    dtype = fn()
+                except Exception:
+                    dtype = None
+            if dtype is None:
+                dtype = torch.float16
+            lat_h = int(cfg.get("latent_height", 240))
+            lat_w = int(cfg.get("latent_width", 135))
+            with torch.no_grad():
+                x = torch.zeros((1, 4, lat_h, lat_w), device=dev, dtype=dtype)
+                t = torch.tensor([999.0], device=dev, dtype=torch.float32)
+                ctx = torch.zeros((1, 77, 2048), device=dev, dtype=dtype)
+                y = torch.zeros((1, 2816), device=dev, dtype=dtype)
+                out = unet(x, t, ctx, y)
+                try:
+                    torch.xpu.synchronize()
+                except Exception:
+                    pass
+                del out
+            rec["ok"] = True
+            rec["dt"] = round(time.perf_counter() - t0, 2)
+            log(f"GPU warmup done in {rec['dt']:.2f}s")
+        except Exception as e:  # noqa: BLE001
+            rec["err"] = repr(e)
+            rec["dt"] = round(time.perf_counter() - t0, 2)
+            log(f"GPU warmup FAILED after {rec['dt']:.2f}s: {e!r}")
+
+    th = threading.Thread(target=worker, name="npux-gpu-warmup", daemon=True)
+    rec["thread"] = th
+    orig_fwd = getattr(unet, "forward", None)
+    if orig_fwd is not None:
+        def guarded_forward(x, *args, **kwargs):
+            # 任何非预热线程的 UNet 调用（如纯 GPU 模式直接进 KSampler）先等预热完成，
+            # 避免共享 staging scratch 被两路前向同时改写。
+            if threading.get_ident() != rec.get("tid"):
+                _wait_gpu_warmup(log)
+            return orig_fwd(x, *args, **kwargs)
+        unet.forward = guarded_forward
+    log("GPU warmup started (background)")
+    th.start()
+
+
+def _wait_gpu_warmup(log=None):
+    with _STATE_LOCK:
+        rec = _STATE.get("gpu_warmup")
+    if not rec:
+        return 0.0
+    th = rec.get("thread")
+    t0 = time.perf_counter()
+    if th is not None and th.is_alive():
+        th.join()
+    dt = time.perf_counter() - t0
+    if dt > 0.05 and log:
+        log(f"GPU warmup join waited {dt:.2f}s (ok={rec.get('ok')} err={rec.get('err')})")
+    return dt
+
+
+def _extract_cond_arrays(cond_list):
+    """从 ComfyUI processed cond 列表里取 SDXL 的 c_crossattn / y 作为 numpy f32。
+
+    只接受最简单的单条、batch=1、无 area/mask 的文本条件；其他情况返回 None，
+    调用方回退到普通 GPU calc_cond_batch。
+    """
+    if not cond_list or not isinstance(cond_list, list) or len(cond_list) != 1:
+        return None
+    cd = cond_list[0]
+    if not isinstance(cd, dict):
+        return None
+    mc = cd.get("model_conds")
+    if not isinstance(mc, dict):
+        return None
+    cc_obj = mc.get("c_crossattn")
+    y_obj = mc.get("y")
+    if cc_obj is None or y_obj is None:
+        return None
+    ctx_t = getattr(cc_obj, "cond", None)
+    y_t = getattr(y_obj, "cond", None)
+    if ctx_t is None or y_t is None:
+        return None
+    if not hasattr(ctx_t, "detach") or not hasattr(y_t, "detach"):
+        return None
+    if tuple(ctx_t.shape) != (1, 77, 2048) or tuple(y_t.shape) != (1, 2816):
+        return None
+    ctx_np = ctx_t.detach().float().cpu().contiguous().numpy().astype("float32", copy=True)
+    y_np = y_t.detach().float().cpu().contiguous().numpy().astype("float32", copy=True)
+    return ctx_np, y_np
+
+
+def _pad8_cpu(x):
+    import torch
+    _b, _c, h, w = x.shape
+    ph, pw = (h + 7) // 8 * 8, (w + 7) // 8 * 8
+    if (ph, pw) == (h, w):
+        return x
+    return torch.nn.functional.pad(x, (0, pw - w, 0, ph - h))
+
+
+def _resolve_unet(model_i):
+    """从 sampler hook 拿到的 model 对象里取出 UNetModel。"""
+    unet = getattr(model_i, "diffusion_model", None)
+    if unet is not None:
+        return unet
+    inner = getattr(model_i, "model", None)
+    if inner is not None:
+        unet = getattr(inner, "diffusion_model", None)
+        if unet is not None:
+            return unet
+    if hasattr(model_i, "get_model_object"):
+        try:
+            unet = model_i.get_model_object("diffusion_model")
+            if unet is not None:
+                return unet
+        except Exception:
+            pass
+    raise RuntimeError(f"无法从 {type(model_i).__name__} 解析 diffusion_model")
+
+
+def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat_w):
+    """接手 NPU prefix 的 (h, hs_remaining)，在 GPU 上跑剩余 output_blocks + out，返回 eps f32。
+
+    输入 h/hs 已在转置 + pad8 的激活空间（与 wrap_unet_transposed_forward 同口径），
+    context/y 直接用 hook 里已处理好的正向 cond 张量；pool staging hooks 会在调用
+    output_blocks/out 各子模块时自动从共享池加载权重。
+    """
+    import numpy as np
+    import torch
+    from comfy.ldm.modules.diffusionmodules.openaimodel import (
+        forward_timestep_embed,
+        timestep_embedding,
+    )
+
+    unet = _resolve_unet(model_i)
+    dtype = None
+    fn = getattr(model_i, "get_dtype_inference", None)
+    if callable(fn):
+        try:
+            dtype = fn()
+        except Exception:
+            dtype = None
+    if dtype is None:
+        dtype = getattr(unet, "dtype", None) or torch.float16
+    dev = x.device
+    cd = cond_pos[0] if isinstance(cond_pos, list) else cond_pos
+    mc = cd["model_conds"]
+    ctx_t = mc["c_crossattn"].cond.to(device=dev, dtype=dtype)
+    y_t = mc["y"].cond.to(device=dev, dtype=dtype)
+
+    with torch.no_grad():
+        h = torch.from_numpy(np.ascontiguousarray(h_np, dtype=np.float32)).to(
+            device=dev, dtype=dtype
+        )
+        hs = [
+            torch.from_numpy(np.ascontiguousarray(a, dtype=np.float32)).to(
+                device=dev, dtype=dtype
+            )
+            for a in hs_np
+        ]
+        n_out = len(unet.output_blocks)
+        start_block = n_out - len(hs)
+        if start_block < 0 or len(hs) > n_out:
+            raise RuntimeError(
+                f"NPU prefix skips={len(hs)} 与 UNet output_blocks={n_out} 不匹配"
+            )
+        timesteps = torch.tensor([float(t_val)], device=dev, dtype=torch.float32)
+        t_emb = timestep_embedding(
+            timesteps, unet.model_channels, repeat_only=False
+        ).to(dtype=dtype)
+        emb = unet.time_embed(t_emb)
+        if getattr(unet, "num_classes", None) is not None:
+            emb = emb + unet.label_emb(y_t)
+        transformer_options = {"original_shape": list(h.shape), "transformer_index": 0}
+        for idx in range(start_block, n_out):
+            module = unet.output_blocks[idx]
+            transformer_options["block"] = ("output", idx)
+            hsp = hs.pop()
+            h = torch.cat([h, hsp], dim=1)
+            output_shape = hs[-1].shape if len(hs) > 0 else None
+            h = forward_timestep_embed(
+                module, h, emb, ctx_t, transformer_options, output_shape
+            )
+        h = h.type(dtype)
+        out = unet.out(h)
+        eps = out[:, :, :lat_w, :lat_h].transpose(-1, -2).contiguous().float()
+        if tuple(eps.shape) != (1, 4, lat_h, lat_w):
+            raise RuntimeError(f"GPU suffix eps shape 异常: {tuple(eps.shape)}")
+        return eps
+
+
+def make_npu_hook(parallel=True, log=None):
+    """构造 sampler_calc_cond_batch_function hook。
+
+    hook 只处理 SDXL 1080x1920（latent 240x135）、batch=1 的单条文本 cond；
+    遇到不支持的结构/分辨率会记录日志并回退普通 GPU calc_cond_batch。
+    """
+    with _STATE_LOCK:
+        if not _STATE.get("ready"):
+            raise RuntimeError(runtime_error_message())
+        cfg = dict(_STATE.get("config") or {})
+        rt = _STATE["rt"]
+        te = _STATE["te"]
+        le = _STATE["le"]
+        npu_lock = _STATE["npu_lock"]
+
+    log = log or (lambda m: plugin_log(m, cfg))
+    lat_h = int(cfg.get("latent_height", 240))
+    lat_w = int(cfg.get("latent_width", 135))
+    hybrid_cfg = bool(cfg.get("hybrid_positive", False))
+    hybrid_stop_after = str(cfg.get("hybrid_stop_after", "out1") or "out1")
+    hybrid_first_stop_after = str(cfg.get("hybrid_first_stop_after", "") or "")
+    step_holder = {"i": 0}
+
+    def hook(call_args):
+        import numpy as np
+        import torch
+        import comfy.samplers
+
+        conds = call_args.get("conds")
+        x = call_args.get("input")
+        sigma = call_args.get("sigma")
+        model_i = call_args.get("model")
+        mo = call_args.get("model_options") or {}
+
+        step = step_holder["i"]
+        step_holder["i"] = step + 1
+
+        # 确保加载阶段后台发起的 GPU 预热已结束，避免与首步 GPU 负向争用/并发
+        _wait_gpu_warmup(log)
+
+        def fallback(reason):
+            log(f"step {step + 1}: NPU 分支回退 GPU（{reason}）")
+            return comfy.samplers.calc_cond_batch(model_i, conds, x, sigma, mo)
+
+        try:
+            if not conds or len(conds) != 2:
+                return fallback("conds 结构非 [pos, neg]")
+            if x is None or x.ndim != 4 or x.shape[0] != 1 or x.shape[1] != 4:
+                return fallback(f"latent shape 不支持: {None if x is None else tuple(x.shape)}")
+            if tuple(x.shape[2:]) != (lat_h, lat_w):
+                return fallback(f"latent 尺寸 {tuple(x.shape[2:])} != 配置 ({lat_h}, {lat_w})")
+            pos = _extract_cond_arrays(conds[0])
+            if pos is None:
+                return fallback("positive cond 结构不支持（需单条 batch=1 SDXL 文本条件）")
+            neg = None
+            if conds[1] is not None:
+                neg = _extract_cond_arrays(conds[1])
+                if neg is None:
+                    return fallback("negative cond 结构不支持（需单条 batch=1 SDXL 文本条件）")
+
+            sig_val = float(sigma.detach().float().reshape(-1)[0].cpu().item())
+            with torch.no_grad():
+                t_val = float(
+                    model_i.model_sampling.timestep(sigma.detach().reshape(1))
+                    .reshape(-1)[0].detach().float().cpu().item()
+                )
+            xc_np = (
+                x.detach().float() / ((sig_val * sig_val + 1.0) ** 0.5)
+            ).cpu().numpy().astype(np.float32, copy=True)
+            xc_t = torch.from_numpy(np.ascontiguousarray(xc_np))
+            xp = _pad8_cpu(xc_t.transpose(-1, -2)).contiguous().numpy().astype(
+                np.float32, copy=False
+            )
+
+            def npu_eps(ctx_np, y_np):
+                """在 CPU/NPU 侧算 eps，返回 CPU f32 tensor（不碰 torch.xpu）。"""
+                with torch.no_grad():
+                    emb_t = te(torch.tensor([float(t_val)], dtype=torch.float32)) + le(
+                        torch.from_numpy(np.ascontiguousarray(y_np, dtype=np.float32))
+                    )
+                emb_np = emb_t.detach().float().contiguous().numpy().astype(
+                    np.float32, copy=True
+                )
+                with npu_lock:
+                    out = rt.run(xp, 0.0, ctx_np, emb=emb_np)
+                eps = (
+                    torch.from_numpy(np.ascontiguousarray(out))[:, :, :lat_w, :lat_h]
+                    .transpose(-1, -2)
+                    .contiguous()
+                    .float()
+                )
+                if tuple(eps.shape) != (1, 4, lat_h, lat_w):
+                    raise RuntimeError(f"NPU eps shape 异常: {tuple(eps.shape)}")
+                return eps
+
+            use_hybrid = bool(hybrid_cfg and parallel and conds[1] is not None)
+            if parallel:
+                res = {}
+
+                def worker():
+                    res["t0"] = time.perf_counter()
+                    try:
+                        if use_hybrid:
+                            with torch.no_grad():
+                                emb_t = te(
+                                    torch.tensor([float(t_val)], dtype=torch.float32)
+                                ) + le(
+                                    torch.from_numpy(
+                                        np.ascontiguousarray(pos[1], dtype=np.float32)
+                                    )
+                                )
+                            emb_np = emb_t.detach().float().contiguous().numpy().astype(
+                                np.float32, copy=True
+                            )
+                            stop = (
+                                hybrid_first_stop_after
+                                if (step == 0 and hybrid_first_stop_after)
+                                else hybrid_stop_after
+                            )
+                            res["stop"] = stop
+                            with npu_lock:
+                                res["prefix_h"], res["prefix_hs"] = rt.run_prefix(
+                                    xp, pos[0], emb=emb_np, stop_after=stop
+                                )
+                        else:
+                            res["eps"] = npu_eps(pos[0], pos[1])
+                    except Exception as e:  # noqa: BLE001
+                        res["err"] = repr(e)
+                    res["t1"] = time.perf_counter()
+
+                t_hook0 = time.perf_counter()
+                th = threading.Thread(
+                    target=worker, name=f"npux-npu-step{step}", daemon=True
+                )
+                th.start()
+                ev0 = ev1 = None
+                try:
+                    if hasattr(torch.xpu, "Event"):
+                        ev0 = torch.xpu.Event(enable_timing=True)
+                        ev1 = torch.xpu.Event(enable_timing=True)
+                        ev0.record()
+                except Exception:
+                    ev0 = ev1 = None
+                t_gpu0 = time.perf_counter()
+                if conds[1] is not None:
+                    out_neg = comfy.samplers.calc_cond_batch(
+                        model_i, [conds[1]], x, sigma, mo
+                    )[0]
+                else:
+                    out_neg = torch.zeros_like(x)
+                if ev1 is not None:
+                    ev1.record()
+                # 默认不在 NPU 线程运行期间调用 torch.xpu.synchronize()：
+                # 主线程同步等待会和 NPU 线程抢驱动/CPU，实测让 NPU 慢约 2s/步。
+                # GPU 结果在同一 stream 上排队，后续算子会自然按序等待；
+                # join 之后再同步一次仅用于拿到准确的 GPU event 计时。
+                if os.environ.get("NPUX_PLUGIN_SYNC_GPU", "0") == "1":
+                    torch.xpu.synchronize()
+                t_gpu1 = time.perf_counter()
+                th.join()
+                if ev1 is not None and os.environ.get("NPUX_PLUGIN_SYNC_GPU", "0") != "1":
+                    try:
+                        torch.xpu.synchronize()
+                    except Exception:
+                        pass
+                    try:
+                        gpu_s = ev0.elapsed_time(ev1) / 1000.0
+                        if not (0.0 < gpu_s < 120.0):
+                            gpu_s = max(0.0, t_gpu1 - t_gpu0)
+                    except Exception:
+                        gpu_s = t_gpu1 - t_gpu0
+                else:
+                    gpu_s = t_gpu1 - t_gpu0
+                if res.get("err"):
+                    raise RuntimeError(f"NPUX NPU 分支失败: {res['err']}")
+                if use_hybrid:
+                    # 正向：NPU 先算 input 路径 + mid，再交给刚跑完负向的 GPU 跑 output 路径
+                    t_suf0 = time.perf_counter()
+                    eps_gpu = _gpu_suffix_from_prefix(
+                        model_i, x, t_val, conds[0],
+                        res["prefix_h"], res["prefix_hs"], lat_h, lat_w,
+                    )
+                    try:
+                        torch.xpu.synchronize()
+                    except Exception:
+                        pass
+                    t_suf1 = time.perf_counter()
+                    den_pos = (x.float() - eps_gpu * sig_val).to(dtype=out_neg.dtype)
+                    t_end = time.perf_counter()
+                    mem_txt = ""
+                    try:
+                        mem_txt = (
+                            f" xpuMB={torch.xpu.memory_allocated() / 1e6:.0f}"
+                            f"/{torch.xpu.memory_reserved() / 1e6:.0f}"
+                        )
+                    except Exception:
+                        pass
+                    log(
+                        f"step {step + 1}: mode=NPU prefix({res.get('stop', hybrid_stop_after)})+GPU suffix "
+                        f"sigma={sig_val:.4f} t={t_val:.0f} "
+                        f"NPUprefix {res['t1'] - res['t0']:.2f}s "
+                        f"GPUneg {gpu_s:.2f}s GPUsuffix {t_suf1 - t_suf0:.2f}s "
+                        f"wall {t_end - t_hook0:.2f}s{mem_txt}"
+                    )
+                    return [den_pos, out_neg]
+                t_end = time.perf_counter()
+                eps_t = res["eps"].to(device=x.device, dtype=torch.float32)
+                den_pos = (x.float() - eps_t * sig_val).to(dtype=out_neg.dtype)
+                log(
+                    f"step {step + 1}: mode=NPU+GPU parallel sigma={sig_val:.4f} "
+                    f"t={t_val:.0f} NPU {res['t1'] - res['t0']:.2f}s "
+                    f"GPU {gpu_s:.2f}s wall {t_end - t_hook0:.2f}s"
+                )
+                return [den_pos, out_neg]
+
+            # NPU-only：正负分支都顺序走 NPU
+            t0 = time.perf_counter()
+            eps_pos = npu_eps(pos[0], pos[1]).to(device=x.device, dtype=torch.float32)
+            den_pos = (x.float() - eps_pos * sig_val).to(dtype=x.dtype)
+            if neg is not None:
+                eps_neg = npu_eps(neg[0], neg[1]).to(device=x.device, dtype=torch.float32)
+                den_neg = (x.float() - eps_neg * sig_val).to(dtype=x.dtype)
+            else:
+                den_neg = torch.zeros_like(x)
+            log(
+                f"step {step + 1}: mode=NPU only sigma={sig_val:.4f} "
+                f"t={t_val:.0f} NPU total {time.perf_counter() - t0:.2f}s"
+            )
+            return [den_pos, den_neg]
+        except Exception as e:  # noqa: BLE001
+            # 运行时异常直接抛出，避免静默退化掩盖问题
+            raise RuntimeError(f"NPUX hook 失败: {e}") from e
+
+    hook._npux_hook = True
+    hook._npux_parallel = bool(parallel)
+    return hook
+
+
+def patch_model_with_mode(model, enable_npu=False, parallel=True, log=None):
+    """返回克隆后的 MODEL：按开关挂 NPU/GPU 并行 hook；关 NPU 时移除本插件旧 hook。"""
+    try:
+        import comfy.model_patcher as cpat
+    except Exception:
+        cpat = None
+    if enable_npu and not _STATE.get("ready"):
+        raise RuntimeError(runtime_error_message())
+    m = model.clone()
+    try:
+        if cpat is not None and hasattr(cpat, "create_model_options_clone"):
+            m.model_options = cpat.create_model_options_clone(model.model_options)
+        else:
+            m.model_options = dict(model.model_options)
+    except Exception:
+        m.model_options = dict(getattr(model, "model_options", {}))
+    old = m.model_options.get("sampler_calc_cond_batch_function")
+    if enable_npu:
+        m.model_options["sampler_calc_cond_batch_function"] = make_npu_hook(
+            parallel=bool(parallel), log=log
+        )
+    elif getattr(old, "_npux_hook", False):
+        m.model_options.pop("sampler_calc_cond_batch_function", None)
+    return m

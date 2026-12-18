@@ -15,11 +15,11 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-import npuforge as nf  # noqa: E402
-from npuforge import loader  # noqa: E402
-from npuforge.backends.cpu import CpuCompiled  # noqa: E402
-from npuforge.formats import gguf_fmt, safetensors_fmt, torch_fmt  # noqa: E402
-from npuforge.frontend.builders import llama as LM  # noqa: E402
+import npux as nf  # noqa: E402
+from npux import loader  # noqa: E402
+from npux.backends.cpu import CpuCompiled  # noqa: E402
+from npux.formats import gguf_fmt, safetensors_fmt, torch_fmt  # noqa: E402
+from npux.frontend.builders import llama as LM  # noqa: E402
 
 ART = os.path.join(ROOT, "bench", "artifacts", "p2")
 os.makedirs(ART, exist_ok=True)
@@ -136,7 +136,7 @@ rep["formats_numeric"] = num
 
 # ---------------------------------------------------------------- 3. 量化往返
 print("[3] int8 量化权重经 safetensors / pth 往返")
-from npuforge.quant import quantize_per_channel  # noqa: E402
+from npux.quant import quantize_per_channel  # noqa: E402
 
 qsd = {}
 for k, v in sd.items():

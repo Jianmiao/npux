@@ -9,8 +9,8 @@ import openvino as ov
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 src = sys.argv[1]
 n_sample = int(sys.argv[2]) if len(sys.argv) > 2 else 8

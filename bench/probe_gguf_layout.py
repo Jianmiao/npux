@@ -5,7 +5,7 @@ import os
 
 import numpy as np
 
-from npuforge.formats import gguf_fmt, safetensors_fmt
+from npux.formats import gguf_fmt, safetensors_fmt
 
 HF = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b-hf"
 GG = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b\Qwen3.5-4B-Q4_K_M.gguf"

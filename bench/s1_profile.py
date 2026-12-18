@@ -31,8 +31,8 @@ def main():
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
-    from npuforge.backends.cpu.executor import OPS
-    from npuforge.frontend import OnnxFrontend
+    from npux.backends.cpu.executor import OPS
+    from npux.frontend import OnnxFrontend
 
     path = os.path.join(ROOT, "models", FNAME.get(args.model, f"{args.model}.onnx"))
     graph = OnnxFrontend().load(path)

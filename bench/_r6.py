@@ -1,7 +1,7 @@
 import io
 
 # kernels.py：加一个按 (tm,tn) 取源的缓存助手
-kp = "npuforge/cl/kernels.py"
+kp = "npux/cl/kernels.py"
 ks = io.open(kp, encoding="utf-8").read()
 if "def gemm_sk_src" not in ks:
     ks += '''
@@ -25,7 +25,7 @@ def gemm_sk_src(tm=4, tn=4):
     print("kernels ok")
 
 # cl_dev.py：tile 由规则决定，可整体覆盖
-p = "npuforge/backends/gpu/cl_dev.py"
+p = "npux/backends/gpu/cl_dev.py"
 s = io.open(p, encoding="utf-8").read()
 if "CONV_TN8_MIN_COUT" in s:
     print("already")

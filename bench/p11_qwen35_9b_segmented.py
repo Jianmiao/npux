@@ -85,7 +85,7 @@ def main():
 
     proc = psutil.Process()
     peak = proc.memory_info().rss
-    import npuforge as nf
+    import npux as nf
     t0 = time.time()
     na = nf.load(asp, device="npu")
     ta = time.time() - t0

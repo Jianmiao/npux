@@ -16,13 +16,13 @@ import openvino as ov
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.backends.cpu import CpuCompiled
-from npuforge.backends.gpu import GpuBackend
-from npuforge.backends.npu import NpuBackend
-from npuforge.engine import MultiSegCompiled
-from npuforge.frontend.builders import bert as B
-from npuforge.frontend.ir_export import export_ir
-from npuforge.schedule import ExecPlan, Segment
+from npux.backends.cpu import CpuCompiled
+from npux.backends.gpu import GpuBackend
+from npux.backends.npu import NpuBackend
+from npux.engine import MultiSegCompiled
+from npux.frontend.builders import bert as B
+from npux.frontend.ir_export import export_ir
+from npux.schedule import ExecPlan, Segment
 
 rng = np.random.default_rng(41)
 H, HEADS, I, LAY = 64, 4, 128, 2
@@ -116,7 +116,7 @@ print("  plan:", plan.summary())
 bmap = {"gpu": GpuBackend(), "cpu": CpuCompiled(g, {}).__class__}
 rec = {"plan": plan.summary()}
 try:
-    from npuforge.backends.cpu import CpuBackend
+    from npux.backends.cpu import CpuBackend
 
     bmap["cpu"] = CpuBackend()
     msc = MultiSegCompiled(g, plan, bmap)

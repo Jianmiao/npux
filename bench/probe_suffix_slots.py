@@ -7,10 +7,10 @@ import os
 import numpy as np
 import onnx
 
-from npuforge.formats import safetensors_fmt
+from npux.formats import safetensors_fmt
 
 HF = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b-hf"
-DEC = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npuforge_decode"
+DEC = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npux_decode"
 
 
 def cos(a, b):

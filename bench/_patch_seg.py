@@ -1,5 +1,5 @@
 from pathlib import Path
-p = Path("npuforge/diffusion/segments.py")
+p = Path("npux/diffusion/segments.py")
 s = p.read_text(encoding="utf-8")
 
 s = s.replace('''def build_segments(m):

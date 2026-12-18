@@ -73,7 +73,7 @@ def main():
 
     import onnx
     import onnxsim
-    import npuforge as nf
+    import npux as nf
 
     all_res = {}
     for seq in seqs:

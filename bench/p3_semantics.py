@@ -13,7 +13,7 @@ from onnx import TensorProto, helper
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-import npuforge as nf  # noqa: E402
+import npux as nf  # noqa: E402
 
 OUT = os.path.join(ROOT, "bench", "artifacts", "p3")
 os.makedirs(OUT, exist_ok=True)

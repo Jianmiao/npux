@@ -11,9 +11,9 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.engine import Engine
-from npuforge.frontend.onnx_frontend import OnnxFrontend
-from npuforge.ir import Graph, Op, Tensor
+from npux.engine import Engine
+from npux.frontend.onnx_frontend import OnnxFrontend
+from npux.ir import Graph, Op, Tensor
 
 src = os.path.join(ROOT, "models", "mobilenetv2.onnx")
 g = OnnxFrontend().load(src)

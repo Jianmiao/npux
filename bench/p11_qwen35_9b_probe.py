@@ -157,7 +157,7 @@ def main() -> int:
            "nodes": len(ms.graph.node), "ref_std": round(float(ref.std()), 6)}
 
     if not args.no_npu:
-        import npuforge as nf
+        import npux as nf
         t0 = time.time()
         proc = psutil.Process()
         peak = proc.memory_info().rss

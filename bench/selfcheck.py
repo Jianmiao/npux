@@ -27,7 +27,7 @@ QUICK = [
     ("CPU 回退", [PY, os.path.join(ROOT, "bench", "p5_fallback.py")]),
     ("真实 HF 权重", [PY, os.path.join(ROOT, "bench", "p6_hf.py")]),
     ("代价模型", [PY, os.path.join(ROOT, "bench", "p4_cost.py")]),
-    ("覆盖率口径", [PY, "-m", "npuforge.coverage", "--types",
+    ("覆盖率口径", [PY, "-m", "npux.coverage", "--types",
                     os.path.join(ROOT, "models", "resnet18.onnx"),
                     "--probe", os.path.join(ROOT, "bench", "p1_corpus.json")]),
 ]

@@ -8,9 +8,9 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper
 
-from npuforge import vcl
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux import vcl
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 
 def make_model(dtype=TensorProto.FLOAT):

@@ -178,7 +178,7 @@ def main():
         return 1
 
     # ---- 取 NPU 池 ----
-    from npuforge.device import GPU_DEVICE_ID, NPU_DEVICE_ID, open_devices
+    from npux.device import GPU_DEVICE_ID, NPU_DEVICE_ID, open_devices
 
     devs = open_devices()
     npu = devs.get(NPU_DEVICE_ID)

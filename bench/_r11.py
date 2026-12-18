@@ -1,6 +1,6 @@
 import io
 
-p = "npuforge/frontend/onnx_frontend.py"
+p = "npux/frontend/onnx_frontend.py"
 s = io.open(p, encoding="utf-8").read()
 if "fold_static" in s:
     print("already"); raise SystemExit

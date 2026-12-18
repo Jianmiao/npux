@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from npuforge.formats import gguf_fmt, safetensors_fmt  # noqa: E402
+from npux.formats import gguf_fmt, safetensors_fmt  # noqa: E402
 
 HF = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b-hf"
 GG = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b\Qwen3.5-4B-Q4_K_M.gguf"

@@ -11,10 +11,10 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.cl import CL
-from npuforge.cl import kernels as K
-from npuforge.engine import Engine
-from npuforge.ir import GraphBuilder
+from npux.cl import CL
+from npux.cl import kernels as K
+from npux.engine import Engine
+from npux.ir import GraphBuilder
 
 SHAPES = [(1, 768, 3072), (1, 768, 768), (2, 768, 3072), (4, 768, 3072), (8, 768, 3072), (16, 768, 3072)]
 ROUNDS, ITERS = 5, 15

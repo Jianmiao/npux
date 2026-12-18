@@ -13,8 +13,8 @@ import onnx
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from probe_constio_diff import TPL_DIR, GGUF, sec_range, compile_with  # noqa: E402
-from npuforge import gguf_weights as gw  # noqa: E402
-from npuforge.formats import gguf_fmt  # noqa: E402
+from npux import gguf_weights as gw  # noqa: E402
+from npux.formats import gguf_fmt  # noqa: E402
 
 
 def sentinels(n):

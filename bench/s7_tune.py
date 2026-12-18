@@ -10,8 +10,8 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.cl import CL
-from npuforge.cl import kernels as K
+from npux.cl import CL
+from npux.cl import kernels as K
 
 rng = np.random.default_rng(1)
 cl = CL()

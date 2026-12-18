@@ -11,8 +11,8 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.blob import Blob
-from npuforge.zero import Graph, Runtime
+from npux.blob import Blob
+from npux.zero import Graph, Runtime
 
 PATH = sys.argv[1] if len(sys.argv) > 1 else "probe/mlp.blob"
 

@@ -11,7 +11,7 @@ import openvino as ov
 import psutil
 from onnx import TensorProto, helper, numpy_helper
 
-DEC = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npuforge_decode"
+DEC = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npux_decode"
 NEG = -65504.0
 
 

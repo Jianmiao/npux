@@ -6,8 +6,8 @@ Clip 这一条是踩过的坑：CL.launch 曾把所有 Python 标量按 c_int32 
 """
 import numpy as np
 
-from npuforge.backends.gpu.cl_dev import DevExec
-from npuforge.ir import GraphBuilder
+from npux.backends.gpu.cl_dev import DevExec
+from npux.ir import GraphBuilder
 
 rng = np.random.RandomState(0)
 

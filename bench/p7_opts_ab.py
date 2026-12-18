@@ -12,7 +12,7 @@ sys.path.insert(0, ROOT)
 
 import numpy as np  # noqa: E402
 
-import npuforge as nf  # noqa: E402
+import npux as nf  # noqa: E402
 from bench.harness import compare  # noqa: E402
 
 MODELS = {
@@ -49,7 +49,7 @@ def main():
     models, report = {}, {"model": args.model, "shape": shp, "variants": {}}
     base_out = None
     for name, opts in VARIANTS.items():
-        os.environ["NPUFORGE_EXTRA_OPTIONS"] = opts
+        os.environ["NPUX_EXTRA_OPTIONS"] = opts
         try:
             m = nf.load(os.path.join(ROOT, path), device="npu")
         except Exception as e:  # noqa: BLE001
@@ -72,8 +72,8 @@ def main():
 
     # 第二组：tile 数由 Compiler 构造参数决定，必须单独设环境变量
     for name, tiles in TILE_VARIANTS.items():
-        os.environ["NPUFORGE_TILES"] = tiles
-        os.environ["NPUFORGE_EXTRA_OPTIONS"] = \
+        os.environ["NPUX_TILES"] = tiles
+        os.environ["NPUX_EXTRA_OPTIONS"] = \
             "PERFORMANCE_HINT=LATENCY" if name.endswith("lat") else ""
         try:
             m = nf.load(os.path.join(ROOT, path), device="npu")
@@ -86,8 +86,8 @@ def main():
         models[name] = m
         report["variants"][name] = {"tiles": tiles, "ok": True, "cos_vs_base": round(cos, 6)}
         print(f"{name:12s} compiled tiles={tiles}, cos {cos:.6f}", flush=True)
-    os.environ.pop("NPUFORGE_TILES", None)
-    os.environ["NPUFORGE_EXTRA_OPTIONS"] = ""
+    os.environ.pop("NPUX_TILES", None)
+    os.environ["NPUX_EXTRA_OPTIONS"] = ""
 
     fns = {n: (lambda m=models[n], n=n: m.run({iname: x})) for n in models}
     r = compare(fns, reps=args.reps, warmup=2, shuffle=True)

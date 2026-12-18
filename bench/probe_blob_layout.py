@@ -10,12 +10,12 @@ import sys
 import numpy as np
 import onnx
 
-from npuforge import gguf_weights as gw, vcl
-from npuforge.formats import gguf_fmt
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux import gguf_weights as gw, vcl
+from npux.formats import gguf_fmt
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
-TPL_DIR = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npuforge_decode"
+TPL_DIR = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npux_decode"
 GGUF = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b\Qwen3.5-4B-Q4_K_M.gguf"
 
 

@@ -1,5 +1,5 @@
 from pathlib import Path
-p = Path("npuforge/diffusion/seg_compile.py")
+p = Path("npux/diffusion/seg_compile.py")
 s = p.read_text(encoding="utf-8")
 i = s.index("def _unused_make_samples")
 j = s.index("def _job(task)")

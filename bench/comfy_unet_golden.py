@@ -19,6 +19,7 @@ def main():
     ap.add_argument("--latent", type=int, default=8)
     ap.add_argument("--latent-h", type=int, default=0, help="非方图时给高（已按 8 的倍数补好）")
     ap.add_argument("--latent-w", type=int, default=0, help="非方图时给宽")
+    ap.add_argument("--lora", default="", help="path@strength,path@strength")
     args = ap.parse_args()
 
     import numpy as np
@@ -30,6 +31,13 @@ def main():
     cfg = comfy.sd.load_checkpoint_guess_config(CKPT, output_vae=False, output_clip=True,
                                                 embedding_directory=folder_paths.get_folder_paths("embeddings"))
     model, clip = cfg[0], cfg[1]
+    if args.lora:
+        import comfy.utils
+        for spec in args.lora.split(","):
+            path, s = spec.split("@")
+            lora = comfy.utils.load_torch_file(path, safe_load=True)
+            model, clip = comfy.sd.load_lora_for_models(model, clip, lora, float(s), float(s))
+            print(f"# 已挂 LoRA {path.split(chr(92))[-1]} @ {s}", file=sys.stderr)
     unet = model.model.diffusion_model
 
     prompt = "1girl, fox ears, purple eyes, white dress, masterpiece, best quality"

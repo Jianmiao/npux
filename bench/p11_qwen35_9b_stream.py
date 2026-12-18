@@ -192,11 +192,11 @@ def maybe_int8(sp, enabled):
     import onnx
     m = onnx.load(sp)
     is_f16 = m.graph.input[0].type.tensor_type.elem_type == onnx.TensorProto.FLOAT16
-    os.environ["NPUFORGE_QDQ_F16"] = "1" if is_f16 else "0"
+    os.environ["NPUX_QDQ_F16"] = "1" if is_f16 else "0"
     from bench.p11_qdq import quantize_onnx
     qp = sp.replace("_sim.onnx", "_qdq.onnx")
-    pct = float(os.environ.get("NPUFORGE_QDQ_PCT", "100"))
-    grp = int(os.environ.get("NPUFORGE_QDQ_GROUP", "1"))
+    pct = float(os.environ.get("NPUX_QDQ_PCT", "100"))
+    grp = int(os.environ.get("NPUX_QDQ_GROUP", "1"))
     st = quantize_onnx(sp, qp, percentile=pct, group=grp)
     return qp, st
 
@@ -270,7 +270,7 @@ def run_one(li, hidden_ref, hidden_npu, seq, cfg, keep_onnx, dev, linear_impl,
           f"attn={an}n/{amb:.1f}MB mlp={bn}n/{bmb:.1f}MB "
           f"hybrid_linear={cpu_linear} hybrid_attn={cpu_attn} int8={int8}", flush=True)
 
-    import npuforge as nf
+    import npux as nf
     proc = psutil.Process()
     peak = proc.memory_info().rss
 
@@ -357,7 +357,7 @@ def main():
     layers = parse_layers(args.layers)
     linear_impl = args.linear_impl
     if args.int8:
-        os.environ["NPUFORGE_KEEP_QDQ"] = "1"
+        os.environ["NPUX_KEEP_QDQ"] = "1"
     os.makedirs(OUT, exist_ok=True)
 
     torch.manual_seed(20261214)

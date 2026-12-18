@@ -10,7 +10,7 @@ E:\Intel NPU推理后端自建\bench\p10_dynamic_blob_probe.py:34: DeprecationWa
       "seq",
       64
     ],
-    "npuforge": {
+    "npux": {
       "ok": false,
       "type": "ValueError",
       "error": "输入 x 的 shape 不是完全静态: (1, -1, 64)；Meteor Lake NPU 不支持动态 shape，请先用 bucketing 固化"
@@ -30,7 +30,7 @@ E:\Intel NPU推理后端自建\bench\p10_dynamic_blob_probe.py:34: DeprecationWa
       8,
       64
     ],
-    "npuforge": {
+    "npux": {
       "ok": true,
       "out_shape": [
         1,

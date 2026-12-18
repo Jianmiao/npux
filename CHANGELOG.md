@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## Unreleased — 更名 NPUX
+
+- 项目/品牌统一更名为 **NPUX**（NPU × XPU）；Python 包名统一为 `npux`，所有 import、CLI `python -m npux...`、环境变量 `NPUX_*`、缓存目录 `.npux` 同步更新。
+- ComfyUI 插件目录改为 `ComfyUI-NPUX`，配置文件改为 `npux_config.json` / `npux_config.example.json`，模块改为 `npux_plugin_runtime.py` / `npux_plugin_nodes.py`。
+- ComfyUI 节点类与显示名改为 `NPUXLoadSDXL` / `NPUXSetMode` / `NPUXSampler` / `NPUXStatus`；旧节点名不再保留。
+- 回归：`pytest tests -q` **62 passed**；ComfyUI 0.19.3 prestartup + `NPUXStatus` 冒烟成功（pool 5120.3MB，resident 22）。已有旧工作流需要重新选择 NPUX 节点。
+
 ## Unreleased — P9 通用模型接入
 
 目标从「五个适配过的模型更快」转向「没适配过的模型也能整图上 NPU」。
@@ -37,19 +44,19 @@ Swin-T 仍卡在 NHWC ShiftWindow 的 Slice/Concat 轴语义。
 
 ### Added
 
-- `bench/p7_duel.py`：同进程、同轮打乱顺序、50 轮中位数，NPUForge vs OpenVINO NPU 五模型对战，
+- `bench/p7_duel.py`：同进程、同轮打乱顺序、50 轮中位数，NPUX vs OpenVINO NPU 五模型对战，
   输出 `bench/p7_duel.json`，报告里同时列标准 API 与零拷贝 API。
 - `bench/p7_opts.py` / `bench/p7_opts_ab.py`：VCL 编译选项扫描与打乱顺序 A/B，结论落 json。
-- `NPUFORGE_EXTRA_OPTIONS`：给 VCL 传额外编译选项的实验入口（默认空）。
-- `NPUFORGE_TILES`：覆盖编译器的 tile 数（默认 2；实测 1 会让大模型慢 1.7×）。
+- `NPUX_EXTRA_OPTIONS`：给 VCL 传额外编译选项的实验入口（默认空）。
+- `NPUX_TILES`：覆盖编译器的 tile 数（默认 2；实测 1 会让大模型慢 1.7×）。
 - `Model.run(feeds, copy_output=False)`：返回 NPU IO 槽位视图，省一次输出拷贝。
-- `Graph.profile()` + `NPUFORGE_PROFILE=1`：按阶段累计 feed/list/submit/sync/output 毫秒。
+- `Graph.profile()` + `NPUX_PROFILE=1`：按阶段累计 feed/list/submit/sync/output 毫秒。
 - `harness.compare(..., shuffle=True)`：每轮打乱候选顺序，消除 NPU 频率爬升带来的顺序偏差。
 
 ### Changed
 
 - `zero.Graph.run()`：命令列表录一次、之后重复提交同一 closed list；每轮不再
-  create/append/close/destroy。异常时 `NPUFORGE_NO_REUSE_CL=1` 回退旧路径。
+  create/append/close/destroy。异常时 `NPUX_NO_REUSE_CL=1` 回退旧路径。
 - 输入写入改为 `tt.array[...] = src`，numpy 在拷贝中完成 dtype 转换，省掉 f32 临时数组。
 
 ### Performance（同轮 50 轮中位数）
@@ -71,8 +78,8 @@ EXECUTION_MODE_HINT / TILES / TURBO / QDQ）在打乱顺序后均为 ±1% 噪声
 - `bench/selfcheck.py` 快检 7 项 42.1 s 全绿；`--full` 12 项 **185.8 s 全绿**。
 - `bench/p3_regression.py --reps 5` 五模型 × CPU/NPU 全 OK，NPU cos 0.9999845–0.9999998。
 - `bench/p5_fallback.py` Abs→Relu→Abs→Add 混合段仍通过（max_abs 1.3e-3）。
-- `dist/npuforge-0.7.0-py3-none-any.whl` 126336 B，sha256 `399567835fca6606…`；
-  已在干净 venv `--no-deps` 安装并从项目外导入成功，`npuforge.frontend.builders` 已打进包。
+- `dist/npux-0.7.0-py3-none-any.whl` 126336 B，sha256 `399567835fca6606…`；
+  已在干净 venv `--no-deps` 安装并从项目外导入成功，`npux.frontend.builders` 已打进包。
 
 ### Known limitations
 
@@ -89,10 +96,10 @@ EXECUTION_MODE_HINT / TILES / TURBO / QDQ）在打乱顺序后均为 ±1% 噪声
 - **NPU 执行链**：IR → blob（ELF64）→ NPU3720，五模型直跑，不经 `ov::Core`。
 - **统一入口 `nf.load()`**：ONNX / safetensors / pth / gguf 四格式；bert / llama / qwen2 构造器。
 - **shape bucketing**：按桶预编译、`warm_buckets()` 预热、超最大桶默认回退 CPU
-  （`NPUFORGE_NO_OVERFLOW=1` 恢复严格报错），命中率进 `summary()`。
+  （`NPUX_NO_OVERFLOW=1` 恢复严格报错），命中率进 `summary()`。
 - **KV cache 构造器**：llama/qwen 增量解码，`emit_kv` / `past_len`。
-- **覆盖率两套口径**：层数（`npuforge.coverage`）与算子类型（`--types`），语料 62 类。
-- **blob 兼容预检** `npuforge.compat`：比对 `compatibility_string` 的 compiler/npu 两项。
+- **覆盖率两套口径**：层数（`npux.coverage`）与算子类型（`--types`），语料 62 类。
+- **blob 兼容预检** `npux.compat`：比对 `compatibility_string` 的 compiler/npu 两项。
 - **三端调度**：段级代价模型（含 `segment_overhead_us` 与 `boundary_us` 4.70 ms）、DP 切分、
   多流混合；单流五模型收敛单设备整段。
 - **基准与闸门**：`bench/harness.py`（同轮交错/中位数/loadavg/双峰）、

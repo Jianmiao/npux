@@ -8,9 +8,9 @@ import sys
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.engine import Engine, MultiSegCompiled
-from npuforge.frontend.onnx_frontend import OnnxFrontend
-from npuforge.backends.gpu.cl_dev import DevExec
+from npux.engine import Engine, MultiSegCompiled
+from npux.frontend.onnx_frontend import OnnxFrontend
+from npux.backends.gpu.cl_dev import DevExec
 
 if "--fp32" in sys.argv:
     DevExec.FP16 = False   # fp16 GEMM 的逐段相对误差约 1e-2，严格对拍要关掉

@@ -14,7 +14,7 @@
 |---|---:|
 | PyTorch f16 | 0.99999943 |
 | OpenVINO CPU f16 | 0.99999998 |
-| NPUForge NPU f16（修 l2norm 后） | 0.94815722 |
+| NPUX NPU f16（修 l2norm 后） | 0.94815722 |
 
 也就是说，**同样的 f16 权重和 ONNX 图，PyTorch 与 OpenVINO CPU 都能保持 f32 级精度，只有 NPU 路径明显分叉**。这是 NPU 侧 f16 算子实现/累加精度问题，不是模型不能跑。
 
@@ -153,7 +153,7 @@ cd "E:\Intel NPU推理后端自建"
 & ".\.venv\Scripts\python.exe" bench\p10_qwen35_4b_generate.py
 ```
 
-产物（decode 相关的新图默认落在工作区 `C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-17\npuforge_decode`，可用 `DEC_OUT` 环境变量覆盖；`bench\artifacts\qwen35_4b` 只作只读源图）：
+产物（decode 相关的新图默认落在工作区 `C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-17\npux_decode`，可用 `DEC_OUT` 环境变量覆盖；`bench\artifacts\qwen35_4b` 只作只读源图）：
 
 - `bench/artifacts/qwen35_4b/hybrid_logits.json`：三套完整 logits；
 - `bench/artifacts/qwen35_4b/split_logits.json`：三段切分 seq8 logits；
@@ -382,6 +382,6 @@ int8 不只省内存，还更快——权重带宽减半直接体现在 32 层�
 1. ~~补 8 个 full-attention 层的 past-KV decode 图~~（已完成，见上）；
 2. ~~用可变 mask 的 full 层重跑 seq8/16/32 prefill 对拍~~（已完成：逐位相同，见上）；
 3. ~~评估 4B int8 常驻（D4），峰值 ≤10 GB、logits cos ≥0.99~~（已完成：9.98 GB / 0.9914 / 16 token，卡线达标，见上）；
-4. 统一 `--bucket auto` 入口，并把 Python 段调度收进 NPUForge 执行器（当前 80 次 infer/token 的固定开销是下一个瓶颈）；
+4. 统一 `--bucket auto` 入口，并把 Python 段调度收进 NPUX 执行器（当前 80 次 infer/token 的固定开销是下一个瓶颈）；
 5. KV 桶从 32 扩到 128/256，验证长上下文下 mask 与 ScatterND 的稳定性。
 

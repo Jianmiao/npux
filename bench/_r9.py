@@ -78,13 +78,13 @@ void conv_wlocal(const int Cin, const int H, const int W, const int Cout,
 """
 '''
 
-kp = "npuforge/cl/kernels.py"
+kp = "npux/cl/kernels.py"
 ks = io.open(kp, encoding="utf-8").read()
 if "CONV_WL_SRC" not in ks:
     io.open(kp, "a", encoding="utf-8").write(KERNEL)
     print("kernels ok")
 
-p = "npuforge/backends/gpu/cl_dev.py"
+p = "npux/backends/gpu/cl_dev.py"
 s = io.open(p, encoding="utf-8").read()
 if "conv_wlocal" in s:
     print("already"); raise SystemExit

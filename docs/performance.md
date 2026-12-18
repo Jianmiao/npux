@@ -1,6 +1,6 @@
 # 性能报告（本机实测）
 
-主口径换成 **同轮对战**：`bench/p7_duel.json`，同一进程内 NPUForge 与 OpenVINO NPU
+主口径换成 **同轮对战**：`bench/p7_duel.json`，同一进程内 NPUX 与 OpenVINO NPU
 交错执行、每轮打乱顺序、50 轮取中位数。跨日期的历史数字只作量级对照。
 
 ## NPU 同轮对战（主口径）

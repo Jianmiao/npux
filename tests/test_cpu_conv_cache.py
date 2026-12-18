@@ -6,8 +6,8 @@
 """
 import numpy as np
 
-from npuforge.backends.cpu.executor import run_graph
-from npuforge.ir import GraphBuilder
+from npux.backends.cpu.executor import run_graph
+from npux.ir import GraphBuilder
 
 
 def _conv_graph(weight_value, name="g"):

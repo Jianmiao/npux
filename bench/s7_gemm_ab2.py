@@ -6,8 +6,8 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.cl import CL
-from npuforge.cl.kernels import GEMMH_SRC
+from npux.cl import CL
+from npux.cl.kernels import GEMMH_SRC
 from s7_outer_src import SRC
 
 SHAPES = [(49, 512, 4608), (196, 512, 4608), (128, 3072, 768), (512, 3072, 768)]

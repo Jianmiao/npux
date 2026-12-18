@@ -18,9 +18,9 @@ from safetensors import safe_open
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from npuforge import zero  # noqa: E402
-from npuforge.diffusion import seg_compile as SC  # noqa: E402
-from npuforge.diffusion.unet import LabelEmb, TimestepEmb  # noqa: E402
+from npux import zero  # noqa: E402
+from npux.diffusion import seg_compile as SC  # noqa: E402
+from npux.diffusion.unet import LabelEmb, TimestepEmb  # noqa: E402
 
 CKPT = r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors"
 
@@ -40,6 +40,7 @@ def encode_emb(t, y):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--lora", default="", help="path@strength,path@strength")
     args = ap.parse_args()
 
     z = np.load(io.BytesIO(base64.b64decode(sys.stdin.read().strip())))
@@ -54,7 +55,14 @@ def main():
 
     with safe_open(CKPT, framework="pt") as f:
         segs = SC.scan(f)
-    blobs, _report, wall = SC.compile_parallel(CKPT, segs, latent, "float16", args.workers)
+    loras = None
+    if args.lora:
+        loras = []
+        for spec in args.lora.split(","):
+            p, s = spec.rsplit("@", 1)
+            loras.append((p, float(s)))
+        print(f"LoRA {[(p.split(chr(92))[-1], s) for p, s in loras]}")
+    blobs, _report, wall = SC.compile_parallel(CKPT, segs, latent, "float16", args.workers, loras=loras)
     print(f"编译 {wall:.0f}s  blob {sum(len(b) for b in blobs.values()) / 2**20:.0f} MB")
     rt = zero.Runtime()
     nets = {n: rt.load(b) for n, b in blobs.items()}

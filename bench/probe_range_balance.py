@@ -6,7 +6,7 @@
     y = h · (I/40000)      # 数学上 y == x
 
 裸 f16 跑：h 溢出成 inf，y 跟着 inf。
-过一遍 npuforge.ir.range：把 2^-2 折进 W1、把 2^2 折进 W2，
+过一遍 npux.ir.range：把 2^-2 折进 W1、把 2^2 折进 W2，
 h 被压到 2e4 以内，全程不插任何算子。
 
 第二组把 Sigmoid 插在 h 后面，验证模块能不能点出"非线性边界硬不可行"。
@@ -17,10 +17,10 @@ import numpy as np
 import onnx
 from onnx import helper, numpy_helper
 
-from npuforge import vcl, zero
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
-from npuforge.ir import range as R
+from npux import vcl, zero
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
+from npux.ir import range as R
 
 N = 8
 GAIN = 40000.0
@@ -60,7 +60,7 @@ def run_npu(gr, feed):
 
 def emulate_f16(gr, feeds):
     """纯 numpy 的 f16 模拟器：每算完一个算子就把结果压回 f16。"""
-    from npuforge.backends.cpu.executor import OPS
+    from npux.backends.cpu.executor import OPS
 
     vals = {k: np.asarray(a) for k, a in gr.weights.items()}
     vals.update({k: np.asarray(v) for k, v in feeds.items()})
@@ -76,7 +76,7 @@ def emulate_f16(gr, feeds):
 
 
 def f32_reference(gr, feeds):
-    from npuforge.backends.cpu.executor import run_graph
+    from npux.backends.cpu.executor import run_graph
     return run_graph(gr, feeds)
 
 

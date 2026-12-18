@@ -1,6 +1,6 @@
 import numpy as np, torch
-from npuforge.diffusion.unet import load_sdxl_unet
-from npuforge.diffusion import segments as S
+from npux.diffusion.unet import load_sdxl_unet
+from npux.diffusion import segments as S
 from safetensors import safe_open
 CKPT = r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors"
 

@@ -11,8 +11,8 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.cl import CL
-from npuforge.cl.kernels import GEMM2_SRC, IM2COLH_SRC, IM2COL_SRC, _round
+from npux.cl import CL
+from npux.cl.kernels import GEMM2_SRC, IM2COLH_SRC, IM2COL_SRC, _round
 
 SK_SRC = r"""
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable

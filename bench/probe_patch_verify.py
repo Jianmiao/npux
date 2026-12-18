@@ -15,8 +15,8 @@ sys.path.insert(0, r"E:\Intel NPU推理后端自建")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from probe_constio_diff import TPL_DIR, GGUF, sec_range, compile_with  # noqa: E402
-from npuforge import gguf_weights as gw  # noqa: E402
-from npuforge.formats import gguf_fmt  # noqa: E402
+from npux import gguf_weights as gw  # noqa: E402
+from npux.formats import gguf_fmt  # noqa: E402
 
 TARGET = "w_z"
 LAYER_A = 0
@@ -99,7 +99,7 @@ def learn(C16, W, base):
 
 
 def main():
-    blob = open(r"H:\npuforge_w9\dec_prefix_L0_f32.blob", "rb").read()
+    blob = open(r"H:\npux_w9\dec_prefix_L0_f32.blob", "rb").read()
     o, s = sec_range(blob, ".data.ConstIO")
     C16 = np.frombuffer(blob[o:o + s], np.uint16)
     base = 21356672

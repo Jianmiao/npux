@@ -82,8 +82,8 @@ def run_case(name, seq, iters=3):
                       opset_version=17, do_constant_folding=True, dynamo=False)
 
     import onnx
-    from npuforge.backends.npu import NpuBackend
-    from npuforge.frontend.onnx_frontend import OnnxFrontend
+    from npux.backends.npu import NpuBackend
+    from npux.frontend.onnx_frontend import OnnxFrontend
 
     graph = OnnxFrontend().load_proto(onnx.load_from_string(buf.getvalue()), name=name)
     be = NpuBackend()

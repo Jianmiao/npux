@@ -10,7 +10,7 @@ import sys
 
 import numpy as np
 
-TEMPLATE = r"H:\npuforge_w9\dec_prefix_L0_f32.blob"
+TEMPLATE = r"H:\npux_w9\dec_prefix_L0_f32.blob"
 GGUF = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b\Qwen3.5-4B-Q4_K_M.gguf"
 
 
@@ -50,8 +50,8 @@ def slot(r):
 def main():
     import onnx
     sys.path.insert(0, r"E:\Intel NPU推理后端自建")
-    from npuforge import gguf_weights as gw
-    from npuforge.formats import gguf_fmt
+    from npux import gguf_weights as gw
+    from npux.formats import gguf_fmt
 
     blob = open(TEMPLATE, "rb").read()
     o, s = sec_range(blob, ".data.ConstIO")
@@ -59,7 +59,7 @@ def main():
     base = 21356672 - 0  # (0,0) 在段内的位置，前面探针实测
 
     target = "w_z"
-    m0 = onnx.load(r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npuforge_decode\dec_prefix_L0.onnx",
+    m0 = onnx.load(r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npux_decode\dec_prefix_L0.onnx",
                    load_external_data=False)
     dims = {i.name: (list(i.dims), onnx.helper.tensor_dtype_to_np_dtype(i.data_type))
             for i in m0.graph.initializer if i.name in gw.LINEAR_PREFIX}

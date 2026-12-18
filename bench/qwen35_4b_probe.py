@@ -1,4 +1,4 @@
-"""Qwen3.5-4B 单层探针：按层导出 ONNX → NPUForge 编译 → 与 PyTorch 对拍。
+"""Qwen3.5-4B 单层探针：按层导出 ONNX → NPUX 编译 → 与 PyTorch 对拍。
 
 用法：
   .venv\\Scripts\\python.exe bench\\qwen35_4b_probe.py --layers 0,3 --seq 8
@@ -99,7 +99,7 @@ def main():
 
     import onnx
     import onnxsim
-    import npuforge as nf
+    import npux as nf
 
     for li in [int(x) for x in args.layers.split(",")]:
         layer = model.model.layers[li]

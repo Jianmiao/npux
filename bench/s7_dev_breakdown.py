@@ -10,8 +10,8 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.backends.gpu.cl_dev import DevExec
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.backends.gpu.cl_dev import DevExec
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 NAME = sys.argv[1] if len(sys.argv) > 1 else "resnet18"
 

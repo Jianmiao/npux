@@ -1,5 +1,5 @@
 import io, torch, onnx, numpy as np
-from npuforge.diffusion.unet import load_sdxl_unet
+from npux.diffusion.unet import load_sdxl_unet
 from safetensors import safe_open
 import torch.nn as nn
 CKPT = r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors"

@@ -9,7 +9,7 @@ import os
 import sys
 
 sys.path.insert(0, r"E:\Intel NPU推理后端自建")
-from npuforge.vcl import Compiler
+from npux.vcl import Compiler
 
 c = Compiler()
 print("public attrs:", [a for a in dir(c) if not a.startswith("_")])

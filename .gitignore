@@ -7,6 +7,26 @@ _dump_exports.py
 .torch/
 .hf/
 bench/artifacts/
+bench/ir/
 __pycache__/
 *.pyc
 .pytest_cache/
+*.egg-info/
+.npux/
+
+# 构建、模型与运行产物（本地生成）
+build/
+dist/
+artifacts/
+models/
+gguf_decode/
+third_party/
+probe/*.bin
+probe/*.blob
+native/*.obj
+npux/diffusion/_fastpack.dll
+npux/diffusion/_fastpack.lib
+npux/diffusion/_fastpack.exp
+
+# 本机配置（保留 example 模板）
+comfy_plugin/ComfyUI-NPUX/npux_config.json

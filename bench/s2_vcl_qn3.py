@@ -11,7 +11,7 @@ from ctypes import POINTER, byref, c_uint8, c_uint64, c_void_p
 sys.path.insert(0, r"E:\Intel NPU推理后端自建")
 from pathlib import Path
 
-from npuforge import vcl
+from npux import vcl
 
 ROOT = Path(r"E:\Intel NPU推理后端自建")
 c = vcl.Compiler()

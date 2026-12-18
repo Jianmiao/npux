@@ -8,16 +8,16 @@ import pytest
 
 
 def test_import_core():
-    import npuforge
+    import npux
 
-    assert hasattr(npuforge, "Compiler")
-    assert hasattr(npuforge, "Runtime")
-    assert hasattr(npuforge, "TensorSpec")
-    assert npuforge.__version__
+    assert hasattr(npux, "Compiler")
+    assert hasattr(npux, "Runtime")
+    assert hasattr(npux, "TensorSpec")
+    assert npux.__version__
 
 
 def test_ir_build():
-    from npuforge.ir import GraphBuilder
+    from npux.ir import GraphBuilder
 
     b = GraphBuilder("tiny")
     x = b.add_input("x", (2, 4))
@@ -33,8 +33,8 @@ def test_ir_build():
 
 def test_cpu_exec_matmul():
     """2 层 MLP，numpy 执行器 vs 手算，必须逐位一致。"""
-    from npuforge.backends.cpu import CpuBackend
-    from npuforge.ir import GraphBuilder
+    from npux.backends.cpu import CpuBackend
+    from npux.ir import GraphBuilder
 
     rng = np.random.default_rng(0)
     W1 = (rng.standard_normal((8, 16)) * 0.1).astype(np.float32)
@@ -60,8 +60,8 @@ def test_cpu_exec_matmul():
 
 def test_shape_slice_negative_extreme():
     """Swin 用 -9223372036854775807 表示反向走到头，shape 不能溢出成 2^63。"""
-    from npuforge.frontend.shapes import propagate
-    from npuforge.ir import Op
+    from npux.frontend.shapes import propagate
+    from npux.ir import Op
 
     shapes = {"x": (5, 2)}
     weights = {
@@ -77,9 +77,9 @@ def test_shape_slice_negative_extreme():
 
 
 def test_partition_greedy():
-    from npuforge.backends.cpu import CpuBackend
-    from npuforge.ir import GraphBuilder
-    from npuforge.schedule import partition
+    from npux.backends.cpu import CpuBackend
+    from npux.ir import GraphBuilder
+    from npux.schedule import partition
 
     b = GraphBuilder("p")
     b.add_input("x", (4, 4))
@@ -96,8 +96,8 @@ def test_partition_greedy():
 
 
 def test_engine_coverage():
-    from npuforge.engine import Engine
-    from npuforge.ir import GraphBuilder
+    from npux.engine import Engine
+    from npux.ir import GraphBuilder
 
     b = GraphBuilder("cov")
     b.add_input("x", (4, 4))
@@ -112,7 +112,7 @@ def test_engine_coverage():
 
 
 def test_backends_reported():
-    from npuforge.engine import Engine
+    from npux.engine import Engine
 
     rows = Engine().backends()
     names = [n for n, _ in rows]
@@ -130,8 +130,8 @@ def test_onnx_int64_input_downcast_to_i32(tmp_path):
     import onnx
     from onnx import TensorProto, helper, numpy_helper
 
-    from npuforge.frontend.ir_export import export_ir
-    from npuforge.frontend.onnx_frontend import OnnxFrontend
+    from npux.frontend.ir_export import export_ir
+    from npux.frontend.onnx_frontend import OnnxFrontend
 
     inp = helper.make_tensor_value_info("ids", TensorProto.INT64, [1, 4])
     out = helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 4, 3])
@@ -158,7 +158,7 @@ def test_onnx_int64_input_downcast_to_i32(tmp_path):
 )
 def test_npu_blob_loads():
     """NPU 侧最小可用性：能加载已编译 blob 并探测到参数。"""
-    import npuforge as nf
+    import npux as nf
 
     rt = nf.Runtime()
     blob = open(r"E:\Intel NPU推理后端自建\probe\mlp.blob", "rb").read()

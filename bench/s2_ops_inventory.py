@@ -8,7 +8,7 @@ from collections import Counter
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 MODELS = os.path.join(ROOT, "models")
 FILES = ["resnet18.onnx", "mobilenetv2.onnx", "bert-base.onnx",

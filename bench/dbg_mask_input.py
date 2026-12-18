@@ -41,7 +41,7 @@ def main():
     wrap = WrapMask(layer, cos, sin).eval()
     mask = torch.ones(1, 1, SEQ, SEQ, dtype=torch.bool).tril()
 
-    import onnx, onnxsim, npuforge as nf
+    import onnx, onnxsim, npux as nf
     raw = os.path.join(OUT, f"maskprobe_L{LI}_seq{SEQ}.onnx")
     torch.onnx.export(wrap, (hidden, mask), raw, input_names=["hidden", "mask"],
                       output_names=["out"], opset_version=17, do_constant_folding=True, dynamo=False)

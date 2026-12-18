@@ -12,9 +12,9 @@ sys.path.insert(0, r"E:\Intel NPU推理后端自建")
 import ctypes
 from ctypes import POINTER, byref, c_uint8, c_uint64, c_void_p
 
-from npuforge import vcl
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux import vcl
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 ROOT = r"E:\Intel NPU推理后端自建"
 MODEL = sys.argv[1] if len(sys.argv) > 1 else "qwen2.5-0.5b-prefill.onnx"

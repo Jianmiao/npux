@@ -77,7 +77,7 @@ def main():
     cosv, sinv = model.model.rotary_emb(hidden, pos)
 
     import onnx
-    import npuforge as nf
+    import npux as nf
 
     per = []
     for li in range(len(model.model.layers)):

@@ -11,10 +11,10 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.backends.gpu.cl_backend import ClGpuBackend
-from npuforge.backends.gpu.cl_ops import _OPS
-from npuforge.engine import Engine
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.backends.gpu.cl_backend import ClGpuBackend
+from npux.backends.gpu.cl_ops import _OPS
+from npux.engine import Engine
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 # 这个脚本是「整图全自研」的实验：生产配置只认领 MatMul/Gemm（Conv 不达标已回滚），
 # 这里显式放开全部算子，才能把 resnet18 整图跑在自研 kernel 上做对拍。

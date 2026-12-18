@@ -16,9 +16,9 @@ from onnx import TensorProto, helper
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge import vcl
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux import vcl
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 TMP = os.path.join(ROOT, "bench", "ir", "probe3")
 os.makedirs(TMP, exist_ok=True)

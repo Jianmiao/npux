@@ -17,7 +17,7 @@ sys.path.insert(0, ROOT)
 
 import numpy as np  # noqa: E402
 
-import npuforge as nf  # noqa: E402
+import npux as nf  # noqa: E402
 
 MODELS = {
     "resnet18": ("models/resnet18.onnx", "input", [1, 3, 224, 224]),
@@ -57,7 +57,7 @@ def main():
     x = np.random.default_rng(7).standard_normal(shp).astype(np.float32)
     report = {}
     for name, opts in VARIANTS:
-        os.environ["NPUFORGE_EXTRA_OPTIONS"] = opts
+        os.environ["NPUX_EXTRA_OPTIONS"] = opts
         t0 = time.perf_counter()
         try:
             m = nf.load(os.path.join(ROOT, path), device="npu")

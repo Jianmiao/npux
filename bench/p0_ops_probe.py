@@ -12,7 +12,7 @@ import onnx
 from onnx import TensorProto, helper, numpy_helper
 
 sys.path.insert(0, ".")
-from npuforge.coverage import report
+from npux.coverage import report
 
 OUT_DIR = "bench/probe_models"
 os.makedirs(OUT_DIR, exist_ok=True)

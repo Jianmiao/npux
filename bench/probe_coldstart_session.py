@@ -8,10 +8,10 @@ import time
 import numpy as np
 import psutil
 
-from npuforge.coldstart import load_session
+from npux.coldstart import load_session
 
 GGUF = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b\Qwen3.5-4B-Q4_K_M.gguf"
-TPL = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npuforge_decode"
+TPL = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npux_decode"
 
 
 def main():

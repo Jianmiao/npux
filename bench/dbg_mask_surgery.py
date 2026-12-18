@@ -22,7 +22,7 @@ onnx.save(m, DST)
 print("saved", DST, flush=True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import npuforge as nf
+import npux as nf
 h = np.random.default_rng(0).standard_normal((1, SEQ, 2560)).astype(np.float16) * 0.02
 mask = np.tril(np.ones((1, 1, SEQ, SEQ), np.float16))
 t = time.time()

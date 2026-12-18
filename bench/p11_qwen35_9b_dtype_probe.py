@@ -37,7 +37,7 @@ def run(tag, dtype):
     ms, _ = onnxsim.simplify(onnx.load(p), input_shapes={"x": [1, 8, 4096]})
     sp = p.replace(".onnx", "_sim.onnx")
     onnx.save(ms, sp)
-    import npuforge as nf
+    import npux as nf
     net = nf.load(sp, device="npu")
     y = np.asarray(next(iter(net.run({"x": x.numpy()}).values())))
     net.close()

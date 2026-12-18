@@ -59,7 +59,7 @@ def main():
     }
     import onnx
     import onnxsim
-    import npuforge as nf
+    import npux as nf
     results = {}
     for name, mod in parts.items():
         mod = mod.eval()

@@ -14,7 +14,7 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-import npuforge as nf  # noqa: E402
+import npux as nf  # noqa: E402
 from bench.harness import compare  # noqa: E402
 
 
@@ -34,7 +34,7 @@ def main():
 
     # 构造输入：ONNX 读图里的静态 shape；权重容器按 arch 生成
     if m.arch == "onnx":
-        from npuforge.frontend.onnx_frontend import OnnxFrontend
+        from npux.frontend.onnx_frontend import OnnxFrontend
 
         g = OnnxFrontend().load(args.model)
         feeds = {g.inputs[0].name: np.random.randn(*g.inputs[0].shape).astype(np.float32)}

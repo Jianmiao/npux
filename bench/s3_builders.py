@@ -13,9 +13,9 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.backends.cpu import CpuCompiled
-from npuforge.frontend.builders import bert as B
-from npuforge.frontend.builders import llama as LM
+from npux.backends.cpu import CpuCompiled
+from npux.frontend.builders import bert as B
+from npux.frontend.builders import llama as LM
 
 rng = np.random.default_rng(7)
 B_, S, H, HEADS, KV, I, LAY = 1, 8, 64, 4, 2, 128, 2

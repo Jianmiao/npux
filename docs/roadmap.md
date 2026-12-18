@@ -1,4 +1,4 @@
-# NPUForge 路线图
+# NPUX 路线图
 
 > 唯一进度来源。每完成一个可验证阶段就更新此文件。
 > 计划全文：`plans/38460127236514818_1797090049849_plan.md`
@@ -24,7 +24,7 @@
 | S0-1 VS Build Tools + CMake/Ninja | ✅ | 工具链可用 | 已有 VS Build Tools 2022 17.14.37516 + cl 14.44.35207 + WinSDK 10.0.26100，无需安装 |
 | S0-2 NPU/GPU 跨驱动共享内存 | ✅ | `probe/s0_shared_memory.py` + `bench/s0_shared_memory.json` | **单向零拷贝**：GPU 可读写 NPU 分配的 host 内存；NPU 拒绝 GPU 分配的指针 |
 | S0-3 OpenVINO 基线（5 模型 × 4 配置） | ✅ | `bench/s0_baseline_ov.py` + `bench/s0_baseline_ov.json` | 15 项配置全部编译通过，数据见下表 |
-| S0-4 项目骨架 + pytest | ✅ | `npuforge/{ir,frontend,backends,schedule,memory}` | 7 项冒烟测试全通过；覆盖率统计已可度量 |
+| S0-4 项目骨架 + pytest | ✅ | `npux/{ir,frontend,backends,schedule,memory}` | 7 项冒烟测试全通过；覆盖率统计已可度量 |
 
 ### S0-2 实测结论（2026-12-12）
 
@@ -116,10 +116,10 @@ ReduceMean / ReduceSum / ReduceMax / LayerNormalization
 
 | 子项 | 内容 | 状态 | 产出 |
 |---|---|---|---|
-| S2-1 | NPGraph → IR v11 导出器（自研，不经 `ov.Model`） | ✅ | `npuforge/frontend/ir_export.py` |
-| S2-2 | `NpuBackend.compile` 全链路 IR→VCL→blob→Graph | ✅ | `npuforge/backends/npu/__init__.py`、`bench/s2_npu_backend.json` |
-| S2-3 | 能力探测替换手工白名单：`vclQueryNetwork` 真调通（3 参数签名），`supports()` 判据链 = QueryNetwork → 真编译标定 → False | ✅ | `npuforge/vcl.py::query_network`、`bench/s2_query_network.py` + `.json`、`bench/s2_check_supports.json` |
-| S2-4 | 切分器混合段执行 | ✅ | `npuforge/engine.py::MultiSegCompiled`、`bench/s2_mixed.py` + `.json` |
+| S2-1 | NPGraph → IR v11 导出器（自研，不经 `ov.Model`） | ✅ | `npux/frontend/ir_export.py` |
+| S2-2 | `NpuBackend.compile` 全链路 IR→VCL→blob→Graph | ✅ | `npux/backends/npu/__init__.py`、`bench/s2_npu_backend.json` |
+| S2-3 | 能力探测替换手工白名单：`vclQueryNetwork` 真调通（3 参数签名），`supports()` 判据链 = QueryNetwork → 真编译标定 → False | ✅ | `npux/vcl.py::query_network`、`bench/s2_query_network.py` + `.json`、`bench/s2_check_supports.json` |
+| S2-4 | 切分器混合段执行 | ✅ | `npux/engine.py::MultiSegCompiled`、`bench/s2_mixed.py` + `.json` |
 | S2-5 | 与 OV 比值统一由脚本计算（不手填）、编译耗时拆分 | ✅ | `bench/s2_vs_ov.py` + `.json`、`bench/s2_compile_profile.py` + `.json` |
 
 ### S2 五模型实测（`bench/s2_npu_backend.json`，f32 整图，NPU 直跑）
@@ -192,7 +192,7 @@ L.vclQueryNetworkDestroy(handle)
 返回内容是一串层名，形如 `</Flatten></Flatten/shape></avgpool/GlobalAveragePool></conv1/Conv>...`，
 **粒度是层名不是算子类型**，所以判断单算子能力要构造单算子最小子图再查。
 
-正式接入（`npuforge/vcl.py::Compiler.query_network`、`bench/s2_query_network.py`）：
+正式接入（`npux/vcl.py::Compiler.query_network`、`bench/s2_query_network.py`）：
 
 | 口径 | 结果 | 数据 |
 |---|---|---|
@@ -477,19 +477,19 @@ tiny bert（66 节点，seq=16），参考值为同一份 IR 在 OV CPU 上的�
 
 ### S5-2/S5-3 代价模型与 DP 切分
 
-`npuforge/schedule/cost.py`：`CostModel.scaled(model)` 给出缩放后的逐段代价，
+`npux/schedule/cost.py`：`CostModel.scaled(model)` 给出缩放后的逐段代价，
 `predict(model, assignment)` 算含切换开销的总延迟。
-`npuforge/schedule/partition_cost()`：状态 `(chunk, 当前设备)` 的 DP，跨设备加一次
+`npux/schedule/partition_cost()`：状态 `(chunk, 当前设备)` 的 DP，跨设备加一次
 `transfer_us`。决策单位是标定的 chunk（8 段），不是单算子——标定数据只有 chunk 粒度，
 再往下细分没有信息支撑。原有的贪心 `partition()` 保留作 fallback。
 
 ### S5-4 Identity 折叠与多流执行器
 
-`Graph.fold_identity()` 进 `npuforge/ir`，`MultiSegCompiled` 和 `Engine.plan` 入口自动调用。
+`Graph.fold_identity()` 进 `npux/ir`，`MultiSegCompiled` 和 `Engine.plan` 入口自动调用。
 这条不做的话，切分器按算子索引切到 Identity 簇，会切出一整段空图——实测 bert 混合方案
 编译耗时 102 ms、总延迟 238 ms，比单设备慢 19×。折叠后同样方案降到 22.7 ms。
 
-`npuforge/pipeline.py`：`StreamPool`，N 条流各绑一台设备、各持一份编译实例，线程并行。
+`npux/pipeline.py`：`StreamPool`，N 条流各绑一台设备、各持一份编译实例，线程并行。
 每流独占一份实例是因为 Level Zero 命令队列和 OV `CompiledModel` 都不保证跨线程复用安全，
 多花一份权重内存换确定性。
 
@@ -559,7 +559,7 @@ GPU 每次提交约 0.85 ms，而这个合成模型每 token 的计算量只有�
 上都会赢——但本机没有 qwen2.5-0.5b 的 HF 权重（S3 记录过：从 ONNX 反推 state_dict 不可行，
 HF 匿名下载被限流），所以这一条**未实测，不做结论**。
 
-### S6-3 weight-only 量化（`npuforge/quant.py`）
+### S6-3 weight-only 量化（`npux/quant.py`）
 
 per-output-channel 对称量化，只动二维权重，norm/bias 保留 f32。int4 做 nibble 打包，所以字节数
 按 4 bit/元素算，不是「存进 int8 就完事」。
@@ -632,11 +632,11 @@ pytest 跑 GPU 用例会挂死整机（连 --collect-only 都超时），改为�
 ### S7-2 后端接入（已完成：可注册、可切分、数值对，性能不达标）
 
 **接入方式**
-- `npuforge/backends/gpu/cl_backend.py`：`ClGpuBackend`（name=`gpu_cl`，priority=19）
+- `npux/backends/gpu/cl_backend.py`：`ClGpuBackend`（name=`gpu_cl`，priority=19）
   + `ClCompiled`。`Engine(enable=("gpu_cl",...))` 即可用，默认 enable 不含它。
-- `npuforge/engine.py`：`_load_backends` 工厂表加 `gpu_cl`；`plan()` 切分前对带 `attach`
+- `npux/engine.py`：`_load_backends` 工厂表加 `gpu_cl`；`plan()` 切分前对带 `attach`
   的后端挂整图 —— gpu_cl 判断支撑性要看输出 dtype（int64 是形状运算链，必须整段留给 OV）。
-- `npuforge/backends/gpu/cl_dev.py`：`DevExec`，显存常驻执行器。图里每个张量编译期分配
+- `npux/backends/gpu/cl_dev.py`：`DevExec`，显存常驻执行器。图里每个张量编译期分配
   一块显存，算子之间只传 buffer，只有图 I/O 落主机。resnet18 由 76.1ms → 53.7ms（1.42×），
   数值不变（cos 0.99999389）。
 - 支持算子扩到 14 类：MatMul/Gemm/Conv/Relu/Clip/Add/Mul/MaxPool/GlobalAveragePool/
@@ -691,7 +691,7 @@ pytest 跑 GPU 用例会挂死整机（连 --collect-only 都超时），改为�
 2. 内层每算 1 个 k 要 8 次标量 LDS + 1 次向量 LDS = 2.7 FMA/load，LDS 和 FMA 抢同一套端口；
 3. M=128 时 64×64 分块只有 48 个 work-group，112 个 CU 有 64 个空转。
 
-**v2 的改动**（`npuforge/cl/kernels.py` 的 `GEMM2_SRC`，tile 仍 64×64，网格公式不变）
+**v2 的改动**（`npux/cl/kernels.py` 的 `GEMM2_SRC`，tile 仍 64×64，网格公式不变）
 - A 以转置布局 `As[行][k]` 存 local（float4 类型化，保证 16B 对齐），每线程 vload4 一次拿 4 个 k；
 - 全局载入改成沿 k 方向连续，float4 合并访存；
 - 内层按 4 个 k 展开：`acc += a.x*b0 + a.y*b1 + a.z*b2 + a.w*b3`，LDS:FMA 从 2.7 提到 8.0。
@@ -1068,7 +1068,7 @@ pw1x1、pw1x1_wide 320→1280、conv3x3 全部 cos≈1.0）。
 （`Shape -> Gather/Slice -> Concat -> Unsqueeze -> Cast -> Mod -> Reshape`）。这些不是算子
 覆盖缺口，是前端该干的活，写 11 个 kernel 去跑常量算术是浪费。
 
-**实现**（`npuforge/ir/fold.py`）：`_FOLDABLE` 白名单 + numpy 求值器 `_eval`，
+**实现**（`npux/ir/fold.py`）：`_FOLDABLE` 白名单 + numpy 求值器 `_eval`，
 `fold_static(graph, max_rounds=8)` 迭代到不再变化；结果写回 `graph.weights`，按 `id(op)`
 从 `graph.ops` 摘除（不能用 name，ONNX 里 op.name 与输出名不一致）。保护条件：输出是图
 输出则不折。
@@ -1107,7 +1107,7 @@ Reshape/Unsqueeze/Squeeze 走视图别名即可。补齐后 bert 应能端到端
 
 ## S7-18 Transformer 内核补齐（四个内核通了，卡在 shape 表）
 
-**新增内核**（`npuforge/cl/kernels_s7.py`），全部单算子对拍通过：
+**新增内核**（`npux/cl/kernels_s7.py`），全部单算子对拍通过：
 
 | 算子 | 用例 | cos | max_abs |
 |---|---|---|---|
@@ -1124,7 +1124,7 @@ Reshape/Unsqueeze/Squeeze 走视图别名即可。补齐后 bert 应能端到端
 `_call` 里各有分支（Gather 的索引 buffer 走 `_any()`，Transpose 的 shape/perm 走
 `_const_int()` 每算子只传一次）。
 
-**通用 GEMM（`npuforge/cl/kernels_gd.py`）**：attention 的 `QK^T` / `attn@V` 两个操作数
+**通用 GEMM（`npux/cl/kernels_gd.py`）**：attention 的 `QK^T` / `attn@V` 两个操作数
 都是激活，权重常驻那套的预打包无从下手；加经典 16x16 共享内存分块 `gemm_d`，
 `ClGpuBackend.DYN_GEMM = True` 放开「第二输入必须是常量」的限制。
 把 (B,H,S,D) 按前导维展平成 (H*S, D) 后，B 的 `h*K*N + k*N + col` 恰好是行主序矩阵的
@@ -1137,7 +1137,7 @@ Reshape/Unsqueeze/Squeeze 走视图别名即可。补齐后 bert 应能端到端
 缺一个就 KeyError，错一个就按错尺寸分配。
 
 尝试与结论：
-- 删掉「空 shape / 含 -1」的假记录后按算子语义重算（`npuforge/frontend/shapes.py`）：
+- 删掉「空 shape / 含 -1」的假记录后按算子语义重算（`npux/frontend/shapes.py`）：
   只补上 12 个，其余 72 个仍然算不出，因为上游 `(1,)` 这种**看着合法**的假形状不会被
   简单规则识别，它会一路把下游的推理带偏（Unsqueeze 拿到 (1,) → Transpose 的 5 维 perm
   越界）。
@@ -1254,7 +1254,7 @@ FMA 吞吐。改进优先级：先给 `gemm_d` 加 float4 载入（B 行连续�
 ### S7-19 动态 GEMM 向量化：单形状有效，整图无感
 
 `gemm_dv`：64x64 工作组、每线程 4x4 累加器、A 沿 k / B 沿 n 用 float4 载入
-（`npuforge/cl/kernels_gdv.py`）。同轮交错 A/B（`bench/s7_gemm_dv_ab.py`）：
+（`npux/cl/kernels_gdv.py`）。同轮交错 A/B（`bench/s7_gemm_dv_ab.py`）：
 
 | 形状 | 标量 gemm_d | 向量 gemm_dv | 加速 |
 |---|---|---|---|
@@ -1276,7 +1276,7 @@ FMA 吞吐。改进优先级：先给 `gemm_d` 加 float4 载入（B 行连续�
 
 ### S7-20（A1）双缓冲 GEMM：实测更慢，已回滚
 
-`gemm_db`（`npuforge/cl/kernels_gdb.py`）：两块 local tile 交替，载入 k+1 与计算 k 重叠，
+`gemm_db`（`npux/cl/kernels_gdb.py`）：两块 local tile 交替，载入 k+1 与计算 k 重叠，
 64x64 工作组 / 每线程 4x4 累加器 / float4 载入。数值正确（三个形状 cos 均 1.000000），
 但同轮 A/B：
 
@@ -1308,7 +1308,7 @@ K=64 时 nblk=4，重叠空间本来就小）。K 越长双缓冲越有意义，
 
 ## R1 覆盖率报告（完成）
 
-`npuforge/coverage.py`，CLI：`python -m npuforge.coverage <model> --format json`。
+`npux/coverage.py`，CLI：`python -m npux.coverage <model> --format json`。
 
 流程：ONNX → 折叠 → 导出 IR → **问编译器**（`vclQueryNetwork`，不编译不出 blob）
 → 逐层比对，按类型汇总。产出 `bench/coverage/<model>.json`。
@@ -1369,7 +1369,7 @@ K=64 时 nblk=4，重叠空间本来就小）。K 越长双缓冲越有意义，
 
 ### Einsum：用拆解而不是转发
 
-`npuforge/frontend/rewrite.py` 新增 `decompose_einsum`：把 Einsum 拆成
+`npux/frontend/rewrite.py` 新增 `decompose_einsum`：把 Einsum 拆成
 Transpose / Reshape / MatMul / ReduceSum（四类都已是 NPU 原生层），在
 `onnx_frontend.load` 的节点循环里就地替换。10 个形状用例全部 cos ≥ 0.9999999：
 
@@ -1745,7 +1745,7 @@ NonZero/GridSample（硬限制）。
 cos 立刻 0.99+。属性上唯一要改的是 `sampling_ratio` **必须传 0**：传 ONNX 原值 2 时
 ONNX 与 OV 对“每个 bin 采几个点”的约定不同，cos 0.987；传 0（自适应）0.990–0.991。
 
-**LSTM / GRU：按时间步展开，cos 1.0000 / 0.9998**（`npuforge/frontend/rnn.py`）。
+**LSTM / GRU：按时间步展开，cos 1.0000 / 0.9998**（`npux/frontend/rnn.py`）。
 vpux 没有原生循环层，改成 MatMul + Sigmoid/Tanh + 逐元素，静态 seq 展开：
 - ONNX 门顺序 LSTM=`i,o,f,c`、GRU=`z,r,h`，抄错会静默出错值；
 - GRU 走 `linear_before_reset=0` 路径（`n=(1-z)*tanh(xWn+r*(hRn+Rbn))+z*h`）；
@@ -1801,9 +1801,9 @@ CPU 与 NPU 一致。单向回归 cos 仍 1.0000 / 0.9995。`tests` 35 项全过
   ① 动态 shape 编译前拒绝：`输入 x 的 shape 不是完全静态: (-1, 8)；...请先用 bucketing 固化`；
   ② 三端都无实现的算子（GridSample）明确报 `没有后端支持算子 GridSample`，不静默降级
      （resnet18 自动路仍是 `npu(49)` 整段，说明有实现时不会乱切）；
-  ③ 新增 `loader.Model._preflight_memory`：编译前估「权重 + 峰值激活」，超 `NPUFORGE_MEM_LIMIT_GB`
+  ③ 新增 `loader.Model._preflight_memory`：编译前估「权重 + 峰值激活」，超 `NPUX_MEM_LIMIT_GB`
   （默认 4 GiB）直接拒绝并给数字（实测 16 GiB 请求报「请减小 batch/seq、减层，或改用 device='cpu'」）。
-- **P3-4 `npuforge/compat.py` + `bench/p3_compat.py`**：读 blob 的 `compatibility_string`，
+- **P3-4 `npux/compat.py` + `bench/p3_compat.py`**：读 blob 的 `compatibility_string`，
   比对 compiler / npu 两项（elf/mi 公开接口拿不到，标为未校验，不造假比对）。
   真实 blob 通过（`compiler=8.4;npu=3720`）；伪造 9.9 / 4000 两种不匹配都被拦下并给出重编译建议。
   踩坑：兼容串**不在 `.metadata` 节数据里**（节内是表头/符号名，串在节外 offset 74984），必须整文件兜底扫。
@@ -1823,8 +1823,8 @@ CPU 与 NPU 一致。单向回归 cos 仍 1.0000 / 0.9995。`tests` 35 项全过
   均落 GPU）。说明「为切而切」被代价项挡住了；S5 的 1.266–2.205× 混合收益来自**多流并发**
   （固定分配 + 流水重叠），不是单图切段，两条路线不冲突。宽同步层面：单段即零跨设备边，
   没有额外 barrier，等价于「按 barrier 密度把段数压到 1」。
-- **P4-3 桶化无感（`npuforge/loader.py`）**：① `seq` 超最大桶不再直接 `LoadError`，
-  默认按真实长度现建 CPU 图跑完（`stats["overflow_cpu"]` 计数），`NPUFORGE_NO_OVERFLOW=1`
+- **P4-3 桶化无感（`npux/loader.py`）**：① `seq` 超最大桶不再直接 `LoadError`，
+  默认按真实长度现建 CPU 图跑完（`stats["overflow_cpu"]` 计数），`NPUX_NO_OVERFLOW=1`
   可恢复严格报错；② 新增 `Model.warm_buckets()` 预热常用桶；③ `summary()` 给 `hit_rate`
   （bucket 命中 / 总 run，溢出单列）。实测 llama_tiny 桶 [16,32,64,128]、seq 8/24/40：
   命中 16、32、64，seq=40 溢出 1 次且输出形状正确，命中率 1.0；单独用 [16,32] 跑 seq 40
@@ -1836,8 +1836,8 @@ CPU 与 NPU 一致。单向回归 cos 仍 1.0000 / 0.9995。`tests` 35 项全过
 
 ## P5 收尾：CLI、混合回退实证、README
 
-- **P5-1 `npuforge/coverage.py` 接 `--types`**：
-  `python -m npuforge.coverage --types a.onnx b.onnx --probe bench/p1_corpus.json`
+- **P5-1 `npux/coverage.py` 接 `--types`**：
+  `python -m npux.coverage --types a.onnx b.onnx --probe bench/p1_corpus.json`
   直接输出类型口径。踩坑：`p1_corpus.json` 用的是 `class` 字段（supported /
   npu_unsupported / supported_unverified），不是 `status`；已兼容两种写法。
   有 `--probe` 时分母只算语料里的 62 类，模型多出来的类型单独放 `extra_types`
@@ -1930,7 +1930,7 @@ qwen2 1.0000000000 / 0.9999995553，bert 1.0000000000 / 0.9999994060。转容器
 
 ## P7 NPU 超越 OpenVINO（同轮对战收口）
 
-**验收工具**：`bench/p7_duel.py`。同一进程内加载 NPUForge 与 OpenVINO NPU，五模型逐个比；
+**验收工具**：`bench/p7_duel.py`。同一进程内加载 NPUX 与 OpenVINO NPU，五模型逐个比；
 每轮打乱候选顺序（`harness.compare(shuffle=True)`）、50 轮、中位数。OV 与我们都喂 float32
 （OV API 原样），本栈标准 API 内部转 f16。结果落 `bench/p7_duel.json`。
 
@@ -1938,7 +1938,7 @@ qwen2 1.0000000000 / 0.9999995553，bert 1.0000000000 / 0.9999994060。转容器
 
 1. **命令列表录一次、重复提交**（`zero.Graph._exec_list()`）：Level Zero 允许重复提交已 close
    的列表，原来每轮 `zeCommandListCreate + AppendGraphExecute + Close + Destroy` 全部省掉。
-   遇到驱动异常可用 `NPUFORGE_NO_REUSE_CL=1` 回退到旧路径。
+   遇到驱动异常可用 `NPUX_NO_REUSE_CL=1` 回退到旧路径。
 2. **输入直接赋值 + 可选零拷贝输出**：`tt.array[...] = src` 让 numpy 在拷贝中完成 dtype 转换，
    不再先造 f32/f16 临时数组；`Model.run(feeds, copy_output=False)` 返回 IO 槽位视图，
    与 OV 返回 host tensor 的语义对齐（视图仅在下一次 run 前有效）。
@@ -1964,7 +1964,7 @@ qwen2 1.0000000000 / 0.9999995553，bert 1.0000000000 / 0.9999994060。转容器
   改成每轮 shuffle + 同轮交错后，所有编译选项回到 ±1% 噪声内，结论只剩执行链改造。
 - **VCL 选项不改变算力**：`PERFORMANCE_HINT` / `EXECUTION_MODE_HINT` / `NPU_TILES` /
   `NPU_MAX_TILES` / `NPU_TURBO` / `NPU_QDQ_OPTIMIZATION` 在打乱顺序下对五模型均无实质收益；
-  `NPUFORGE_EXTRA_OPTIONS` 仅作为实验入口保留，默认不开。
+  `NPUX_EXTRA_OPTIONS` 仅作为实验入口保留，默认不开。
 - **`NPU_TILES=1` 是死路**：bert 12.87 → 22.13 ms（0.58×），resnet 1.67 → 2.75 ms（0.61×），
   双 tile 是算力前提，不能为省同步降 tile。
 - **喂 f16 反而更慢**：f16→f16 直接拷贝的路径比 f32→f16（numpy 拷贝中转换）慢 3–6%，
@@ -1975,7 +1975,7 @@ qwen2 1.0000000000 / 0.9999995553，bert 1.0000000000 / 0.9999994060。转容器
 **回归**：`selfcheck.py` 快检 7 项 **42.1 s 全绿**，`--full` 12 项 **185.8 s 全绿**；
 `p3_regression.py --reps 5` 五模型 × CPU/NPU 全部 OK（NPU cos 0.9999845–0.9999998）；
 `p5_fallback.py` Abs→Relu→Abs→Add 切段 cpu(1)→npu(1)→cpu(1)→npu(1) 仍通过（max_abs 1.3e-3）。
-`dist/npuforge-0.7.0-py3-none-any.whl` 126336 B，已在干净 venv 安装并从项目外导入成功。
+`dist/npux-0.7.0-py3-none-any.whl` 126336 B，已在干净 venv 安装并从项目外导入成功。
 
 ## P9 通用模型接入（进行中）
 
@@ -2021,3 +2021,31 @@ ViT/ConvNeXt/DeepLab/RegNet/ShuffleNet/DenseNet 目前是随机权重结构验�
 `selfcheck.py --full` 12 项 **185.0 s 全绿**；`pytest tests/test_smoke.py -q` **9 项通过**。
 
 
+
+## B 方案：通用动态权重后端（2026-12-18）
+
+- 新增 `npux/dynamic/`：`manifest.py` / `exporter.py` / `runtime.py`。任意静态 ONNX 的浮点 initializer 统一转 f16 graph input，编译无权重 blob；权重按 256B 对齐写入一份 `weights.bin` 池快照，运行期 `zeMemAllocHost` 池 + `zeGraphSetArgumentValue` 零拷贝绑定。支持多输入/多输出、多 segment 调用、lazy、prequeue、`weight_values` 灌池与 `set_weight()` 原位热更新。
+- 验收数据（CPU f32 参考，3 次稳态均值）：
+
+| 模型 | 权重数 | f16 池 MB | blob MB | 首次 s | 稳态 s | cos | rel_l2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| mobilenetv2 | 106 | 6.98 | 2.44 | 0.0129 | 0.0071 | 0.999988 | 0.00497 |
+| resnet18 | 42 | 23.37 | 1.58 | 0.0182 | 0.0118 | 0.9999984 | 0.00200 |
+| bert-base | 9 | 14.17 | 2.81 | 0.0517 | 0.0307 | 0.9999995 | 0.00097 |
+| qwen2.5-0.5b-prefill | 9 | 23.88 | 7.12 | 0.1033 | 0.0534 | 0.9999994 | 0.00112 |
+| whisper-tiny-encoder | 9 | 3.55 | 2.30 | 0.0861 | 0.0455 | 0.9999997 | 0.00079 |
+
+- 5/5 通过；`pytest tests -q` 54 passed（新增 `tests/test_dynamic_generic.py` 2 项）。
+- 未完成：多段合并池导出批量 API、SDXL 现有 23 段索引转通用 manifest adapter、GPU 侧从同一 DRAM 池分块 staging 到 XPU scratch。
+
+**2026-12-18 更新（GPU/NPU 共用 DRAM 原始权重池）**：新增 `XpuWeightStager`（`npux/dynamic/xpu_bridge.py`）与进程内验收 `bench/bench_inproc_npu_gpu_pool.py`（结果 `artifacts/dynamic/results/inproc_npu_gpu_pool.json`）：先建 `DynamicModelRuntime` 再触发 `torch.xpu`，NPU 与 XPU 同进程共存；`weight_view` 地址=池指针、NPU 零拷贝读、XPU staging 逐元素 exact、池内热更新 NPU 输出与 XPU 视图同步变化。staging 实测 10.68GB/s、5GB≈0.50s。下一步：SDXL 通用 manifest adapter + ComfyUI 自定义加载器按层 staging。
+
+**2026-12-18 更新（SDXL 通用适配 + ComfyUI 池 staging + 进程内并行采样）**：完成 `npux/dynamic/sdxl_adapter.py`（旧 23 段索引 → 通用 manifest，`artifacts/blobs/136x240_dyn/manifest.json`，1672/1680 参数映射，仅 time_embed/label_emb 8 个留常驻）与 `npux/dynamic/comfy_hooks.py`（1046 模块/1672 参数按 35 块整块 staging，drop 5120.3MB，maxabs=0）；`bench/npu_gpu_parallel_inproc.py` 在单进程共用一块 DRAM 池跑 10 步并行采样 **164.4s**（旧双进程 191.7s，**1.16×**），稳态 RSS 12.3GB，产物 `artifacts/npu_gpu_parallel_inproc_sample.png`。`pytest tests -q` 57 passed。待收尾：真正零加载峰值的自定义 loader、ComfyUI custom node 封装、staging 双缓冲（当前 GPU 分支 6.7s 远小于 NPU 16.2s，不影响总耗时）。
+
+**2026-12-18 追加（零加载峰值池加载器）**：新增 `npux/dynamic/comfy_loader.py`（meta 设备建 SDXL 结构，只实读 time_embed/label_emb 14.6MB，加载 0.35s、XPU 峰值 14.6MB、RSS 峰值 11.9GB→6.8GB），`bench/npu_gpu_parallel_inproc.py` 默认走它；GPU 分支对拍 maxabs=0，1 步/10 步 latent 与成图 PNG 对旧加载器逐位一致（`artifacts/npu_gpu_parallel_pool_loader_sample.png`、`comfy_loader_parity.json`）。`pytest tests -q` 57 passed。注意 `model.to(load_device)` 必须搬 `model_sampling.sigmas` 到 XPU 才能与 ComfyUI 调度逐位一致。custom node 封装受 NPU runtime 必须先于 torch.xpu 初始化的约束，需 prestartup 或独立 runner。
+
+**2026-12-18 追加（ComfyUI-NPUX 插件）**：新增 `comfy_plugin/ComfyUI-NPUX/` 并安装到 ComfyUI `custom_nodes`：`prestartup_script.py` 在 XPU 初始化前预建共享 DRAM 池（`npux_config.json` 绑定 checkpoint/index/LoRA，`enabled=false` 可跳过）；节点 `NPUXLoadSDXL`（meta 池 MODEL + 跳过 UNet 的 CLIP/VAE 加载 1802.8MB/5.14s，XPU 常驻 14.6MB）、`NPUXSetMode`（MODEL 开关 enable_npu/npu_gpu_parallel，可接标准 KSampler）、`NPUXSampler`、`NPUXStatus`。实测 ComfyUI 0.19.3 端到端出图：并行 1 步 NPU 23.34s / GPU 14.88s（首步）、SetMode+KSampler 并行 1 步 NPU 22.20s / GPU 7.97s 且与 NPUXSampler 逐像素一致、纯 GPU 1 步 30.79s、NPU only 1 步 NPU total 43.67s。限制：单一池绑定 checkpoint/LoRA 与 240×135 latent，换模型需改配置重启；启动常驻 5.12GB，prestartup 导入 torch 会产生 ComfyUI 预期警告。测试脚本 `comfy_plugin/comfy_plugin_api_test.py`。
+
+**2026-12-18 追加（ComfyUI 性能基线、逐段剖析与混合流水优化）**：新增 `comfy_plugin/comfy_plugin_bench.py`（真实 ComfyUI 多模式基准）与 `bench/profile_npu_segments.py`（NPU 逐段剖析，`keep_heavy=true` 驻留 22 图，稳态 14.01s vs 16.37s）。落地三轮优化：① `keep_heavy=true` + 去并行同步 + 状态统计修正；② 正向混合流水：`DynamicUNetRuntime.run_prefix(stop_after)` NPU 跑 input/mid/out0..1，GPU `_gpu_suffix_from_prefix` 接续剩余 output_blocks，稳态约 11.7–11.9s；③ 首步切分 `hybrid_first_stop_after="out0"` + 后台 `warmup_gpu` 预热完整 UNet（免首步 GPU 冷启动 6.5s，guard 防 staging 并发）。最终配置（`hybrid_stop_after="out1"`, 首步 out0, warmup_gpu=true）：10 步采样合计 **117.41s**（首步 13.35s，稳态均 11.56s，首步额外约 1.8s），API wall 155.56s；8 步 API wall 134.95s / 采样 97.35s（基线 GPU-only 159.44s / 131s，parallel 151.24s / 136.53s），8 步成图 vs GPU-only PSNR 25.951dB / MAE 5.875（纯 NPU 并行 23.645dB）。`NPUXStatus` 修复为可单独执行（`OUTPUT_NODE=True` + UI/STRING 输出）。`pytest tests -q` 57 passed；详录 `docs/b_progress_2026-12-17.md`。注意：`warmup_gpu=true` 首轮会增加约 5–6s 加载/CLIP 墙钟换取首步采样下降；更看重端到端可设 false（10 步 out2：API 154.40s / 采样 122.05s）。
+
+**2026-12-18 追加（通用化 Phase 1：WeightPack + SegmentGraph + 独立入口）**：新增 `npux/dynamic/weightpack.py`（`pack.json + weights.bin + blobs/*.blob` 固化格式，含 architecture/dtype/transforms/metadata/fingerprint，支持跨目录自包含打包与 `runtime_filled`）、`segment_graph.py`（段级张量 DAG + `SegmentExecutor`/`NPUExecutor`/`CallableExecutor`/`RoutePlan`）、`cli.py`（`export-onnx|pack|info|validate|run|serve`）与 `http_server.py`（`GET /health /info`、`POST /run` JSON+base64 ndarray）；`DynamicModelRuntime` 可直接吃 `pack.json`/pack 目录。实测将既有非 SDXL 模型固化为 `artifacts/packs/mobilenetv2`（6.98MB 池/106 张量）与 `artifacts/packs/bert-base`（14.17MB 池/9 张量），CLI/HTTP 输出与原 manifest 运行时 **bit-exact（maxabs=0.0）**，mobilenetv2 单步 11.83ms、HTTP 12.26ms（bert 49.09ms）；`pytest tests -q` **62 passed**。当前边界：通用 GPU/CPU segment executor 尚未接入（仅 NPU 可执行，GPU 仍走 SDXL 专用 Torch hook）、exporter 仅 f16/f32、SDXL 23 段仍走 `DynamicUNetRuntime`、ComfyUI 插件待切薄适配层；详录 `docs/generic_weightpack_phase1_2026-12-18.md`。下一步：SDXL/ComfyUI 薄适配、`OnnxSegmentExecutor` 跨设备回退、多段合并池批量导出、S5 代价模型生成 RoutePlan。

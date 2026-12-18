@@ -350,12 +350,12 @@ Traceback (most recent call last):
     main()
   File "E:\Intel NPU推理后端自建\bench\p10_qwen35_4b_buckets.py", line 110, in main
     yn = np.asarray(next(iter(net.run({"hidden": hidden.numpy()}).values())))
-  File "E:\Intel NPU推理后端自建\npuforge\loader.py", line 334, in run
+  File "E:\Intel NPU推理后端自建\npux\loader.py", line 334, in run
     out = cg.run(f2)
-  File "E:\Intel NPU推理后端自建\npuforge\backends\npu\__init__.py", line 119, in run
+  File "E:\Intel NPU推理后端自建\npux\backends\npu\__init__.py", line 119, in run
     res = self.graph.run(feeds, copy=copy)
-  File "E:\Intel NPU推理后端自建\npuforge\zero.py", line 304, in run
+  File "E:\Intel NPU推理后端自建\npux\zero.py", line 304, in run
     self._ensure_pipeline()
-  File "E:\Intel NPU推理后端自建\npuforge\zero.py", line 255, in _ensure_pipeline
+  File "E:\Intel NPU推理后端自建\npux\zero.py", line 255, in _ensure_pipeline
     raise ZeroError("zeCommandQueueCreate", st)
-npuforge.zero.ZeroError: zeCommandQueueCreate failed: 0x70000002
+npux.zero.ZeroError: zeCommandQueueCreate failed: 0x70000002

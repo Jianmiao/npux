@@ -3,7 +3,7 @@ import ctypes
 import sys
 
 sys.path.insert(0, r"E:\Intel NPU推理后端自建")
-from npuforge import zero
+from npux import zero
 
 rt = zero.Runtime()
 tbl = rt._graph_ddi_table

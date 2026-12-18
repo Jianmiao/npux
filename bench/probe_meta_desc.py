@@ -39,4 +39,4 @@ def main(path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else r"H:\npuforge_w9\dec_prefix_L0_f32.blob")
+    main(sys.argv[1] if len(sys.argv) > 1 else r"H:\npux_w9\dec_prefix_L0_f32.blob")

@@ -61,7 +61,7 @@ def main():
     sp = p.replace(".onnx", "_sim.onnx")
     onnx.save(ms, sp)
     print("nodes", len(ms.graph.node), flush=True)
-    import npuforge as nf
+    import npux as nf
     net = nf.load(sp, device="npu")
     feeds = {n: t.numpy() for n, t in ins.items()}
     y = np.asarray(next(iter(net.run(feeds).values())))

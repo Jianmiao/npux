@@ -5,7 +5,7 @@ src_file = io.open("bench/s7_outer_src.py", encoding="utf-8").read()
 body = src_file[src_file.index('r"""') + 1:].rstrip()
 body = body.replace("@TS@", "16").replace("@TM@", "4").replace("@TN@", "4")
 
-kp = "npuforge/cl/kernels.py"
+kp = "npux/cl/kernels.py"
 ks = io.open(kp, encoding="utf-8").read()
 if "GEMMO_SRC" in ks:
     print("kernels already")
@@ -24,7 +24,7 @@ else:
     print("kernels ok")
 
 # 2) cl_dev.py：切到 gemm_o
-p = "npuforge/backends/gpu/cl_dev.py"
+p = "npux/backends/gpu/cl_dev.py"
 s = io.open(p, encoding="utf-8").read()
 if "GEMMO_TM4_SRC" in s:
     print("dev already")

@@ -1,7 +1,7 @@
 import io
 
 # ---------- kernels.py：im2col_h 支持 kpad ----------
-kp = "npuforge/cl/kernels.py"
+kp = "npux/cl/kernels.py"
 ks = io.open(kp, encoding="utf-8").read()
 old_hdr = """                       const int OH, const int OW, const int ksz, const int total)
 {
@@ -32,7 +32,7 @@ io.open(kp, "w", encoding="utf-8").write(ks)
 print("kernels ok")
 
 # ---------- cl_dev.py ----------
-p = "npuforge/backends/gpu/cl_dev.py"
+p = "npux/backends/gpu/cl_dev.py"
 s = io.open(p, encoding="utf-8").read()
 if "kpad" in s:
     print("already"); raise SystemExit

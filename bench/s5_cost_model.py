@@ -25,11 +25,11 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.backends.cpu import CpuCompiled
-from npuforge.backends.gpu import GpuBackend
-from npuforge.backends.npu import NpuBackend
-from npuforge.frontend.onnx_frontend import OnnxFrontend
-from npuforge.ir import Graph, Op, Tensor
+from npux.backends.cpu import CpuCompiled
+from npux.backends.gpu import GpuBackend
+from npux.backends.npu import NpuBackend
+from npux.frontend.onnx_frontend import OnnxFrontend
+from npux.ir import Graph, Op, Tensor
 
 MODELS = ["resnet18.onnx", "mobilenetv2.onnx", "bert-base.onnx",
           "whisper-tiny-encoder.onnx", "qwen2.5-0.5b-prefill.onnx"]

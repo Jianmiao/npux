@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import npuforge.nf_load as nf  # noqa: E402
+import npux.nf_load as nf  # noqa: E402
 
 NEG = -65504.0
 MODEL = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b-hf"
@@ -21,7 +21,7 @@ def last_logits(graphs, prompt, n_tokens):
     if True:
         h = nf.load(MODEL, int8=False, graphs_dir=graphs, verbose=True)
         print("  实际图集:", h._gdir)
-        be = __import__("npuforge.decoders.qwen35", fromlist=["embed"]).embed
+        be = __import__("npux.decoders.qwen35", fromlist=["embed"]).embed
         be.set_model(MODEL)
         norm_w = nf._final_norm_weight(MODEL)
         ids = h._tok(prompt).input_ids

@@ -9,8 +9,8 @@ import openvino as ov
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.backends.npu import NpuBackend
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.backends.npu import NpuBackend
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 SRC = os.path.join(ROOT, "models", "mobilenetv2.onnx")
 TMP = os.path.join(ROOT, "bench", "ir", "dw")

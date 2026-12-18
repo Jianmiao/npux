@@ -3,7 +3,7 @@ import math
 
 import torch
 
-from npuforge.precision import (F16_MAX, F16_MIN_SUB, fit_scale, from_npu,
+from npux.precision import (F16_MAX, F16_MIN_SUB, fit_scale, from_npu,
                                 is_lossless, to_npu)
 
 

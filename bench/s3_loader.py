@@ -16,11 +16,11 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-import npuforge as nf
-from npuforge.backends.cpu import CpuCompiled
-from npuforge.formats import gguf_fmt, safetensors_fmt, torch_fmt
-from npuforge.frontend.builders import bert as B
-from npuforge.frontend.builders import llama as LM
+import npux as nf
+from npux.backends.cpu import CpuCompiled
+from npux.formats import gguf_fmt, safetensors_fmt, torch_fmt
+from npux.frontend.builders import bert as B
+from npux.frontend.builders import llama as LM
 
 ART = os.path.join(ROOT, "bench", "artifacts", "s3", "loader")
 os.makedirs(ART, exist_ok=True)

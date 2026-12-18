@@ -1,4 +1,4 @@
-"""P7-1：NPUForge 与 OpenVINO NPU 的同轮对战基准。
+"""P7-1：NPUX 与 OpenVINO NPU 的同轮对战基准。
 
 验收口径：同一进程、同一轮内交错跑两家实现，取中位数与最小值。
 ratio = OV / ours，>1 表示我们更快。
@@ -25,7 +25,7 @@ os.environ.setdefault("HF_HOME", os.path.join(ROOT, ".hf"))
 
 import numpy as np  # noqa: E402
 
-import npuforge as nf  # noqa: E402
+import npux as nf  # noqa: E402
 from bench.harness import compare  # noqa: E402
 
 MODELS = {
@@ -83,7 +83,7 @@ def main():
         t0 = time.perf_counter()
         ours = nf.load(path, device="npu")
         t_nf = (time.perf_counter() - t0) * 1e3
-        print(f"  npuforge compile {t_nf:.0f} ms", flush=True)
+        print(f"  npux compile {t_nf:.0f} ms", flush=True)
 
         t0 = time.perf_counter()
         ov_model = core.read_model(path)
@@ -111,7 +111,7 @@ def main():
             ratio = round(res["ov_npu"]["median_ms"] / v["median_ms"], 4)
             v["speedup_vs_ov"] = ratio
         report["models"][name] = {"shape": shp, "cos_vs_ov": round(cos, 7),
-                                  "compile_ms": {"npuforge": round(t_nf, 1),
+                                  "compile_ms": {"npux": round(t_nf, 1),
                                                  "openvino": round(t_ov, 1)},
                                   "results": res, "load": r["loadavg"]}
         for k, v in res.items():

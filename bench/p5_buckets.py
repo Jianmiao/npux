@@ -12,7 +12,7 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-import npuforge as nf  # noqa: E402
+import npux as nf  # noqa: E402
 from bench.harness import compare  # noqa: E402
 
 CFG = dict(model_type="llama", hidden_size=32, num_hidden_layers=2, num_attention_heads=4,

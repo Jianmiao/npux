@@ -205,7 +205,7 @@ F5/F6 失败码和退回方案，不静默降级。
 
 验收：`pytest tests -q` 全绿；回归矩阵单命令 ≤15 分钟；报告数字可复现。
 
-### W8 NPUForge IR / 通用虚拟指令集（用户侧零转译）
+### W8 NPUX IR / 通用虚拟指令集（用户侧零转译）
 
 **定位（2026-12-14 决策）**：W8 是**接口层地基，不是能力地基**，也不作为 D1–D8 之外的新门禁。
 
@@ -225,7 +225,7 @@ F5/F6 失败码和退回方案，不静默降级。
 
 **W8a 已落地（2026-12-14）**：
 
-- `npuforge/nfir.py`：`TensorSpec / Artifact / Verdict / Segment / Link / NFGraph`，
+- `npux/nfir.py`：`TensorSpec / Artifact / Verdict / Segment / Link / NFGraph`，
   JSON 单格式带版本号，`graph_hash()` 是结构指纹（不含绝对路径与时间），可 round-trip。
 - `bench/nfir_from_4b.py`：从 4B 三段切分反向抽图，不改执行。
 - 实测：seq8/16/32 各 **80 段**（npu 56 / cpu 24）、**4728 算子**，
@@ -235,11 +235,11 @@ F5/F6 失败码和退回方案，不静默降级。
 目标：把“必须手工转 blob”变成“`nf.load` 直接吃原模型”。这里的“通用指令集”是
 **软件虚拟指令集**，不是硬件 ISA；不碰驱动、固件、微码，也不承诺让 VPUX 变成通用 CPU。
 
-- 定义 **NFIR（NPUForge IR）**：统一表达算子、张量布局、tiling、内存空间、
+- 定义 **NFIR（NPUX IR）**：统一表达算子、张量布局、tiling、内存空间、
   执行顺序和段切分；文本/二进制双格式，带版本号，可 round-trip。
 - 能力表：每个 NFIR 算子登记可用的 DPU / SHAVE / DMA 原语、支持 dtype/shape、
   代价和回退条件；查不到原语就明确标“只能 CPU”，不静默失败。
-- Lowering：NFIR → 现有 `npuforge` 图 → ONNX/OV → blob；blob 只作为内部缓存，
+- Lowering：NFIR → 现有 `npux` 图 → ONNX/OV → blob；blob 只作为内部缓存，
   用户不感知。无法 lowering 的算子按 W3 自动切 CPU，并记录段号/原因。
 - 统一入口：`nf.load(path)` 自动识别 HF safetensors / GGUF / ONNX，自动选桶、
   切分、编译、缓存；`nf explain` 打印每个算子落到哪个硬件原语、哪些回退。
@@ -255,7 +255,7 @@ F5/F6 失败码和退回方案，不静默降级。
 工作量：4–6 个有效工程日；依赖 W1 前端、W3 切分、W6 缓存，先做 4B 单模型闭环，
 再扩到三格式。W8 不阻塞 D3/D4，但决定“用户能不能不碰 blob”。
 
-**W8b 最小可用已落地（2026-12-14）**：`npuforge/nf_load.py`
+**W8b 最小可用已落地（2026-12-14）**：`npux/nf_load.py`
 
 - `nf.load(path)` 自动识别：含 `config.json` 的 HF 目录 → Qwen3.5-4B decode 链路；
   `.onnx` → 单图 NPU 编译。图缺失时自动调 `bench/build_all_decode` + `build_int8_decode` 生成。
@@ -277,7 +277,7 @@ F5/F6 失败码和退回方案，不静默降级。
   import 后 RSS 只从 460 MB 降到 410 MB）。
 - 验收 1、2、4 已过；验收 3（逐算子能力表 + 无未知算子）见下节；GGUF 分支仍未接。
 
-**能力表与无未知算子判决（验收 3，已过）**：`npuforge/capability.py`
+**能力表与无未知算子判决（验收 3，已过）**：`npux/capability.py`
 
 登记 42 个算子，每个带四项：落端原语（DPU / SHAVE / DMA / MIXED / FOLD）、支持的 dtype、
 shape 约束、证据等级。证据分三档，不混用——`E2E` = 在我们实跑并对拍过的图里出现过；
@@ -424,8 +424,8 @@ L0/L1/L4/L5/L8 五层实测完全一致（p 是双射、块内偏移不变、无
 | 准入工具 | `bench/admission.py`、`bench/model_cards/*.json` |
 | 9B | `bench/p11_qwen35_9b_stream.py`、`bench/p11_qwen35_9b_int8.py` |
 | ASR | `bench/p11_cohere_asr.py` |
-| 前端 | `npuforge/frontend/` 的 shape 折叠/量化算子补丁 |
-| 运行时 | `npuforge/compat.py` 扩展、`nf doctor/plan/run` |
+| 前端 | `npux/frontend/` 的 shape 折叠/量化算子补丁 |
+| 运行时 | `npux/compat.py` 扩展、`nf doctor/plan/run` |
 | 回归 | `bench/regression.py`、`bench/baseline.json` |
 | 报告 | `docs/p11_report.md` |
 
@@ -441,8 +441,8 @@ W8b 收口时补的两块，实测数据：
 
 | 项 | 做法 | 结果 |
 |---|---|---|
-| NFIR 接线 | `_SimpleGraph` 换成 `npuforge.nfir.NFGraph`：81 段（24 linear×3 + 8 full + logits）、81 条 Link、25 条 Verdict | `pending=0`，`hash` 稳定 |
-| 构造器进库 | `build_all_decode / build_int8_decode / build_gguf_decode` 及 5 个依赖搬进 `npuforge/decoders/qwen35/`，bench 里改成模块别名兼容层 | 入口不再注入 `bench/` 到 `sys.path` |
+| NFIR 接线 | `_SimpleGraph` 换成 `npux.nfir.NFGraph`：81 段（24 linear×3 + 8 full + logits）、81 条 Link、25 条 Verdict | `pending=0`，`hash` 稳定 |
+| 构造器进库 | `build_all_decode / build_int8_decode / build_gguf_decode` 及 5 个依赖搬进 `npux/decoders/qwen35/`，bench 里改成模块别名兼容层 | 入口不再注入 `bench/` 到 `sys.path` |
 
 NFIR 的两个口径是这轮定下来的：
 

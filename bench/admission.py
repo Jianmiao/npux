@@ -38,8 +38,8 @@ import onnx  # noqa: E402
 import psutil  # noqa: E402
 import torch  # noqa: E402
 
-import npuforge as nf  # noqa: E402
-from npuforge import coverage as cov  # noqa: E402
+import npux as nf  # noqa: E402
+from npux import coverage as cov  # noqa: E402
 
 MODELS = os.path.join(ROOT, "models")
 ART = os.path.join(ROOT, "bench", "artifacts", "admission")
@@ -214,7 +214,7 @@ def run_model(name: str, path: str, feeds: dict, domain: str,
             t0 = time.perf_counter()
             cpu = nf.load(path, device="cpu")
             ref = first_out(cpu.run(feeds))
-            card["ref_device"] = "npuforge-cpu"
+            card["ref_device"] = "npux-cpu"
             card["ref_run_s"] = round(time.perf_counter() - t0, 3)
             cpu.close()
         except Exception as e:  # noqa: BLE001

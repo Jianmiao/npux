@@ -1,6 +1,6 @@
 
 === resnet18 ===
-E:\Intel NPU推理后端自建\npuforge\backends\cpu\executor.py:325: UserWarning: The given NumPy array is not writable, and PyTorch does not support non-writable tensors. This means writing to this tensor will result in undefined behavior. You may want to copy the array to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at C:\actions-runner\_work\pytorch\pytorch\torch\csrc\utils\tensor_numpy.cpp:219.)
+E:\Intel NPU推理后端自建\npux\backends\cpu\executor.py:325: UserWarning: The given NumPy array is not writable, and PyTorch does not support non-writable tensors. This means writing to this tensor will result in undefined behavior. You may want to copy the array to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at C:\actions-runner\_work\pytorch\pytorch\torch\csrc\utils\tensor_numpy.cpp:219.)
   tw = _torch.from_numpy(np.ascontiguousarray(w, dtype=np.float32))
   full  code=None  cos=0.9999997  1.57s
 

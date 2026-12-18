@@ -1,51 +1,77 @@
-# NPUForge — Intel NPU 自建推理后端
+# NPUX — Intel NPU × XPU 自建推理后端
 
-一个绕开 OpenVINO runtime 的 Intel NPU 推理栈：不加载 `openvino.dll` 的 Core、不创建
-NPU plugin，只用编译器的 C 接口（VCL）和 Level Zero 扩展（`ZE_extension_graph`）。
+[![tests](https://img.shields.io/badge/tests-62%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
+
+NPUX 是一个面向 Intel Meteor Lake 平台的自研推理后端：核心路径绕开 OpenVINO runtime，
+直接使用编译器 C 接口（VCL）与 Level Zero 扩展（`ZE_extension_graph`）在 NPU3720 上执行；
+同时支持 Intel Arc GPU（XPU）参与计算，让 NPU 与 GPU 共用同一份 DRAM 原始权重池并行推理。
+
+仓库：<https://github.com/Jianmiao/npux>
 
 ```
-IR(xml+weights) ──VCL──> blob(ELF64) ──Level Zero──> NPU3720
+ONNX / safetensors / pth / gguf
+        │  前端 / IR / NFIR / 通用 WeightPack
+        ▼
+   VCL 编译 ──> blob(ELF64) ──Level Zero──> Intel NPU3720
+        │
+        └── 共享 DRAM 权重池（zeMemAllocHost）──> NPU + XPU 并行
 ```
-
-主线是 NPU；CPU 是保底参考实现；GPU（OpenVINO GPU plugin / 自研 OpenCL）只作实验支线，
-默认不参与交付路径（`gpu_cl` 需显式开启）。
 
 ## 现在能做什么
 
 | 能力 | 状态 |
 |---|---|
-| ONNX → IR → blob → NPU 执行 | 通，五模型（resnet18 / mobilenetv2 / bert / whisper / qwen2.5-0.5b）全绿 |
+| ONNX → IR → blob → NPU 执行 | 通；resnet18 / mobilenetv2 / bert / whisper / qwen2.5-0.5b 五模型回归全绿 |
 | 算子类型覆盖 | **59/62 = 95.16%**（口径见 `docs/coverage_gap.md`） |
-| 四格式加载 | `.onnx` / `.safetensors` / `.pth` / `.gguf`，同一权重重建出同一 SHA256 IR 指纹 |
-| 三端执行 | `device="cpu" / "npu" / "gpu"`，`"auto"` 按能力 + 代价模型切分 |
+| 四格式加载 | `.onnx` / `.safetensors` / `.pth` / `.gguf`；同一权重重建出同一 SHA256 IR 指纹 |
+| 三端执行 | `device="cpu" / "npu" / "gpu"`；`"auto"` 按能力 + 代价模型切分 |
+| 通用权重包 | **WeightPack**：`pack.json + weights.bin + blobs/*.blob`，与模型架构解耦 |
+| 通用图与路由 | **SegmentGraph / RoutePlan / SegmentExecutor**；独立 CLI 与 HTTP 服务（Phase 1） |
+| SDXL + ComfyUI | 共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
 | 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关） |
-| KV cache | llama/qwen 构造器支持增量解码 |
-| 量化权重 | int8 读取与反量化，往返逐位一致 |
-| blob 兼容预检 | `npuforge.compat.check_blob()`，编译前拦版本不匹配 |
+| KV cache / 量化 | llama/qwen 构造器支持增量解码；int8 读取与反量化往返逐位一致 |
+| blob 兼容预检 | `npux.compat.check_blob()`，编译前拦版本不匹配 |
 
-实测（同机、min of 7）：resnet18 NPU 3.40 ms、mobilenetv2 2.27 ms、bert 15.57 ms、
-whisper-tiny 33.73 ms、qwen2.5-0.5b prefill 39.24 ms，cos 全部 ≥0.99998。
-这是本机当前数字，不是对外基准；复现命令见下。
+### 实测结果（本机，非对外基准）
+
+- 五模型 NPU 延迟（min of 7）：resnet18 3.40 ms、mobilenetv2 2.27 ms、bert 15.57 ms、
+  whisper-tiny 33.73 ms、qwen2.5-0.5b prefill 39.24 ms，cos 全部 ≥0.99998。
+- SDXL 1080×1920，8 步（ComfyUI 0.19.3）：纯 GPU API wall 159.44 s、采样约 131 s；
+  NPU+GPU 并行 API wall **134.95 s**、采样合计 **97.35 s**（稳态约 11.9 s/步），
+  成图对纯 GPU PSNR 25.95 dB；10 步并行 API wall **155.56 s**、采样 117.41 s。
+- 通用 WeightPack（独立 CLI / HTTP）与原子图运行时逐位一致（maxabs=0.0）：
+  mobilenetv2 池 6.98 MB / 106 张量 / 11.83 ms；bert-base 池 14.17 MB / 9 张量 / 49.09 ms。
+- 测试：`.\.venv\Scripts\python.exe -m pytest tests -q` → **62 passed**。
 
 ## 安装与跑通
 
+环境要求：Windows + Intel Meteor Lake NPU（已安装 NPU 驱动）；Python ≥ 3.10。
+
 ```powershell
-# Python 依赖（Windows + Meteor Lake NPU + 已装 NPU 驱动）
-pip install -e ".[dev,formats,hf]"    # numpy/onnx/safetensors/torch/gguf/transformers/pytest
-# 可选：openvino（只用于基线/神谕对照，不参与运行路径）
+git clone https://github.com/Jianmiao/npux.git
+cd npux
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,formats,hf]"
 .\.venv\Scripts\python.exe examples\mlp_e2e.py          # 最小端到端 + numpy 对拍
+.\.venv\Scripts\python.exe -m pytest tests -q            # 62 passed
 ```
+
+`openvino` 可选，仅用于基线对照，不参与 NPU 运行路径。`models/` 与 `bench/artifacts/`
+下的测试模型、中间张量和生成的 blob 属于本地运行产物，不入库。
 
 真实 HF 权重验证（`bench/p6_hf.py`）会读取 `bench/artifacts/hf/` 下三个 tiny checkpoint：
 `tiny-random-LlamaForCausalLM`、`tiny-Qwen2ForCausalLM-2.5`、`tiny-random-BertModel`。
 目录不存在时先用 `huggingface_hub.snapshot_download` 拉取（bert 仓库需额外拉 `pytorch_model.bin`
-再转 safetensors，脚本头注释有说明）。这些是验证用的小模型，不随包发布。
+再转 safetensors，脚本头注释有说明）。
 
 ## 用法
 
+### Python API
+
 ```python
 import numpy as np
-import npuforge as nf
+import npux as nf
 
 # ONNX
 m = nf.load("models/resnet18.onnx", device="npu")
@@ -59,88 +85,113 @@ m = nf.load(
                 intermediate_size=64, rms_norm_eps=1e-6),
     device="npu", buckets=[16, 32, 64, 128],
 )
-m.warm_buckets()                 # 预热常用桶
+m.warm_buckets()
 out = m.run({"hidden": np.random.randn(1, 40, 32).astype(np.float32)})
-print(m.summary())               # hit_rate / overflow_cpu / compiles
+print(m.summary())
 ```
 
-- `device="auto"`：按 `bench/s2_query_network.json` 能力表逐算子选端；一段能整体落 NPU 就不切。
+- `device="auto"`：按能力表逐算子选端；一段能整体落 NPU 就不切。
 - `m.run(feeds, copy_output=False)`：返回 NPU IO 槽位视图，省一次输出拷贝；视图只在下一次
   run 前有效，跨轮保留请用默认 `copy_output=True`。
 - 超最大桶：默认按真实长度现建 CPU 图跑完（`stats["overflow_cpu"]` 计数）；
-  `NPUFORGE_NO_OVERFLOW=1` 恢复严格报错。
-- 显存/内存预检：`NPUFORGE_MEM_LIMIT_GB`（默认 4 GiB），超限在编译前拒绝并给数字。
+  `NPUX_NO_OVERFLOW=1` 恢复严格报错。
+- 显存/内存预检：`NPUX_MEM_LIMIT_GB`（默认 4 GiB），超限在编译前拒绝并给数字。
+
+### 通用 WeightPack + CLI / HTTP
+
+```powershell
+# ONNX → 动态 blob/pool → WeightPack
+.\.venv\Scripts\python.exe -m npux.dynamic.cli export-onnx model.onnx --out-dir out\pack_my `
+    --name my_model --architecture my-arch --weight-dtype float16
+
+# 查看 / 校验
+.\.venv\Scripts\python.exe -m npux.dynamic.cli info out\pack_my\pack.json
+.\.venv\Scripts\python.exe -m npux.dynamic.cli validate out\pack_my\pack.json
+
+# 独立推理（输入输出均为 .npy）
+.\.venv\Scripts\python.exe -m npux.dynamic.cli run out\pack_my\pack.json `
+    --input x=in\x.npy --out out\y.npy --repeat 3
+
+# 本机 HTTP 服务（GET /health、GET /info、POST /run）
+.\.venv\Scripts\python.exe -m npux.dynamic.cli serve out\pack_my\pack.json --port 8765
+```
+
+打包格式、SegmentGraph / RoutePlan 与 Phase 1 边界见
+[docs/generic_weightpack_phase1_2026-12-18.md](docs/generic_weightpack_phase1_2026-12-18.md)。
+
+### ComfyUI 插件（SDXL，NPU + GPU 并行）
+
+插件位于 `comfy_plugin/ComfyUI-NPUX/`：把整个目录复制到 ComfyUI 的 `custom_nodes/` 下，
+复制 `npux_config.example.json` 为 `npux_config.json` 并填写本机路径后重启 ComfyUI。
+
+- `NPUXLoadSDXL`：从共享 DRAM 池加载 SDXL UNet，输出 `MODEL / CLIP / VAE`。
+- `NPUXSetMode` / `NPUXSampler`：在界面中控制 `enable_npu` 与 `npu_gpu_parallel`。
+- `NPUXStatus`：查看共享池、驻留图与混合切分状态。
+
+详细安装、配置项、节点说明与性能记录见
+[comfy_plugin/ComfyUI-NPUX/README.md](comfy_plugin/ComfyUI-NPUX/README.md)。
 
 ## 性能：NPU 同轮对战 OpenVINO
 
 `bench/p7_duel.py` 在同一进程内交错跑本栈与 OpenVINO NPU，每轮打乱顺序、50 轮取中位数：
 标准 API 五模型中 4 个快于 OV（1.006–1.074×）、bert 持平（0.999×）；零拷贝 API 五个全部
 快于 OV（1.007–1.075×），套件合计 1.008×（标准）/1.016×（零拷贝）。完整表与口径见
-`docs/performance.md`。小模型收益来自命令列表复用与输入直写，大模型与 OV 共用 vpux 编译器，
-纯算力持平。
+[docs/performance.md](docs/performance.md)。
 
 ## 覆盖率与异常语义
 
 ```powershell
-# 层数口径（单模型）
-.\.venv\Scripts\python.exe -m npuforge.coverage models\resnet18.onnx
-# 类型口径（多模型 + 语料探针）
-.\.venv\Scripts\python.exe -m npuforge.coverage --types models\resnet18.onnx models\bert-base.onnx --probe bench\p1_corpus.json
+.\.venv\Scripts\python.exe -m npux.coverage models\resnet18.onnx
+.\.venv\Scripts\python.exe -m npux.coverage --types models\resnet18.onnx models\bert-base.onnx --probe bench\p1_corpus.json
 ```
 
 - `GridSample` / `NonZero` / `NonMaxSuppression` 是本机 NPU 的硬限制（vpux 无层或真值不可得），
   已在 `docs/coverage_gap.md` 标清，不计入分母造假。
 - 三端都不支持的算子直接报 `没有后端支持算子 X`，不静默降级。
-- 部分算子缺实现时会真实混合：Abs→Relu→Abs→Add 切成 `cpu(1) → npu(1) → cpu(1) → npu(1)`，
-  对纯 CPU 参考 max_abs 1.3e-3（f16 粒度）。
+- 部分算子缺实现时会真实混合：Abs→Relu→Abs→Add 切成 `cpu(1) → npu(1) → cpu(1) → npu(1)`。
 
 ## 复现与基准
 
 ```powershell
 .\.venv\Scripts\python.exe bench\p3_regression.py         # 五模型 × cpu/npu，退出码 0 为绿
-.\.venv\Scripts\python.exe bench\p1_corpus.py             # 62 算子语料 → p1_corpus.json
 .\.venv\Scripts\python.exe bench\p2_formats.py            # 四格式端到端
-.\.venv\Scripts\python.exe bench\p3_semantics.py          # 动态 shape / 内存 / 无实现算子
-.\.venv\Scripts\python.exe bench\p3_compat.py             # blob 兼容串预检
-.\.venv\Scripts\python.exe bench\p5_fallback.py           # 部分算子回退 CPU
-.\.venv\Scripts\python.exe bench\p6_matrix.py             # 三构造器 × 四格式矩阵
-.\.venv\Scripts\python.exe bench\p6_hf.py                 # 真实 HF checkpoint 对拍（llama/qwen2/bert）
-.\.venv\Scripts\python.exe bench\p5_buckets.py            # 变长 8..600 无感验收
-.\.venv\Scripts\python.exe bench\p4_demo.py --model models\resnet18.onnx
-.\.venv\Scripts\python.exe bench\p7_duel.py --reps 50    # vs OpenVINO NPU，同轮打乱顺序
-.\.venv\Scripts\python.exe bench\p7_opts_ab.py --model resnet18  # 编译选项 A/B
-.\.venv\Scripts\python.exe bench\selfcheck.py            # 快检 7 项，约 35 s
-.\.venv\Scripts\python.exe bench\selfcheck.py --full     # 全量 12 项，约 3 分钟（发布闸：退出码 0/1）
-.\.venv\Scripts\python.exe bench\report.py               # 生成 docs/performance.md
-.\.venv\Scripts\python.exe -m pytest tests -q             # 35 项
+.\.venv\Scripts\python.exe bench\p7_duel.py --reps 50     # vs OpenVINO NPU，同轮打乱顺序
+.\.venv\Scripts\python.exe bench\selfcheck.py             # 快检 7 项
+.\.venv\Scripts\python.exe bench\selfcheck.py --full      # 全量 12 项（发布闸）
+.\.venv\Scripts\python.exe -m pytest tests -q             # 62 项
 ```
 
-每个脚本都落一份同名 `.json`，数字以文件为准；进度与取舍记录在
+每个基准脚本会落一份同名 `.json`，数字以文件为准；进度与取舍记录在
 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 结构
 
 ```
-npuforge/
+npux/
   vcl.py            IR → blob，直调 openvino_intel_npu_compiler_loader.dll
   zero.py           blob → NPU，走 ZE_extension_graph DDI
   loader.py         nf.load 统一入口、桶化、内存预检、溢出回退
-  coverage.py       覆盖率（层数 / 类型两套口径）
-  compat.py         blob compatibility_string 预检
-  frontend/         ONNX 前端、IR 导出、图重写、RNN 分解
+  frontend/         ONNX 前端、IR 导出、图重写、RNN 分解、架构构造器
   backends/         npu / cpu / gpu
   schedule/         代价模型与 DP 切分
-bench/              可复现脚本与 json 结果
-docs/               roadmap（进度权威）、goal、coverage_gap、blob_re、painpoints
-tests/              35 项单测
+  diffusion/        SDXL 动态 UNet、共享权重池、分段/布局/LoRA
+  dynamic/          WeightPack、SegmentGraph、RoutePlan、CLI、HTTP、ComfyUI hooks
+comfy_plugin/
+  ComfyUI-NPUX/     ComfyUI 插件：prestartup、节点、配置模板
+bench/              可复现脚本与结果
+docs/               roadmap（进度权威）、goal、coverage_gap、blob_re、generic_weightpack_phase1
+tests/              62 项单测
 ```
 
 ## 已知限制
 
+- 任意模型通用路径目前只接了独立 NPU executor；通用段级 GPU/CPU executor 与自动 RoutePlan
+  仍在 Phase 2，当前真正的 NPU+GPU 并行由 SDXL/ComfyUI 专用路径提供。
+- SDXL ComfyUI 插件绑定单一 SDXL checkpoint、单一池与 240×135 latent（1080×1920 竖图）；
+  换 checkpoint/LoRA 需要重新建池并重启 ComfyUI。
 - Meteor Lake NPU **不支持动态 shape**，必须 bucketing；桶外默认回 CPU。
 - blob 只能用同一代编译器产（compatibility_string `compiler=8.4;npu=3720`）。
 - NPU IO 不吃 int64，边界统一转 int32 再转回。
-- 自研 OpenCL GPU 内核只覆盖部分算子，性能未达交付线，默认关闭。
+- 自研 OpenCL GPU 内核只覆盖部分算子，默认关闭；SDXL 并行中的 GPU 分支走 PyTorch XPU。
 - 单个 `Model` 不是线程安全的：命令列表与 IO 槽位复用，多线程请各自 `nf.load` 一份。
-- `copy_output=False` 返回内部槽位视图，只在下一次 `run` 前有效；跨轮保留用默认值。
-- 不重写 vpux 编译器、不改驱动/固件；blob 逆向已收尾，结论在 `docs/blob_re.md`。
+- 不重写 vpux 编译器、不改驱动/固件；blob 逆向结论见 `docs/blob_re.md`。

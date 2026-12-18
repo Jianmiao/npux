@@ -7,8 +7,8 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.cl import CL
-from npuforge.cl import kernels as K
+from npux.cl import CL
+from npux.cl import kernels as K
 
 # (H, Cin, Cout) —— resnet layer3 / layer4 的典型形状
 CASES = [(7, 512, 512), (14, 512, 512), (14, 256, 256)]

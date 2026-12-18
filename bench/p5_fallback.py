@@ -12,7 +12,7 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-import npuforge as nf  # noqa: E402
+import npux as nf  # noqa: E402
 
 P = os.path.join(ROOT, "bench", "artifacts", "p5", "abs_relu.onnx")
 x = np.random.RandomState(0).randn(1, 8).astype(np.float32)

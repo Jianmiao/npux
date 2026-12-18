@@ -10,8 +10,8 @@ sys.path.insert(0, ROOT)
 
 import openvino as ov
 
-from npuforge.frontend.ir_export import export_ir
-from npuforge.ir import GraphBuilder
+from npux.frontend.ir_export import export_ir
+from npux.ir import GraphBuilder
 
 OUT = os.path.join(ROOT, "bench", "ir")
 os.makedirs(OUT, exist_ok=True)

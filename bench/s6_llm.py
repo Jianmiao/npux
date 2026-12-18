@@ -12,12 +12,12 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.backends.cpu import CpuCompiled
-from npuforge.backends.gpu import GpuBackend
-from npuforge.backends.npu import NpuBackend
-from npuforge.frontend.builders import llama
-from npuforge.frontend.builders import common as C
-from npuforge.llm import LLMEngine
+from npux.backends.cpu import CpuCompiled
+from npux.backends.gpu import GpuBackend
+from npux.backends.npu import NpuBackend
+from npux.frontend.builders import llama
+from npux.frontend.builders import common as C
+from npux.llm import LLMEngine
 
 rng = np.random.default_rng(101)
 
@@ -202,7 +202,7 @@ json.dump(rep, open(p, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
 print("saved ->", p)
 
 # ---------------- C. weight-only 量化 ----------------
-from npuforge.quant import quantize_state_dict
+from npux.quant import quantize_state_dict
 
 qrep = {}
 for bits in (8, 4):

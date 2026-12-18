@@ -7,8 +7,8 @@ import sys
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.backends.gpu.cl_dev import DevExec
-from npuforge.ir import GraphBuilder
+from npux.backends.gpu.cl_dev import DevExec
+from npux.ir import GraphBuilder
 
 rng = np.random.RandomState(0)
 M, K1, N1 = 128, 768, 768
@@ -40,8 +40,8 @@ cos = float((out.ravel() @ ref.ravel()) / (np.linalg.norm(out) * np.linalg.norm(
 print(f"DevExec: max_abs={np.abs(out-ref).max():.3e} cos={cos:.8f}")
 
 # 同一张图走 Engine(gpu_cl) 也验一遍，确认 CompiledGraph 封装没错
-from npuforge.backends.gpu.cl_backend import ClGpuBackend
-from npuforge.engine import Engine
+from npux.backends.gpu.cl_backend import ClGpuBackend
+from npux.engine import Engine
 
 ClGpuBackend.CLAIM = ("MatMul", "Gemm", "Add")   # 只在这个脚本里放开 Add
 eng = Engine(enable=("gpu_cl",))

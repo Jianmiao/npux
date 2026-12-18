@@ -1,0 +1,10 @@
+{
+ "model": "bench/probe_models/dyn_batch.onnx",
+ "fold": true,
+ "dynamic_blocked": true,
+ "error": "输入 x 的 shape 不是完全静态: (-1, 16)；Meteor Lake NPU 不支持动态 shape，请先用 bucketing 固化",
+ "layers_total": null,
+ "layers_on_npu": 0,
+ "coverage": null,
+ "hint": "用 nf.load(..., buckets=[...]) 固化维度"
+}

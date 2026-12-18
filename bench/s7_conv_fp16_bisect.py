@@ -4,11 +4,11 @@ import sys
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.backends.gpu.cl_backend import ClGpuBackend
-from npuforge.backends.gpu.cl_dev import DevExec
-from npuforge.backends.gpu.cl_ops import _OPS
-from npuforge.engine import Engine
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.backends.gpu.cl_backend import ClGpuBackend
+from npux.backends.gpu.cl_dev import DevExec
+from npux.backends.gpu.cl_ops import _OPS
+from npux.engine import Engine
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 ClGpuBackend.CLAIM = tuple(_OPS)
 ClGpuBackend.ALLOW_CONV = True

@@ -1,0 +1,322 @@
+"""通用分段执行器：把 manifest/WeightPack 里的 segments 当 DAG 调度到不同后端。
+
+与 SDXL 专用 ``DynamicUNetRuntime`` 的区别：
+* 不假设段名（in4_tr/out1/mid 等）或固定 UNet 拓扑；
+* 段间连线由输出/输入张量名自动推导（也支持显式 graph inputs/outputs）；
+* 通过 ``SegmentExecutor`` 接口把 NPU / GPU / CPU / 测试 fake 后端解耦；
+* ``RoutePlan`` 记录每段设备分配，后续接入代价模型即可自动生成切分方案。
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+import time
+from typing import Any, Callable, Iterable, Mapping
+
+import numpy as np
+
+
+class SegmentGraphError(ValueError):
+    """分段图结构错误（断线、重复输出、环、策略引用未知段等）。"""
+
+
+class SegmentExecutor:
+    """段执行后端接口：输入段描述 + 激活 feeds，返回 {输出名: ndarray}。"""
+
+    name = "base"
+
+    def run_segment(self, segment: dict, feeds: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        raise NotImplementedError
+
+
+class NPUExecutor(SegmentExecutor):
+    """用 DynamicModelRuntime 在 NPU 上执行单个 segment（权重零拷贝绑池）。"""
+
+    name = "npu"
+
+    def __init__(self, runtime):
+        self.runtime = runtime
+
+    def run_segment(self, segment: dict, feeds: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        seg_name = segment["name"] if isinstance(segment, dict) else str(segment)
+        return self.runtime.call(seg_name, **feeds)
+
+
+class CallableExecutor(SegmentExecutor):
+    """函数式后端适配器：fn(segment_name, feeds) -> {out: ndarray}。
+
+    用于测试、CPU 参考实现，或把 GPU 侧自定义执行逻辑接进同一张 SegmentGraph。
+    """
+
+    def __init__(self, fn: Callable[[str, dict[str, np.ndarray]], dict[str, np.ndarray]],
+                 name: str = "callable"):
+        self.fn = fn
+        self.name = name
+
+    def run_segment(self, segment: dict, feeds: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        return self.fn(segment["name"], dict(feeds))
+
+
+@dataclass
+class RoutePlan:
+    """段级设备路由：默认设备 + 逐段覆盖。"""
+
+    default: str = "npu"
+    overrides: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def from_obj(cls, obj) -> "RoutePlan":
+        if obj is None:
+            return cls()
+        if isinstance(obj, RoutePlan):
+            return obj
+        if isinstance(obj, str):
+            return cls(default=obj)
+        if isinstance(obj, dict):
+            # 两种写法：{"default": "npu", "segments": {"a": "gpu"}} 或 {"segments": {...}}；
+            # 也允许直接 {段名: 设备}（但含 default/segments 键时按完整格式解析）。
+            if "default" in obj or "segments" in obj or "overrides" in obj:
+                ov = obj.get("overrides", obj.get("segments", {})) or {}
+                return cls(default=str(obj.get("default", "npu")), overrides={str(k): str(v) for k, v in ov.items()})
+            return cls(default="npu", overrides={str(k): str(v) for k, v in obj.items()})
+        raise TypeError(f"无法解析 RoutePlan：{type(obj).__name__}")
+
+    def device_for(self, segment_name: str) -> str:
+        return self.overrides.get(segment_name, self.default)
+
+    def validate(self, segment_names: Iterable[str]) -> None:
+        known = set(segment_names)
+        unknown = [k for k in self.overrides if k not in known]
+        if unknown:
+            raise SegmentGraphError(f"RoutePlan 引用了不存在的 segment：{unknown}")
+
+    def to_dict(self) -> dict:
+        return {"default": self.default, "segments": dict(self.overrides)}
+
+
+def _io_name(item) -> str:
+    if isinstance(item, str):
+        return item
+    if isinstance(item, dict) and item.get("name"):
+        return str(item["name"])
+    raise SegmentGraphError(f"无法解析张量描述：{item!r}")
+
+
+class SegmentGraph:
+    """由 manifest segments 构建的张量级 DAG。"""
+
+    def __init__(self, segments: list[dict], *, inputs: list[str] | None = None,
+                 outputs: list[str] | None = None):
+        if not segments:
+            raise SegmentGraphError("SegmentGraph 需要至少一个 segment")
+        self.segments = list(segments)
+        self.seg_by_name: dict[str, dict] = {}
+        self.seg_order: list[str] = []
+        producer: dict[str, str] = {}
+        segment_inputs: dict[str, list[str]] = {}
+        segment_outputs: dict[str, list[str]] = {}
+        for seg in self.segments:
+            nm = seg.get("name")
+            if not nm:
+                raise SegmentGraphError("segment 缺少 name")
+            if nm in self.seg_by_name:
+                raise SegmentGraphError(f"segment 名重复：{nm!r}")
+            self.seg_by_name[nm] = seg
+            self.seg_order.append(nm)
+            ins = [_io_name(i) for i in seg.get("inputs", [])]
+            outs = [_io_name(o) for o in seg.get("outputs", [])]
+            if len(set(ins)) != len(ins):
+                raise SegmentGraphError(f"segment {nm!r} 输入名重复：{ins}")
+            if len(set(outs)) != len(outs):
+                raise SegmentGraphError(f"segment {nm!r} 输出名重复：{outs}")
+            for o in outs:
+                if o in producer:
+                    raise SegmentGraphError(
+                        f"输出张量 {o!r} 被多个 segment 生产（{producer[o]!r} 与 {nm!r}）；"
+                        "通用 DAG 需要唯一张量名，SDXL 专用分段请走 DynamicUNetRuntime"
+                    )
+                producer[o] = nm
+            segment_inputs[nm] = ins
+            segment_outputs[nm] = outs
+
+        if inputs is None:
+            derived_in = []
+            seen_in = set()
+            for seg_name in self.seg_order:
+                for t in segment_inputs[seg_name]:
+                    if t not in producer and t not in seen_in:
+                        seen_in.add(t)
+                        derived_in.append(t)
+            inputs = derived_in
+        if outputs is None:
+            consumed = {t for ins in segment_inputs.values() for t in ins}
+            derived_out = []
+            seen_out = set()
+            for seg_name in self.seg_order:
+                for t in segment_outputs[seg_name]:
+                    if t not in consumed and t not in seen_out:
+                        seen_out.add(t)
+                        derived_out.append(t)
+            outputs = derived_out
+
+        self.inputs = list(inputs)
+        self.outputs = list(outputs)
+        for t in self.inputs:
+            if t in producer:
+                raise SegmentGraphError(f"图输入 {t!r} 同时由 segment {producer[t]!r} 生产")
+        for t in self.outputs:
+            if t not in producer:
+                raise SegmentGraphError(f"图输出 {t!r} 没有任何 segment 生产")
+
+        # 校验每个 segment 输入：要么是图输入，要么被其他 segment 生产
+        for seg_name, ins in segment_inputs.items():
+            for t in ins:
+                if t not in producer and t not in self.inputs:
+                    raise SegmentGraphError(
+                        f"segment {seg_name!r} 的输入 {t!r} 既不是图输入也没有生产者"
+                    )
+
+        # Kahn 拓扑排序；同层按 manifest 顺序稳定输出
+        deps: dict[str, set[str]] = {}
+        users: dict[str, list[str]] = {nm: [] for nm in self.seg_order}
+        for seg_name in self.seg_order:
+            d = set()
+            for t in segment_inputs[seg_name]:
+                p = producer.get(t)
+                if p is not None and p != seg_name:
+                    d.add(p)
+            deps[seg_name] = d
+            for p in d:
+                users[p].append(seg_name)
+        indeg = {nm: len(d) for nm, d in deps.items()}
+        order_index = {nm: i for i, nm in enumerate(self.seg_order)}
+        ready = deque(sorted([nm for nm, v in indeg.items() if v == 0], key=lambda n: order_index[n]))
+        topo: list[str] = []
+        while ready:
+            nm = ready.popleft()
+            topo.append(nm)
+            for u in sorted(users[nm], key=lambda n: order_index[n]):
+                indeg[u] -= 1
+                if indeg[u] == 0:
+                    ready.append(u)
+            # 保持稳定：按 manifest 原始顺序重排当前可执行队列
+            ready = deque(sorted(ready, key=lambda n: order_index[n]))
+        if len(topo) != len(self.seg_order):
+            cyclic = [nm for nm, v in indeg.items() if v > 0]
+            raise SegmentGraphError(f"SegmentGraph 存在环，涉及 segment：{cyclic}")
+        self.topo_order = topo
+
+    @classmethod
+    def from_manifest(cls, manifest: Mapping[str, Any], *,
+                      inputs: list[str] | None = None,
+                      outputs: list[str] | None = None) -> "SegmentGraph":
+        m_in = manifest.get("inputs")
+        m_out = manifest.get("outputs")
+        if inputs is None and m_in:
+            inputs = [_io_name(x) for x in m_in]
+        if outputs is None and m_out:
+            outputs = [_io_name(x) for x in m_out]
+        return cls(list(manifest.get("segments") or []), inputs=inputs, outputs=outputs)
+
+    @classmethod
+    def from_pack(cls, pack_or_path) -> "SegmentGraph":
+        from .weightpack import WeightPack
+
+        pack = pack_or_path if isinstance(pack_or_path, WeightPack) else WeightPack.load(pack_or_path)
+        return cls.from_manifest(pack.to_manifest())
+
+    def resolve_executors(self, executors) -> tuple[dict[str, SegmentExecutor], SegmentExecutor | None]:
+        """接受单个 executor、dict[设备名, executor] 或 dict[段名, executor]。"""
+        if isinstance(executors, SegmentExecutor) or hasattr(executors, "run_segment"):
+            return {}, executors
+        if isinstance(executors, Mapping):
+            if not executors:
+                raise SegmentGraphError("executors 为空")
+            # 若键都是 segment 名，按段直派；否则按设备名路由
+            if all(k in self.seg_by_name for k in executors):
+                return {k: v for k, v in executors.items()}, None
+            return {str(k): v for k, v in executors.items()}, None
+        raise TypeError(f"不支持的 executors 类型：{type(executors).__name__}")
+
+    def run(self, executors, feeds: Mapping[str, np.ndarray],
+            plan: RoutePlan | str | dict | None = None,
+            *, record: list[dict] | None = None) -> dict[str, np.ndarray]:
+        """按拓扑顺序执行全图。
+
+        ``executors``:
+          - 单个 executor（所有段共用；plan 被忽略）；
+          - ``{设备名: executor}``：按 plan 的 ``device_for(seg)`` 选后端；
+          - ``{段名: executor}``：逐段直派（未出现的段缺省走 plan）。
+        """
+        plan = RoutePlan.from_obj(plan)
+        plan.validate(self.seg_by_name.keys())
+        by_seg, universal = self.resolve_executors(executors)
+        vals: dict[str, np.ndarray] = {}
+        missing = [t for t in self.inputs if t not in feeds]
+        if missing:
+            raise SegmentGraphError(f"缺少图输入：{missing}（需要 {self.inputs}）")
+        for t in self.inputs:
+            vals[t] = feeds[t]
+
+        for seg_name in self.topo_order:
+            seg = self.seg_by_name[seg_name]
+            seg_in = [_io_name(i) for i in seg.get("inputs", [])]
+            seg_feeds = {}
+            for t in seg_in:
+                if t not in vals:
+                    raise SegmentGraphError(f"segment {seg_name!r} 缺少输入 {t!r}")
+                seg_feeds[t] = vals[t]
+            if universal is not None:
+                ex = universal
+                dev = getattr(ex, "name", "custom")
+            else:
+                dev = plan.device_for(seg_name)
+                ex = by_seg.get(seg_name) or by_seg.get(dev)
+                if ex is None:
+                    raise SegmentGraphError(
+                        f"segment {seg_name!r} 被分配到设备 {dev!r}，但没有对应 executor；"
+                        f"可用设备/段：{list(by_seg)}"
+                    )
+            t0 = time.perf_counter()
+            out = ex.run_segment(seg, seg_feeds)
+            if not isinstance(out, Mapping):
+                raise SegmentGraphError(f"segment {seg_name!r} 的 executor 未返回 dict")
+            seg_out = [_io_name(o) for o in seg.get("outputs", [])]
+            for t in seg_out:
+                if t not in out:
+                    raise SegmentGraphError(f"segment {seg_name!r} 未返回输出 {t!r}（实际 {list(out)}）")
+                vals[t] = np.asarray(out[t])
+            if record is not None:
+                record.append({
+                    "segment": seg_name,
+                    "device": dev,
+                    "wall_s": round(time.perf_counter() - t0, 6),
+                    "outputs": list(seg_out),
+                })
+        missing_out = [t for t in self.outputs if t not in vals]
+        if missing_out:
+            raise SegmentGraphError(f"缺少图输出：{missing_out}")
+        return {t: vals[t] for t in self.outputs}
+
+
+def run_pack(pack_path: str, feeds: Mapping[str, np.ndarray], *,
+             plan: RoutePlan | str | dict | None = None,
+             record: list[dict] | None = None,
+             runtime_kwargs: dict | None = None,
+             log=print) -> tuple[dict[str, np.ndarray], dict]:
+    """独立 CLI/脚本入口：加载 WeightPack → NPU 池 runtime → 执行全图 → 关闭。"""
+    from .weightpack import WeightPack
+
+    pack = WeightPack.load(pack_path)
+    info = pack.validate()
+    graph = SegmentGraph.from_manifest(pack.to_manifest())
+    rt = pack.open_runtime(**(runtime_kwargs or {}))
+    try:
+        rec = record if record is not None else []
+        outs = graph.run({"npu": NPUExecutor(rt)}, feeds, plan=plan, record=rec)
+        stats = {"pack": info, "graph_inputs": graph.inputs, "graph_outputs": graph.outputs,
+                 "topo_order": graph.topo_order, "record": rec}
+        return outs, stats
+    finally:
+        rt.close()

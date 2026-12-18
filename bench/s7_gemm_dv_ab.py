@@ -8,8 +8,8 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.backends.gpu.cl_dev import DevExec
-from npuforge.ir import GraphBuilder
+from npux.backends.gpu.cl_dev import DevExec
+from npux.ir import GraphBuilder
 
 rng = np.random.RandomState(0)
 

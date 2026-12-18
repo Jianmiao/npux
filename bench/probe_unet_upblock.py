@@ -18,7 +18,7 @@ from safetensors import safe_open
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from npuforge.diffusion.unet import CTX_DIM, UpBlock, _load_res, _load_tr  # noqa: E402
+from npux.diffusion.unet import CTX_DIM, UpBlock, _load_res, _load_tr  # noqa: E402
 
 CKPT = r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors"
 PREFIX = "model.diffusion_model."
@@ -69,8 +69,8 @@ def main():
     print(f"ONNX {len(buf.getvalue()) / 1024 / 1024:.0f} MB  导出 {time.perf_counter() - t0:.1f}s（内存内）")
 
     import onnx
-    from npuforge.backends.npu import NpuBackend
-    from npuforge.frontend.onnx_frontend import OnnxFrontend
+    from npux.backends.npu import NpuBackend
+    from npux.frontend.onnx_frontend import OnnxFrontend
 
     graph = OnnxFrontend().load_proto(onnx.load_from_string(buf.getvalue()), name=f"up{args.idx}")
     print(f"IR 节点 {len(graph.ops)}")

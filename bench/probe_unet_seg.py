@@ -18,8 +18,8 @@ from safetensors import safe_open
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from npuforge import zero  # noqa: E402
-from npuforge.diffusion import seg_compile as SC  # noqa: E402
+from npux import zero  # noqa: E402
+from npux.diffusion import seg_compile as SC  # noqa: E402
 
 CKPT = r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors"
 
@@ -27,17 +27,24 @@ CKPT = r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「�
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--latent", type=int, default=8)
+    ap.add_argument("--height", type=int, default=0)
+    ap.add_argument("--width", type=int, default=0)
     ap.add_argument("--dtype", default="float16")
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--skip-ref", action="store_true")
+    ap.add_argument("--ref", action="store_true", help="另外跑一遍 torch CPU 参考（大分辨率会非常慢）")
     ap.add_argument("--trace", action="store_true")
     args = ap.parse_args()
 
+    latent = (args.height // 8, args.width // 8) if args.height else args.latent
+    # 三次下采样要求 latent 边长是 8 的倍数；1080x1920 -> 135x240，135 要补到 136。
+    # 补边用零，跑完再裁回真尺寸（ComfyUI 也是这么干的）。
+    raw = (latent, latent) if isinstance(latent, int) else latent
+    latent = tuple(((v + 7) // 8) * 8 for v in raw)
     with safe_open(CKPT, framework="pt") as f:
         segs = SC.scan(f)
     print(f"{len(segs)} 段：{[s[0] for s in segs]}")
 
-    blobs, report, wall = SC.compile_parallel(CKPT, segs, args.latent, args.dtype, args.workers)
+    blobs, report, wall = SC.compile_parallel(CKPT, segs, latent, args.dtype, args.workers)
     print(f"并行编译墙钟 {wall:.0f}s  blob 合计 {sum(len(b) for b in blobs.values())/2**20:.0f} MB")
 
     rt = zero.Runtime()
@@ -56,13 +63,13 @@ def main():
         return next(iter(net.run(feeds).values()))
 
     torch.manual_seed(0)
-    L = args.latent
-    x = torch.randn(1, 4, L, L)
+    lh, lw = latent if isinstance(latent, tuple) else (latent, latent)
+    x = torch.randn(1, 4, lh, lw)
     ctx = torch.randn(1, 77, 2048) * 0.5
     y = torch.randn(1, 2816)
 
-    if args.skip_ref:
-        from npuforge.diffusion.unet import load_sdxl_unet
+    if args.ref:
+        from npux.diffusion.unet import load_sdxl_unet
         with safe_open(CKPT, framework="pt") as f:
             m = load_sdxl_unet(f)
         with torch.no_grad():
@@ -95,9 +102,14 @@ def main():
     for i in range(n_up):
         h = call(f"out{i}", x=h, skip=skips[i], emb=emb_t.numpy(), ctx=ctx.numpy())
     out = call("out", x=h)
-    print(f"整条 UNet {time.perf_counter()-t0:.1f}s  输出 {out.shape}  absmax {np.abs(out).max():.3f}")
+    print(f"整条 UNet {time.perf_counter()-t0:.1f}s  输出 {out.shape}（未裁）  absmax {np.abs(out).max():.3f}")
+    rh, rw = raw if len(raw) == 2 else (raw[0], raw[0])
+    if rh != latent[0] or rw != latent[1]:
+        old = out
+        out = out[:, :, :rh, :rw]
+        print(f"裁回 {out.shape}  边缘差 {np.abs(old[:, :, :rh, :rw] - out).max():.1e}")
 
-    if not args.skip_ref:
+    if args.ref:
         d = np.abs(out - ref)
         print(f"最大误差 {d.max():.4e}  相对 {d.max()/np.abs(ref).max():.3e}  平均 {d.mean():.4e}")
 

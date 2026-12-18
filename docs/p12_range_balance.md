@@ -54,7 +54,7 @@ NPU   : 65504   65504   65504   40000   20000    4000   65504   36000
 
 ## 四、实现
 
-`npuforge/ir/range.py`，四个阶段：
+`npux/ir/range.py`，四个阶段：
 
 - `calibrate(graph, feeds)`：用 numpy 执行器跑真实样本，记录每个张量 absmax。
   复用 `backends.cpu.executor.OPS`，不另写一套语义；全程内存内。
@@ -220,7 +220,7 @@ VAE 多花 4 s 约等于 **2%**，可以接受。显存两者一样（3.57 GB）
 latent 从 NPU 搬到 GPU 只有 253 KB，单次 0.26 ms，忽略不计——
 "VAE 留在 GPU"这条路本身不产生额外搬运成本。
 
-落地：`npuforge/diffusion/vae.py`，`VaeDecoder(dtype="bfloat16")`，
+落地：`npux/diffusion/vae.py`，`VaeDecoder(dtype="bfloat16")`，
 `DEFAULT_DTYPE = "bfloat16"`，另一档 `float16` / `float32` 随时可切。
 权重直接从 checkpoint 读，不落盘、不留第二份副本。
 
@@ -433,7 +433,7 @@ in5 10.388(9.445) / in6 12.847(12.992) / in7 5669.5(14.547!) / FINAL 1.403(3.234
 - 修完 Downsample 后 `in4_res` 对得上（3.6e-3），`in4_tr` 相对 21% → **SpatialTransformer 错**；
   1280 级 `in7_tr` 放大到 4009（真值 14.5），即 NaN 的真正来源。
 
-### 三处 bug（全部修在 `npuforge/diffusion/unet.py`）
+### 三处 bug（全部修在 `npux/diffusion/unet.py`）
 1. **Downsample**：ComfyUI 是 `conv3x3 stride2 padding=1`（对称补零）；我们原来是「右下补边 + conv 无 pad」。
    → 改成 `nn.Conv2d(..., stride=2, padding=1)`，forward 直通。
 2. **self-attention 的 k/v 取错**：`BasicTransformerBlock` 里 ComfyUI 是
@@ -472,3 +472,78 @@ comfy_unet_structure.py / unet_stages_mine.py / unet_cmp_stages.py / unet_vs_gol
 即整条 SDXL UNet 在真 NPU 上（f16 存储 + f16 计算）与 GPU fp16 的差在 0.5% 量级，
 **已经具备接采样器的精度条件**。下一步：LoRA 感知编译（把 Hyper-SDXL 8 步 LoRA 0.8 与月狐娘 LoRA 0.8 合进权重再编 blob）+ 采样循环，
 再谈 NPU/GPU 分工并行。
+
+## 十八、blob 到底是什么：ELF64 容器解剖（2026-12-16）
+
+新脚本 `bench/blob_lens.py` 直接读编译产物的 ELF 段表（不解机器码、不碰签名），
+在 1080×1920 的 `conv_in`（65,096 B）上得到：
+
+| 段 | 类型 | 大小 | 是什么 |
+|---|---|---|---|
+| `.metadata` | 私有 2326440618 | 19,952 | 图的 IR：平台名 `NPU3720`、层名 `/Conv`、张量名 `y/sink` |
+| `.text.dmaTasks0/1` | PROGBITS | 640×2 | DMA 任务链（每条网络一份） |
+| `.text.BarrierConfigs` | PROGBITS | 72 | DPU/DMA 之间的屏障配置 |
+| `.text.MappedInference` | PROGBITS | 448 | 整个网络的执行顺序表 |
+| `.text.DPUInvariants` / `DPUVariants` | PROGBITS | 1,216 / 256 | DPU 指令（不变体 / 变体） |
+| `.data.ConstIO` | PROGBITS | 35,840 | **权重**（占 55%） |
+| `.data.BuffersIO` | NOBITS | 512 | 运行时激活区，blob 里不占字节，加载时才分配 |
+| `.rlt.*` | REL | 11 个 | 重定位表，加载时按实际地址打补丁 |
+| `.note.LoaderABIVersion` / `compatibility_string` | NOTE | 32 / 45 | 加载器 ABI 与兼容串 |
+
+两个硬结论：
+
+1. **权重是被重排过的**。把 checkpoint 里 `input_blocks.0.0.weight`（320×4×3×3, f16）
+   按各种转置去 ConstIO 里找，只有 `(0,2,3,1)`（OIHW→**OHWI**）能逐字节命中，偏移 5120。
+   也就是说权重不是「原样拷进去」，而是按 DPU 的（输出通道主序、输入通道最内）布局重排 + 对齐填充，
+   35,840 B 对原始 23,680 B 的 1.51 倍差额就是填充。**这就是换权重必须重编的物理原因**。
+2. **调度在编译期就定死了**：DMA 任务、屏障、`MappedInference` 顺序表全在 blob 里，
+   运行时不做算子调度，只按表下发。所以编译慢的 92 s 花在 tiling/CMX 分配/DMA 流水/重定位上，
+   这部分是 Intel 编译器的黑盒，我们这层没有可优化空间，只有缓存与并行。
+
+编译耗时拆解（mid 段，136×240，763 MB 权重）：vcl 编译 92 s（80%）、ONNX 导出 14 s、
+前端 lowering 4 s、IR 导出 3 s；`debug_level=0` 无收益（83 s vs 92 s，噪声级）。
+
+配套落地：`seg_compile.py` 增加 blob 落盘缓存（键 = checkpoint 大小 + 段名 + latent + dtype + LoRA 文件指纹），
+命中直接读回；实测第二次 `hit 0.00s`。设 `NPUX_BLOB_CACHE=0` 关闭，目录 `artifacts/blobs/`。
+
+## 十九、再往深一层：符号表、描述符步长、SHAVE 内核段（2026-12-16）
+
+样本：`conv_in`（8×8，65 KB）与 `mid`（136×240，829.7 MB，编译 118 s）。工具 `bench/blob_deep.py`、`bench/mk_blob.py`。
+
+**1. 符号表就是它的「网络清单」。** `.symstrtab` 里 10 个名字：
+`x`、`/Conv`、`sym_bufferSection`、`sym_constSection`、`sym_dmaSection0/1`、`sym_barrierSection`、
+`sym_inVariantsSection`、`sym_variantsSection`、`MappedInference_entry`。
+`.symtab.input/output` 里的 size 就是张量的真实字节数：8×8 时 input **512 B**（4×8×8×f16）、
+output **40,960 B**（320×8×8×f16）——**shape 是烧死在 blob 里的**，这一条从字节上得到确认。
+
+**2. metadata 不是 protobuf，是定长记录表。** 头 32 B：`{0x20, 0x220, 0x1, 0x200}`，
+后接 16 字节平台串 `NPU3720`、网络名 `seg`（就是 `OnnxFrontend(name="seg")` 传进去的），
+之后每个算子一条 **832 B 定长记录**，记录头 256 B 是算子名（`/Conv`），
+随后是小整数与两个指向描述符表的偏移（conv_in 里是 `0x5b0` / `0x730`）。
+
+**3. DMA 描述符 128 B 一条，编号从 1 单调递增**（用「首字段==序号」扫步长，128 时 50/50 全中）。
+mid 一个 block 一次前向 = **33,004 + 22,589 = 55,593 条 DMA**。
+这就是「编译 118 s / 运行 28.7 s」的真实内容：编译器在静态排 5.5 万次搬运。
+
+**4. 它不是纯 DPU 跑的。** mid 比 conv_in 多出这些段：
+
+| 段 | 大小 | 含义 |
+|---|---|---|
+| `.text.KernelText` | 102,208 B | SHAVE 激活内核的指令（熵 6.70，非 zlib/lzma、无内嵌 ELF、尾部补零） |
+| `.text.KernelParams` | 3,534,324 B | 每次调用的参数块 |
+| `.text.ActKernelInvocations` | 883,712 B | 内核调用表 |
+| `.text.ActKernelRanges` | 331,392 B | 张量区间表 |
+| `.text.actKernelRtConfigSec` | 6,112 B | 运行时配置 |
+| `.text.DPUInvariants` / `DPUVariants` | 8,091,264 / 1,778,944 B | DPU 指令（不变体 / 变体） |
+| `.data.BuffersIO` | NOBITS 127.0 MB | 激活区，加载时才分配 |
+| `.data.ConstIO` | 792 MB | 权重（占 blob 95.5%） |
+
+即：**卷积/矩阵乘走 DPU，SiLU/softmax/LayerNorm 这类走 SHAVE 内核**，两条流水由 `.text.MappedInference`
+和 `.text.BarrierConfigs` 串起来。所谓「NPU 一次前向」，实际是 DPU + 8 个 SHAVE + DMA 的静态排程。
+
+**5. 版本指纹与校验方式。** `compatibility_string` 内容是
+`compiler=8.4;npu=3720;t=2;elf=1.2.0;mi=7.0.4`（编译器 8.4 / 平台 3720 / 2 tiles / ELF ABI 1.2.0 /
+MappedInference 7.0.4），`.note.MappedInferenceVersion` 里是 `MIV` v7。
+**blob 里没有签名段**，加载器只按 ABI 串与 platform 做兼容性校验——格式上没有密码学门槛。
+`tiles` 是编译参数：同一段 `tiles=1` 只产出 1 条 network（`.text.dmaTasks0`），`tiles=2` 产出 2 条，
+`tiles=4` 也还是 2 条（该平台物理上就 2 个 tile）。

@@ -259,7 +259,7 @@ def build():
 
 
 def main():
-    from npuforge.coverage import report
+    from npux.coverage import report
 
     cases = build()
     rows = {}
@@ -383,7 +383,7 @@ def main():
             # 3) 真跑一次 NPU 对拍
             if ref is not None:
                 try:
-                    import npuforge as nf
+                    import npux as nf
 
                     seed = {k: v.copy() for k, v in feeds.items()
                             if not any(i.name == k for i in onnx.load(path).graph.initializer)}

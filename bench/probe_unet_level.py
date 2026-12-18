@@ -351,8 +351,8 @@ def main():
     print(f"ONNX {len(buf.getvalue())/1024/1024:.1f} MB  导出 {time.perf_counter()-t0:.2f}s（内存内）")
 
     import onnx
-    from npuforge.backends.npu import NpuBackend
-    from npuforge.frontend.onnx_frontend import OnnxFrontend
+    from npux.backends.npu import NpuBackend
+    from npux.frontend.onnx_frontend import OnnxFrontend
 
     graph = OnnxFrontend().load_proto(onnx.load_from_string(buf.getvalue()), name=f"level{args.level}")
     ops = Counter(o.type for o in graph.ops)

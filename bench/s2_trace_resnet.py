@@ -10,8 +10,8 @@ import openvino as ov
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
 
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 SRC = os.path.join(ROOT, "models", "resnet18.onnx")
 TMP = os.path.join(ROOT, "bench", "ir", "trace")

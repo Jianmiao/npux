@@ -1,8 +1,8 @@
 import numpy as np, torch
 from safetensors import safe_open
-from npuforge.diffusion import seg_compile as SC
-from npuforge.diffusion.segments import compile_segment
-from npuforge import zero
+from npux.diffusion import seg_compile as SC
+from npux.diffusion.segments import compile_segment
+from npux import zero
 CKPT = r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors"
 with safe_open(CKPT, framework="pt") as f:
     segs = SC.scan(f)

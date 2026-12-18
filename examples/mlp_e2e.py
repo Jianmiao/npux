@@ -15,7 +15,7 @@ sys.path.insert(0, ROOT)
 import openvino as ov
 from openvino import opset13 as ops
 
-import npuforge as nf
+import npux as nf
 
 OUT = os.path.join(ROOT, "probe")
 os.makedirs(OUT, exist_ok=True)

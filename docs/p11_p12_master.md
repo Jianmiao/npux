@@ -79,7 +79,7 @@
 | W4 | 量化直通：int8 权重 + 图内 DequantizeLinear；int4 只做存储 | P11 W4 |
 | W5 | 模型攻坚：9B、Cohere、Swin | P11 W5 |
 | W6 | 运行时/缓存/CLI：blob key、`nf doctor/plan/run` | P11 W6 |
-| W8 | NPUForge IR / 通用虚拟指令集：NFIR、能力表、lowering、`nf.load` 零转译入口 | P11 W8 |
+| W8 | NPUX IR / 通用虚拟指令集：NFIR、能力表、lowering、`nf.load` 零转译入口 | P11 W8 |
 | V1 | ComfyUI 桥接：sidecar 协议、自定义节点、SDXL UNet 导出、单步对拍 | P12 C0/C1 |
 | V2 | 图像垂直：SDXL 512/1024 采样、Qwen-Image 2.1 Turbo、VAE 可选 | P12 C2–C5 |
 | W7 | 回归、报告、文档、打包 | P11 W7 + P12 文档 |
@@ -150,7 +150,7 @@ M1 和 M3 可以交替做：9B 编译等缓存时，跑 SDXL 导出；但不要�
 - **单 NPU、单机 31.5GB 内存**：9B f16 17.9GB、SDXL UNet 5.1GB、Qwen DiT f16 约 13GB；
   ComfyUI XPU 也在吃共享内存。编译 9B 时不要同时跑 ComfyUI 出图。
 - **编译 vs 执行争用**：VCL 编译吃 CPU/内存，ComfyUI 采样吃 XPU；用时间片，不并发压满。
-- **ComfyUI 环境隔离**：sidecar 用项目 venv；ComfyUI 节点只用 stdlib HTTP，不装 npuforge。
+- **ComfyUI 环境隔离**：sidecar 用项目 venv；ComfyUI 节点只用 stdlib HTTP，不装 npux。
 - **Qwen ConvRot**：私有量化格式，必须先按 `comfy_quant` 规则反量化；不直接把 U8/I8 喂 NPU。
 - **速度预期**：SDXL 单步“秒级”而非“毫秒级”；首版不设交互门槛，报告真实 s/step。
 - **范围控制**：不做全管线 NPU、不做视频扩散、不做训练、不逆向 vpux/驱动。
@@ -167,8 +167,8 @@ M1 和 M3 可以交替做：9B 编译等缓存时，跑 SDXL 导出；但不要�
 | 准入工具 | `bench/admission.py`、`bench/model_cards/*.json` |
 | 9B | `bench/p11_qwen35_9b_stream.py`、`bench/p11_qwen35_9b_int8.py` |
 | ASR | `bench/p11_cohere_asr.py` |
-| ComfyUI 节点 | `comfyui/NPUForgeBridge/` |
-| sidecar | `npuforge/comfy/server.py` |
+| ComfyUI 节点 | `comfyui/NPUXBridge/` |
+| sidecar | `npux/comfy/server.py` |
 | 图像对拍 | `bench/p12_sdxl_unet.py`、`bench/p12_sdxl_sample.py`、`bench/p12_qwen_image.py` |
 | 工作流 | `comfyui/workflows/sdxl_npu.json`、`qwen_image_21_turbo_npu.json` |
 | 回归/报告 | `bench/regression.py`、`docs/p11_report.md`、`docs/p12_report.md` |

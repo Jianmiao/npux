@@ -15,7 +15,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from npuforge.diffusion.vae import VaeDecoder, DTYPES  # noqa: E402
+from npux.diffusion.vae import VaeDecoder, DTYPES  # noqa: E402
 
 
 def main():

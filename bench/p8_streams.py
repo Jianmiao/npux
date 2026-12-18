@@ -19,7 +19,7 @@ sys.path.insert(0, ROOT)
 
 import numpy as np  # noqa: E402
 
-import npuforge as nf  # noqa: E402
+import npux as nf  # noqa: E402
 
 MODELS = {
     "resnet18": ("models/resnet18.onnx", "input", [1, 3, 224, 224]),

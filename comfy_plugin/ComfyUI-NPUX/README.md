@@ -1,0 +1,89 @@
+# ComfyUI-NPUX
+
+让 ComfyUI 界面控制 SDXL 采样是否启用 NPU、是否让 NPU 与 GPU 并行推理；
+GPU 与 NPU 共用同一份常驻 DRAM 原始权重池（`zeMemAllocHost`，5120MB）。
+
+## 为什么需要 prestartup
+
+`DynamicUNetRuntime` 必须在任何 `torch.xpu` 初始化 / ComfyUI 导入之前构造；
+ComfyUI 的自定义节点执行时机太晚，因此本插件通过 `prestartup_script.py`
+在 `main.py` 进入主流程前预建共享池与 NPU 图。启动后会常驻约 5.12GB
+DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
+
+## 安装
+
+把整个 `ComfyUI-NPUX` 目录放到 ComfyUI 的 `custom_nodes` 下，先复制
+`npux_config.example.json` 为 `npux_config.json`，再改成这台机器的实际路径
+（`npux_config.json` 是本机配置，不随仓库提交）：
+
+- `project_root`：NPUX 工程根（含 `npux` 包）
+- `checkpoint`：与池匹配的 SDXL checkpoint
+- `index`：`artifacts/blobs/136x240_dyn/index.json`
+- `loras`：`[[lora_path, scale], ...]`，必须与生成池时一致
+- `transpose`：true（池内 3x3 卷积核已空间转置，GPU 分支自动转置/裁剪）
+- `latent_height` / `latent_width`：240 / 135（对应 1920×1080；其他尺寸回退 GPU 分支）
+- `keep_heavy`：true（4 个重段/共享拓扑图常驻 NPU，稳态省约 1.9s/步，代价是多占约 5GB NPU 驱动 workspace）
+- `hybrid_positive`：true（并行模式下正向分支改为 NPU 跑 prefix + GPU 接续剩余 output_blocks 的混合流水）
+- `hybrid_stop_after`：`out1`（稳态时 NPU 跑到 output_blocks.1，GPU 跑 out2→out8 与 out；当前最优切分）
+- `hybrid_first_stop_after`：`out0`（配合 `warmup_gpu=true`，首步 NPU 只跑到 out0，让 GPU 冷启动后的尾段更短）
+- `warmup_gpu`：true（加载器返回后后台线程先跑一遍完整 UNet 预热 GPU 内核；与后续 CLIP 编码重叠，
+  采样 hook/纯 GPU 前向前会 join，确保不与共享 staging 争用）
+- `log_file`：启动与采样日志
+
+`enabled=false` 或环境变量 `NPUX_PLUGIN_DISABLE=1` 可跳过 prestartup（此时节点
+会提示共享池未就绪；需要重启 ComfyUI 才能重新预建）。
+
+> 注意：prestartup 会导入 torch（此时 torch.xpu 尚未初始化），ComfyUI `main.py` 之后会
+> 打印一次 `Torch already imported` 警告，这是预期行为；不要为消除警告而把 runtime
+> 构造挪到节点里，否则 `zero.Runtime()` 会报错。
+
+## 节点
+
+1. **NPUX SDXL 共享池加载器** `NPUXLoadSDXL`
+   - 输出 `MODEL / CLIP / VAE`
+   - MODEL 是 meta 设备构建的 SDXL UNet，池内 1672 个权重全部走块级 staging 从共享池取，
+     XPU 只常驻池外 `time_embed/label_emb` 约 14.6MB
+   - CLIP/VAE 只实读 `conditioner` / `first_stage_model` 约 1.8GB，不读取 5.1GB UNet
+   - `checkpoint` 必须与 `npux_config.json` 一致；切其他模型需要改配置并重启
+
+2. **NPUX 推理模式切换** `NPUXSetMode`
+   - 输入 `MODEL`、`enable_npu`、`npu_gpu_parallel`，输出克隆后的 `MODEL`
+   - 可接任意标准 `KSampler` / `SamplerCustom`
+   - `enable_npu=false`：纯 GPU（GPU 从共享池分块 staging）
+   - `enable_npu=true, npu_gpu_parallel=false`：NPU only（正负 CFG 分支都顺序走 NPU）
+   - `enable_npu=true, npu_gpu_parallel=true`：正向 NPU prefix（默认跑到 out1，首步 out0）+ 负向 GPU 并行，
+     随后 GPU 接续正向剩余 output_blocks（`hybrid_positive=true` 时）
+
+3. **NPUX KSampler** `NPUXSampler`
+   - 标准 KSampler 参数 + `enable_npu` + `npu_gpu_parallel`，单节点完成模式选择与采样
+
+4. **NPUX 状态** `NPUXStatus`
+   - 可单独放在画布上执行，同时返回 `STRING` 输出与 UI 文本（池大小、LoRA、keep_heavy、
+     hybrid 切分、驻留图数量、日志路径）
+
+## 推荐工作流
+
+`NPUX SDXL 共享池加载器` →
+`CLIP 文本编码 ×2` → `空 Latent (1080×1920)` →
+`NPUX KSampler`（或 `NPUX 推理模式切换` + 标准 `KSampler`）→
+`VAE 解码` → `保存图像`
+
+## 性能实测（ComfyUI 0.19.3，1080×1920，8步/10步，euler_ancestral/normal，cfg=1.8，seed=20261214）
+
+- 基线（旧配置 `keep_heavy=false`、无 hybrid、无 GPU 预热）8 步：
+  - GPU only：API wall 159.44s，采样约 131s（16.38s/it）
+  - NPU+GPU 纯并行（正向整段 NPU）：API wall 151.24s，采样合计 136.53s（稳态 NPU 16.2–16.3s，GPU 7.1–7.2s）
+  - NPU only：API wall 270.56s
+- 当前配置（`keep_heavy=true` + hybrid `out1` + 首步 `out0` + `warmup_gpu=true`）：
+  - 8 步并行：API wall **134.95s**，采样合计 **97.35s**（首步 13.82s，稳态约 11.9s）；相对 GPU-only 基线 API 省 24.5s（15.4%）、采样省 33.7s（25.7%）
+  - 10 步并行：API wall **155.56s**，采样合计 **117.41s**（首步 13.35s，稳态 11.48–11.84s，平均约 11.56s），达到 10 步采样 ≤120s、首步额外开销约 1.8s 的目标
+  - 8 步成图对比 GPU-only 基线：PSNR **25.95dB** / MAE 5.87 / maxabs 188（纯 NPU 并行基线为 23.65dB，混合切分后画面更接近 GPU）
+- 逐段剖析（`bench/profile_npu_segments.py`）：keep_heavy 使 22 张图常驻（run0 16.37s → run1 14.01s，稳态省约 1.9s），代价是多占约 5GB 驱动 workspace；当前 32GB 机器可承受。
+- 基准脚本：`comfy_plugin/comfy_plugin_bench.py`；逐段剖析：`bench/profile_npu_segments.py`。
+
+## 限制
+
+- 只支持本池绑定的 SDXL checkpoint 与 240×135 latent（1080×1920 竖图）。
+- NPU 分支只接受 batch=1、单条、无 area/mask 的 SDXL 文本条件；其他情况会记录警告
+  并回退 GPU `calc_cond_batch`。
+- 这是单一池、单一模型配置的插件原型；切换 checkpoint/LoRA 需要重启（prestartup 重建池）。

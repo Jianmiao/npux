@@ -63,7 +63,7 @@
       ]
     }
   ],
-  "ref_device": "npuforge-cpu",
+  "ref_device": "npux-cpu",
   "ref_run_s": 0.097,
   "peak_rss_mb": 478.4,
   "elapsed_s": 0.87,

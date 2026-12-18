@@ -66,7 +66,7 @@
           ]
         }
       ],
-      "ref_device": "npuforge-cpu",
+      "ref_device": "npux-cpu",
       "ref_run_s": 0.226,
       "peak_rss_mb": 602.6,
       "elapsed_s": 1.57,
@@ -150,7 +150,7 @@
           ]
         }
       ],
-      "ref_device": "npuforge-cpu",
+      "ref_device": "npux-cpu",
       "ref_run_s": 0.097,
       "peak_rss_mb": 478.4,
       "elapsed_s": 0.87,
@@ -235,7 +235,7 @@
           ]
         }
       ],
-      "ref_device": "npuforge-cpu",
+      "ref_device": "npux-cpu",
       "ref_run_s": 0.347,
       "peak_rss_mb": 1893.5,
       "elapsed_s": 10.12,
@@ -320,7 +320,7 @@
           ]
         }
       ],
-      "ref_device": "npuforge-cpu",
+      "ref_device": "npux-cpu",
       "ref_run_s": 0.336,
       "peak_rss_mb": 1045.5,
       "elapsed_s": 3.06,
@@ -405,7 +405,7 @@
           ]
         }
       ],
-      "ref_device": "npuforge-cpu",
+      "ref_device": "npux-cpu",
       "ref_run_s": 0.879,
       "peak_rss_mb": 5197.9,
       "elapsed_s": 29.3,

@@ -13,7 +13,7 @@ import sys
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.schedule.cost import CostModel, DEVICES  # noqa: E402
+from npux.schedule.cost import CostModel, DEVICES  # noqa: E402
 
 CM = CostModel.load()
 SCH = json.load(open(os.path.join(ROOT, "bench", "s5_scheduler.json"), encoding="utf-8"))

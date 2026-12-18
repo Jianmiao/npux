@@ -48,8 +48,8 @@ CASES = {
 
 def run_one(idx):
     sys.path.insert(0, ROOT)
-    from npuforge.cl import CL
-    from npuforge.cl import kernels as K
+    from npux.cl import CL
+    from npux.cl import kernels as K
 
     cl = CL()
     rng = np.random.default_rng(11)

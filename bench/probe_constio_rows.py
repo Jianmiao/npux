@@ -14,8 +14,8 @@ import onnx
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from probe_constio_diff import TPL_DIR, GGUF, sec_range, compile_with  # noqa: E402
-from npuforge import gguf_weights as gw  # noqa: E402
-from npuforge.formats import gguf_fmt  # noqa: E402
+from npux import gguf_weights as gw  # noqa: E402
+from npux.formats import gguf_fmt  # noqa: E402
 
 # 全部可被 f16 精确表示、且互不相同的哨兵值（从大往小取）
 SENTINELS = [32768.0, 28672.0, 24576.0, 22528.0, 20480.0, 18432.0, 16384.0,

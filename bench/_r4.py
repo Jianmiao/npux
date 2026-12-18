@@ -1,6 +1,6 @@
 import io
 
-p = "npuforge/backends/gpu/cl_dev.py"
+p = "npux/backends/gpu/cl_dev.py"
 s = io.open(p, encoding="utf-8").read()
 if "GEMM_O_CONV" in s:
     print("already")

@@ -1,6 +1,6 @@
 import io
 
-KP = "npuforge/cl/kernels.py"
+KP = "npux/cl/kernels.py"
 KERNEL = r'''
 
 # S7-16：LayerNormalization（bert/whisper/qwen 共用）。一行一个 work-group，
@@ -49,7 +49,7 @@ if "LN_SRC" not in ks:
     io.open(KP, "a", encoding="utf-8").write(KERNEL)
     print("kernels ok")
 
-p = "npuforge/backends/gpu/cl_dev.py"
+p = "npux/backends/gpu/cl_dev.py"
 s = io.open(p, encoding="utf-8").read()
 if "layernorm_k" in s:
     print("already"); raise SystemExit

@@ -12,9 +12,9 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.backends.gpu.cl_backend import ClGpuBackend
-from npuforge.engine import Engine
-from npuforge.ir import GraphBuilder
+from npux.backends.gpu.cl_backend import ClGpuBackend
+from npux.engine import Engine
+from npux.ir import GraphBuilder
 
 ClGpuBackend.CLAIM = ("MatMul", "Gemm", "Add")   # 本基准要把 FFN 的 bias 也留在自研路径内
 

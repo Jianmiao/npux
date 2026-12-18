@@ -11,8 +11,8 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.cl import CL
-from npuforge.cl import kernels as K
+from npux.cl import CL
+from npux.cl import kernels as K
 
 SHAPES = [(128, 3072, 768), (128, 768, 3072), (512, 3072, 768), (1, 768, 768)]
 ROUNDS, ITERS = 5, 5

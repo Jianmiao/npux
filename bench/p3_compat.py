@@ -5,7 +5,7 @@ import sys
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.compat import CompatError, check_blob, read_compatibility  # noqa: E402
+from npux.compat import CompatError, check_blob, read_compatibility  # noqa: E402
 
 rep = {}
 p = os.path.join(ROOT, "bench", "ir", "resnet18_nf.blob")

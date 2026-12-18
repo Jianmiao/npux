@@ -13,9 +13,9 @@ import numpy as np
 import onnx
 from onnx import helper
 
-from npuforge import vcl, zero
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux import vcl, zero
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 N = 8
 VALUES = np.array([1.0 + 2 ** -9, 1.0 + 2 ** -10, 1e5, 1e-30,

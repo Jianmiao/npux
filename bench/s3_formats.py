@@ -14,8 +14,8 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.formats import safetensors_fmt as st
-from npuforge.formats import torch_fmt as tf
+from npux.formats import safetensors_fmt as st
+from npux.formats import torch_fmt as tf
 
 OUT = os.path.join(ROOT, "bench", "artifacts", "s3")
 os.makedirs(OUT, exist_ok=True)
@@ -36,7 +36,7 @@ cross_tensors = {k: v for k, v in tensors.items() if k != zero_dim}
 
 # 1) 我们写 -> 我们读
 p = os.path.join(OUT, "ours.safetensors")
-nbytes = st.save(p, tensors, metadata={"producer": "npuforge"})
+nbytes = st.save(p, tensors, metadata={"producer": "npux"})
 back = st.load(p)
 same = {k: bool(np.array_equal(tensors[k], back[k])) for k in tensors}
 res["ours_roundtrip"] = {"path": p, "bytes": nbytes, "bitwise_equal": same,

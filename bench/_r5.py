@@ -6,7 +6,7 @@ i = bench.index('SK_SRC = r"""')
 j = bench.index('"""\n', i + 12)
 body = bench[i:j + 3].split("=", 1)[1].strip()
 
-kp = "npuforge/cl/kernels.py"
+kp = "npux/cl/kernels.py"
 ks = io.open(kp, encoding="utf-8").read()
 if "GEMMO_SK_SRC" not in ks:
     ks += (
@@ -21,7 +21,7 @@ if "GEMMO_SK_SRC" not in ks:
     print("kernels ok")
 
 # ---------- cl_dev.py ----------
-p = "npuforge/backends/gpu/cl_dev.py"
+p = "npux/backends/gpu/cl_dev.py"
 s = io.open(p, encoding="utf-8").read()
 if "gemm_sk" in s:
     print("dev already")

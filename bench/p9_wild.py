@@ -19,7 +19,7 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 import torchvision  # noqa: E402
 
-import npuforge as nf  # noqa: E402
+import npux as nf  # noqa: E402
 
 OUT = os.path.join(ROOT, "bench", "p9_wild.json")
 ART = os.path.join(ROOT, "bench", "artifacts", "wild")

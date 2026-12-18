@@ -56,7 +56,7 @@ def main():
     ms, _ = onnxsim.simplify(onnx.load(p), input_shapes={"hidden": [1, 8, 4096]})
     sp = p.replace(".onnx", "_sim.onnx")
     onnx.save(ms, sp)
-    import npuforge as nf
+    import npux as nf
     net = nf.load(sp, device="npu")
     outs = net.run({"hidden": hidden.numpy()})
     net.close()

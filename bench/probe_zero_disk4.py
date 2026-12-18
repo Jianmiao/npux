@@ -9,12 +9,12 @@ import numpy as np
 import onnx
 import openvino as ov
 
-from npuforge import gguf_weights as gw, vcl, zero
-from npuforge.formats import gguf_fmt
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux import gguf_weights as gw, vcl, zero
+from npux.formats import gguf_fmt
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
-TPL = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npuforge_decode\dec_prefix_L0.onnx"
+TPL = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npux_decode\dec_prefix_L0.onnx"
 REF = r"E:\Intel NPU推理后端自建\gguf_decode\dec_prefix_L0.onnx"
 GGUF = r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b\Qwen3.5-4B-Q4_K_M.gguf"
 

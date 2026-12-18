@@ -16,10 +16,10 @@ sys.path.insert(0, ROOT)
 
 import openvino as ov
 
-import npuforge as nf
-from npuforge.backends.npu import NpuBackend
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+import npux as nf
+from npux.backends.npu import NpuBackend
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 MODELS = os.path.join(ROOT, "models")
 CASES = [

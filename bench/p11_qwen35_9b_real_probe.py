@@ -126,7 +126,7 @@ def main() -> int:
     out = {"model": "qwen3.5-9b", "weights": "gguf_blk.0_dequant_f16", "seq": seq,
            "params_m": round(sum(p_.numel() for p_ in layer.parameters()) / 1e6, 2),
            "ref_std": round(float(ref.std()), 6)}
-    import npuforge as nf
+    import npux as nf
     t0 = time.time()
     proc = psutil.Process()
     peak = proc.memory_info().rss

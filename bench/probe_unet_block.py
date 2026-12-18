@@ -18,10 +18,10 @@ import numpy as np
 import onnx
 from onnx import helper, numpy_helper
 
-from npuforge import vcl, zero
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
-from npuforge.ir import range as R
+from npux import vcl, zero
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
+from npux.ir import range as R
 
 F32 = onnx.TensorProto.FLOAT
 C, GROUPS, HW = 32, 8, 16
@@ -88,7 +88,7 @@ def case(gain):
     x = np.random.default_rng(1).standard_normal((1, C, HW, HW)).astype(np.float32)
     feeds = {xname: x}
 
-    from npuforge.backends.cpu.executor import run_graph
+    from npux.backends.cpu.executor import run_graph
     ref = run_graph(gr, feeds)[gr.outputs[0].name]
 
     ranges = R.calibrate(gr, feeds)

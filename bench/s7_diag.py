@@ -8,8 +8,8 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.cl import CL
-from npuforge.cl import kernels as K
+from npux.cl import CL
+from npux.cl import kernels as K
 
 CL_KERNEL_WORK_GROUP_SIZE = 0x11B0
 CL_KERNEL_LOCAL_MEM_SIZE = 0x11B2

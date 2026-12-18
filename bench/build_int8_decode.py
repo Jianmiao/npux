@@ -1,4 +1,4 @@
-"""兼容层：int8 量化已搬到 npuforge/decoders/qwen35/quantize.py。
+"""兼容层：int8 量化已搬到 npux/decoders/qwen35/quantize.py。
 
     python bench/build_int8_decode.py --layers all --kv 32 [--outdir DIR]
 """
@@ -8,9 +8,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from npuforge.decoders.qwen35 import FULL, LINEAR, build_i8  # noqa: E402,F401
-from npuforge.decoders.qwen35.graphs import DEC  # noqa: E402,F401
-from npuforge.decoders.qwen35.quantize import quantize  # noqa: E402,F401
+from npux.decoders.qwen35 import FULL, LINEAR, build_i8  # noqa: E402,F401
+from npux.decoders.qwen35.graphs import DEC  # noqa: E402,F401
+from npux.decoders.qwen35.quantize import quantize  # noqa: E402,F401
 
 
 def main():

@@ -9,13 +9,13 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import npuforge.nf_load as nf
-from npuforge.nfir import NFGraph
+import npux.nf_load as nf
+from npux.nfir import NFGraph
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--graphs", default=os.environ.get("NPUFORGE_GRAPHS") or nf.DEFAULT_GRAPHS)
+    ap.add_argument("--graphs", default=os.environ.get("NPUX_GRAPHS") or nf.DEFAULT_GRAPHS)
     ap.add_argument("--out", default=os.path.join(os.path.dirname(__file__), "artifacts", "qwen35_4b.nfir"))
     a = ap.parse_args()
 

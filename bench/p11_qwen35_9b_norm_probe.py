@@ -47,7 +47,7 @@ def main():
     mods = {"mean_sq": MeanSq(), "sum_sq": SumSq(), "rms": Rms(), "rms_chunk": RmsChunk()}
     import onnx
     import onnxsim
-    import npuforge as nf
+    import npux as nf
     res = {}
     for name, mod in mods.items():
         mod.eval()

@@ -35,7 +35,7 @@ def check(tag, mod, x):
                              input_shapes={"x": [1, 8, int(x.shape[-1])]})
     sp = p.replace(".onnx", "_sim.onnx")
     onnx.save(ms, sp)
-    import npuforge as nf
+    import npux as nf
     net = nf.load(sp, device="npu")
     y = np.asarray(next(iter(net.run({"x": x.numpy()}).values())))
     net.close()

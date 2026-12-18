@@ -76,8 +76,8 @@ def main():
     args = ap.parse_args()
 
     dev = args.device if (args.device != "xpu" or torch.xpu.is_available()) else "cpu"
-    from npuforge.backends.npu import NpuBackend
-    from npuforge.frontend.onnx_frontend import OnnxFrontend
+    from npux.backends.npu import NpuBackend
+    from npux.frontend.onnx_frontend import OnnxFrontend
     m = load_block(args.block, args.ch_in, args.ch_out).to(dev)
     torch.manual_seed(0)
     x = torch.randn(1, args.ch_in, args.size, args.size, device=dev)

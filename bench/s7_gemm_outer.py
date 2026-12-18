@@ -14,7 +14,7 @@ import time
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.cl import CL
+from npux.cl import CL
 
 SRC = r"""
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable

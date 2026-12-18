@@ -4,7 +4,7 @@ import os
 import sys
 
 sys.path.insert(0, r"E:\Intel NPU推理后端自建")
-from npuforge.backends.npu import NpuBackend, capability_table, query_table
+from npux.backends.npu import NpuBackend, capability_table, query_table
 
 
 class O:

@@ -1,9 +1,9 @@
 """P10-D1：验证 NPU 是否能编译“任意长度单 blob”的动态 shape 图。
 
 做三组对照：
-  A. 动态 seq 的 ONNX -> npuforge nf.load（前端策略）
+  A. 动态 seq 的 ONNX -> npux nf.load（前端策略）
   B. 同一动态 ONNX -> OpenVINO Core compile_model("NPU")（绕过我们前端，直接问 NPU 插件）
-  C. 同结构静态 seq=8 -> npuforge nf.load + 实际 run（证明探针图本身可跑）
+  C. 同结构静态 seq=8 -> npux nf.load + 实际 run（证明探针图本身可跑）
 
 用法：
   .venv\\Scripts\\python.exe bench\\p10_dynamic_blob_probe.py
@@ -47,7 +47,7 @@ def shape_of(path):
 
 
 def try_nf(path):
-    import npuforge as nf
+    import npux as nf
     try:
         net = nf.load(path, device="npu")
         y = np.asarray(next(iter(net.run({"x": np.ones((1, 8, 64), np.float32)}).values())))
@@ -77,9 +77,9 @@ def main():
 
     res = {
         "dynamic_onnx": {"path": dyn, "input_shape": shape_of(dyn),
-                         "npuforge": try_nf(dyn), "openvino_npu": try_ov(dyn)},
+                         "npux": try_nf(dyn), "openvino_npu": try_ov(dyn)},
         "static8_onnx": {"path": sta, "input_shape": shape_of(sta),
-                         "npuforge": try_nf(sta), "openvino_npu": try_ov(sta)},
+                         "npux": try_nf(sta), "openvino_npu": try_ov(sta)},
     }
     print(json.dumps(res, ensure_ascii=False, indent=2))
     with open(os.path.join(OUT, "probe.json"), "w", encoding="utf-8") as f:

@@ -11,7 +11,7 @@ from safetensors import safe_open
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from npuforge.diffusion.unet import load_sdxl_unet  # noqa: E402
+from npux.diffusion.unet import load_sdxl_unet  # noqa: E402
 
 CKPT = r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors"
 

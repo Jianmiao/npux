@@ -1,0 +1,21 @@
+{
+  "enabled": true,
+  "project_root": "C:\\path\\to\\npux",
+  "checkpoint": "C:\\path\\to\\ComfyUI\\models\\checkpoints\\your_sdxl_model.safetensors",
+  "index": "C:\\path\\to\\npux\\artifacts\\blobs\\136x240_dyn\\index.json",
+  "loras": [
+    ["C:\\path\\to\\ComfyUI\\models\\loras\\your_lora_1.safetensors", 0.8],
+    ["C:\\path\\to\\ComfyUI\\models\\loras\\your_lora_2.safetensors", 0.8]
+  ],
+  "transpose": true,
+  "keep_heavy": true,
+  "keep_segs": [],
+  "hybrid_positive": true,
+  "hybrid_stop_after": "out1",
+  "prewarm": true,
+  "latent_height": 240,
+  "latent_width": 135,
+  "log_file": "C:\\path\\to\\npux\\artifacts\\layout\\_comfy_plugin.log",
+  "hybrid_first_stop_after": "out0",
+  "warmup_gpu": true
+}

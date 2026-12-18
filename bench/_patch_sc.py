@@ -1,5 +1,5 @@
 from pathlib import Path
-p = Path("npuforge/diffusion/seg_compile.py")
+p = Path("npux/diffusion/seg_compile.py")
 s = p.read_text(encoding="utf-8")
 
 s = s.replace('''        res1 = ResBlock(1280, 1280)

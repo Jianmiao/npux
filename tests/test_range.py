@@ -5,9 +5,9 @@
 import numpy as np
 import pytest
 
-from npuforge.backends.cpu.executor import OPS
-from npuforge.ir import GraphBuilder
-from npuforge.ir import range as R
+from npux.backends.cpu.executor import OPS
+from npux.ir import GraphBuilder
+from npux.ir import range as R
 
 N = 8
 GAIN = 40000.0

@@ -15,10 +15,10 @@ import openvino as ov
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.cl import CL
-from npuforge.cl import kernels as K
-from npuforge.frontend.ir_export import export_ir
-from npuforge.ir import GraphBuilder
+from npux.cl import CL
+from npux.cl import kernels as K
+from npux.frontend.ir_export import export_ir
+from npux.ir import GraphBuilder
 
 rng = np.random.default_rng(37)
 core = ov.Core()

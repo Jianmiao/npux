@@ -17,7 +17,7 @@ t = t.replace('''    def call(name, **kw):
 q.write_text(t, encoding="utf-8")
 
 # 2) 库里同样处理：图会剪掉没被用到的输入（320 级没有 attention，ctx 就没了）
-p = Path("npuforge/diffusion/segments.py")
+p = Path("npux/diffusion/segments.py")
 s = p.read_text(encoding="utf-8")
 s = s.replace('''        def call(name, **kw):
             # 图只有一个输出，名字被 IR 改写过，不按名字取

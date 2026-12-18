@@ -4,8 +4,8 @@ import sys
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.backends.gpu.cl_dev import DevExec
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.backends.gpu.cl_dev import DevExec
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 graph = OnnxFrontend().load(r"models\resnet18.onnx")
 x = np.random.RandomState(0).randn(*graph.shape_of(graph.inputs[0].name)).astype(np.float32)

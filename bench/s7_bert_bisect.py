@@ -10,8 +10,8 @@ import sys
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.backends.gpu.cl_dev import DevExec
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.backends.gpu.cl_dev import DevExec
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 if "--fp16" not in sys.argv:
     DevExec.FP16 = False

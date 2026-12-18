@@ -15,7 +15,7 @@ from ctypes import c_size_t, c_uint32, byref, create_string_buffer
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.cl import CL
+from npux.cl import CL
 
 CL_DEVICE_EXTENSIONS = 0x1030
 CL_DEVICE_NAME = 0x102B

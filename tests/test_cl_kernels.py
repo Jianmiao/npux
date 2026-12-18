@@ -6,8 +6,8 @@
 import numpy as np
 import pytest
 
-from npuforge.cl import CL
-from npuforge.cl import kernels as K
+from npux.cl import CL
+from npux.cl import kernels as K
 
 
 @pytest.fixture(scope="module")

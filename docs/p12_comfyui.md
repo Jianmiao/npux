@@ -44,13 +44,13 @@ ComfyUI（embedded Python 3.13，XPU）
   CheckpointLoaderSimple
   CLIP Text Encode（XPU）
   EmptyLatentImage
-  NPUForgeSampler  ──HTTP/本地 socket──►  npuforge sidecar（项目 venv）
+  NPUXSampler  ──HTTP/本地 socket──►  npux sidecar（项目 venv）
   VAEDecode（XPU）                          ├─ SDXL UNet blob / Qwen DiT blob
   SaveImage                                 └─ 只做去噪主干，不做 UI/工作流
 ```
 
 **sidecar 架构**的理由：
-- ComfyUI 的 Python 3.13 环境不装 `npuforge`、onnx、numpy 依赖，避免污染现有 XPU 环境；
+- ComfyUI 的 Python 3.13 环境不装 `npux`、onnx、numpy 依赖，避免污染现有 XPU 环境；
 - NPU 模型只编译一次，sidecar 常驻，ComfyUI 每次采样只传 latent/timestep/context；
 - 传参很小：SDXL 512 的 latent `2×4×64×64` f16 约 128KB，context `2×77×2048` f16 约 630KB，
   单步通信开销可忽略；
@@ -99,9 +99,9 @@ ComfyUI（embedded Python 3.13，XPU）
 
 ### C0 桥接骨架（1–2 日）
 
-- `comfyui/NPUForgeBridge/__init__.py` + `nodes.py`：自定义节点注册；
-- `npuforge/comfy/server.py`：sidecar HTTP 服务；
-- 节点：`NPUForgeLoader`（模型路径/分辨率桶）、`NPUForgeSampler`（latent、positive、negative、steps、cfg、seed）；
+- `comfyui/NPUXBridge/__init__.py` + `nodes.py`：自定义节点注册；
+- `npux/comfy/server.py`：sidecar HTTP 服务；
+- 节点：`NPUXLoader`（模型路径/分辨率桶）、`NPUXSampler`（latent、positive、negative、steps、cfg、seed）；
 - 先用 dummy 后端验证 latent 往返、shape/dtype、错误传播；不碰 NPU。
 
 验收：ComfyUI 里能加载节点、跑通“空 UNet”工作流，输出 shape 正确。
@@ -190,8 +190,8 @@ ComfyUI（embedded Python 3.13，XPU）
 | 类型 | 路径/入口 |
 |---|---|
 | 计划 | `docs/p12_comfyui.md`（本文） |
-| ComfyUI 节点 | `comfyui/NPUForgeBridge/`（`__init__.py`、`nodes.py`） |
-| sidecar | `npuforge/comfy/server.py` |
+| ComfyUI 节点 | `comfyui/NPUXBridge/`（`__init__.py`、`nodes.py`） |
+| sidecar | `npux/comfy/server.py` |
 | SDXL 导出/对拍 | `bench/p12_sdxl_unet.py`、`bench/p12_sdxl_sample.py` |
 | Qwen 导出/对拍 | `bench/p12_qwen_image.py` |
 | 工作流 | `comfyui/workflows/sdxl_npu.json`、`qwen_image_21_turbo_npu.json` |

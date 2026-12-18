@@ -61,7 +61,7 @@
       }
     }
   },
-  "npuforge_cpu": {
+  "npux_cpu": {
     "compile_ms": 0.79,
     "run_ms": 781.37
   },

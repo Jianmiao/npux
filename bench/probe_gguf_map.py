@@ -12,7 +12,7 @@ import re
 
 import numpy as np
 
-from npuforge.formats import gguf_fmt
+from npux.formats import gguf_fmt
 
 BLK = re.compile(r"blk\.\d+\.")
 
@@ -20,7 +20,7 @@ BLK = re.compile(r"blk\.\d+\.")
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gguf", default=r"H:\QQ群聊聊天内容自动总结发送\models\qwen3.5-4b\Qwen3.5-4B-Q4_K_M.gguf")
-    ap.add_argument("--graph", default=r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npuforge_decode\dec_prefix_L0.onnx")
+    ap.add_argument("--graph", default=r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npux_decode\dec_prefix_L0.onnx")
     a = ap.parse_args()
 
     f = gguf_fmt.GGUFFile(a.gguf)

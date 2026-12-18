@@ -18,9 +18,9 @@ import time
 import numpy as np
 
 sys.path.insert(0, ".")
-from npuforge.engine import Engine
+from npux.engine import Engine
 from bench.harness import compare
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 MODELS = ["resnet18", "mobilenetv2", "bert-base", "whisper-tiny-encoder",
           "qwen2.5-0.5b-prefill"]

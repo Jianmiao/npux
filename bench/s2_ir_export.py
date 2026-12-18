@@ -13,9 +13,9 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-import npuforge as nf
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+import npux as nf
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 MODELS = os.path.join(ROOT, "models")
 OUT = os.path.join(ROOT, "bench", "ir")
@@ -77,14 +77,14 @@ def main():
     print(f"[{tag}] ov-cpu on exported IR: out={y_ov.shape} mean={float(np.mean(y_ov)):.4f}")
 
     # 原始 ONNX 的参考输出：用我们自己的 CPU 执行器
-    from npuforge.backends.cpu.executor import run_graph
+    from npux.backends.cpu.executor import run_graph
     y_ours = run_graph(g, {g.inputs[0].name: x.astype(np.float16)})
     key = g.outputs[0].name
     a = y_ov.ravel().astype(np.float32)
     b = y_ours[key].ravel().astype(np.float32)
     cos = float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))
     maxabs = float(np.abs(a - b).max())
-    print(f"[{tag}] exported-IR(ov-cpu) vs npuforge-cpu: cosine={cos:.8f} max_abs={maxabs:.3e}")
+    print(f"[{tag}] exported-IR(ov-cpu) vs npux-cpu: cosine={cos:.8f} max_abs={maxabs:.3e}")
     results["semantics"] = {"cosine": cos, "max_abs": maxabs}
 
     # ---- 4. VCL 编译成 NPU blob（不经过 ov::Core）----

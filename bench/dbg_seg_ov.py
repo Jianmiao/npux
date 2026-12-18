@@ -47,7 +47,7 @@ def main():
     a, b = y.ravel().astype(np.float64), ref.ravel().astype(np.float64)
     print("ov_cos", float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12)),
           "max_abs", float(np.max(np.abs(y - ref))), "ref_std", float(ref.std()), flush=True)
-    import npuforge as nf
+    import npux as nf
     m = nf.load(sp, device="npu")
     yn = np.asarray(next(iter(m.run({"hidden": h.numpy()}).values())))
     a, b = yn.ravel().astype(np.float64), ref.ravel().astype(np.float64)

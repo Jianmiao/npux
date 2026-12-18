@@ -28,7 +28,7 @@
 
 **结论：加载 = 分配三块地址空间 + 按 RELA 把地址写进指令/描述符。** 不需要逆向机器码。
 
-## 二、已实现（`npuforge/blob.py`）
+## 二、已实现（`npux/blob.py`）
 
 `Blob.load(path)` → `describe()` / `footprint()` / `layout()` / `apply_relocations(ext)`：
 

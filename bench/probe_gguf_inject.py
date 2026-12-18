@@ -9,10 +9,10 @@ import os
 import numpy as np
 import openvino as ov
 
-from npuforge.formats import gguf_fmt
-from npuforge import gguf_weights
+from npux.formats import gguf_fmt
+from npux import gguf_weights
 
-DEC = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npuforge_decode"
+DEC = r"C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-18\npux_decode"
 OUT = os.path.join(DEC, "gguf")
 
 

@@ -4,10 +4,10 @@ import pytest
 
 pytest.importorskip("openvino")
 
-from npuforge.backends.cpu import CpuBackend
-from npuforge.backends.gpu import GpuBackend
-from npuforge.ir import Graph, GraphBuilder
-from npuforge.pipeline import StreamPool
+from npux.backends.cpu import CpuBackend
+from npux.backends.gpu import GpuBackend
+from npux.ir import Graph, GraphBuilder
+from npux.pipeline import StreamPool
 
 
 def _tiny():

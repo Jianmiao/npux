@@ -17,7 +17,7 @@ import numpy as np
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.formats import gguf_fmt as gf
+from npux.formats import gguf_fmt as gf
 
 import gguf
 from gguf import GGMLQuantizationType as QT

@@ -32,8 +32,8 @@ def _median_ms(fn, warm=2, n=5):
     return out, round(float(np.median(ts)), 2)
 
 
-def run_npuforge_cpu(graph, feeds):
-    from npuforge.backends.cpu import CpuBackend
+def run_npux_cpu(graph, feeds):
+    from npux.backends.cpu import CpuBackend
 
     t0 = time.perf_counter()
     compiled = CpuBackend().compile(graph, {})
@@ -91,7 +91,7 @@ def main():
     print(f"=== {args.model} ===")
     print(f"onnx: {onnx_path}  ({os.path.getsize(onnx_path)/1e6:.1f} MB)")
 
-    from npuforge.frontend import OnnxFrontend, summarize
+    from npux.frontend import OnnxFrontend, summarize
 
     t0 = time.perf_counter()
     graph = OnnxFrontend().load(onnx_path)
@@ -105,7 +105,7 @@ def main():
         print(f"    {k:24s} {v}")
 
     # 覆盖率：用引擎的三后端并集口径
-    from npuforge.engine import Engine
+    from npux.engine import Engine
 
     eng = Engine()
     cov = eng.coverage(graph)
@@ -130,7 +130,7 @@ def main():
 
     # 我们这边
     try:
-        ours, t_ours = run_npuforge_cpu(graph, feeds)
+        ours, t_ours = run_npux_cpu(graph, feeds)
         print(f"我们的 CPU 后端: 编译 {t_ours['compile_ms']} ms  执行 {t_ours['run_ms']} ms")
     except Exception as e:
         print(f"我们的 CPU 后端失败: {e!r}")
@@ -169,7 +169,7 @@ def main():
         "onnx_mb": round(os.path.getsize(onnx_path) / 1e6, 1),
         "frontend": {"load_ms": round(load_ms, 1), **info},
         "coverage": cov,
-        "npuforge_cpu": t_ours,
+        "npux_cpu": t_ours,
         "openvino_cpu_ms": ov_ms,
         "accuracy": m,
         "top1": {"ours": top1_ours, "ref": top1_ref, "match": top1_ours == top1_ref},

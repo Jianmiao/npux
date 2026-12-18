@@ -9,7 +9,7 @@ import struct
 import sys
 
 sys.path.insert(0, ".")
-from npuforge.blob import Blob
+from npux.blob import Blob
 
 b = Blob.load(sys.argv[1] if len(sys.argv) > 1 else "bench/ir/resnet18_nf.blob")
 inv = b.section(".text.DPUInvariants").data

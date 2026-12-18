@@ -2,10 +2,10 @@
 import numpy as np
 import pytest
 
-from npuforge.backends.cpu import CpuCompiled
-from npuforge.frontend.builders import llama
-from npuforge.llm import LLMEngine, rope_row
-from npuforge.quant import (dequantize, pack_int4, quantize_per_channel,
+from npux.backends.cpu import CpuCompiled
+from npux.frontend.builders import llama
+from npux.llm import LLMEngine, rope_row
+from npux.quant import (dequantize, pack_int4, quantize_per_channel,
                             quantize_state_dict, unpack_int4)
 
 CFG = dict(hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
@@ -85,7 +85,7 @@ def _cos(a, b):
 
 
 def test_rope_row_matches_table():
-    from npuforge.frontend.builders.common import rope_tables
+    from npux.frontend.builders.common import rope_tables
     cos, sin = rope_tables(8, 16, 10000.0)
     c1, s1 = rope_row(3, 16, 10000.0)
     assert np.allclose(c1.reshape(16), np.concatenate([cos[3], cos[3]]), atol=1e-7)

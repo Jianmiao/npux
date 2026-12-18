@@ -1,4 +1,4 @@
-# P11-W9 同传式加载：让 NPUForge 边读边译，不落中间副本
+# P11-W9 同传式加载：让 NPUX 边读边译，不落中间副本
 
 > 目标不是"能跑"，是三个数字：**稳态磁盘 1.4×、冷启动 ≤40 s、int4 保真 cos ≥0.99**。
 > 本文所有数字均为本机实测（REDMIBOOKPRO14 / 18 逻辑核 / OV 2026.4.1 / onnx 1.23.2）。
@@ -118,9 +118,9 @@ GGUF 正本 (2.55 GB)
 
 ### W9a 骨架化（预计 2 h）
 
-- 新增 `npuforge/skeleton.py`：`strip()` 把图集清成空壳、`load()` 读空壳。
+- 新增 `npux/skeleton.py`：`strip()` 把图集清成空壳、`load()` 读空壳。
 - 改 `gguf_weights.patch()`：`template` 参数同时接受路径和 `ModelProto`。
-- CLI：`python -m npuforge.skeleton --from <图集> --out <骨架目录>`。
+- CLI：`python -m npux.skeleton --from <图集> --out <骨架目录>`。
 - **验收**：从骨架 + GGUF 重建 `dec_prefix_L0`，与现有 `gguf_decode` 同名文件 **sha256 完全一致**；全套 80 张骨架总体积 < 1 MB。
 - **回退**：保留原图集，删骨架即可。
 
@@ -178,7 +178,7 @@ W9 不改模型语义、不碰驱动和固件，纯加载层重构。做完之�
 ### 8.1 之前那两个数是错的
 
 - **"单层 IR 导出 2.9–3.2 s"**：cProfile 显示这段时间全部落在 `_fold_constants` 第一次
-  `import npuforge.backends.cpu` 上（3.56 s / 110 万次函数调用里一个都没跑到导出逻辑）。
+  `import npux.backends.cpu` 上（3.56 s / 110 万次函数调用里一个都没跑到导出逻辑）。
   它只付一次，不是每张图。
 - **"整模型 8 分钟"**：按串行 × 81 外推，且把上面的一次性开销乘了 81 次。
 
@@ -206,7 +206,7 @@ W9 不改模型语义、不碰驱动和固件，纯加载层重构。做完之�
 
 ### 8.4 代码落点
 
-- `npuforge/coldstart.py`：`graphs_of()` / `all_graphs()` 枚举 80 张图，
+- `npux/coldstart.py`：`graphs_of()` / `all_graphs()` 枚举 80 张图，
   `compile_all()` 多进程并行编译（每进程 `_init` 一次 mmap GGUF，Compiler 复用），
   `load_session()` 一条龙编完直接灌 `zero.Runtime` 并 `trim_working_set()`。
 - 全程零落盘：骨架从盘读（KB 级），权重走 GGUF mmap，blob 只在内存。
@@ -309,7 +309,7 @@ W9 不改模型语义、不碰驱动和固件，纯加载层重构。做完之�
 
 ### 10.6 待办
 
-1. 把 perm 学习与 patch 抽成 `npuforge/blob_patch.py`（learn / pack / verify）
+1. 把 perm 学习与 patch 抽成 `npux/blob_patch.py`（learn / pack / verify）
 2. 覆盖其余张量（w_qkv、w_b、w_a、w_ln、w_conv、dt_bias、neg_a）各自在 ConstIO 的基址
 3. 三种拓扑（prefix / recur / suffix / full）各取双模板，跑全量 80 张对拍
 4. 实测冷启动，替换 `coldstart.compile_all` 的主路径

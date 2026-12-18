@@ -15,8 +15,8 @@ import openvino as ov
 
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
-from npuforge.frontend.ir_export import export_ir
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.frontend.ir_export import export_ir
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 MODELS = ["resnet18.onnx", "mobilenetv2.onnx", "bert-base.onnx",
           "whisper-tiny-encoder.onnx", "qwen2.5-0.5b-prefill.onnx"]

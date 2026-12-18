@@ -31,7 +31,7 @@ def main():
         if not d:
             continue
         a = d["accuracy"]
-        ours = d["npuforge_cpu"]["run_ms"]
+        ours = d["npux_cpu"]["run_ms"]
         ov = d["openvino_cpu_ms"]
         ratio = ours / ov if ov else float("inf")
         summary["models"][name] = {

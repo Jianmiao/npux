@@ -8,8 +8,8 @@ import sys
 sys.path.insert(0, ".")
 import numpy as np
 
-from npuforge.engine import Engine
-from npuforge.frontend.onnx_frontend import OnnxFrontend
+from npux.engine import Engine
+from npux.frontend.onnx_frontend import OnnxFrontend
 
 MODEL = sys.argv[1] if len(sys.argv) > 1 else "bert-base"
 
