@@ -183,11 +183,11 @@ class NpuBackend(Backend):
         return sorted({op.type for op in graph.ops
                        if op.type not in qn and op.type not in cap})
 
-    def compile(self, graph, shapes: dict = None, dtype: str = "float32") -> CompiledGraph:
-        """NPGraph 段 -> IR v11 -> VCL blob -> zeGraph。
+    def compile_blob(self, graph, shapes: dict = None, dtype: str = "float32"):
+        """NPGraph 段 -> VCL blob，返回 ``(blob, meta, port_names)``。
 
-        `shapes` 提供段内未被生产者覆盖的张量维度（段输入来自上游时必需）。
-        `dtype` 是整图精度。历史实测表明 f32 与 f16 延迟基本持平甚至更快，而 cosine 明显更高，所以默认 f32。
+        与 ``compile`` 分开，便于 TorchExportRunner 复用进程内 blob 缓存：
+        命中缓存时直接 ``load_blob``，不重复调用 VCL 编译器。
         """
         dtype = os.environ.get("NPUX_COMPILE_DTYPE", dtype)
         from ...frontend.ir_export import export_ir
@@ -216,14 +216,30 @@ class NpuBackend(Backend):
 
         blob = self.compiler.compile(xml, wbin, ins, outs,
                                      extra_options=_extra_options())
-        npu_graph = self.runtime.load(blob)
-        return NpuCompiled(npu_graph, self.runtime, meta={
+        meta = {
             "blob_bytes": len(blob),
             "xml_bytes": len(xml),
             "weights_bytes": len(wbin),
             "nodes": len(g.ops),
             "dtype": prec,
-        }, port_names=([t.name for t in g.inputs], [t.name for t in g.outputs]))
+        }
+        port_names = ([t.name for t in g.inputs], [t.name for t in g.outputs])
+        return blob, meta, port_names
+
+    def load_blob(self, blob: bytes, meta: dict, input_names: list, output_names: list):
+        """加载已编译 blob，返回一个新的可执行对象（不重新编译）。"""
+        npu_graph = self.runtime.load(blob)
+        return NpuCompiled(npu_graph, self.runtime, meta=dict(meta or {}),
+                           port_names=(list(input_names), list(output_names)))
+
+    def compile(self, graph, shapes: dict = None, dtype: str = "float32") -> CompiledGraph:
+        """NPGraph 段 -> IR v11 -> VCL blob -> zeGraph。
+
+        `shapes` 提供段内未被生产者覆盖的张量维度（段输入来自上游时必需）。
+        `dtype` 是整图精度。历史实测表明 f32 与 f16 延迟基本持平甚至更快，而 cosine 明显更高，所以默认 f32。
+        """
+        blob, meta, port_names = self.compile_blob(graph, shapes=shapes, dtype=dtype)
+        return self.load_blob(blob, meta, port_names[0], port_names[1])
 
     def device_cost(self, op, shape):
         # NPU 11 TOPS，相对权重按 1 计；实际标定在 S2 用 profile 数据替换

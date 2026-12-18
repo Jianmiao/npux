@@ -1,13 +1,13 @@
 {
   "green": true,
-  "total_seconds": 43.4,
+  "total_seconds": 44.9,
   "full": true,
   "steps": [
     {
       "name": "单测",
       "ok": true,
       "exit": 0,
-      "seconds": 34.8,
+      "seconds": 36.5,
       "tail": ""
     },
     {
@@ -21,7 +21,7 @@
       "name": "IR→VCL→NPU 最小闭环",
       "ok": true,
       "exit": 0,
-      "seconds": 2.8,
+      "seconds": 2.6,
       "tail": ""
     }
   ]

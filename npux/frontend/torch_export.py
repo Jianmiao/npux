@@ -15,6 +15,9 @@ X1 起不再是硬编码 9 个算子的 PoC：
 
 from __future__ import annotations
 
+import hashlib
+import os
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any
@@ -53,6 +56,8 @@ class TorchExportPlan:
     parameter_names: list[str]
     tensor_shapes: dict[str, tuple]
     tensor_dtypes: dict[str, str]
+    pruned_nodes: list[str] = field(default_factory=list)
+    pruned_reasons: dict[str, str] = field(default_factory=dict)
 
     @property
     def npu_segments(self) -> list[TorchSegment]:
@@ -253,8 +258,40 @@ def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
     )
 
 
-def partition_exported(ep, backend=None) -> TorchExportPlan:
-    """切分 ``torch.export.ExportedProgram``；只读图，不编译。"""
+def _fallback_segment_io(group_nodes, graph_outputs: set[str],
+                         consumers: dict[str, list[str]]) -> tuple[list[str], list[str]]:
+    """算出 fallback 段的外部输入与对外输出张量名。"""
+    seg_names = {n.name for n in group_nodes}
+    inputs: list[str] = []
+    for node in group_nodes:
+        refs = []
+        _collect_tensor_args(node.args, refs)
+        _collect_tensor_args(node.kwargs, refs)
+        for ref in refs:
+            if ref.name not in seg_names and ref.name not in inputs:
+                inputs.append(ref.name)
+    outputs: list[str] = []
+    for node in group_nodes:
+        users = consumers.get(node.name, [])
+        if node.name in graph_outputs or any(u not in seg_names for u in users):
+            outputs.append(node.name)
+    return inputs, outputs
+
+
+def partition_exported(
+    ep,
+    backend=None,
+    *,
+    cost_aware: bool = True,
+    npu_saving_ms_per_node: float = 0.5,
+    boundary_cost_ms: float = 0.5,
+) -> TorchExportPlan:
+    """切分 ``torch.export.ExportedProgram``；只读图，不编译。
+
+    默认启用成本感知剪枝：夹在两段 fallback 之间且只有 1 个节点的 NPU 孤岛
+    （估算收益 ``n*0.5ms`` < 两侧边界往返 ``2*0.5ms``）会并回 fallback，避免
+    「为了切而切」。传入 ``cost_aware=False`` 可关闭剪枝。
+    """
     if backend is None:
         from ..backends.npu import NpuBackend
         backend = NpuBackend()
@@ -331,6 +368,36 @@ def partition_exported(ep, backend=None) -> TorchExportPlan:
         else:
             decisions.append((node, "npu", low, ""))
 
+    pruned_nodes: list[str] = []
+    pruned_reasons: dict[str, str] = {}
+    if cost_aware and decisions:
+        idx = 0
+        while idx < len(decisions):
+            if decisions[idx][1] != "npu":
+                idx += 1
+                continue
+            end = idx + 1
+            while end < len(decisions) and decisions[end][1] == "npu":
+                end += 1
+            n_nodes = end - idx
+            left_fb = idx > 0 and decisions[idx - 1][1] == "fallback"
+            right_fb = end < len(decisions) and decisions[end][1] == "fallback"
+            boundaries = int(left_fb) + int(right_fb)
+            benefit = n_nodes * float(npu_saving_ms_per_node)
+            cost = boundaries * float(boundary_cost_ms)
+            if boundaries > 0 and benefit < cost:
+                why = (
+                    f"cost_model_pruned: {n_nodes} 节点估算收益 {benefit:.2f}ms "
+                    f"< 边界代价 {cost:.2f}ms"
+                )
+                for k in range(idx, end):
+                    node, _kind, low, _why = decisions[k]
+                    decisions[k] = (node, "fallback", low, why)
+                    pruned_nodes.append(node.name)
+                    pruned_reasons[node.name] = why
+            idx = end
+
+    by_name = {n.name: n for n in ep.graph.nodes}
     segments: list[TorchSegment] = []
     i = 0
     while i < len(decisions):
@@ -346,11 +413,17 @@ def partition_exported(ep, backend=None) -> TorchExportPlan:
             segments.append(seg)
         else:
             node_names = [n.name for n, _, _, _ in group]
+            group_nodes = [by_name[n] for n in node_names]
+            fb_inputs, fb_outputs = _fallback_segment_io(
+                group_nodes, graph_outputs, consumers
+            )
             segments.append(TorchSegment(
                 index=len(segments),
                 kind="fallback",
                 node_names=node_names,
                 aten_targets=[str(n.target) for n, _, _, _ in group],
+                inputs=fb_inputs,
+                outputs=fb_outputs,
                 fallback_reasons={n.name: why for n, _, _, why in group},
             ))
         i = j
@@ -361,6 +434,8 @@ def partition_exported(ep, backend=None) -> TorchExportPlan:
         parameter_names=list(params.keys()),
         tensor_shapes=tensor_shapes,
         tensor_dtypes=tensor_dtypes,
+        pruned_nodes=pruned_nodes,
+        pruned_reasons=pruned_reasons,
     )
 
 
@@ -513,16 +588,178 @@ def _move_tensors(value, device, import_torch=True):
     return value
 
 
-class TorchExportRunner:
-    """编译并执行一张 ``torch.export`` 图：NPU 段走 NPUX，其余走 PyTorch。"""
+# 进程内编译缓存：key = 图结构 + 权重内容 + 输入 shape/dtype + 编译器选项。
+# 缓存的是 blob 字节，不是已加载的 zeGraph；每次命中由 backend.load_blob()
+# 重新加载出独立可执行对象，避免多个 runner close() 互相影响。
+_COMPILE_CACHE: "OrderedDict[str, tuple[bytes, dict, list, list]]" = OrderedDict()
+_COMPILE_CACHE_LIMIT = 32
 
-    def __init__(self, ep, *, backend=None, fallback_device: str = "auto",
-                 dtype: str = "float32", compile_now: bool = False):
+
+def _graph_signature(graph: Graph, dtype: str) -> str:
+    h = hashlib.sha256()
+    h.update(f"dtype={dtype};".encode("utf-8"))
+    h.update(f"env_dtype={os.environ.get('NPUX_COMPILE_DTYPE', '')};".encode("utf-8"))
+    h.update(f"options={os.environ.get('NPUX_EXTRA_OPTIONS', '')};".encode("utf-8"))
+    for t in graph.inputs:
+        h.update(f"in:{t.name}:{tuple(t.shape)}:{t.dtype};".encode("utf-8"))
+    for t in graph.outputs:
+        h.update(f"out:{t.name}:{tuple(t.shape)}:{t.dtype};".encode("utf-8"))
+    for op in graph.ops:
+        attrs = sorted(op.attrs.items())
+        h.update(
+            f"op:{op.type}:{op.name}:{list(op.inputs)}:{list(op.outputs)}:{attrs!r};".encode("utf-8")
+        )
+    for name in sorted(graph.weights):
+        arr = np.ascontiguousarray(graph.weights[name])
+        h.update(f"w:{name}:{tuple(arr.shape)}:{arr.dtype};".encode("utf-8"))
+        h.update(arr.tobytes())
+    return h.hexdigest()
+
+
+def _build_fallback_callable(seg: TorchSegment, nodes_by_name: dict[str, Any]):
+    """把连续 fallback 节点组成一个 FX GraphModule（单次调用代替逐节点调度）。
+
+    返回 ``(graph_module, external_input_names)``；若 FX codegen 无法处理某个
+    target（例如动态形状节点），调用方会退回逐节点执行。
+    """
+    import torch
+    from torch.fx import Graph, GraphModule, Node
+
+    names = list(seg.node_names)
+    seg_set = set(names)
+    external: list[str] = []
+    for nm in names:
+        node = nodes_by_name[nm]
+        refs = []
+        _collect_tensor_args(node.args, refs)
+        _collect_tensor_args(node.kwargs, refs)
+        for ref in refs:
+            if ref.name not in seg_set and ref.name in nodes_by_name and ref.name not in external:
+                external.append(ref.name)
+
+    g = Graph()
+    proxies = [g.placeholder(f"arg{i}") for i in range(len(external))]
+    mapping: dict[str, Any] = {nm: proxies[i] for i, nm in enumerate(external)}
+
+    def conv(v):
+        if isinstance(v, Node):
+            if v.name not in mapping:
+                raise TorchExportError(f"fallback 段缺少输入 {v.name}")
+            return mapping[v.name]
+        if isinstance(v, tuple):
+            return tuple(conv(x) for x in v)
+        if isinstance(v, list):
+            return [conv(x) for x in v]
+        if isinstance(v, dict):
+            return {k: conv(x) for k, x in v.items()}
+        return v
+
+    for nm in names:
+        node = nodes_by_name[nm]
+        out = g.call_function(node.target, conv(node.args), conv(node.kwargs))
+        mapping[nm] = out
+    outs = [mapping[nm] for nm in names]
+    g.output(outs[0] if len(outs) == 1 else tuple(outs))
+    gm = GraphModule(torch.nn.Module(), g)
+    return gm, external
+
+
+class _BoundaryStager:
+    """NPU 段边界 host staging：XPU 用 pinned host buffer，CPU 直接零拷贝视图。"""
+
+    def __init__(self, device):
+        import torch
+
+        self.device = device
+        self._pools: dict[tuple, Any] = {}
+        self._use_pinned = getattr(device, "type", "") != "cpu"
+
+    def _buffer(self, shape, dtype):
+        import torch
+
+        key = (tuple(shape), dtype)
+        buf = self._pools.get(key)
+        if buf is not None:
+            return buf
+        try:
+            if self._use_pinned:
+                buf = torch.empty(shape, dtype=dtype, pin_memory=True)
+            else:
+                buf = torch.empty(shape, dtype=dtype)
+        except Exception:
+            self._use_pinned = False
+            buf = torch.empty(shape, dtype=dtype)
+        if len(self._pools) >= 64:
+            self._pools.clear()
+        self._pools[key] = buf
+        return buf
+
+    def to_host_numpy(self, tensor) -> tuple[np.ndarray, bool]:
+        import torch
+
+        if not isinstance(tensor, torch.Tensor):
+            return np.ascontiguousarray(np.asarray(tensor)), False
+        t = tensor.detach()
+        if t.device.type == "cpu" and t.is_contiguous():
+            return t.numpy(), False
+        try:
+            buf = self._buffer(tuple(t.shape), t.dtype)
+            buf.copy_(t, non_blocking=False)
+            return buf.numpy(), True
+        except Exception:
+            return np.ascontiguousarray(t.cpu().numpy()), False
+
+    def from_host_numpy(self, arr: np.ndarray) -> tuple[Any, bool]:
+        import torch
+
+        src = torch.from_numpy(np.ascontiguousarray(arr))
+        try:
+            buf = self._buffer(tuple(src.shape), src.dtype)
+            buf.copy_(src)
+            # copy=True 保证返回的张量与复用 staging buffer 不共享存储。
+            return buf.to(self.device, copy=True), True
+        except Exception:
+            return src.clone().to(self.device), False
+
+    def clear(self):
+        self._pools.clear()
+
+
+class TorchExportRunner:
+    """编译并执行一张 ``torch.export`` 图：NPU 段走 NPUX，其余走 PyTorch。
+
+    X2 起提供：
+    - 参数/缓冲构造时一次性搬到 fallback 设备；
+    - fallback 整段打包成 FX GraphModule 执行（失败可逐节点回退）；
+    - NPU 边界 pinned host staging，并在 ``last_trace``/``summary()`` 记录耗时；
+    - 成本感知剪枝（小 NPU 孤岛并回 fallback）；
+    - 进程内 blob 缓存与编译失败自动全 fallback 降级（``strict=True`` 抛出）。
+    """
+
+    def __init__(
+        self,
+        ep,
+        *,
+        backend=None,
+        fallback_device: str = "auto",
+        dtype: str = "float32",
+        compile_now: bool = False,
+        strict: bool = False,
+        cost_aware: bool = True,
+        npu_saving_ms_per_node: float = 0.5,
+        boundary_cost_ms: float = 0.5,
+        allow_training: bool = False,
+        compile_cache: bool = True,
+    ):
         import torch  # noqa: F401  （确保有 torch 才允许构造）
         from ..backends.npu import NpuBackend
 
         self.ep = ep
         self.backend = backend or NpuBackend()
+        self.strict = bool(strict)
+        self.dtype = dtype
+        self.compile_cache = bool(compile_cache)
+        self.allow_training = bool(allow_training)
         # 必须在 torch.xpu 初始化之前先把 Level Zero 的 NPU runtime 建起来：
         # torch.xpu 可能以 GPU-only 方式初始化 ze_loader，之后再调 zeInit 不会再
         # 枚举 NPU driver。先 zeInit(0) 建好 NPU runtime 后，XPU 可正常共存。
@@ -530,24 +767,58 @@ class TorchExportRunner:
             self._npu_ready = bool(self.backend.available())
         except Exception:
             self._npu_ready = False
-        self.plan = partition_exported(ep, backend=self.backend)
+        self.plan = partition_exported(
+            ep,
+            backend=self.backend,
+            cost_aware=cost_aware,
+            npu_saving_ms_per_node=npu_saving_ms_per_node,
+            boundary_cost_ms=boundary_cost_ms,
+        )
         self.device = resolve_fallback_device(fallback_device)
-        self.dtype = dtype
         self.compiled: dict[int, Any] = {}
         self.compile_ms: dict[int, float] = {}
         self.blob_bytes: dict[int, int | None] = {}
+        self.compile_errors: dict[int, str] = {}
+        self.compile_cache_keys: dict[int, str] = {}
+        self.compile_cache_hits = 0
+        self.compile_cache_misses = 0
+        self.degraded = False
+        self.degrade_reason: str | None = None
+        self._fallback_all = False
         self.last_trace: list[dict] = []
-        self._params = {}
+        self.last_total_ms: float | None = None
+        self.last_boundary_ms: float | None = None
+
+        self._nodes_by_name = {n.name: n for n in ep.graph.nodes}
+        self._fallback_gms: dict[int, tuple[Any, list[str]] | None] = {}
+        for seg in self.plan.segments:
+            if seg.kind == "fallback":
+                try:
+                    self._fallback_gms[seg.index] = _build_fallback_callable(
+                        seg, self._nodes_by_name
+                    )
+                except Exception:
+                    self._fallback_gms[seg.index] = None
+        self._stager = _BoundaryStager(self.device)
+
         user_inputs, params, _ = _collect_placeholders(ep)
         self._params = params
-        # 回退权重只在设备上搬一次：之前每轮 run 都把 state_dict 重新搬到 XPU/CPU。
+        # 回退权重只在构造时搬一次：之前每轮 run 都把 state_dict 重新搬到 XPU/CPU。
         self._params_on_device: dict[str, Any] = {}
+        t_param = perf_counter()
         for name, t in params.items():
             tt = t.detach() if getattr(t, "requires_grad", False) else t
             try:
                 self._params_on_device[name] = _move_tensors(tt, self.device)
             except Exception:
                 self._params_on_device[name] = tt
+        self.param_copy_ms = (perf_counter() - t_param) * 1000.0
+        self.param_bytes_on_device = sum(
+            int(t.numel()) * int(t.element_size())
+            for t in self._params_on_device.values()
+            if hasattr(t, "numel")
+        )
+        self.param_moves_per_run = 0
         if compile_now:
             self.compile()
 
@@ -556,6 +827,12 @@ class TorchExportRunner:
         import torch
         from ..backends.npu import NpuBackend
 
+        if getattr(module, "training", False) and not kwargs.get("allow_training", False):
+            raise TorchExportError(
+                "模型处于训练态（module.training=True）；TorchExportRunner 只支持推理，"
+                "请先调用 model.eval()（并建议在 torch.no_grad() 下运行），"
+                "或显式传 allow_training=True 走纯 PyTorch fallback。"
+            )
         if not isinstance(example_inputs, (tuple, list)):
             example_inputs = (example_inputs,)
         backend = kwargs.get("backend")
@@ -571,23 +848,7 @@ class TorchExportRunner:
         ep = torch.export.export(module, tuple(example_inputs))
         return cls(ep, **kwargs)
 
-    def compile(self):
-        if self.plan.npu_segments and not self._npu_ready:
-            raise TorchExportError(
-                f"NPU 后端不可用（{getattr(self.backend, '_err', 'zero.Runtime 初始化失败')}）"
-            )
-        for seg in self.plan.npu_segments:
-            if seg.index in self.compiled:
-                continue
-            t0 = perf_counter()
-            cg = self.backend.compile(seg.graph, shapes=seg.graph.shapes, dtype=self.dtype)
-            self.compile_ms[seg.index] = (perf_counter() - t0) * 1000.0
-            self.compiled[seg.index] = cg
-            meta = getattr(cg, "meta", None) or {}
-            self.blob_bytes[seg.index] = meta.get("blob_bytes")
-        return self
-
-    def close(self):
+    def _close_compiled(self):
         for cg in self.compiled.values():
             close = getattr(cg, "close", None)
             if close:
@@ -596,6 +857,76 @@ class TorchExportRunner:
                 except Exception:
                     pass
         self.compiled.clear()
+
+    def _degrade(self, reason: str):
+        self.degraded = True
+        self.degrade_reason = reason
+        self._fallback_all = True
+        self._close_compiled()
+        self.blob_bytes.clear()
+
+    def compile(self):
+        if self._fallback_all:
+            return self
+        if self.plan.npu_segments and not self._npu_ready:
+            msg = f"NPU 后端不可用（{getattr(self.backend, '_err', 'zero.Runtime 初始化失败')}）"
+            if self.strict:
+                raise TorchExportError(msg)
+            self.compile_errors[-1] = msg
+            self._degrade(msg)
+            return self
+        can_cache = (
+            self.compile_cache
+            and hasattr(self.backend, "compile_blob")
+            and hasattr(self.backend, "load_blob")
+        )
+        for seg in self.plan.npu_segments:
+            if seg.index in self.compiled:
+                continue
+            t0 = perf_counter()
+            try:
+                if can_cache:
+                    key = _graph_signature(seg.graph, self.dtype)
+                    self.compile_cache_keys[seg.index] = key
+                    entry = _COMPILE_CACHE.get(key)
+                    if entry is not None:
+                        blob, meta, in_names, out_names = entry
+                        _COMPILE_CACHE.move_to_end(key)
+                        cg = self.backend.load_blob(blob, meta, in_names, out_names)
+                        self.compile_cache_hits += 1
+                    else:
+                        blob, meta, port_names = self.backend.compile_blob(
+                            seg.graph, shapes=seg.graph.shapes, dtype=self.dtype
+                        )
+                        self.compile_cache_misses += 1
+                        entry = (blob, meta, list(port_names[0]), list(port_names[1]))
+                        _COMPILE_CACHE[key] = entry
+                        while len(_COMPILE_CACHE) > _COMPILE_CACHE_LIMIT:
+                            _COMPILE_CACHE.popitem(last=False)
+                        blob, meta, in_names, out_names = entry
+                        cg = self.backend.load_blob(blob, meta, in_names, out_names)
+                else:
+                    cg = self.backend.compile(
+                        seg.graph, shapes=seg.graph.shapes, dtype=self.dtype
+                    )
+                self.compile_ms[seg.index] = (perf_counter() - t0) * 1000.0
+                self.compiled[seg.index] = cg
+                meta = getattr(cg, "meta", None) or {}
+                self.blob_bytes[seg.index] = meta.get("blob_bytes")
+            except Exception as exc:
+                msg = f"segment {seg.index} 编译失败: {type(exc).__name__}: {exc}"
+                self.compile_errors[seg.index] = msg
+                if self.strict:
+                    self._close_compiled()
+                    raise TorchExportError(msg) from exc
+                self._degrade(msg)
+                return self
+        return self
+
+    def close(self):
+        self._close_compiled()
+        self._fallback_gms.clear()
+        self._stager.clear()
 
     def _resolve_arg(self, arg, env, device):
         import torch
@@ -616,21 +947,91 @@ class TorchExportRunner:
             return {k: self._resolve_arg(v, env, device) for k, v in arg.items()}
         return arg
 
+    def _exec_fallback_segment(self, seg: TorchSegment, env: dict, device) -> float:
+        """执行一段 fallback 节点；优先整段 GraphModule，失败退回逐节点。"""
+        import torch
+
+        t0 = perf_counter()
+        cached = self._fallback_gms.get(seg.index, "missing")
+        if cached == "missing":
+            try:
+                cached = _build_fallback_callable(seg, self._nodes_by_name)
+            except Exception:
+                cached = None
+            self._fallback_gms[seg.index] = cached
+        if cached is not None:
+            gm, external = cached
+            try:
+                args = []
+                for name in external:
+                    if name not in env:
+                        raise TorchExportError(f"fallback 段 {seg.index} 缺少输入 {name}")
+                    vals = env[name]
+                    if getattr(vals, "device", None) != device:
+                        vals = _move_tensors(vals, device)
+                        env[name] = vals
+                    args.append(vals)
+                with torch.no_grad():
+                    res = gm(*args)
+                results = [res] if len(seg.node_names) == 1 else list(res)
+                if len(results) != len(seg.node_names):
+                    raise TorchExportError(
+                        f"fallback 段 {seg.index} 返回 {len(results)} 个值，"
+                        f"期望 {len(seg.node_names)}"
+                    )
+                for name, val in zip(seg.node_names, results):
+                    moved = _move_tensors(val, device)
+                    if hasattr(moved, "device") or isinstance(moved, (tuple, list, dict)):
+                        env[name] = moved
+                    else:
+                        env[name] = moved
+                return (perf_counter() - t0) * 1000.0
+            except Exception:
+                # GraphModule 路径失败时退回逐节点（比如某版本 codegen 不支持特殊 target）
+                pass
+        for name in seg.node_names:
+            node = self._nodes_by_name[name]
+            args = self._resolve_arg(node.args, env, device)
+            kwargs = self._resolve_arg(node.kwargs, env, device)
+            with torch.no_grad():
+                res = node.target(*args, **kwargs)
+            env[name] = _move_tensors(res, device)
+        return (perf_counter() - t0) * 1000.0
+
     def run(self, *inputs):
         """执行一次；inputs 按 ``torch.export`` 的 USER_INPUT 顺序传入。"""
         import torch
 
-        if len(inputs) != len(self.plan.user_inputs):
+        self.compile()
+        grad_enabled = bool(torch.is_grad_enabled())
+        with torch.no_grad():
+            out = self._run_impl(inputs)
+        self.last_grad_enabled_at_entry = grad_enabled
+        return out
+
+    def _run_impl(self, inputs):
+        import torch
+        from torch.utils._pytree import tree_flatten, tree_unflatten
+
+        flat_inputs = list(inputs)
+        try:
+            leaves, _in_spec = tree_flatten(tuple(inputs))
+            if len(leaves) == len(self.plan.user_inputs):
+                flat_inputs = list(leaves)
+        except Exception:
+            pass
+        if len(flat_inputs) != len(self.plan.user_inputs):
             raise TorchExportError(
                 f"模型需要 {len(self.plan.user_inputs)} 个输入 "
-                f"({self.plan.user_inputs})，实际给了 {len(inputs)} 个"
+                f"({self.plan.user_inputs})，实际给了 {len(flat_inputs)} 个"
             )
-        self.compile()
 
         env: dict[str, Any] = {}
-        for name, val in zip(self.plan.user_inputs, inputs):
+        for name, val in zip(self.plan.user_inputs, flat_inputs):
             t = torch.as_tensor(val)
             env[name] = t.detach() if t.requires_grad else t
+        # 参数直接引用构造时预置好的设备张量，稳态 run 不再 H2D/D2H 搬运。
+        self.param_moves_per_run = 0
         for name in self._params:
             if name in self._params_on_device:
                 env[name] = self._params_on_device[name]
@@ -638,47 +1039,76 @@ class TorchExportRunner:
                 t = self._params[name]
                 env[name] = t.detach() if getattr(t, "requires_grad", False) else t
 
-        nodes_by_name = {n.name: n for n in self.ep.graph.nodes}
+        nodes_by_name = self._nodes_by_name
         trace: list[dict] = []
         dev_str = str(self.device)
+        total_t0 = perf_counter()
+        boundary_total = 0.0
 
         for seg in self.plan.segments:
-            if seg.kind == "npu":
+            run_npu = seg.kind == "npu" and not self._fallback_all
+            if run_npu:
                 cg = self.compiled[seg.index]
-                feeds = {name: _to_numpy(env[name]) for name in seg.inputs}
-                t0 = perf_counter()
+                t_seg = perf_counter()
+                t_in0 = perf_counter()
+                feeds = {}
+                staging_used = False
+                for name in seg.inputs:
+                    if name not in env:
+                        raise TorchExportError(f"NPU 段 {seg.index} 缺少输入 {name}")
+                    arr, used = self._stager.to_host_numpy(env[name])
+                    feeds[name] = arr
+                    staging_used = staging_used or used
+                stage_in_ms = (perf_counter() - t_in0) * 1000.0
+                t_c0 = perf_counter()
                 outs = cg.run(feeds, copy=True)
-                dt_ms = (perf_counter() - t0) * 1000.0
+                compute_ms = (perf_counter() - t_c0) * 1000.0
+                t_out0 = perf_counter()
                 for name in seg.outputs:
                     if name not in outs:
                         raise TorchExportError(
                             f"NPU 段 {seg.index} 没返回输出 {name}（得到 {list(outs)}）"
                         )
-                    arr = np.ascontiguousarray(outs[name]).copy()
-                    env[name] = torch.from_numpy(arr).to(self.device)
+                    arr = np.ascontiguousarray(outs[name])
+                    tensor, used = self._stager.from_host_numpy(arr)
+                    env[name] = tensor
+                    staging_used = staging_used or used
+                stage_out_ms = (perf_counter() - t_out0) * 1000.0
+                boundary_ms = stage_in_ms + stage_out_ms
+                boundary_total += boundary_ms
+                total_ms = (perf_counter() - t_seg) * 1000.0
                 trace.append({
                     "kind": "npu",
                     "segment": seg.index,
                     "nodes": list(seg.node_names),
                     "device": "npu",
-                    "ms": dt_ms,
+                    "ms": total_ms,
+                    "compute_ms": compute_ms,
+                    "boundary_ms": boundary_ms,
+                    "stage_in_ms": stage_in_ms,
+                    "stage_out_ms": stage_out_ms,
+                    "staging": staging_used,
                     "outputs": list(seg.outputs),
                 })
             else:
                 t0 = perf_counter()
-                for name in seg.node_names:
-                    node = nodes_by_name[name]
-                    args = self._resolve_arg(node.args, env, self.device)
-                    kwargs = self._resolve_arg(node.kwargs, env, self.device)
-                    res = node.target(*args, **kwargs)
-                    res = _move_tensors(res, self.device)
-                    env[name] = res
+                ms = self._exec_fallback_segment(seg, env, self.device)
+                kind = "fallback"
                 trace.append({
-                    "kind": "fallback",
+                    "kind": kind,
                     "segment": seg.index,
                     "nodes": list(seg.node_names),
                     "device": dev_str,
-                    "ms": (perf_counter() - t0) * 1000.0,
+                    "ms": ms if ms else (perf_counter() - t0) * 1000.0,
+                    "reason": (
+                        self.degrade_reason
+                        if (seg.kind == "npu" and self._fallback_all)
+                        else (
+                            f"cost_model_pruned"
+                            if any(n in self.plan.pruned_reasons for n in seg.node_names)
+                            else "aten_fallback"
+                        )
+                    ),
                 })
 
         out_node = next((n for n in self.ep.graph.nodes if n.op == "output"), None)
@@ -686,11 +1116,67 @@ class TorchExportRunner:
             raise TorchExportError("exported graph 没有 output 节点")
         raw = self._resolve_arg(out_node.args[0], env, self.device)
         raw = _move_tensors(raw, self.device)
+        out_spec = getattr(getattr(self.ep, "call_spec", None), "out_spec", None)
+        restored = False
+        if out_spec is not None and raw is not None:
+            flat_out = list(raw) if isinstance(raw, (tuple, list)) else [raw]
+            n_leaves = getattr(out_spec, "num_leaves", None)
+            if n_leaves is None or n_leaves == len(flat_out):
+                try:
+                    raw = tree_unflatten(flat_out, out_spec)
+                    restored = True
+                except Exception:
+                    pass
         self.last_trace = trace
-        if isinstance(raw, (tuple, list)):
+        self.last_total_ms = (perf_counter() - total_t0) * 1000.0
+        self.last_boundary_ms = boundary_total
+        if not restored and isinstance(raw, (tuple, list)):
             vals = list(raw)
             return vals[0] if len(vals) == 1 else tuple(vals)
         return raw
+
+    def summary(self) -> dict:
+        """返回切分、编译、边界耗时与 blob 大小等结构化摘要。"""
+        npu_nodes = len(self.plan.npu_nodes)
+        fb_nodes = len(self.plan.fallback_nodes)
+        total_nodes = npu_nodes + fb_nodes
+        return {
+            "device": str(self.device),
+            "npu_ready": bool(self._npu_ready),
+            "inference_only": not self.allow_training,
+            "strict": self.strict,
+            "degraded": self.degraded,
+            "degrade_reason": self.degrade_reason,
+            "npu_nodes": npu_nodes,
+            "fallback_nodes": fb_nodes,
+            "npu_ratio": round(npu_nodes / max(1, total_nodes), 4),
+            "pruned_nodes": list(self.plan.pruned_nodes),
+            "segments": [
+                {
+                    "index": s.index,
+                    "kind": s.kind,
+                    "nodes": list(s.node_names),
+                    "ir_ops": list(s.ir_ops),
+                    "inputs": list(s.inputs),
+                    "outputs": list(s.outputs),
+                }
+                for s in self.plan.segments
+            ],
+            "compile_ms": dict(self.compile_ms),
+            "compile_total_ms": round(sum(self.compile_ms.values()), 3),
+            "compile_cache_hits": self.compile_cache_hits,
+            "compile_cache_misses": self.compile_cache_misses,
+            "compile_errors": dict(self.compile_errors),
+            "blob_bytes": dict(self.blob_bytes),
+            "blob_total_bytes": sum(v or 0 for v in self.blob_bytes.values()),
+            "boundary_ms": self.last_boundary_ms,
+            "last_total_ms": self.last_total_ms,
+            "param_preloaded": len(self._params_on_device),
+            "param_bytes_on_device": self.param_bytes_on_device,
+            "param_copy_ms": round(self.param_copy_ms, 3),
+            "param_moves_per_run": self.param_moves_per_run,
+            "last_trace": list(self.last_trace),
+        }
 
 
 __all__ = [

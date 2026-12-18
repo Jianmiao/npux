@@ -6,8 +6,24 @@
 
 from __future__ import annotations
 
+import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+
+class TinyNet(nn.Module):
+    """Gemm/Relu/Gemm → fallback(sin) → ReduceMean/Add：四基准里的混合路径样本。"""
+
+    def __init__(self):
+        super().__init__()
+        self.fc1 = nn.Linear(8, 16)
+        self.fc2 = nn.Linear(16, 4)
+
+    def forward(self, x):
+        h = torch.relu(self.fc1(x))
+        y = self.fc2(h)
+        s = torch.sin(x).mean(dim=-1, keepdim=True)
+        return y + s
 
 
 class TinyConvBlock(nn.Module):
@@ -83,6 +99,8 @@ def bench_example_inputs(name: str, batch: int = 2):
     """返回三个基准模型的默认示例输入（静态 shape）。"""
     import torch
 
+    if name == "TinyNet":
+        return (torch.randn(batch, 8),)
     if name == "TinyConvBlock":
         return (torch.randn(batch, 3, 8, 8),)
     if name == "TinyResBlock":
@@ -98,4 +116,10 @@ BENCH_MODELS = {
     "TinyDecoderBlock": TinyDecoderBlock,
 }
 
-__all__ = ["TinyConvBlock", "TinyResBlock", "TinyDecoderBlock", "BENCH_MODELS", "bench_example_inputs"]
+# X2/X6 的四基准集合（含 X0 的 TinyNet 混合路径样本）。
+ALL_BENCH_MODELS = {"TinyNet": TinyNet, **BENCH_MODELS}
+
+__all__ = [
+    "TinyNet", "TinyConvBlock", "TinyResBlock", "TinyDecoderBlock",
+    "BENCH_MODELS", "ALL_BENCH_MODELS", "bench_example_inputs",
+]

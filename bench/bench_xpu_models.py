@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
 
 import torch  # noqa: E402
 
-from npux.benchmarks import BENCH_MODELS, bench_example_inputs  # noqa: E402
+from npux.benchmarks import ALL_BENCH_MODELS, bench_example_inputs  # noqa: E402
 from npux.frontend.torch_export import TorchExportRunner  # noqa: E402
 
 
@@ -44,7 +44,7 @@ def run_one(
     iters: int = 10,
 ) -> dict:
     torch.manual_seed(0)
-    model = BENCH_MODELS[name]().eval()
+    model = ALL_BENCH_MODELS[name]().eval()
     if hybrid:
         model = HybridWrapper(model).eval()
     inputs = bench_example_inputs(name)
@@ -87,6 +87,9 @@ def run_one(
             "cos": float(cos),
             "compile_ms": round(compile_ms, 1),
             "run_median_ms": round(times[len(times) // 2], 3),
+            "boundary_ms": runner.last_boundary_ms,
+            "compile_cache_hits": runner.compile_cache_hits,
+            "compile_cache_misses": runner.compile_cache_misses,
             "blob_bytes": sum(v or 0 for v in runner.blob_bytes.values()),
         }
     finally:
@@ -103,7 +106,7 @@ def main(argv=None) -> int:
 
     results = []
     rc = 0
-    for name in ("TinyConvBlock", "TinyResBlock", "TinyDecoderBlock"):
+    for name in ALL_BENCH_MODELS:
         for hybrid in (False, True):
             label = f"{name}{'+hybrid' if hybrid else ''}"
             try:
@@ -120,6 +123,7 @@ def main(argv=None) -> int:
                         f"device={r['fallback_device']} maxabs={r['maxabs']:.6g} "
                         f"cos={r['cos']:.8f} compile={r['compile_ms']}ms "
                         f"run={r['run_median_ms']}ms blob={r['blob_bytes']}B "
+                        f"boundary={r['boundary_ms']:.4g}ms "
                         f"trace={r['trace_kinds']} fallback={r['fallback_nodes']}"
                     )
                 else:
