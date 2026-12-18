@@ -51,13 +51,15 @@
 - 内容：未提供 `profile.json` 的新模型自动采集段耗时（`--auto-profile` 已有基础），用实测替代 S5 的 40 段线性粗估；缓存 profile 并做模型指纹校验。
 - 验收：未知模型上 `plan=auto` 的结果与「穷举/人工最优静态路由」差距在可接受范围（目标 ≤10%），不再出现粗估 17–39% 的中位偏差；采集过程无需用户手写配置。
 
-## G6 泛化回归矩阵
+## G6 泛化回归矩阵 ✅ 2026-12-18 完成
 
+- 状态：`bench/g6_matrix.py` 三层真执行矩阵，`--reps 3` 一次跑通 **35/35 cells ALL GREEN**（failed=0、expected_gaps=1、66.36s）：五基准模型 × CPU/NPU/GPU 精度全部 cos≥0.99998；`mobilenetv2_2seg` 4 种混合路由全绿；ONNX/safetensors/pth/gguf 原生挂载（无 weights.bin）× CPU/NPU/GPU/混合 16/16 全绿；`abs_relu` 自动回退与 GPU `Abs` 已知缺口探针可定位到算子名。GPU 后端补 `Identity` 实现与共享权重别名（whisper 39 个 Identity 直接别名常驻权重，修复后 cos=1.0）。新增 `tests/test_g6_matrix.py` 2 项，全量 `pytest tests` **121 passed**；详录 `docs/g6_generalization_matrix_2026-12-18.md`。
 - 内容：固化基准模型 × 权重格式 × 设备组合（CPU / NPU / GPU / 混合）的一键回归脚本与结果报表，覆盖精度（cos/maxabs）、覆盖率、时延、fallback 记录。
 - 验收：矩阵全绿，输出一份可复跑的报表；新增模型/算子缺口的定位时间从人工排查缩短到看矩阵即可。
 
-## G7 文档与对外收口
+## G7 文档与对外收口 ✅ 2026-12-18 完成
 
+- 状态：新增 `docs/usage.md`（安装、三行上手、mobilenetv2 Python/CLI/原生挂载/G6 矩阵、SDXL ComfyUI/整条 UNet 脚本、支持范围、已知不支持、QDQ 归档、排障）；README 更新测试数 **121 passed**、G1–G7 记录表、实测数据、`--plan auto` 默认自动 profile 与限制；`docs/qdq_int8_2026-12-18.md` 顶部加归档横幅（可选实验、非主线）。按文档实跑验证：mobilenetv2 三行 API 输出 `(1,1000)`、export-onnx 2.643s/pack 6.98MB、validate 通过、`run --plan auto` 落 NPU wall 8.694ms；SDXL `validate` 23 段/1672 张量通过，`verify_sdxl_whole_unet_npu.py --skip-legacy` 23/23 段全 NPU（load 6.9s / run 17.15s / finite）；`pytest tests` **121 passed**。详录 `docs/g7_docs_closeout_2026-12-18.md`。**G1–G7 全链路完成。**
 - 内容：更新 README / 使用文档，写清支持范围、已知不支持清单、三行上手示例（加载原始权重 → 选设备/路由 → 运行）；归档可选 QDQ 实验说明，避免被误解为主线格式。
 - 验收：文档与代码能力一致，新用户按文档可跑通 mobilenetv2 与 SDXL 两个示例。
 

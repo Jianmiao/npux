@@ -423,6 +423,12 @@ __kernel void relu_k(__global const float* x, __global float* y, const int n)
     if (i < n) y[i] = fmax(x[i], 0.0f);
 }
 
+__kernel void copy_k(__global const float* x, __global float* y, const int n)
+{
+    const int i = get_global_id(0);
+    if (i < n) y[i] = x[i];
+}
+
 __kernel void add_k(__global const float* a, __global const float* b,
                     __global float* y, const int n)
 {

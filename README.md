@@ -1,13 +1,13 @@
 # NPUX — Intel NPU × XPU 自建推理后端
 
-[![tests](https://img.shields.io/badge/tests-78%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![tests](https://img.shields.io/badge/tests-121%20passed-brightgreen)](https://github.com/Jianmiao/npux)
 [![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
 
 NPUX 是一个面向 Intel Meteor Lake 平台的自研推理后端：核心路径绕开 OpenVINO runtime，
 直接使用编译器 C 接口（VCL）与 Level Zero 扩展（`ZE_extension_graph`）在 NPU3720 上执行；
 同时支持 Intel Arc GPU（XPU）参与计算，让 NPU 与 GPU 共用同一份 DRAM 原始权重池并行推理。
 
-仓库：<https://github.com/Jianmiao/npux>
+仓库：<https://github.com/Jianmiao/npux> ｜ 新用户上手与支持范围：[docs/usage.md](docs/usage.md)
 
 ```
 ONNX / safetensors / pth / gguf
@@ -18,34 +18,66 @@ ONNX / safetensors / pth / gguf
         └── 共享 DRAM 权重池（zeMemAllocHost）──> NPU + XPU 并行
 ```
 
+## 三行上手
+
+```python
+import numpy as np, npux as nf
+m = nf.load("models/mobilenetv2.onnx", device="npu")          # 原始权重直接进，不重打包
+y = m.run({"input": np.zeros((1, 3, 224, 224), np.float32)})["output"]
+```
+
+多段 pack 自动路由：`python -m npux.dynamic.cli run pack.json --input input=x.npy --plan auto`
+（缺 profile 的未知模型默认自动采集并缓存，`--no-auto-profile` 可关）。
+mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)。
+
 ## 现在能做什么
 
 | 能力 | 状态 |
 |---|---|
-| ONNX → IR → blob → NPU 执行 | 通；resnet18 / mobilenetv2 / bert / whisper / qwen2.5-0.5b 五模型回归全绿 |
-| 算子类型覆盖 | **59/62 = 95.16%**（口径见 `docs/coverage_gap.md`） |
-| 四格式加载 | `.onnx` / `.safetensors` / `.pth` / `.gguf`；同一权重重建出同一 SHA256 IR 指纹 |
-| 三端执行 | `device="cpu" / "npu" / "gpu"`；`"auto"` 按能力 + 代价模型切分 |
+| ONNX → IR → blob → NPU 执行 | 通；resnet18 / mobilenetv2 / bert / whisper / qwen2.5-0.5b 五模型回归全绿，计算覆盖均 100% |
+| 算子类型与长尾 | 59/62 = 95.16%（口径见 `docs/coverage_gap.md`）；CPU 执行器 73 算子、IR 导出 39 类；If/Loop/Scan 显式拒绝 + CPU 回退 |
+| 四格式加载 | `.onnx` / `.safetensors` / `.pth` / `.gguf`；`NativeWeightSource` 直接挂载原始权重，无 `weights.bin`，NPU/GPU 共用同池 |
+| 三端执行 | `device="cpu" / "npu" / "auto"` 主线；`"gpu"` 为自研 OpenCL 实验支线；混合 plan 支持 cpu/npu/gpu 组合 |
 | 通用权重包 | **WeightPack**：`pack.json + weights.bin + blobs/*.blob + ir/*.json`，与模型架构解耦；运行时不依赖 OpenVINO/ONNX Runtime |
-| 通用图与路由 | **SegmentGraph / RoutePlan / IRSegmentExecutor**：NPU/CPU/GPU 跨设备 DAG、自研 IR 执行、自动回退、多段合并打包、CLI 与 HTTP 服务 |
-| SDXL + ComfyUI | 共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
-| 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关） |
-| KV cache / 量化 | llama/qwen 构造器支持增量解码；int8 读取与反量化往返逐位一致 |
+| 通用图与路由 | **SegmentGraph / RoutePlan / IRSegmentExecutor**：跨设备 DAG、自研 IR 执行、自动回退、多段合并打包、CLI 与 HTTP 服务 |
+| 自动路由 | `--plan auto` 走 S5 代价模型；未知模型自动采集 profile（模型指纹校验/缓存失效重采），实测相对穷举 oracle 差距 6.94% |
+| SDXL + ComfyUI | SDXL 23 段整条 UNet 全 NPU；共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
+| 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关）；Swin-T shape 链折叠通过 |
+| KV cache | llama/qwen 构造器与 WeightPack 会话支持增量解码与显式 cache 张量 |
+| 泛化回归矩阵 | `bench/g6_matrix.py`：五模型×三端、4 混合路由、四格式原生挂载×四设备组合 16/16，**35/35 cells ALL GREEN** |
 | blob 兼容预检 | `npux.compat.check_blob()`，编译前拦版本不匹配 |
 
 ### 实测结果（本机，非对外基准）
 
 - 五模型 NPU 延迟（min of 7）：resnet18 3.40 ms、mobilenetv2 2.27 ms、bert 15.57 ms、
   whisper-tiny 33.73 ms、qwen2.5-0.5b prefill 39.24 ms，cos 全部 ≥0.99998。
+- G6 泛化矩阵（`--reps 3`，66.36s）：35/35 cells 全绿，1 个 expected_gap（GPU 未实现 `Abs`，报错点名算子）。
+  五模型三端精度全部 cos≥0.99998；mobilenetv2_2seg 四格式 ONNX/safetensors/pth/gguf 原生挂载均无 `weights.bin`，
+  CPU/NPU/GPU/混合 16/16 通过；混合路由 npu+gpu 中位 11.04 ms。
 - SDXL 1080×1920，8 步（ComfyUI 0.19.3）：纯 GPU API wall 159.44 s、采样约 131 s；
   NPU+GPU 并行 API wall **134.95 s**、采样合计 **97.35 s**（稳态约 11.9 s/步），
   成图对纯 GPU PSNR 25.95 dB；10 步并行 API wall **155.56 s**、采样 117.41 s。
 - 通用 WeightPack（独立 CLI / HTTP）与原子图运行时逐位一致（maxabs=0.0）：
-  mobilenetv2 池 6.98 MB / 106 张量 / 11.83 ms；bert-base 池 14.17 MB / 9 张量 / 49.09 ms。
-- Phase 2 跨设备 DAG：真实 mobilenetv2 / bert-base 重打包为原生 IR 包后，新 pack NPU 输出与原 pack
-  **bit-exact（maxabs=0.0）**；自研 CPU 后端与 NPU 对拍 cos 0.9999995 / 0.9999986
-  （maxabs 4.1e-3 / 1.8e-2，来自 f16 权重与 CPU 浮点路径差异）。ONNX 仅作为可选外部模型导入器，不进入运行路径。
-- 测试：`.\.venv\Scripts\python.exe -m pytest tests -q` → **78 passed**。
+  mobilenetv2 池 6.98 MB / 106 张量；bert-base 池 14.17 MB / 9 张量。
+- G4 原生挂载：mobilenetv2 导出 2.63s、无 6.98MB `weights.bin`、cos=0.99999153；
+  SDXL 1672 权重/5.12GB 挂载 init 4.55s（1632 权重直拷 4.48GB、40 权重转置、峰值临时 56.3MB）；
+  Qwen3.5-4B GGUF（q4_k+f32）挂载子图 cos=0.99999992，NPU/GPU 共用池 maxabs=6.1e-5。
+- 测试：`.\.venv\Scripts\python.exe -m pytest tests` → **121 passed**。
+- 可选 QDQ 实验已归档，不是主线：离线 QDQ 会写 int8 副本，与共用原始权重初衷相悖；默认路径不触发。
+  实测 per-channel mobilenetv2 pool 3.52MB（0.504×）、cos vs float f16 0.99713、wall 29.89ms（float 27.11ms），
+  详见归档说明 `docs/qdq_int8_2026-12-18.md`。
+
+## 通用化收尾 G1–G7（2026-12-18 全部完成）
+
+| 项 | 内容 | 记录 |
+|---|---|---|
+| G1 | SDXL 23 段整条 UNet 全 NPU，thin vs 旧运行时 maxabs=0 / cos=1.0 | `docs/g1_whole_unet_npu_2026-12-18.md` |
+| G2 | CPU 算子 54→73（+19 长尾），4 模型 IR 算子 39/39 支持、节点覆盖 100% | `docs/g2_op_coverage_2026-12-18.md` |
+| G3 | Swin-T 折叠 3608→682；动态 batch/seq 分桶；If/Loop/Scan 显式拒绝+CPU 回退 | `docs/g3_dynamic_shape_control_flow_2026-12-18.md` |
+| G4 | 权重入口直接化：四格式原生挂载、无 `weights.bin`、NPU/GPU 共用共享池 | `docs/g4_native_weights_2026-12-18.md` |
+| G5 | 无 profile 新模型自动采集 profile + 指纹缓存，相对 oracle 差距 6.94%（≤10%） | `docs/g5_auto_route_2026-12-18.md` |
+| G6 | 泛化回归矩阵 35/35 全绿；GPU 补 `Identity`/共享权重别名 | `docs/g6_generalization_matrix_2026-12-18.md` |
+| G7 | README/使用指南、支持/不支持清单、三行示例、QDQ 实验归档 | 本文 + `docs/usage.md` |
 
 ## 安装与跑通
 
@@ -57,7 +89,7 @@ cd npux
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,formats,hf]"
 .\.venv\Scripts\python.exe examples\mlp_e2e.py          # 最小端到端 + numpy 对拍
-.\.venv\Scripts\python.exe -m pytest tests -q            # 78 passed
+.\.venv\Scripts\python.exe -m pytest tests               # 121 passed
 ```
 
 运行时（`npux/`、`examples/`、`tests/`）不 import、不加载 OpenVINO runtime 或 ONNX Runtime。
@@ -78,7 +110,7 @@ NPU 编译仅借 Intel VCL 编译器独立组件 `openvino_intel_npu_compiler_lo
 import numpy as np
 import npux as nf
 
-# ONNX
+# ONNX 原始权重：加载 → 选设备 → 运行
 m = nf.load("models/resnet18.onnx", device="npu")
 y = m.run({"input": np.random.randn(1, 3, 224, 224).astype(np.float32)})
 
@@ -124,30 +156,41 @@ print(m.summary())
     --plan '{"default":"npu","segments":{"seg_b":"cpu"}}' --fallback cpu `
     --input x=in\x.npy --out out\y.npy
 
-# 自动路由：按 S5 代价模型（拷贝/同步/段边界开销）自动选设备
+# 自动路由：按 S5 代价模型 + 实测 profile 自动选设备
 .\.venv\Scripts\python.exe -m npux.dynamic.cli run out\pack_dag\pack.json `
     --plan auto --fallback cpu --input x=in\x.npy --out out\y.npy
 
-# 未知模型先分设备实测段耗时，写 out\pack_dag\profile.json；之后再 --plan auto 会自动读取
+# 缺 profile 的未知模型：--plan auto 默认自动采集并写 profile.json；可显式预热或关闭
 .\.venv\Scripts\python.exe -m npux.dynamic.cli profile out\pack_dag\pack.json `
     --input x=in\x.npy --devices npu,cpu --repeat 3 --warmup 1
+.\.venv\Scripts\python.exe -m npux.dynamic.cli run out\pack_dag\pack.json `
+    --plan auto --no-auto-profile --input x=in\x.npy --out out\y.npy
 
 # 本机 HTTP 服务（GET /health、GET /info、POST /run；同样支持 --plan / --fallback）
 .\.venv\Scripts\python.exe -m npux.dynamic.cli serve out\pack_my\pack.json --port 8765 --plan cpu
 ```
 
 Python 侧可直接用 `WeightPack`、`SegmentGraph`、`IRSegmentExecutor`、`build_segment_pack` 和
-`run_pack` 组合跨设备 DAG；打包格式、SegmentGraph / RoutePlan 与 Phase 1 边界见
-[docs/generic_weightpack_phase1_2026-12-18.md](docs/generic_weightpack_phase1_2026-12-18.md)，
-Phase 2 跨设备执行/回退/多段合并见
-[docs/generic_weightpack_phase2_2026-12-18.md](docs/generic_weightpack_phase2_2026-12-18.md)，
-代价模型自动 RoutePlan 见
+`run_pack` 组合跨设备 DAG；原生挂载用 `NativeWeightSource` / `WeightPack.mount_native()` /
+`build_dynamic_onnx(..., mount_native=True)` / `DynamicModelRuntime(native_weights=...)`。
+打包格式、SegmentGraph / RoutePlan、跨设备执行、代价模型与 G1–G6 记录见：
+[docs/usage.md](docs/usage.md)、[docs/generic_weightpack_phase1_2026-12-18.md](docs/generic_weightpack_phase1_2026-12-18.md)、
+[docs/generic_weightpack_phase2_2026-12-18.md](docs/generic_weightpack_phase2_2026-12-18.md)、
 [docs/auto_route_plan_2026-12-18.md](docs/auto_route_plan_2026-12-18.md)。
+
+### 示例：mobilenetv2 与 SDXL
+
+- **mobilenetv2**：README 顶部三行示例；或按 `docs/usage.md` 第 3 节走
+  `export-onnx → validate → run --plan auto`，以及 `--plan` 混合路由和原生挂载（无 `weights.bin`）。
+- **SDXL**：按 `docs/usage.md` 第 4 节安装 ComfyUI 插件（`comfy_plugin/ComfyUI-NPUX/`），
+  或直接运行 `bench/verify_sdxl_whole_unet_npu.py` 对 136×240 动态索引跑完整 23 段 UNet（含 middle_block + up）。
 
 ### ComfyUI 插件（SDXL，NPU + GPU 并行）
 
 插件位于 `comfy_plugin/ComfyUI-NPUX/`：把整个目录复制到 ComfyUI 的 `custom_nodes/` 下，
 复制 `npux_config.example.json` 为 `npux_config.json` 并填写本机路径后重启 ComfyUI。
+prestartup 会把 136×240 动态索引转成带 skip 接线的通用 `SegmentGraph`，
+NPU 采样与 hybrid 前缀切分走 `SDXLThinRuntime` 薄适配层执行。
 
 - `NPUXLoadSDXL`：从共享 DRAM 池加载 SDXL UNet，输出 `MODEL / CLIP / VAE`。
 - `NPUXSetMode` / `NPUXSampler`：在界面中控制 `enable_npu` 与 `npu_gpu_parallel`。
@@ -174,16 +217,18 @@ NPU 输出余弦均 ≥0.999984。历史外部 runtime 对照脚本与结果已�
 - `GridSample` / `NonZero` / `NonMaxSuppression` 是本机 NPU 的硬限制（vpux 无层或真值不可得），
   已在 `docs/coverage_gap.md` 标清，不计入分母造假。
 - 三端都不支持的算子直接报 `没有后端支持算子 X`，不静默降级。
-- 部分算子缺实现时会真实混合：Abs→Relu→Abs→Add 切成 `cpu(1) → npu(1) → cpu(1) → npu(1)`。
+- 部分算子缺实现时会真实混合：Abs→Relu→Abs→Add 切成 `cpu(1) → npu(1) → cpu(1) → npu(1)`；
+  GPU 显式跑 `Abs` 会报 `ClUnsupported` 并在 G6 矩阵中记作 `expected_gap`。
 
 ## 复现与基准
 
 ```powershell
 .\.venv\Scripts\python.exe bench\p3_regression.py         # 五模型 × cpu/npu，退出码 0 为绿
 .\.venv\Scripts\python.exe bench\p2_formats.py            # 四格式端到端
-.\.venv\Scripts\python.exe bench\selfcheck.py             # 快检 7 项
-.\.venv\Scripts\python.exe bench\selfcheck.py --full      # 全量 12 项（发布闸）
-.\.venv\Scripts\python.exe -m pytest tests -q             # 78 项
+.\.venv\Scripts\python.exe bench\g6_matrix.py --reps 3    # G6 泛化回归矩阵（35 cells）
+.\.venv\Scripts\python.exe bench\selfcheck.py             # 快检
+.\.venv\Scripts\python.exe bench\selfcheck.py --full      # 全量自检（含 G6 矩阵，发布闸）
+.\.venv\Scripts\python.exe -m pytest tests                # 121 项
 ```
 
 每个基准脚本会落一份同名 `.json`，数字以文件为准；进度与取舍记录在
@@ -197,30 +242,30 @@ npux/
   zero.py           blob → NPU，走 ZE_extension_graph DDI
   loader.py         nf.load 统一入口、桶化、内存预检、溢出回退
   frontend/         ONNX 前端、IR 导出、图重写、RNN 分解、架构构造器
-  backends/         npu / cpu / gpu
+  backends/         npu / cpu / gpu（自研 OpenCL）
   schedule/         代价模型与 DP 切分
   diffusion/        SDXL 动态 UNet、共享权重池、分段/布局/LoRA
-  dynamic/          WeightPack、SegmentGraph、RoutePlan、IRSegmentExecutor、多段打包、CLI、HTTP、ComfyUI hooks
+  dynamic/          WeightPack、NativeWeightSource、SegmentGraph、RoutePlan、CLI、HTTP、ComfyUI hooks
 comfy_plugin/
   ComfyUI-NPUX/     ComfyUI 插件：prestartup、节点、配置模板
-bench/              可复现脚本与结果
-docs/               roadmap（进度权威）、goal、coverage_gap、blob_re、generic_weightpack_phase1/2、auto_route_plan、bench_openvino_cleanup
-tests/              78 项单测
+bench/              可复现脚本与结果（含 g6_matrix.py）
+docs/               usage、roadmap、goal、generalization_plan、g1–g6 验收记录、coverage_gap、performance
+tests/              121 项单测
 ```
 
 ## 已知限制
 
-- 通用路径的自动 RoutePlan 已接入 S5 代价模型（`--plan auto`，含拷贝/同步/段边界开销），
-  并支持 `cli profile` 分设备实测落盘 `profile.json`（或 `run --profile-out` 在线补充，
-  指纹不匹配自动忽略）；没有 profile 的未知新模型仍用 S5 40 段样本的线性粗估（中位误差约
-  17–39%）；CPU/GPU 段执行依赖 pack 内保留的自研 IR `ir/*.json`（旧 Phase 1 pack
-  没有 IR，只能走 NPU）；当前 DP 按拓扑序串行决策，尚未建模并行分支并发。
-- SDXL ComfyUI 插件仍走专用路径，尚未切到通用 WeightPack + SegmentGraph 薄适配层。
-- SDXL ComfyUI 插件绑定单一 SDXL checkpoint、单一池与 240×135 latent（1080×1920 竖图）；
-  换 checkpoint/LoRA 需要重新建池并重启 ComfyUI。
-- Meteor Lake NPU **不支持动态 shape**，必须 bucketing；桶外默认回 CPU。
-- blob 只能用同一代编译器产（compatibility_string `compiler=8.4;npu=3720`）。
-- NPU IO 不吃 int64，边界统一转 int32 再转回。
-- 自研 OpenCL GPU 内核只覆盖部分算子，默认关闭；SDXL 并行中的 GPU 分支走 PyTorch XPU。
+- 通用路径的自动 RoutePlan 已接 S5 代价模型 + 自动 profile（`--plan auto` 缺 profile 的未知模型自动采集，
+  模型指纹校验缓存；首次采集约 0.26s/2 段，之后复用）；CPU/GPU 段执行依赖 pack 内保留的自研 IR
+  `ir/*.json`（旧 Phase 1 pack 没有 IR，只能走 NPU）；当前 DP 按拓扑序串行决策，尚未建模并行分支并发。
+- SDXL ComfyUI 插件已接入 `SDXLThinRuntime` 薄适配层，但仍绑定单一 SDXL checkpoint、单一共享池与
+  240×135 latent（1080×1920 竖图）；换 checkpoint/LoRA 需要重新建池并重启 ComfyUI。
+- Meteor Lake NPU **不支持动态 shape**，必须 bucketing；桶外默认回 CPU；If/Loop/Scan 走 CPU 回退。
+- `GridSample` / `NonZero` / `NonMaxSuppression` 为 NPU 硬限制；blob 只能用同一代编译器产
+  （compatibility_string `compiler=8.4;npu=3720`）；NPU IO 不吃 int64，边界统一转 int32 再转回。
+- 自研 OpenCL GPU 内核只覆盖部分算子（如 `Abs` 未实现，G6 矩阵 expected_gap），性能仍是实验支线，
+  默认不依赖；SDXL 并行中的 GPU 分支走 PyTorch XPU。
 - 单个 `Model` 不是线程安全的：命令列表与 IO 槽位复用，多线程请各自 `nf.load` 一份。
 - 不重写 vpux 编译器、不改驱动/固件；blob 逆向结论见 `docs/blob_re.md`。
+- 可选 QDQ 实验已归档，非主线格式（会写 int8 权重副本，默认路径不启用），见
+  `docs/qdq_int8_2026-12-18.md`。

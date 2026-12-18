@@ -38,6 +38,7 @@ FULL = [
     ("桶化 8..600", [PY, os.path.join(ROOT, "bench", "p5_buckets.py")]),
     ("三构造器矩阵", [PY, os.path.join(ROOT, "bench", "p6_matrix.py")]),
     ("性能报告", [PY, os.path.join(ROOT, "bench", "report.py")]),
+    ("G6 泛化矩阵", [PY, os.path.join(ROOT, "bench", "g6_matrix.py"), "--reps", "1"]),
 ]
 
 

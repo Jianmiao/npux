@@ -19,9 +19,10 @@ from ...cl import kernels_gdv as KV
 from ...cl import kernels_gdb as KB
 
 _OPS = ("MatMul", "Gemm", "Conv", "Relu", "Clip", "Add", "Mul", "LayerNormalization",
-        "Transpose", "Gather", "Erf", "Div", "Sqrt",
+        "Transpose", "Gather", "Erf", "Div", "Sqrt", "Identity",
         "MaxPool",
         "GlobalAveragePool", "Flatten", "Reshape", "Squeeze", "Unsqueeze", "Softmax")
+# Identity 不能像视图算子那样在 init 阶段别名输入（输入可能是尚未装入 _buf 的权重）
 _VIEW = ("Flatten", "Reshape", "Squeeze", "Unsqueeze")
 
 
@@ -107,6 +108,13 @@ class DevExec:
         self._conv_cache = {}
         self._fp16 = {}
         self._conv_h = {}
+        self._w_alias = {}
+        # ONNX 里常见 Identity(weight) 只是给同一个初始化器起别名（例如 whisper 的
+        # 跨层共享权重）。直接别名到常驻权重 buffer，避免走慢速动态 GEMM。
+        self._identity_weight_alias = {}
+        for op in graph.ops:
+            if op.type == "Identity" and op.inputs and op.inputs[0] in graph.weights:
+                self._identity_weight_alias[op.outputs[0]] = op.inputs[0]
 
         for t in list(graph.inputs) + list(graph.outputs):
             self._buf[t.name] = self.cl.buffer(nbytes=_nbytes(graph.shape_of(t.name)),
@@ -116,7 +124,7 @@ class DevExec:
                 # 视图算子不占新内存，直接指向输入 buffer
                 self._buf[op.outputs[0]] = self._buf[op.inputs[0]]
                 continue
-            if op.outputs[0] not in self._buf:
+            if op.outputs[0] not in self._buf and op.outputs[0] not in self._identity_weight_alias:
                 self._buf[op.outputs[0]] = self.cl.buffer(
                     nbytes=_nbytes(graph.shape_of(op.outputs[0])),
                     shape=tuple(graph.shape_of(op.outputs[0])))
@@ -131,10 +139,18 @@ class DevExec:
         self._buf.update(self._w)
         self._fuse = {}
         self._skip = set()
+        for op in graph.ops:
+            if op.type == "Identity" and op.inputs and op.inputs[0] in self._w:
+                out_name = op.outputs[0]
+                root = self._w_alias.get(op.inputs[0], op.inputs[0])
+                self._buf[out_name] = self._w[op.inputs[0]]
+                self._w[out_name] = self._w[op.inputs[0]]
+                self._w_alias[out_name] = root
+                self._skip.add(id(op))
         self._build_fusion()
         # Gemm 带 bias 时需要一块临时目标（bias 加法不能原地做）
         for op in graph.ops:
-            if op.type == "Gemm" and len(op.inputs) > 2 and op.inputs[2] in graph.weights:
+            if op.type == "Gemm" and len(op.inputs) > 2 and (op.inputs[2] in graph.weights or op.inputs[2] in self._buf):
                 s = tuple(graph.shape_of(op.outputs[0]))
                 self._aux[op.outputs[0]] = self.cl.buffer(nbytes=_nbytes(s), shape=s)
         # split-K：M=128、N=768 这类形状只有 24 个 work-group（112 CU 空转 88 个），
@@ -222,7 +238,7 @@ class DevExec:
         M = N * OH * OW
         kpad = (ksz + 3) // 4 * 4
         colb = self.cl.buffer(nbytes=M * kpad * 2, shape=(M, kpad))
-        arr = np.asarray(self.graph.weights[wname], np.float32)
+        arr = self._weight_array(wname)
         wm = np.zeros((Cout, kpad), np.float16)
         wm[:, :ksz] = arr.reshape(Cout, ksz).astype(np.float16)
         wtb = self.cl.buffer(np.ascontiguousarray(wm.T))
@@ -259,7 +275,7 @@ class DevExec:
             if op.type != "Conv" or idx + 1 >= len(ops):
                 continue
             try:
-                wsh = np.asarray(g.weights[op.inputs[1]], np.float32).shape
+                wsh = self._weight_array(op.inputs[1]).shape
             except Exception:
                 continue
             if len(wsh) != 4:
@@ -313,7 +329,7 @@ class DevExec:
             return self._conv_cache[name]
         M = N * OH * OW
         colb = self.cl.buffer(nbytes=M * ksz * 4, shape=(M, ksz))
-        arr = np.asarray(self.graph.weights[wname], np.float32)
+        arr = self._weight_array(wname)
         wtb = self.cl.buffer(np.ascontiguousarray(arr.reshape(Cout, ksz).T))
         gbuf = self.cl.buffer(nbytes=M * Cout * 4, shape=(M, Cout))
         ksplit = 4 if M <= 256 else 1
@@ -323,10 +339,23 @@ class DevExec:
         return self._conv_cache[name]
 
     # ---------- 执行 ----------
+    def _weight_array(self, name):
+        """常量权重数值；兼容 Identity(weight) 产生的友好别名。"""
+        root = self._w_alias.get(name, name)
+        if root in self.graph.weights:
+            return np.asarray(self.graph.weights[root], np.float32)
+        if name in self._w:
+            return np.asarray(self._w[name].read(), np.float32)
+        return np.asarray(self.graph.weights[name], np.float32)
+
     def _shape(self, name):
         """权重没有登记 shape（graph.shape_of 会 KeyError），从数组本身取。"""
         if name in self.graph.weights:
             return tuple(np.asarray(self.graph.weights[name]).shape)
+        if name in self._w_alias:
+            root = self._w_alias[name]
+            if root in self.graph.weights:
+                return tuple(np.asarray(self.graph.weights[root]).shape)
         return tuple(self.graph.shape_of(name))
 
     def run(self, feeds):
@@ -354,7 +383,7 @@ class DevExec:
         """张量可能既是中间 buffer 又是权重，取它的显存 buffer。"""
         b = self._buf.get(name) or self._w.get(name)
         if b is None:
-            arr = np.ascontiguousarray(np.asarray(self.graph.weights[name], np.float32))
+            arr = np.ascontiguousarray(self._weight_array(name), np.float32)
             b = self.cl.buffer(arr)
             self._w[name] = b
             self._keep.append(arr)
@@ -377,7 +406,8 @@ class DevExec:
         if t in ("MatMul", "Gemm"):
             # S7-18b：第二操作数不是常量（attention 的 QK^T / attn@V），走通用 GEMM。
             # 权重常驻那套要把 B 预打包成 blocked 布局，动态 B 没法预打包。
-            if src[1] not in self.graph.weights and src[1] not in w:
+            dynamic_b = src[1] not in self.graph.weights and src[1] not in w
+            if dynamic_b:
                 sa = self._shape(src[0])
                 sb = self._shape(src[1])
                 so = self._shape(op.outputs[0])
@@ -387,76 +417,84 @@ class DevExec:
                 M = int(sa[-2]) if len(sa) > 1 else 1
                 Kd = int(sa[-1])
                 N = int(so[-1])
-                if len(sb) > 2 and int(np.prod(sb[:-2])) != batch:
+                # B 没有批量维（常量权重/2D 激活）时把 A 的批量维并进 M，避免 gemm_d
+                # 按 batch 偏移 B 越界（G6 在 whisper 的 Identity 常量 MatMul 上抓到）
+                bprod = int(np.prod(sb[:-2])) if len(sb) > 2 else 1
+                if len(sb) <= 2 or bprod == 1:
+                    M *= batch
+                    batch = 1
+                elif bprod != batch:
                     raise DevUnsupported("MatMul 批量广播不支持: %s x %s" % (sa, sb))
                 trans = 1 if (t == "Gemm" and int(a.get("transB", 0)) == 1) else 0
+                dst = self._aux.get(op.outputs[0], y)
                 # S7-19：向量化版（64x64 工作组、每线程 4x4 累加器、float4 载入）。
                 # 要求 K、N 都对 4 对齐，因为按 float4 读 A 的行和 B 的行；不对齐回退标量版。
                 if self.gemm_db and not trans and Kd % 4 == 0 and N % 4 == 0:
                     self.program(KB.GEMMD_DB_SRC)(
-                        "gemm_db", [self._any(src[0]), self._any(src[1]), y,
+                        "gemm_db", [self._any(src[0]), self._any(src[1]), dst,
                                     M, N, Kd],
                         (K._round(M, 64), K._round(N, 64), batch), (16, 16, 1))
-                    return
-                if (self.gemm_dv and not trans and Kd % 4 == 0 and N % 4 == 0
+                elif (self.gemm_dv and not trans and Kd % 4 == 0 and N % 4 == 0
                         and N <= self.gemm_dv_max_n):
                     self.program(KV.GEMMD_V_SRC)(
-                        "gemm_dv", [self._any(src[0]), self._any(src[1]), y,
+                        "gemm_dv", [self._any(src[0]), self._any(src[1]), dst,
                                     M, N, Kd],
                         (K._round(M, 64), K._round(N, 64), batch), (16, 16, 1))
-                    return
-                self.program(KG.GEMMD_SRC)(
-                    "gemm_d", [self._any(src[0]), self._any(src[1]), y,
-                               M, N, Kd, trans],
-                    (K._round(M, 16), K._round(N, 16), batch), (16, 16, 1))
-                return
-            x = buf[src[0]]
-            trans = t == "Gemm" and int(a.get("transB", 0)) == 1
-            wname = src[1] + ("~T" if trans else "")
-            if wname not in w:
-                arr = np.asarray(g.weights[src[1]], np.float32)
-                w[wname] = cl.buffer(np.ascontiguousarray(arr.T if trans else arr))
-            # 输入常见 3-D（如 (128,1,768)），M 是前导维之积而不是 shape[0]
-            sin = tuple(g.shape_of(src[0]))
-            M = int(np.prod(sin[:-1]))
-            K_ = int(sin[-1])
-            N = int(g.shape_of(op.outputs[0])[-1])
-            dst = self._aux.get(op.outputs[0], y)
-            p = self.program(K.GEMM_SRC if M == 1 else K.GEMM2_SRC)
-            if M == 1:
-                p("gemv", [M, N, K_, x, w[wname], dst], (N * 128, M), (128, 1))
-            else:
-                gx = ((N + 63) // 64) * 16
-                gy = ((M + 63) // 64) * 16
-                sp = self._split.get(op.name, 1)
-                if self.fp16 and M >= self.fp16_min_m and K_ >= 64 and K_ % 4 == 0:
-                    # 权重常驻 half，激活每次现 cast（M*K 个元素，可忽略）
-                    a16, b16 = self._fp16_bufs(wname, M, K_, N)
-                    self.program(K.CAST_SRC)(
-                        "cast_f16", [x, a16, M * K_], (K._round(M * K_, 256),), (256,))
-                    src_, kn_, rows_, cols_, lsz = self._gemm_cfg(M, N)
-                    self.program(src_)(
-                        kn_, [M, N, K_, 0, K_, a16, b16, dst, 0],
-                        (((N + cols_ - 1) // cols_) * lsz,
-                         ((M + rows_ - 1) // rows_) * lsz), (lsz, lsz))
-                elif sp > 1 and op.outputs[0] in self._ws:
-                    ws = self._ws[op.outputs[0]]
-                    kper = ((K_ + sp - 1) // sp + 15) // 16 * 16
-                    for s in range(sp):
-                        kb = min(s * kper, K_)
-                        ke = min(kb + kper, K_)
-                        p("gemm_k", [M, N, K_, kb, ke, x, w[wname], ws, s], (gx, gy), (16, 16))
-                    tot = M * N
-                    p("reduce_n", [ws, dst, tot, sp], (K._round(tot, 256),), (256,))
                 else:
-                    p("gemm_k", [M, N, K_, 0, K_, x, w[wname], dst, 0], (gx, gy), (16, 16))
-            if t == "Gemm" and len(src) > 2 and src[2] in g.weights:
+                    self.program(KG.GEMMD_SRC)(
+                        "gemm_d", [self._any(src[0]), self._any(src[1]), dst,
+                                   M, N, Kd, trans],
+                        (K._round(M, 16), K._round(N, 16), batch), (16, 16, 1))
+            else:
+                x = buf[src[0]]
+                trans = t == "Gemm" and int(a.get("transB", 0)) == 1
+                wname = src[1] + ("~T" if trans else "")
+                if wname not in w:
+                    arr = self._weight_array(src[1])
+                    w[wname] = cl.buffer(np.ascontiguousarray(arr.T if trans else arr))
+                # 输入常见 3-D（如 (128,1,768)），M 是前导维之积而不是 shape[0]
+                sin = tuple(g.shape_of(src[0]))
+                M = int(np.prod(sin[:-1]))
+                K_ = int(sin[-1])
+                N = int(g.shape_of(op.outputs[0])[-1])
+                dst = self._aux.get(op.outputs[0], y)
+                p = self.program(K.GEMM_SRC if M == 1 else K.GEMM2_SRC)
+                if M == 1:
+                    p("gemv", [M, N, K_, x, w[wname], dst], (N * 128, M), (128, 1))
+                else:
+                    gx = ((N + 63) // 64) * 16
+                    gy = ((M + 63) // 64) * 16
+                    sp = self._split.get(op.name, 1)
+                    if self.fp16 and M >= self.fp16_min_m and K_ >= 64 and K_ % 4 == 0:
+                        # 权重常驻 half，激活每次现 cast（M*K 个元素，可忽略）
+                        a16, b16 = self._fp16_bufs(wname, M, K_, N)
+                        self.program(K.CAST_SRC)(
+                            "cast_f16", [x, a16, M * K_], (K._round(M * K_, 256),), (256,))
+                        src_, kn_, rows_, cols_, lsz = self._gemm_cfg(M, N)
+                        self.program(src_)(
+                            kn_, [M, N, K_, 0, K_, a16, b16, dst, 0],
+                            (((N + cols_ - 1) // cols_) * lsz,
+                             ((M + rows_ - 1) // rows_) * lsz), (lsz, lsz))
+                    elif sp > 1 and op.outputs[0] in self._ws:
+                        ws = self._ws[op.outputs[0]]
+                        kper = ((K_ + sp - 1) // sp + 15) // 16 * 16
+                        for s in range(sp):
+                            kb = min(s * kper, K_)
+                            ke = min(kb + kper, K_)
+                            p("gemm_k", [M, N, K_, kb, ke, x, w[wname], ws, s], (gx, gy), (16, 16))
+                        tot = M * N
+                        p("reduce_n", [ws, dst, tot, sp], (K._round(tot, 256),), (256,))
+                    else:
+                        p("gemm_k", [M, N, K_, 0, K_, x, w[wname], dst, 0], (gx, gy), (16, 16))
+            # Gemm bias 可能来自 Identity 常量（在 buf 而非 graph.weights）；动态权重分支也必须加 bias
+            if t == "Gemm" and len(src) > 2 and (src[2] in g.weights or src[2] in buf):
                 if float(a.get("beta", 1.0)) != 0.0:
-                    bname = src[2] + "~b"
-                    if bname not in w:
-                        w[bname] = cl.buffer(np.ascontiguousarray(g.weights[src[2]], np.float32))
+                    bias_buf = self._any(src[2])
+                    if dst is y:
+                        dst = y
                     pe = self.program(K.EW_SRC)
-                    pe("add_bias_k", [dst, w[bname], y, M * N, N], (K._round(M * N, 256),), (256,))
+                    pe("add_bias_k", [dst, bias_buf, y, M * N, N],
+                       (K._round(M * N, 256),), (256,))
             if float(a.get("alpha", 1.0)) != 1.0:
                 raise DevUnsupported("Gemm alpha != 1 暂不支持")
             return
@@ -466,16 +504,14 @@ class DevExec:
             if not (pads[0] == pads[1] == pads[2] == pads[3]):
                 raise DevUnsupported(f"Conv {op.name} 只支持对称 pad")
             N, Cin, H, W = g.shape_of(src[0])
-            Cout, Cin2, KH, KW = np.asarray(g.weights[src[1]]).shape
+            Cout, Cin2, KH, KW = self._weight_array(src[1]).shape
             stride = _i(a.get("strides"), 1)
             group = Cin // Cin2
             OH, OW = g.shape_of(op.outputs[0])[2:]
             wb = w[src[1]]
             bb = None
-            if len(src) > 2 and src[2] in g.weights:
-                if src[2] not in w:
-                    w[src[2]] = cl.buffer(np.ascontiguousarray(g.weights[src[2]], np.float32))
-                bb = w[src[2]]
+            if len(src) > 2 and (src[2] in g.weights or src[2] in buf):
+                bb = self._any(src[2])
             # 大 ksz（Cin*KH*KW）走 im2col + GEMM：直接卷积要按输出像素数量重读整块权重，
             # 7x7x512 单层实测 6985us → 656us（10.7x）；小 ksz（如 3x7x7=147）反而直接卷积快。
             ksz = Cin * KH * KW
@@ -561,10 +597,10 @@ class DevExec:
 
         if t == "Clip":
             lo, hi = a.get("min"), a.get("max")
-            if lo is None and len(src) > 1 and src[1] in g.weights:
-                lo = float(np.asarray(g.weights[src[1]]).ravel()[0])
-            if hi is None and len(src) > 2 and src[2] in g.weights:
-                hi = float(np.asarray(g.weights[src[2]]).ravel()[0])
+            if lo is None and len(src) > 1 and (src[1] in g.weights or src[1] in buf):
+                lo = self._scalar(src[1])
+            if hi is None and len(src) > 2 and (src[2] in g.weights or src[2] in buf):
+                hi = self._scalar(src[2])
             n = y.nbytes // 4
             self.program(K.EW_SRC)("clip_k",
                                    [buf[src[0]], y, n,
@@ -577,9 +613,10 @@ class DevExec:
             D = int(y.shape[-1])
             rows = int(y.nbytes // 4 // D)
             gn = src[1] if len(src) > 1 else None
-            bn = src[2] if len(src) > 2 and src[2] in g.weights else None
-            gb_ = w[gn] if gn else None
-            bb_ = w[bn] if bn else None
+            bn = src[2] if len(src) > 2 and (src[2] in g.weights or src[2] in buf) else None
+            # gamma/beta 可能来自 Identity 常量（不直接在 graph.weights 里）：兼容 buffer 查表
+            gb_ = (w.get(gn) or buf.get(gn)) if gn else None
+            bb_ = (w.get(bn) or buf.get(bn)) if bn else None
             one = self.cl.buffer(np.ones(D, np.float32)) if gb_ is None else None
             zero = self.cl.buffer(np.zeros(D, np.float32)) if bb_ is None else None
             eps = float(a.get("epsilon", 1e-5))
@@ -651,6 +688,12 @@ class DevExec:
                                         [self._any(src[0]), self._any(src[1]), y,
                                          nidx, inner, xdim, n],
                                         (K._round(n, 256),), (256,))
+            return
+
+        if t == "Identity":
+            n = y.nbytes // 4
+            self.program(K.EW_SRC)("copy_k", [buf[src[0]], y, n],
+                                   (K._round(n, 256),), (256,))
             return
 
         if t in ("Add", "Mul"):
