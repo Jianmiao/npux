@@ -1240,6 +1240,10 @@ def _lower_cast(node, weights):
 def _lower_const_fill(node, weights, fill) -> LoweredNode:
     b = _Builder(node, weights)
     dt = np.int32 if b.int_mode else np.float32
+    # X31：f16 通路里 ±inf 常量会在 scatter/mask 的 inf*0 处变 NaN；
+    # 常量填充和标量掩码常量一样夹到 ±_F16_SAFE_BIG（softmax 意义下的无穷远）。
+    if not b.int_mode and not np.isfinite(fill):
+        fill = _safe_f16_scalar(fill)
     arr = np.full(b.out_shape, fill, dtype=dt)
     # X15：把「常量基张量的视图原地写」（zeros→select→fill_）烘进常量值。
     # 消费者读的是基张量本身（FX 别名），不这样折叠就会漏掉那次写、静默算错。
@@ -2850,8 +2854,9 @@ def _lower_scatter_value(node, weights):
     dim %= rank
     if any(int(idx_shape[i]) != int(base_shape[i]) for i in range(rank) if i != dim):
         raise LoweringUnsupported("scatter 仅支持非 scatter 维与 self 同形的 index")
-    if int(idx_shape[dim]) != 1:
-        raise LoweringUnsupported("scatter 每个切片仅支持单索引（index 在 scatter 维长度为 1）")
+    k_len = int(idx_shape[dim])
+    if k_len < 1:
+        raise LoweringUnsupported("scatter 的 index 在 scatter 维为空")
     dtype = b.out_dtype
     # index 是整数端口，先 Cast 到浮点再做数值比较（输出形状仍是 index 形状）
     idx_f = b._tmp("idxf")
@@ -2861,19 +2866,44 @@ def _lower_scatter_value(node, weights):
     rng_shape[dim] = int(base_shape[dim])
     rng_arr = np.arange(int(base_shape[dim]), dtype=np.float32).reshape(rng_shape)
     rng = b.const(rng_arr, "rng", dtype=np.float32)
-    a, r = _broadcast_pair(b, idx_f, idx_shape, rng, tuple(rng_shape), dtype=dtype)
-    d = b._tmp("d")
-    b.op("Sub", [a, r], output=d, shape=b.out_shape, dtype=dtype)
-    ad = b._tmp("absd")
-    b.op("Abs", [d], output=ad, shape=b.out_shape, dtype=dtype)
     big = b.const(np.float32(4096.0), "big", dtype=np.float32)
-    sc = b._tmp("sc")
-    b.op("Mul", [ad, big], output=sc, shape=b.out_shape, dtype=dtype)
-    cl = b._tmp("cl")
-    b.op("Clip", [sc], output=cl, attrs={"min": 0.0, "max": 1.0}, shape=b.out_shape, dtype=dtype)
     one = b.const(np.float32(1.0), "one", dtype=np.float32)
-    mask = b._tmp("mask")
-    b.op("Sub", [one, cl], output=mask, shape=b.out_shape, dtype=dtype)
+    # X31：多索引（index 在 scatter 维长度 K>1）逐切片做 one-hot 再并集。
+    # 重复索引写的是同一个标量 value，所以 union 掩码与 scatter 语义一致。
+    mask = None
+    for k in range(k_len):
+        if k_len == 1:
+            cur = idx_f
+            cur_shape = tuple(idx_shape)
+        else:
+            cur = b._tmp("idxs")
+            sl_shape = list(idx_shape)
+            sl_shape[dim] = 1
+            _add_slice_op(b, idx_f, [k], [k + 1], [dim], [1], output=cur,
+                          shape=tuple(sl_shape))
+            cur_shape = tuple(sl_shape)
+        a, r = _broadcast_pair(b, cur, cur_shape, rng, tuple(rng_shape), dtype=dtype)
+        d = b._tmp("d")
+        b.op("Sub", [a, r], output=d, shape=b.out_shape, dtype=dtype)
+        ad = b._tmp("absd")
+        b.op("Abs", [d], output=ad, shape=b.out_shape, dtype=dtype)
+        sc = b._tmp("sc")
+        b.op("Mul", [ad, big], output=sc, shape=b.out_shape, dtype=dtype)
+        cl = b._tmp("cl")
+        b.op("Clip", [sc], output=cl, attrs={"min": 0.0, "max": 1.0}, shape=b.out_shape, dtype=dtype)
+        eq = b._tmp("eq")
+        b.op("Sub", [one, cl], output=eq, shape=b.out_shape, dtype=dtype)
+        if mask is None:
+            mask = eq
+        else:
+            macc = b._tmp("macc")
+            b.op("Add", [mask, eq], output=macc, shape=b.out_shape, dtype=dtype)
+            mask = macc
+    if k_len > 1:
+        mcl = b._tmp("mcl")
+        b.op("Clip", [mask], output=mcl, attrs={"min": 0.0, "max": 1.0},
+             shape=b.out_shape, dtype=dtype)
+        mask = mcl
     v = b.const(np.float32(_safe_f16_scalar(val)), "val", dtype=np.float32)
     diff = b._tmp("vdiff")
     b.op("Sub", [v, base], output=diff, shape=b.out_shape, dtype=dtype)

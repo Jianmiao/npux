@@ -301,6 +301,11 @@ _MASK_USERS = {
     "aten.transpose.int",
     "aten.contiguous.default",
     "aten.clone.default",
+    # X31：GLM-MoE-DSA 的 bool 掩码链会经 select/alias 再接 add.Tensor 进 SDPA 掩码
+    # （float + bool 在 PyTorch 里本来就把 bool 提升成 0/1 数值）。
+    "aten.select.int",
+    "aten.alias.default",
+    "aten.add.Tensor",
     # X22：Falcon no-vmap 掩码链里常量 True 走 lift_fresh_copy → detach_ → to；
     # 这些透传节点也必须留在白名单，否则最上游常量节点不会被标成数值掩码。
     "aten.lift_fresh_copy.default",

@@ -1,0 +1,158 @@
+{
+  "cases": 8,
+  "all_npu": 8,
+  "rows": [
+    {
+      "name": "deepseek_v3_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          198
+        ]
+      ],
+      "graph_ops": 264,
+      "compile_errors": {},
+      "cos": 0.9999998300979933,
+      "maxabs": 0.0001907646656036377,
+      "rel": 0.0007290405400526399,
+      "compile_run_ms": 5859.3
+    },
+    {
+      "name": "dots1_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          185
+        ]
+      ],
+      "graph_ops": 251,
+      "compile_errors": {},
+      "cos": 0.999999815537907,
+      "maxabs": 0.0002570599317550659,
+      "rel": 0.0009342822274293477,
+      "compile_run_ms": 1588.0
+    },
+    {
+      "name": "glm4_moe_lite_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          143
+        ]
+      ],
+      "graph_ops": 184,
+      "compile_errors": {},
+      "cos": 0.9999998528933405,
+      "maxabs": 0.0001659691333770752,
+      "rel": 0.0007495367044853628,
+      "compile_run_ms": 1097.1
+    },
+    {
+      "name": "hunyuan_v1_moe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          173
+        ]
+      ],
+      "graph_ops": 224,
+      "compile_errors": {},
+      "cos": 0.9999997957485317,
+      "maxabs": 0.00017999112606048584,
+      "rel": 0.000719127897125715,
+      "compile_run_ms": 1338.8
+    },
+    {
+      "name": "minimax_m2_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          175
+        ]
+      ],
+      "graph_ops": 226,
+      "compile_errors": {},
+      "cos": 0.999999878223846,
+      "maxabs": 0.00015504658222198486,
+      "rel": 0.000578511100908015,
+      "compile_run_ms": 1467.6
+    },
+    {
+      "name": "qwen3_next_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          198
+        ]
+      ],
+      "graph_ops": 249,
+      "compile_errors": {},
+      "cos": 0.9999994573821102,
+      "maxabs": 0.004341602325439453,
+      "rel": 0.00148633114053918,
+      "compile_run_ms": 1414.6
+    },
+    {
+      "name": "qwen3_5_moe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          202
+        ]
+      ],
+      "graph_ops": 255,
+      "compile_errors": {},
+      "cos": 0.9999994573821102,
+      "maxabs": 0.004341602325439453,
+      "rel": 0.00148633114053918,
+      "compile_run_ms": 1741.9
+    },
+    {
+      "name": "glm_moe_dsa_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          187
+        ]
+      ],
+      "graph_ops": 294,
+      "compile_errors": {},
+      "cos": 0.999907835973913,
+      "maxabs": 0.004912577569484711,
+      "rel": 0.01858356931248164,
+      "compile_run_ms": 1567.3
+    }
+  ]
+}

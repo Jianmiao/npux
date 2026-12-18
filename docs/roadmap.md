@@ -2524,3 +2524,41 @@ max/min.dim 双输出 keepdim True/False + concat 别名 + linear 权重 cast �
 ③ 混合 attention+conv/SSM 架构（gemma3n/olmo_hybrid/zamba2/jamba/Lfm2 混合层）未扫；
 ④ `gptj`/`bloom`/`falcon_alibi`/`xglm` f16 cast overflow warning、`glm4_moe_lite` 微型配置退化图、
 `t5_encoder` vpux `TileActShaveKernelTask` 限制留档。
+
+## X31（2026-12-19）第三轮稀疏 MoE / MLA-DSA 架构覆盖全 NPU
+
+**动机**：X30 累计 15 个 MoE 架构稀疏层后，继续扫 transformers 5.5.4 的剩余稀疏 MoE 家族；
+GLM-MoE-DSA 的 DSA 稀疏注意力 indexer 只剩 6 个回退（多索引 scatter + bool 掩码链）。
+
+**前端 / 导出改动**：
+- `npux/frontend/aten_lowering.py::_lower_scatter_value`：支持 index 在 scatter 维任意静态 K>1，
+  逐切片 one-hot 比较后累加 Clip 成 union 掩码（重复索引写同一标量 value，语义一致）；
+  覆盖 `zeros.scatter(1, top_k_indices, 1)` 与 `full(-inf).scatter_(-1, topk_indices, 0.0)`。
+- `npux/frontend/aten_lowering.py::_lower_const_fill`：f16 通路非有限 fill 经 `_safe_f16_scalar`
+  钳到 ±30000，避免 scatter 的 `(value - base) * mask` 出现 `inf * 0 = NaN`。
+- `npux/frontend/torch_export.py::_MASK_USERS`：补 `aten.select.int`、`aten.alias.default`、
+  `aten.add.Tensor`，让 DSA 的 `and → expand → select/alias → add → sdpa` bool 掩码链数值化。
+
+**结果**（`bench/x31_decoder_sweep.py`，同 X29/X30 口径）：
+- `deepseek_v3_sparse`：198 节点，graph_ops 264，cos 0.9999998，maxabs 1.91e-4，rel 7.29e-4
+- `dots1_sparse`：185，251，0.9999998，2.57e-4，9.34e-4
+- `glm4_moe_lite_sparse`：143，184，0.9999999，1.66e-4，7.50e-4
+- `hunyuan_v1_moe_sparse`：173，224，0.9999998，1.80e-4，7.19e-4
+- `minimax_m2_sparse`：175，226，0.9999999，1.55e-4，5.79e-4
+- `qwen3_next_sparse`（full_attention 层）：198，249，0.9999995，4.34e-3，1.49e-3
+- `qwen3_5_moe_sparse`（full_attention 层）：202，255，0.9999995，4.34e-3，1.49e-3
+- `glm_moe_dsa_sparse`（MLA + DSA indexer）：187，294，0.9999078，4.91e-3，1.86e-2
+
+**8/8 单段全 NPU 0 回退、compile_errors 空**；累计 X29（8）+ X30（7）+ X31（8）= **23 个 MoE 架构稀疏层**。
+
+**验收**：`bench/x31_decoder_sweep.py` **8/8**（`docs/x31_decoder_sweep.json`）；
+`tests/test_xpu_x31_moe_sparse.py` 10 项（8 整网 + 多索引 scatter union + `full(-inf)` 多索引
+scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREEN 3 项；注册表保持 **345** 键。
+报告 `docs/x31_moe_dsa_2026-12-19.md`。
+
+**遗留（X32 候选）**：① GraniteMoe / GraniteMoeShared / JetMoe 旧式路由的数据依赖
+`expert_size.tolist()` / `item` / `split_with_sizes` 动态分段未支持（多索引 scatter 已通）；
+② Qwen3-Next / Qwen3.5-MoE 的 linear_attention（GatedDeltaNet）层剩 `conv1d` / `ones` / `eye`
+回退并触发 vpux `TileActShaveKernelTask`；③ Lfm2/Lfm2Moe 混合 conv+full_attention 层需 2 层配置；
+④ 其他混合架构 Gemma3n/Zamba2/Jamba/MiniMax hybrid/LongcatFlash/NllbMoe 未试；⑤ topk 双输出合并 pass；
+`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
