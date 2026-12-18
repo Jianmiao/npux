@@ -1,0 +1,44 @@
+{
+  "cases": 2,
+  "all_npu": 2,
+  "rows": [
+    {
+      "name": "exaone4_gqa",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          140
+        ]
+      ],
+      "graph_ops": 185,
+      "compile_errors": {},
+      "cos": 0.9999968172561374,
+      "maxabs": 0.0007889624685049057,
+      "rel": 0.003350220253306647,
+      "compile_run_ms": 5263.1
+    },
+    {
+      "name": "glm4",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          147
+        ]
+      ],
+      "graph_ops": 194,
+      "compile_errors": {},
+      "cos": 0.9999110259557604,
+      "maxabs": 0.004635032266378403,
+      "rel": 0.017951597732265127,
+      "compile_run_ms": 1157.3
+    }
+  ]
+}

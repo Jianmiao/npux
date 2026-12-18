@@ -564,14 +564,20 @@ def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
                       tensor_dtypes.get(nm) or lowered[nm].dtypes.get(nm, "float32"))
 
     from ..ir.rmsnorm_scale import apply_rmsnorm_scaling
+    from ..ir.expand_broadcast import apply_expand_broadcast_simplify
+    from ..ir.trig_fold import apply_trig_table_folding
 
+    graph = gb.build()
+    graph = apply_rmsnorm_scaling(graph)
+    graph = apply_trig_table_folding(graph)
+    graph = apply_expand_broadcast_simplify(graph)
     return TorchSegment(
         index=seg_index,
         kind="npu",
         node_names=names,
         aten_targets=[str(n.target) for n in nodes],
         ir_ops=[t for _, t in op_decls],
-        graph=apply_rmsnorm_scaling(gb.build()),
+        graph=graph,
         inputs=inputs,
         outputs=outputs,
     )

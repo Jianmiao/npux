@@ -1,20 +1,20 @@
 {
   "green": true,
-  "total_seconds": 146.4,
+  "total_seconds": 148.1,
   "full": true,
   "steps": [
     {
       "name": "单测",
       "ok": true,
       "exit": 0,
-      "seconds": 138.3,
+      "seconds": 140.3,
       "tail": ""
     },
     {
       "name": "torch.export 桥接 PoC",
       "ok": true,
       "exit": 0,
-      "seconds": 5.9,
+      "seconds": 5.6,
       "tail": ""
     },
     {

@@ -2377,3 +2377,21 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 **验收**：`bench/x24_decoder_sweep.py` **14/14**（`docs/x24_decoder_sweep.json`）；`tests/test_xpu_x24_decoder_sweep.py` 14 项 + `tests/test_xpu_x24_lowering.py` 1 项；全量 **390 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表 339→**341**。报告 `docs/x24_decoder_sweep_2026-12-19.md`。
 
 **遗留（X25 候选）**：`exaone4`/`glm4` 的 GQA `UnrollPermuteDMA` 编译限制（可尝试 rotate_half 改 Gather+Mul 重写绕开）；`glm4` interleaved RoPE 精度；`qwen2_moe`/`deepseek_v3` MoE 路由链；`deepseek_v3` 正确微型 config；`gptj`/`bloom`/`falcon_alibi` f16 cast overflow RuntimeWarning；`t5_encoder` vpux `TileActShaveKernelTask` 限制。
+
+
+## X25（2026-12-19）GQA kv=2 编译限制修复 + 静态 RoPE 表折叠
+
+**动机**：清掉 X24 留档的两个 GQA 缺口——`exaone4` kv=2 与 `glm4` kv=2 的 vpux `UnrollPermuteDMA` 编译失败；并处理静态位置 sin/cos 多项式在 f16 下被量化为 0 的精度/节点浪费。
+
+**IR pass 改动**：
+- 新增 `npux/ir/expand_broadcast.py::apply_expand_broadcast_simplify`：二元逐元素 `Mul/Add/Sub/Div` 的一侧输入为 `Expand` 输出、另一侧已是完整目标形状、Expand 源形状按 numpy 右侧对齐可直接广播且只被该算子消费（非图输出）时，去掉 Expand 直接 numpy auto_broadcast；覆盖 `(D,)→(...,D)` 1D 权重与 `(1,1,S,D)→(1,2,S,D)` 同秩广播。
+- 新增 `npux/ir/trig_fold.py::apply_trig_table_folding`：lowering 后识别 trig 展开子图（`<base>__kp` 链 → `<base>`），用 numpy 递归求值静态小常量链（上限 65536 元素），折成 f32 `weights[cos|sin]` 并删除子图 ops；运行时输入/组外消费者/图输出时跳过保留多项式路径。
+- `npux/frontend/torch_export.py::_build_npu_segment` 挂入：`apply_rmsnorm_scaling → apply_trig_table_folding → apply_expand_broadcast_simplify`。
+
+**反例留档**：先试过把 `rotate_half` 改成 `Gather + sign Mul` 绕开 `UnrollPermuteDMA`，实测无效（最早失败点是权重广播 `Expand→Mul` 与 interleaved RoPE 的 `Expand→Mul→Add`），该临时方案已删除。`glm4` 误差在 `rmsnorm_scale` k≥4 后平台（非 RMSNorm 缩放），trig 折叠前后数值完全一致（非多项式精度），每层 4 个 eps=1.5625e-7 的 RMSNorm 在 f16 下残余属量化边界。
+
+**X25 GQA 基准**（`bench/x25_decoder_sweep.py`，统一 1 层 4 头 hidden=64/128、seq=8、f16、权重 normal_(0,0.05)）：`exaone4_gqa`（kv=2，0 回退，1 段全 NPU，140 节点，graph_ops 185，cos 0.9999968，maxabs 7.89e-4，rel 3.35e-3）、`glm4`（kv=2，head_dim=16，0 回退，1 段全 NPU，147 节点，graph_ops 194，cos 0.9999110，maxabs 4.64e-3，rel 1.80e-2）——**2/2 单段全 NPU 0 回退**。
+
+**验收**：`bench/x25_decoder_sweep.py` **2/2**（`docs/x25_decoder_sweep.json`）；X24 基准复跑 **14/14** 无回归；`tests/test_xpu_x25_decoder_sweep.py` 2 项 + `tests/test_xpu_x25_ir_passes.py` 4 项；全量 **396 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表保持 **341**。报告 `docs/x25_gqa_trig_2026-12-19.md`。
+
+**遗留（X26 候选）**：`qwen2_moe` MoE 路由链（`topk` 静态 shape、`argsort`、`empty_like`、`index_put_`、`histc`、`transformers.grouped_mm_fallback`）；`deepseek_v3` 正确微型 config；`gptj`/`bloom`/`falcon_alibi` f16 cast overflow RuntimeWarning；`t5_encoder` vpux `TileActShaveKernelTask` 限制。
