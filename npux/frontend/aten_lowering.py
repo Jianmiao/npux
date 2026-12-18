@@ -1695,6 +1695,18 @@ def _lower_log(node, weights):
     return b.finish()
 
 
+@register("expm1.default", "expm1")
+def _lower_expm1(node, weights):
+    """`expm1(x) = exp(x) - 1`（X24：Apertus 的激活/门控链用到）。"""
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    e = b._tmp("exp")
+    b.op("Exp", [x], e)
+    one = b.const(1.0, "one")
+    b.op("Sub", [e, one], node.name)
+    return b.finish()
+
+
 @register("log1p.default", "log1p")
 def _lower_log1p(node, weights):
     b = _Builder(node, weights)

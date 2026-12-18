@@ -2362,3 +2362,18 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 **验收**：`bench/x23_decoder_sweep.py` **11/11**（`docs/x23_decoder_sweep.json`）；X22 基线复跑 6/6；`tests/test_xpu_x23_decoder_sweep.py` 11 项 + `tests/test_xpu_x23_lowering.py` 7 项；全量 **375 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表 336→**339**。报告 `docs/x23_decoder_sweep_2026-12-19.md`。
 
 **遗留（X24 候选）**：`qwen2_moe` 仍有约 12 个 fallback（bool 掩码 `and/expand`、`topk` 缺静态 shape、`argsort`、`empty_like`、`histc`、`transformers.grouped_mm_fallback`）；`deepseek_v3` 需用正确微型 config 判定；`gptj`/`bloom`/`falcon_alibi` 的 `ir_export.py` f16 cast overflow RuntimeWarning 待追源；`t5_encoder` 的 vpux `TileActShaveKernelTask` 限制继续留档。
+
+
+## X24（2026-12-19）decoder 类架构第四轮（现代 dense decoder 14 家族）
+
+**动机**：X21~X23 已覆盖 32 个 decoder 架构家族，继续扫 2024~2025 主流 dense decoder 的小尺寸写法差异；顺带补齐 Apertus 激活/门控链用到的 `aten.expm1` lowering。
+
+**前端改动**：`npux/frontend/aten_lowering.py` 新增 `expm1.default` / `expm1` 注册，降为 `Exp(x) → Sub(e, 1.0)`；注册表 339→**341** 键。
+
+**decoder 第四轮**（`bench/x24_decoder_sweep.py`，14 个家族统一 vocab/hidden=128/64、intermediate=128、1 层 4 头、seq=8、随机权重 normal_(0,0.05)、f16）：`phi3`（122 节点，cos 0.9999998，maxabs 1.90e-4）、`starcoder2`（97，0.9999999，1.71e-4）、`cohere2`（123，0.9999998，4.05e-4）、`granite`（114，0.9999999，1.38e-4）、`olmo3`（136，0.9999966，9.90e-4）、`gemma3_text`（166，0.9999985，7.85e-3）、`smollm3`（111，0.9999999，1.38e-4）、`seedoss`（119，0.9999997，2.61e-4）、`apertus`（139，0.9999986，4.89e-4）、`arcee`（110，0.9999998，1.93e-4）、`ernie45`（127，0.9999998，2.49e-4）、`jais2`（89，0.9999999，1.53e-4）、`hunyuan_dense`（127，0.9999998，1.22e-4，需显式 head_dim=16）、`exaone4`（134，0.9999963，6.34e-4，用 kv=4 无 GQA 配置）——**14/14 单段全 NPU 0 回退**。配置细节：phi3/smollm3/hunyuan_dense/exaone4 需把 pad/eos/bos 收进小词表；seedoss 显式 num_key_value_heads=2；gemma3_text 显式 head_dim=16。
+
+**已知限制（留档）**：`exaone4` GQA kv=2 导出 0 回退但 vpux `UnrollPermuteDMA` 编译失败（最小失败输出 `cat_2` shape (1,2,8,16)；`neg_1` 已是 Subtract，X21 绕行未解除）；`glm4` kv=2 同样编译失败，kv=4 可编译单段 141 节点但 f16 cos 0.9965/maxabs 0.0214 不达线（interleaved RoPE 精度待攻坚）；`qwen2_moe` MoE 路由链 topk indices/argsort/empty_like/index_put_/histc/grouped_mm 未支持；`deepseek_v3` 未用正确微型 config 重试。
+
+**验收**：`bench/x24_decoder_sweep.py` **14/14**（`docs/x24_decoder_sweep.json`）；`tests/test_xpu_x24_decoder_sweep.py` 14 项 + `tests/test_xpu_x24_lowering.py` 1 项；全量 **390 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表 339→**341**。报告 `docs/x24_decoder_sweep_2026-12-19.md`。
+
+**遗留（X25 候选）**：`exaone4`/`glm4` 的 GQA `UnrollPermuteDMA` 编译限制（可尝试 rotate_half 改 Gather+Mul 重写绕开）；`glm4` interleaved RoPE 精度；`qwen2_moe`/`deepseek_v3` MoE 路由链；`deepseek_v3` 正确微型 config；`gptj`/`bloom`/`falcon_alibi` f16 cast overflow RuntimeWarning；`t5_encoder` vpux `TileActShaveKernelTask` 限制。

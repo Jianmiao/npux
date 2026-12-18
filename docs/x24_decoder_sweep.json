@@ -1,0 +1,258 @@
+{
+  "cases": 14,
+  "all_npu": 14,
+  "rows": [
+    {
+      "name": "phi3",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          122
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997755094147,
+      "maxabs": 0.00018978118896484375,
+      "rel": 0.0006378436397633809,
+      "compile_run_ms": 5665.2
+    },
+    {
+      "name": "starcoder2",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          97
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.999999904016189,
+      "maxabs": 0.000170975923538208,
+      "rel": 0.0006028747996021888,
+      "compile_run_ms": 1088.2
+    },
+    {
+      "name": "cohere2",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          123
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997946221449,
+      "maxabs": 0.0004049539566040039,
+      "rel": 0.0016079637992771735,
+      "compile_run_ms": 1027.2
+    },
+    {
+      "name": "granite",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          114
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.999999858881337,
+      "maxabs": 0.0001376718282699585,
+      "rel": 0.0004768770627552459,
+      "compile_run_ms": 1040.2
+    },
+    {
+      "name": "olmo3",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          136
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999965501136732,
+      "maxabs": 0.0009897798299789429,
+      "rel": 0.003151532324236941,
+      "compile_run_ms": 1323.7
+    },
+    {
+      "name": "gemma3_text",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          166
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999985089699778,
+      "maxabs": 0.007852435111999512,
+      "rel": 0.0025505812425815687,
+      "compile_run_ms": 1417.3
+    },
+    {
+      "name": "smollm3",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          111
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998523217287,
+      "maxabs": 0.0001378953456878662,
+      "rel": 0.0004776578557529021,
+      "compile_run_ms": 1014.0
+    },
+    {
+      "name": "seedoss",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          119
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997163085165,
+      "maxabs": 0.000260770320892334,
+      "rel": 0.0012823355565856577,
+      "compile_run_ms": 1232.5
+    },
+    {
+      "name": "apertus",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          139
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999986137175204,
+      "maxabs": 0.0004887580871582031,
+      "rel": 0.0015516495406502377,
+      "compile_run_ms": 1203.9
+    },
+    {
+      "name": "arcee",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          110
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997849740793,
+      "maxabs": 0.00019247829914093018,
+      "rel": 0.0009521087879191495,
+      "compile_run_ms": 1018.4
+    },
+    {
+      "name": "ernie45",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          127
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997843350755,
+      "maxabs": 0.0002491176128387451,
+      "rel": 0.0009594170821003463,
+      "compile_run_ms": 1114.3
+    },
+    {
+      "name": "jais2",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          89
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998911282695,
+      "maxabs": 0.0001532435417175293,
+      "rel": 0.0007869500360188042,
+      "compile_run_ms": 1105.7
+    },
+    {
+      "name": "hunyuan_dense",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          127
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998253851833,
+      "maxabs": 0.0001217275857925415,
+      "rel": 0.0003753425707395999,
+      "compile_run_ms": 1179.9
+    },
+    {
+      "name": "exaone4",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          134
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999962570554595,
+      "maxabs": 0.0006342902779579163,
+      "rel": 0.002588498726076614,
+      "compile_run_ms": 1162.6
+    }
+  ]
+}
