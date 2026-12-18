@@ -1015,12 +1015,51 @@ def _lower_getitem_split(node, weights):
     return b.finish()
 
 
+_ALLOWED_TENSOR_DTYPES = {
+    "float32", "float16", "int64", "int32", "int8", "uint8", "bool",
+}
+
+
+def _iter_tensor_nodes(value, out: list) -> None:
+    if hasattr(value, "op") and hasattr(value, "name"):
+        out.append(value)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _iter_tensor_nodes(v, out)
+    elif isinstance(value, dict):
+        for v in value.values():
+            _iter_tensor_nodes(v, out)
+
+
+def _guard_input_dtypes(node) -> None:
+    """拒绝 bf16/f64/complex 等 NPU IR 无法无损承载的输入 dtype。
+
+    X3 约束：混合精度模型不能把权重/激活静默截断成 f32 后在 NPU 上算；
+    不能安全 lower 的节点交给 PyTorch fallback。
+    """
+    refs: list = []
+    _iter_tensor_nodes(node.args, refs)
+    _iter_tensor_nodes(node.kwargs, refs)
+    seen = set()
+    for ref in refs:
+        if ref.name in seen:
+            continue
+        seen.add(ref.name)
+        val = ref.meta.get("val") if hasattr(ref, "meta") else None
+        dt = _dtype_name(val)
+        if dt not in _ALLOWED_TENSOR_DTYPES:
+            raise LoweringUnsupported(
+                f"输入 {ref.name} dtype={dt} 暂不支持（混合精度不静默截断，回退 PyTorch）"
+            )
+
+
 def lower_aten(node, weight_arrays: dict[str, np.ndarray]) -> LoweredNode:
     """按 ``aten::<op>.<overload>`` 注册表翻译一个 FX 节点。"""
     key = _op_key(node)
     fn = _REGISTRY.get(key)
     if fn is None:
         raise LoweringUnsupported(f"未适配的 ATen 算子 {key}")
+    _guard_input_dtypes(node)
     try:
         return fn(node, weight_arrays)
     except LoweringUnsupported:

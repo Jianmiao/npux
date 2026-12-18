@@ -9,7 +9,7 @@ X1 起不再是硬编码 9 个算子的 PoC：
 
 约束：
 - 权重仍来自原模型的 ``state_dict``，只在内存里作为 IR 常量参与编译，不落
-  ``weights.bin`` / 任何新文件，不经过 ONNX/OpenVINO 图格式；
+  任何权重文件，不经过 ONNX/OpenVINO 图格式；
 - 当前只支持静态 shape；未注册或能力表不认的算子按节点回退到 PyTorch。
 """
 
@@ -58,6 +58,7 @@ class TorchExportPlan:
     tensor_dtypes: dict[str, str]
     pruned_nodes: list[str] = field(default_factory=list)
     pruned_reasons: dict[str, str] = field(default_factory=dict)
+    weight_stats: dict[str, Any] = field(default_factory=dict)
 
     @property
     def npu_segments(self) -> list[TorchSegment]:
@@ -118,17 +119,47 @@ def _shape_of_node(node) -> tuple:
     return tuple(out)
 
 
-def _as_float_array(tensor) -> np.ndarray:
-    """torch.Tensor / ndarray → numpy（只读内存视图，不写磁盘）。"""
+_WEIGHT_DTYPES = {"float32", "float16", "int64", "int32", "int8", "uint8", "bool"}
+
+
+def _as_weight_array(tensor) -> tuple[np.ndarray | None, bool]:
+    """torch.Tensor / ndarray → numpy 权重视图，返回 ``(array, shared)``。
+
+    * ``shared=True`` 表示 array 与源张量共享 host 内存（CPU 连续 f32/f16 等），
+      NPU 侧直接引用共享 host 内存，不产生第二份权重副本；
+    * 非连续 / 非 CPU（如 XPU）张量会复制一份连续 host 数组，``shared=False``，
+      runner 在编译完成后释放这部分临时缓冲；
+    * bf16/f64/complex 等 IR 不能无损承载的 dtype 返回 ``None``，对应节点在
+      lowering 阶段因 dtype 守卫回退 PyTorch，不静默截断。
+    """
     if isinstance(tensor, np.ndarray):
-        arr = tensor
-    elif hasattr(tensor, "detach"):
-        arr = tensor.detach().cpu().numpy()
-    else:
-        arr = np.asarray(tensor)
-    if arr.dtype not in (np.float32, np.float16):
-        arr = arr.astype(np.float32)
-    return np.ascontiguousarray(arr)
+        arr = tensor if tensor.flags.c_contiguous else np.ascontiguousarray(tensor)
+        if str(arr.dtype.name) not in _WEIGHT_DTYPES:
+            return None, False
+        return arr, arr is tensor
+    if hasattr(tensor, "detach"):
+        t = tensor.detach()
+        dt = str(t.dtype).split(".")[-1]
+        if dt not in _WEIGHT_DTYPES:
+            return None, False
+        copied = False
+        if getattr(t.device, "type", "cpu") != "cpu":
+            t = t.cpu()
+            copied = True
+        try:
+            arr = t.numpy()
+        except Exception:
+            return None, False
+        if not arr.flags.c_contiguous:
+            arr = np.ascontiguousarray(arr)
+            copied = True
+        return arr, not copied
+    arr = np.asarray(tensor)
+    if str(arr.dtype.name) not in _WEIGHT_DTYPES:
+        return None, False
+    if not arr.flags.c_contiguous:
+        return np.ascontiguousarray(arr), False
+    return arr, False
 
 
 def _size_of_arg(arg):
@@ -142,11 +173,19 @@ def _size_of_arg(arg):
     return None
 
 
-def _collect_placeholders(ep):
-    """返回 (user_inputs, params: 名称 -> torch.Tensor, weight_arrays)。"""
+def _collect_placeholders(ep, with_stats: bool = False):
+    """返回 (user_inputs, params, weight_arrays[, weight_stats])。"""
     user_inputs: list[str] = []
     params = {}
     weight_arrays: dict[str, np.ndarray] = {}
+    stats = {
+        "weight_total_bytes": 0,
+        "weight_view_bytes": 0,
+        "weight_copy_bytes": 0,
+        "view_weight_names": [],
+        "copied_weight_names": [],
+        "unsupported_weight_dtypes": {},
+    }
     state = ep.state_dict
     for spec in ep.graph_signature.input_specs:
         kind = getattr(spec.kind, "name", str(spec.kind)).upper()
@@ -170,7 +209,23 @@ def _collect_placeholders(ep):
         if t is None:
             continue
         params[name] = t
-        weight_arrays[name] = _as_float_array(t)
+        nbytes = int(t.numel()) * int(t.element_size()) if hasattr(t, "numel") else 0
+        stats["weight_total_bytes"] += nbytes
+        arr, shared = _as_weight_array(t)
+        if arr is None:
+            dt = str(getattr(t, "dtype", "?")).split(".")[-1]
+            bad = stats["unsupported_weight_dtypes"]
+            bad[dt] = int(bad.get(dt, 0)) + 1
+            continue
+        weight_arrays[name] = arr
+        if shared:
+            stats["weight_view_bytes"] += int(arr.nbytes)
+            stats["view_weight_names"].append(name)
+        else:
+            stats["weight_copy_bytes"] += int(arr.nbytes)
+            stats["copied_weight_names"].append(name)
+    if with_stats:
+        return user_inputs, params, weight_arrays, stats
     return user_inputs, params, weight_arrays
 
 
@@ -296,7 +351,7 @@ def partition_exported(
         from ..backends.npu import NpuBackend
         backend = NpuBackend()
 
-    user_inputs, params, weight_arrays = _collect_placeholders(ep)
+    user_inputs, params, weight_arrays, weight_stats = _collect_placeholders(ep, with_stats=True)
     tensor_shapes: dict[str, tuple] = {}
     tensor_dtypes: dict[str, str] = {}
 
@@ -436,6 +491,7 @@ def partition_exported(
         tensor_dtypes=tensor_dtypes,
         pruned_nodes=pruned_nodes,
         pruned_reasons=pruned_reasons,
+        weight_stats=weight_stats,
     )
 
 
@@ -673,6 +729,7 @@ class _BoundaryStager:
         self.device = device
         self._pools: dict[tuple, Any] = {}
         self._use_pinned = getattr(device, "type", "") != "cpu"
+        self.peak_bytes = 0
 
     def _buffer(self, shape, dtype):
         import torch
@@ -692,6 +749,7 @@ class _BoundaryStager:
         if len(self._pools) >= 64:
             self._pools.clear()
         self._pools[key] = buf
+        self.peak_bytes += int(buf.numel()) * int(buf.element_size())
         return buf
 
     def to_host_numpy(self, tensor) -> tuple[np.ndarray, bool]:
@@ -712,6 +770,8 @@ class _BoundaryStager:
     def from_host_numpy(self, arr: np.ndarray) -> tuple[Any, bool]:
         import torch
 
+        if getattr(self.device, "type", "cpu") == "cpu":
+            return torch.from_numpy(np.array(arr, copy=True)), False
         src = torch.from_numpy(np.ascontiguousarray(arr))
         try:
             buf = self._buffer(tuple(src.shape), src.dtype)
@@ -801,7 +861,10 @@ class TorchExportRunner:
                     self._fallback_gms[seg.index] = None
         self._stager = _BoundaryStager(self.device)
 
-        user_inputs, params, _ = _collect_placeholders(ep)
+        user_inputs, params, _weight_arrays, weight_stats = _collect_placeholders(ep, with_stats=True)
+        self.weight_stats = dict(weight_stats)
+        self.weight_copy_bytes_released = 0
+        self._weights_released = False
         self._params = params
         # 回退权重只在构造时搬一次：之前每轮 run 都把 state_dict 重新搬到 XPU/CPU。
         self._params_on_device: dict[str, Any] = {}
@@ -864,9 +927,26 @@ class TorchExportRunner:
         self._fallback_all = True
         self._close_compiled()
         self.blob_bytes.clear()
+        self._release_weight_copies()
+
+    def _release_weight_copies(self):
+        """释放为编译临时复制的 numpy 权重缓冲（共享视图不动，原张量也不动）。"""
+        if self._weights_released:
+            return
+        copied = set(self.weight_stats.get("copied_weight_names", []))
+        if copied:
+            for seg in self.plan.npu_segments:
+                if seg.graph is None:
+                    continue
+                for nm in list(seg.graph.weights):
+                    if nm in copied:
+                        seg.graph.weights.pop(nm, None)
+            self.weight_copy_bytes_released = int(self.weight_stats.get("weight_copy_bytes", 0))
+        self._weights_released = True
 
     def compile(self):
         if self._fallback_all:
+            self._release_weight_copies()
             return self
         if self.plan.npu_segments and not self._npu_ready:
             msg = f"NPU 后端不可用（{getattr(self.backend, '_err', 'zero.Runtime 初始化失败')}）"
@@ -921,6 +1001,7 @@ class TorchExportRunner:
                     raise TorchExportError(msg) from exc
                 self._degrade(msg)
                 return self
+        self._release_weight_copies()
         return self
 
     def close(self):
@@ -1175,6 +1256,25 @@ class TorchExportRunner:
             "param_bytes_on_device": self.param_bytes_on_device,
             "param_copy_ms": round(self.param_copy_ms, 3),
             "param_moves_per_run": self.param_moves_per_run,
+            "weight_total_bytes": int(self.weight_stats.get("weight_total_bytes", 0)),
+            "weight_host_view_bytes": int(self.weight_stats.get("weight_view_bytes", 0)),
+            "weight_host_copy_bytes_peak": int(self.weight_stats.get("weight_copy_bytes", 0)),
+            "weight_host_copy_bytes_released": int(self.weight_copy_bytes_released),
+            "weight_host_copy_bytes_live": int(
+                self.weight_stats.get("weight_copy_bytes", 0) - self.weight_copy_bytes_released
+            ),
+            "unsupported_weight_dtypes": dict(self.weight_stats.get("unsupported_weight_dtypes", {})),
+            "device_extra_weight_bytes": (
+                int(self.param_bytes_on_device)
+                if getattr(self.device, "type", "cpu") != "cpu"
+                else 0
+            ),
+            "staging_bytes_peak": int(self._stager.peak_bytes),
+            "peak_extra_host_bytes": int(
+                self.weight_stats.get("weight_copy_bytes", 0) + self._stager.peak_bytes
+            ),
+            "disk_weight_bytes_written": 0,
+            "weight_files_written": 0,
             "last_trace": list(self.last_trace),
         }
 
