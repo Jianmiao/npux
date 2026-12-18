@@ -35,12 +35,12 @@ def desc(m, ind=0):
     if n == "SpatialTransformer":
         d = len(m.transformer_blocks)
         a = m.transformer_blocks[0].attn1
-        return f"ST(depth{d},h{a.heads},dim{m.in_channels},ctx{getattr(a, "context_dim", "-")})"
+        return f"ST(depth{d},h{a.heads},dim{m.in_channels},ctx{getattr(a, 'context_dim', '-')})"
     if n == "BasicTransformerBlock":
         a1 = m.attn1
         return f"TB(d{a1.heads}*{a1.dim_head},ctx{a1.context_dim})"
     if n == "CrossAttention":
-        return f"CA(h{m.heads},d{m.dim_head},ctx{getattr(m, "context_dim", "-")})"
+        return f"CA(h{m.heads},d{m.dim_head},ctx{getattr(m, 'context_dim', '-')})"
     if n in ("GEGLU", "FeedForward"):
         return n + "(" + ",".join(desc(c, 0) for c in m.children() if len(list(c.parameters())) or True) + ")"
     return n

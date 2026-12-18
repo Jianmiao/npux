@@ -144,13 +144,11 @@ warm 解码在 seq16 桶约 0.3–0.5 s/token，seq32 桶约 0.6–1.0 s/token�
 
 ## 复现命令
 
+> 注：下列历史 Qwen3.5 4B 复现脚本依赖外部对照 runtime，已从当前仓库归档移除（见 git 历史）；原数据保留在本页。
+
 ```powershell
 cd "E:\Intel NPU推理后端自建"
-& ".\.venv\Scripts\python.exe" bench\p10_qwen35_4b_hybrid.py
-& ".\.venv\Scripts\python.exe" bench\p10_qwen35_4b_split.py
-& ".\.venv\Scripts\python.exe" bench\p10_qwen35_4b_bucket_split.py --text "你好，介绍一下你自己" --bucket 16
-& ".\.venv\Scripts\python.exe" bench\build_mask_variants.py
-& ".\.venv\Scripts\python.exe" bench\p10_qwen35_4b_generate.py
+# 历史脚本已归档；当前仅保留产物与记录
 ```
 
 产物（decode 相关的新图默认落在工作区 `C:\Users\21294\DoubaoWork\chats\2026-12-14\new-chat-17\npux_decode`，可用 `DEC_OUT` 环境变量覆盖；`bench\artifacts\qwen35_4b` 只作只读源图）：

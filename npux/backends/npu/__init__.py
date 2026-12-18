@@ -187,8 +187,7 @@ class NpuBackend(Backend):
         """NPGraph 段 -> IR v11 -> VCL blob -> zeGraph。
 
         `shapes` 提供段内未被生产者覆盖的张量维度（段输入来自上游时必需）。
-        `dtype` 是整图精度。实测（bench/s2_precision_probe.py）f32 与 f16 延迟
-        基本持平甚至更快，而 cosine 明显更高，所以默认 f32。
+        `dtype` 是整图精度。历史实测表明 f32 与 f16 延迟基本持平甚至更快，而 cosine 明显更高，所以默认 f32。
         """
         dtype = os.environ.get("NPUX_COMPILE_DTYPE", dtype)
         from ...frontend.ir_export import export_ir

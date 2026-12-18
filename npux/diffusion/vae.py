@@ -5,7 +5,7 @@
 
 精度是构造参数：`torch.bfloat16` / `torch.float16` / `torch.float32`。
 原生 bf16 走 GPU 的 bf16 通路，没有掩尾数、没有额外的量化/反量化算子，
-所以速度和 f16 基本持平（见 bench/bench_vae_dtype.py）。
+所以速度和 f16 基本持平（历史 dtype 实测见 docs/roadmap.md）。
 
     from npux.diffusion.vae import VaeDecoder
     dec = VaeDecoder(dtype="bfloat16")

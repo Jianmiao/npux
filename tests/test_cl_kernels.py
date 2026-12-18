@@ -1,6 +1,6 @@
 """S7 自研 OpenCL kernel 的正确性回归。
 
-只验数值，不比性能（性能在 bench/s7_opencl.py，需要真实形状与竞品基线）。
+只验数值，不比性能（性能见 docs/performance.md）。
 四个 kernel：gemm / gemv 分支 / conv2d / conv2d_dw / softmax。
 """
 import numpy as np

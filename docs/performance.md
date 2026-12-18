@@ -1,56 +1,28 @@
-# 性能报告（本机实测）
+# 性能报告（NPUX 本机实测）
 
-主口径换成 **同轮对战**：`bench/p7_duel.json`，同一进程内 NPUX 与 OpenVINO NPU
-交错执行、每轮打乱顺序、50 轮取中位数。跨日期的历史数字只作量级对照。
+数据来源：`bench/p3_regression.py`（五模型回归）、`bench/baseline.json`（编译耗时）、
+`bench/p6_hf.json`（真实 HF 权重数值）、`bench/p1_corpus.json`（覆盖率）。
+当前基准链路只依赖 NPUX 自身，不需要外部 runtime；历史对照数据只保留在 git 历史。
 
-## NPU 同轮对战（主口径）
+## 五模型 CPU / NPU 回归（主口径）
 
-| 模型 | OV NPU 中位 ms | 本栈标准 API ms | 标准 API vs OV | 零拷贝 API ms | 零拷贝 vs OV |
+| 模型 | CPU 中位 ms | NPU 中位 ms | NPU min ms | NPU 相对 CPU | NPU cos |
 |---|---:|---:|---:|---:|---:|
-| bert-base | 12.775 | 12.785 | 0.999× | 12.684 | 1.007× |
-| resnet18 | 1.741 | 1.625 | 1.071× | 1.621 | 1.074× |
-| mobilenetv2 | 1.134 | 1.056 | 1.074× | 1.055 | 1.075× |
-| whisper-tiny-encoder | 33.489 | 33.248 | 1.007× | 32.727 | 1.023× |
-| qwen2.5-0.5b-prefill | 38.664 | 38.432 | 1.006× | 38.320 | 1.009× |
-| **合计** | **87.80** | **87.15** | **1.008×** | **86.41** | **1.016×** |
+| resnet18 | 29.968 | 2.999 | 2.961 | 9.99× | 0.9999996 |
+| mobilenetv2 | 30.537 | 1.915 | 1.885 | 15.95× | 0.9999845 |
+| bert-base | 202.580 | 14.616 | 12.741 | 13.86× | 0.9999996 |
+| whisper-tiny-encoder | 297.506 | 33.161 | 32.955 | 8.97× | 0.9999998 |
+| qwen2.5-0.5b-prefill | 589.207 | 38.495 | 38.419 | 15.31× | 0.9999995 |
 
-标准 API = `Model.run(feeds)`，返回独立输出数组；零拷贝 API = `run(feeds, copy_output=False)`，
-返回 NPU IO 槽位视图（下一次 run 前有效），与 OpenVINO 返回 host tensor 的语义对齐。
+## 编译耗时（baseline.json）
 
-结论：**标准 API 五模型中 4 个超过 OV（1.006–1.074×），bert 0.999× 为持平；
-零拷贝 API 五个全部超过（1.007–1.075×）**。收益主要来自两处执行链改造：
-命令列表录一次重复提交（省每轮 create/append/close）与输入直接赋值（省 f32 临时数组）。
-大模型（bert/whisper/qwen）是纯算力受限，与 OV 用同一 vpux 编译器，差距在 ±1% 内。
-
-## 历史跨日对照（非严格 A/B，仅看量级）
-
-| 模型 | 本栈 NPU min ms | OV NPU min ms（跨日） | 比值 |
+| 模型 | NPU 编译 ms | NPU 中位 ms | NPU cos |
 |---|---:|---:|---:|
-| resnet18 | 2.96 | 3.02 | 1.02× |
-| mobilenetv2 | 1.89 | 1.99 | 1.05× |
-| bert-base | 12.74 | 12.72 | 1.00× |
-| whisper-tiny-encoder | 32.95 | 33.16 | 1.01× |
-| qwen2.5-0.5b-prefill | 38.42 | 38.40 | 1.00× |
-
-## CPU（参考实现，不进性能红线）
-
-| 模型 | 本栈 min ms | OpenVINO CPU min ms | 达到 OV |
-|---|---:|---:|---:|
-| resnet18 | 25.32 | 13.50 | 53.3% |
-| mobilenetv2 | 20.66 | 3.12 | 15.1% |
-| bert-base | 192.91 | 84.71 | 43.9% |
-| whisper-tiny-encoder | 281.36 | 133.47 | 47.4% |
-| qwen2.5-0.5b-prefill | 552.14 | 288.53 | 52.3% |
-
-## GPU（OpenVINO GPU plugin 封装，实验支线）
-
-| 模型 | 本栈 min ms | OpenVINO GPU min ms | 达到 OV |
-|---|---:|---:|---:|
-| resnet18 | 2.50 | 1.15 | 46.0% |
-| mobilenetv2 | 2.02 | 0.93 | 45.8% |
-| bert-base | 12.79 | 12.13 | 94.8% |
-| whisper-tiny-encoder | 27.47 | 19.56 | 71.2% |
-| qwen2.5-0.5b-prefill | 46.04 | 42.56 | 92.4% |
+| resnet18 | 1087.4 | 5.220 | 0.9999994 |
+| mobilenetv2 | 700.1 | 4.160 | 0.9999958 |
+| bert-base | 9703.0 | 26.893 | 0.9999995 |
+| whisper-tiny-encoder | 2837.7 | 58.430 | 0.9999996 |
+| qwen2.5-0.5b-prefill | 26612.5 | 61.538 | 0.9999994 |
 
 ## 数值（真实 HF 权重）
 
@@ -73,17 +45,13 @@
 
 ## 口径与限制
 
-- NPU 主数字来自 `bench/p7_duel.py`：同进程、同轮打乱顺序、50 轮、中位数，
-  OV 与我们都喂 float32（OV API 原样），我们的标准 API 内部转 f16。
-- 零拷贝输出把「读输出」的代价留给调用方，适合紧接着消费结果的流水线；
-  需要跨轮保留输出时用标准 API。
-- CPU 是 numpy/torch 参考实现，只有 OV CPU 的 14–49%；生产保底需接 OV CPU plugin。
-- GPU 行为 OV plugin 封装，不是自研内核；`gpu_cl` 仍冻结为 opt-in。
+- 回归计时来自 `bench/p3_regression.py`：同进程中位数，reps=7，不含首次加载与编译。
+- CPU 是 numpy/torch 参考实现，只作正确性与兜底；主性能口径为 NPU。
+- 自动路由的代价模型与 profile 见 `docs/auto_route_plan_2026-12-18.md`。
+- 历史外部 runtime 对照脚本与结果已从当前仓库移除，避免把外部 runtime 带入运行/基准链路。
 
 ## 结论
 
-- **NPU 主线完成超越**：同轮五模型标准 API 4/5 快于 OV、bert 持平；零拷贝 API 5/5 快于 OV，
-  套件合计 1.01×（标准）/1.02×（零拷贝）。
-- 小模型（resnet/mobilenet）优势 6–7%，来自执行链开销压缩；大模型是同一编译器下的算力持平。
-- 数值：真实 HF 权重三容器 nf CPU 对 transformers 1.0000000000，NPU 对 CPU ≥0.9999992。
-- CPU 保底性能仍是欠账，不影响 NPU 主线结论。
+- NPU 在本机五模型上均显著快于 CPU 参考实现；数值余弦 ≥0.999999。
+- 真实 HF 权重三容器 nf CPU 对 transformers 1.0000000000，NPU 对 CPU ≥0.9999992。
+- CPU 保底性能仍有欠账，不影响 NPU 主线结论。

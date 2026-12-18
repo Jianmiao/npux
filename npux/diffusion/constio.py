@@ -268,7 +268,7 @@ class ConvLayout:
 class PerChanLayout:
     """按 out 通道独立记录的布局（真尺寸下布局不再只依赖 o % period 时用）。
 
-    数据来自 bench/probe_all_channels.py：
+    数据来自历史通道布局探针（记录见 docs/roadmap.md）：
         {"anchors": [O], "chans": {"o": {"p,k": 相对锚点偏移或偏移列表}}}
     与 ConvLayout 接口一致（offsets / pack_into / prune），可直接喂 patch_conv320。
     """

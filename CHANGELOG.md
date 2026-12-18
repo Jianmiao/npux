@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## Unreleased — 清理历史 bench OpenVINO 对照
+
+- 删除 `bench/` 下 93 个 tracked 文件（79 个 `.py`，含 71 个 `import openvino` 脚本、OV
+  对照结果/日志及 3 个 OV 数据文件）；保留纯 NPUX/VCL 标定数据（`s2_op_capability.json`、
+  `s5_cost_model.json`、`p4_boundary.json`、`baseline.json` 等）。
+- `bench/report.py` 改为纯 NPUX 报告生成器并重新生成 `docs/performance.md`；README 移除
+  OV 对战章节与 `p7_duel.py` 命令，改为五模型纯 NPUX 实测摘要（NPU vs CPU 8.97–15.95×，
+  cos ≥0.999984）。
+- 清理代码/测试/文档中指向已删除 bench 脚本的引用；修复 `bench/comfy_unet_structure.py`
+  f-string 语法。验证：`git grep -i openvino -- bench` 为 0、`compileall` 通过、
+  `bench/p4_cost.py` 通过、`pytest tests -q` **78 passed**；详录
+  `docs/bench_openvino_cleanup_2026-12-18.md`。
+
 ## Unreleased — S5 代价模型自动 RoutePlan
 
 - 新增 `npux/dynamic/auto_plan.py`：`build_auto_route_plan()` / `resolve_route_plan()`，

@@ -49,8 +49,8 @@ _PASSTHROUGH_TYPES = frozenset({
     "GridSample", "NonMaxSuppression",
 })
 
-# ONNX 算子名 -> OV IR 层名（词汇不同但语义相同，改名即可）。
-# 全部来自 bench/p1_ovmap.py 实测的 OV 转换结果，不是猜的。
+# ONNX 算子名 -> IR 布局层名（词汇不同但语义相同，改名即可）。
+# 映射来自历史实测对照，不是猜的（记录见 docs/roadmap.md）。
 _LAYER_VERSION = {"LogSoftmax": 5, "GatherElements": 6, "ScatterNDUpdate": 11,
                   "CumSum": 3, "TopK": 11, "GroupNormalization": 12, "MVN": 6,
                   "Pad": 12, "Interpolate": 11, "RoiAlign": 9, "ROIAlign": 9, "NonZero": 3}
@@ -644,7 +644,7 @@ class IrExporter:
             return self._emit_slice(op)
         if t == "Gather":
             return self._emit_gather(op)
-        # 语义要换输入结构的，走专门导出器（照 bench/p1_ovmap.py 抽出的 OV 配方）
+        # 语义要换输入结构的，走专门导出器（历史对照配方见 docs/roadmap.md）
         if t == "LeakyRelu":
             return self._emit_leaky(op)
         if t == "Reciprocal":
@@ -1744,7 +1744,7 @@ class IrExporter:
         return None
 
     def _emit_leaky(self, op):
-        """LeakyRelu → PReLU(x, slope)。OV 就是这么转的（实测 p1_ovmap）。"""
+        """LeakyRelu → PReLU(x, slope)（与历史对照的图转换结果一致）。"""
         alpha = float(op.attrs.get("alpha", 0.01))
         shp = self._shape_of(op.inputs[0])
         slope = np.full((1, shp[1]) + (1,) * (len(shp) - 2), alpha, dtype=np.float32)

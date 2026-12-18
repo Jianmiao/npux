@@ -156,12 +156,13 @@ Phase 2 跨设备执行/回退/多段合并见
 详细安装、配置项、节点说明与性能记录见
 [comfy_plugin/ComfyUI-NPUX/README.md](comfy_plugin/ComfyUI-NPUX/README.md)。
 
-## 性能：NPU 同轮对战 OpenVINO
+## 性能：NPUX 五模型实测
 
-`bench/p7_duel.py` 在同一进程内交错跑本栈与 OpenVINO NPU，每轮打乱顺序、50 轮取中位数：
-标准 API 五模型中 4 个快于 OV（1.006–1.074×）、bert 持平（0.999×）；零拷贝 API 五个全部
-快于 OV（1.007–1.075×），套件合计 1.008×（标准）/1.016×（零拷贝）。完整表与口径见
-[docs/performance.md](docs/performance.md)。
+`bench/p3_regression.py` 在本机跑五模型 CPU/NPU 回归（同进程中位，完整表见
+[docs/performance.md](docs/performance.md)）：NPU 相对 CPU 参考实现快 **8.97–15.95×**。
+resnet18 2.999 ms（CPU 29.968）、mobilenetv2 1.915 ms（30.537）、bert-base 14.616 ms（202.580）、
+whisper-tiny-encoder 33.161 ms（297.506）、qwen2.5-0.5b-prefill 38.495 ms（589.207）；
+NPU 输出余弦均 ≥0.999984。历史外部 runtime 对照脚本与结果已移出当前仓库，只保留在 git 历史。
 
 ## 覆盖率与异常语义
 
@@ -180,7 +181,6 @@ Phase 2 跨设备执行/回退/多段合并见
 ```powershell
 .\.venv\Scripts\python.exe bench\p3_regression.py         # 五模型 × cpu/npu，退出码 0 为绿
 .\.venv\Scripts\python.exe bench\p2_formats.py            # 四格式端到端
-.\.venv\Scripts\python.exe bench\p7_duel.py --reps 50     # vs OpenVINO NPU，同轮打乱顺序
 .\.venv\Scripts\python.exe bench\selfcheck.py             # 快检 7 项
 .\.venv\Scripts\python.exe bench\selfcheck.py --full      # 全量 12 项（发布闸）
 .\.venv\Scripts\python.exe -m pytest tests -q             # 78 项
@@ -204,7 +204,7 @@ npux/
 comfy_plugin/
   ComfyUI-NPUX/     ComfyUI 插件：prestartup、节点、配置模板
 bench/              可复现脚本与结果
-docs/               roadmap（进度权威）、goal、coverage_gap、blob_re、generic_weightpack_phase1/2
+docs/               roadmap（进度权威）、goal、coverage_gap、blob_re、generic_weightpack_phase1/2、auto_route_plan、bench_openvino_cleanup
 tests/              78 项单测
 ```
 

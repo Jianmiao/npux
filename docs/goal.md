@@ -67,8 +67,8 @@
 - 当前阶段：**通用化 Phase 2（自研 IR / 跨设备 DAG / 自动 RoutePlan）已完成，v0.8 方向继续**
 - 已达标：覆盖率 59/62、四格式端到端（含真实 HF 权重三容器）、五模型回归全绿、代价模型误差 ≤10%、R9 变长、真实权重 cpu-vs-hf cos=1.0；WeightPack + SegmentGraph + RoutePlan + CLI/HTTP；IRSegmentExecutor（自研 IR + 自研 NPU/CPU/GPU 执行，运行时不依赖 OpenVINO/ONNX Runtime）、fallback、多段自研 IR 合并打包；`plan="auto"` 接 S5 代价模型（含 COPY 700us + 同步/边界 4696.5us + 段开销），支持 `cli profile` / `profile.json` 实测段耗时落盘与指纹校验，`pytest tests -q` **78 passed**
 - 未达标：未提供 profile 的未知新模型自动路由仍用 S5 40 段线性粗估（中位误差 17–39%）；SDXL 23 段与 ComfyUI 插件仍走专用路径；Swin-T 的 shape 链（Concat_5/Reshape_4）未折成常量，输出残留 -1 并把 stage2 推成 0×0；GPU 自研（0.13–0.37×，已冻结为支线）
-- 最近一次有效结论：真实 mobilenetv2_ir `cli profile` 实测 npu 7777.0us / cpu 40357.5us，随后 `--plan auto` 读 `profile.json` 选 NPU、预测 7777.0us（实测一致），CLI wall 12.9ms；指纹不匹配自动忽略旧 profile；tiny DAG profile 落盘后 auto 仍选 CPU
-- 下一项：清理历史 bench 对照脚本中的 OpenVINO 依赖并归档；SDXL/ComfyUI 切 WeightPack + SegmentGraph 薄适配层；int8/bf16 打包与 LLM KV cache 接口
+- 最近一次有效结论：真实 mobilenetv2_ir `cli profile` 实测 npu 7777.0us / cpu 40357.5us，随后 `--plan auto` 读 `profile.json` 选 NPU、预测 7777.0us（实测一致），CLI wall 12.9ms；指纹不匹配自动忽略旧 profile；tiny DAG profile 落盘后 auto 仍选 CPU；历史 bench 清理删除 93 个 OV 对照文件（79 py），`git grep -i openvino -- bench` 归零，`bench/report.py` 改纯 NPUX 并重写 `docs/performance.md`（NPU vs CPU 8.97–15.95×），compileall 全绿
+- 下一项：SDXL/ComfyUI 切 WeightPack + SegmentGraph 薄适配层；int8/bf16 打包与 LLM KV cache 接口；未知模型 profile 自动采集与多段混合路由实测
 - 历史结论：S7 向量化只在小 N 提速 1.46×，大 N 无效；双缓冲 0.81× 已回滚
 
 
