@@ -1175,9 +1175,38 @@ class IrExporter:
 
     def _emit_concat(self, op):
         axis = int(op.attrs.get("axis", 0))
+        out_shape = self._shape_of_op_out(op)
+        in_shapes = [self._shape_of(t) for t in op.inputs]
+        rank = len(in_shapes[0]) if in_shapes else 0
+        ax = axis if axis >= 0 else axis + rank
+        if rank == 3 and ax == 2 and len(op.inputs) >= 2:
+            # X32：vpux 对「Slice→Reshape→Concat(axis=2)」的 3D 激活链会写错输出布局
+            # （实测 (1,8,32)×3→(1,8,96) 被按 16 通道块交错成 in0/in1/in2 片），
+            # 单独输出前驱 Reshape 都正确；转置成 (N,C,last) 沿 axis=1 拼接再转回可绕开。
+            perm = [0, 2, 1]
+            order = self._const(f"{op.name}/tcat_order", np.asarray(perm, np.int64),
+                                 force_dtype="int64")
+            tr_ins = []
+            for i, t in enumerate(op.inputs):
+                self._ensure_const(t)
+                s = self._shape_of(t)
+                tin = f"{op.name}__tcat_in{i}"
+                lay_in = self._new_layer("Transpose", f"{op.name}__tcat_in{i}")
+                self._bind_inputs(lay_in, [t, order])
+                self._bind_out(lay_in, tin, (s[0], s[2], s[1]), self.weight_dtype)
+                tr_ins.append(tin)
+            cat_t = f"{op.name}__tcat"
+            cat_shape = (out_shape[0], out_shape[2], out_shape[1]) if len(out_shape) == 3 else out_shape
+            lay_cat = self._new_layer("Concat", f"{op.name}__tcat", data={"axis": 1})
+            self._bind_inputs(lay_cat, tr_ins)
+            self._bind_out(lay_cat, cat_t, cat_shape, self.weight_dtype)
+            lay_out = self._new_layer("Transpose", op.name)
+            self._bind_inputs(lay_out, [cat_t, order])
+            self._bind_out(lay_out, op.outputs[0], out_shape, self.weight_dtype)
+            return
         lay = self._new_layer("Concat", op.name, data={"axis": axis})
         self._bind_inputs(lay, op.inputs)
-        self._bind_out(lay, op.outputs[0], self._shape_of_op_out(op), self.weight_dtype)
+        self._bind_out(lay, op.outputs[0], out_shape, self.weight_dtype)
 
     def _emit_mod(self, op):
         fmod = bool(int(op.attrs.get("fmod", 0)))
@@ -1481,6 +1510,38 @@ class IrExporter:
         self._bind_out(lay, op.outputs[0], self._shape_of_op_out(op), self.weight_dtype)
 
     def _emit_binary(self, op, ltype):
+        # VPUX 高层级张量（rank≥4）上同形逐元素 Add 的布局推理有坑：
+        # Qwen3-Next UT 逆循环里的 Add(shape=[1,2,1,2]) 会把 head1 两个元素算错
+        # （CPU-IR 与 FX 一致，单独 2D/1D 展平后 NPU 数值正确）。同形小张量先
+        # 展平成 1D 做逐元素，再 Reshape 回原形状，绕开该布局融合 bug。
+        if len(op.inputs) >= 2:
+            s0 = tuple(self._shape_of(op.inputs[0]))
+            s1 = tuple(self._shape_of(op.inputs[1]))
+            so = tuple(self._shape_of_op_out(op))
+            if (s0 == s1 == so and len(s0) >= 4
+                    and all(int(d) > 0 for d in s0)):
+                flat = (int(np.prod(s0)),)
+                fshape = self._const(f"{op.name}/flat_shape",
+                                     np.asarray(flat, np.int64))
+                fa = f"{op.name}/flat_a"
+                fb = f"{op.name}/flat_b"
+                for src, dst in ((op.inputs[0], fa), (op.inputs[1], fb)):
+                    rl = self._new_layer("Reshape", f"{dst}_reshape",
+                                         data={"special_zero": False})
+                    self._bind_inputs(rl, [src, fshape])
+                    self._bind_out(rl, dst, flat, self.weight_dtype)
+                fo = f"{op.name}/flat_out"
+                fl = self._new_layer(ltype, f"{op.name}/flat",
+                                     data={"auto_broadcast": "numpy"})
+                self._bind_inputs(fl, [fa, fb])
+                self._bind_out(fl, fo, flat, self.weight_dtype)
+                oshape = self._const(f"{op.name}/orig_shape",
+                                     np.asarray(so, np.int64))
+                back = self._new_layer("Reshape", op.name,
+                                       data={"special_zero": False})
+                self._bind_inputs(back, [fo, oshape])
+                self._bind_out(back, op.outputs[0], so, self.weight_dtype)
+                return
         lay = self._new_layer(ltype, op.name, data={"auto_broadcast": "numpy"})
         self._bind_inputs(lay, op.inputs)
         self._bind_out(lay, op.outputs[0], self._shape_of_op_out(op), self.weight_dtype)

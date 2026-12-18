@@ -637,6 +637,28 @@ def _slice(node, v):
     return {node.outputs[0]: x[tuple(sl)]}
 
 
+@op("ScatterND")
+def _scatter_nd(node, v):
+    data = np.asarray(v[node.inputs[0]])
+    idx = np.asarray(v[node.inputs[1]]).astype(np.int64)
+    upd = np.asarray(v[node.inputs[2]])
+    out = data.copy()
+    if idx.ndim == 0:
+        return {node.outputs[0]: out}
+    k = int(node.attrs.get("k", idx.shape[-1]))
+    if k == data.ndim:
+        for pos in np.ndindex(idx.shape[:-1]):
+            coord = tuple(int(x) for x in idx[pos])
+            out[coord] = upd[pos]
+    else:
+        # 通用形式：indices[..., k] 定位 data 的前 k 维，尾部维整块更新
+        lead = idx.shape[:-1]
+        for pos in np.ndindex(lead):
+            coord = tuple(int(x) for x in idx[pos])
+            out[coord + (slice(None),) * (data.ndim - k)] = upd[pos]
+    return {node.outputs[0]: out}
+
+
 @op("Gather")
 def _gather(node, v):
     x = v[node.inputs[0]]
@@ -921,7 +943,10 @@ def _topk(node, v):
     val = np.take_along_axis(xm, idx, axis=-1)
     val = np.moveaxis(val, -1, axis)
     idx = np.moveaxis(idx, -1, axis).astype(np.int64)
-    return {node.outputs[0]: val, node.outputs[1]: idx}
+    out = {node.outputs[0]: val}
+    if len(node.outputs) > 1:
+        out[node.outputs[1]] = idx
+    return out
 
 
 def _resize_index(dst, in_len, out_len, scale, coord, nearest):

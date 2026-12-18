@@ -275,6 +275,110 @@ def _collect_tensor_args(value, out: list) -> None:
 
 
 
+def _is_effectful_node(node) -> bool:
+    """FX 节点是否有原地写副作用（aten.copy_ / fill_ / masked_fill_ 等）。
+
+    导出图里的原地写节点可能没有 FX 数据流消费者，真正的读者读的是被改写的
+    基张量别名（如 ``attn[..., i, :i] = row`` 后读 base ``attn``）。死代码清理
+    不能把这类节点当成无消费者死节点删掉。
+    """
+    if getattr(node, "op", "") != "call_function":
+        return False
+    s = str(getattr(node, "target", ""))
+    parts = s.split(".")
+    if (len(parts) >= 2 and parts[0] == "aten"
+            and parts[1].endswith("_") and not parts[1].startswith("__")):
+        # 注意排除 `aten.__and__` / `aten.__or__` 这类双下划线魔术方法：
+        # 它们名字恰以 `_` 结尾但不是原地写，误判会让死代码清理保留无用的
+        # bool 节点，进而把本来能全 NPU 的图（如 Gemma2）拆碎。
+        return True
+    return s in ("operator.setitem", "setitem")
+
+
+def _has_view_inplace_copy(ep) -> bool:
+    """是否存在「对视图做 copy_ 原地写」的导出节点。"""
+    view_targets = {
+        "aten.select.int", "aten.select",
+        "aten.slice.Tensor", "aten.slice.default",
+        "aten.view.default", "aten.reshape.default",
+        "aten.transpose.int", "aten.permute.default",
+        "aten.squeeze.default", "aten.squeeze.dim", "aten.squeeze.dims",
+        "aten.unsqueeze.default", "aten.expand.default",
+        "aten.t.default", "aten.as_strided.default",
+    }
+    for n in ep.graph.nodes:
+        if n.op != "call_function" or str(n.target) not in (
+            "aten.copy_.default", "aten.copy_"
+        ):
+            continue
+        dest = n.args[0] if n.args else None
+        if (dest is not None and getattr(dest, "op", "") == "call_function"
+                and str(getattr(dest, "target", "")) in view_targets):
+            return True
+    return False
+
+
+def _has_gated_delta_module(module) -> bool:
+    """模块树里是否存在 Qwen3-Next / Qwen3.5 的 GatedDeltaNet 子模块。"""
+    for mod in module.modules():
+        inst = getattr(mod, "__dict__", None)
+        if not inst or "chunk_gated_delta_rule" not in inst:
+            continue
+        if hasattr(mod, "head_k_dim") and hasattr(mod, "head_v_dim"):
+            return True
+    return False
+
+
+@contextmanager
+def _adaptive_gated_delta_chunk(module):
+    """导出期把 GatedDeltaNet 的 chunk_size 自适应到序列长度（上限 64）。
+
+    Qwen3-Next / Qwen3.5-MoE 的 torch fallback `torch_chunk_gated_delta_rule`
+    默认 chunk_size=64，会把 `attn[..., i, :i] = ...` 的 63 轮 UT 逆循环整段
+    展开成上千条 IR op，VPUX 编译器在整图上触发 TileActShaveKernelTask 失败。
+    chunk_size 只是分块算法参数，数学上任意正整数都等价；导出时按实际
+    seq_len 取 2 的幂（≤64），短序列就不会被无谓补零到 64 再展开 63 轮。
+    导出结束立刻还原模块属性，不改变用户模型后续 eager 行为。
+    """
+    patched = []
+    for mod in module.modules():
+        inst = getattr(mod, "__dict__", None)
+        if not inst or "chunk_gated_delta_rule" not in inst:
+            continue
+        orig = inst.get("chunk_gated_delta_rule")
+        if not callable(orig):
+            continue
+        if not (hasattr(mod, "head_k_dim") and hasattr(mod, "head_v_dim")):
+            continue
+
+        def _make(fn):
+            def _wrapped(*args, **kwargs):
+                if "chunk_size" not in kwargs:
+                    q = args[0] if args else kwargs.get("query")
+                    try:
+                        seq = int(q.shape[1])
+                    except Exception:
+                        seq = 64
+                    seq = max(1, seq)
+                    # 2 的幂且不超过 64（原默认值），避免短序列补零成 64
+                    cs = 1 << min(6, max(0, (seq - 1).bit_length()))
+                    kwargs["chunk_size"] = cs
+                return fn(*args, **kwargs)
+            _wrapped.__name__ = getattr(fn, "__name__", "chunk_gated_delta_rule")
+            return _wrapped
+
+        inst["chunk_gated_delta_rule"] = _make(orig)
+        patched.append((mod, orig))
+    try:
+        yield
+    finally:
+        for mod, orig in patched:
+            try:
+                mod.__dict__["chunk_gated_delta_rule"] = orig
+            except Exception:
+                pass
+
+
 _MASK_USERS = {
     "aten.where.self",
     "aten.where.ScalarOther",
@@ -342,6 +446,9 @@ _MASK_USERS = {
     # 数值掩码白名单里，上游 ne 才会被标成 0/1 数值掩码。
     "aten.cumsum.default",
     "aten.cumsum",
+    # X32：Qwen3-Next GatedDeltaNet 的 causal mask 链 ones(bool) → triu → masked_fill
+    "aten.triu.default",
+    "aten.tril.default",
 }
 
 
@@ -693,6 +800,7 @@ def partition_exported(
     cost_aware: bool = True,
     npu_saving_ms_per_node: float = 0.5,
     boundary_cost_ms: float = 0.5,
+    keep_effectful: bool = False,
 ) -> TorchExportPlan:
     """切分 ``torch.export.ExportedProgram``；只读图，不编译。
 
@@ -780,6 +888,7 @@ def partition_exported(
             node for node in ep.graph.nodes
             if node.op == "call_function" and node.name not in dead
             and node.name not in graph_outputs and node.name not in live_consumers
+            and not (keep_effectful and _is_effectful_node(node))
         ]
         if not newly_dead:
             break
@@ -1456,6 +1565,7 @@ class TorchExportRunner:
         bucketing: bool = True,
         max_bucket_elems: int = 1_000_000,
         max_buckets: int = 8,
+        keep_effectful: bool = False,
     ):
         import torch  # noqa: F401  （确保有 torch 才允许构造）
         from ..backends.npu import NpuBackend
@@ -1494,6 +1604,7 @@ class TorchExportRunner:
             cost_aware=cost_aware,
             npu_saving_ms_per_node=npu_saving_ms_per_node,
             boundary_cost_ms=boundary_cost_ms,
+            keep_effectful=keep_effectful,
         )
         self.device = resolve_fallback_device(fallback_device)
         self.compiled: dict[int, Any] = {}
@@ -1611,7 +1722,7 @@ class TorchExportRunner:
         strict = bool(kwargs.get("strict", False))
         ep = None
         export_err = None
-        with _force_no_vmap_masks():
+        with _force_no_vmap_masks(), _adaptive_gated_delta_chunk(module):
             for export_strict in (True, False):
                 try:
                     ep = torch.export.export(module, example_inputs, strict=export_strict)
@@ -1640,6 +1751,19 @@ class TorchExportRunner:
             apply_complex_rope_rewrite(ep)
         except Exception:
             pass
+        # X32：Qwen3-Next GatedDeltaNet 等导出图会对视图做 copy_ 原地写
+        # （`attn[..., i, :i] = row`、`core_attn_out[:, :, i] = ...`）。这些 copy_
+        # 没有 FX 数据流消费者，后续死代码清理会误删并丢掉整个分支；先借 torch 的
+        # 导出功能化（空 decomp 表，不做额外 ATen 分解）把它们改写成 slice_scatter /
+        # select_scatter / copy 纯 SSA 图。
+        # 只在 GatedDeltaNet 图上做功能化：其他架构（如 Qwen3.5-MoE 的
+        # full_attention 层）的 cache copy_ 是死写，功能化后反而改变图形态并
+        # 触发 VPUX 编译器崩溃；保留这些图原有的死代码清理路径。
+        if _has_gated_delta_module(module) and _has_view_inplace_copy(ep):
+            try:
+                ep = ep.run_decompositions(decomp_table={})
+            except Exception:
+                pass
         cf_target = _find_control_flow_target(ep)
         if cf_target is not None:
             msg = f"exported 图含控制流/higher-order 节点 {cf_target}，整体走 PyTorch fallback"
@@ -1651,6 +1775,7 @@ class TorchExportRunner:
         kwargs = dict(kwargs)
         kwargs["module"] = module
         kwargs["module_inputs"] = example_inputs
+        kwargs["keep_effectful"] = _has_gated_delta_module(module)
         return cls(ep, **kwargs)
 
     @classmethod

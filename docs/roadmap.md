@@ -2562,3 +2562,47 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 回退并触发 vpux `TileActShaveKernelTask`；③ Lfm2/Lfm2Moe 混合 conv+full_attention 层需 2 层配置；
 ④ 其他混合架构 Gemma3n/Zamba2/Jamba/MiniMax hybrid/LongcatFlash/NllbMoe 未试；⑤ topk 双输出合并 pass；
 `t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
+
+## X32（2026-12-19）Qwen3-Next / Qwen3.5-MoE linear_attention 整层全 NPU
+
+**动机**：X31 覆盖了两者的 `full_attention` 层；`linear_attention`（GatedDeltaNet）层此前剩
+`conv1d`/`ones`/`eye` 回退，并且视图原地写经 `torch.export` 导出成无消费者的 `copy_` 而被 DCE
+误删；默认 `chunk_size=64` 对 seq8 展开 63 轮 UT 逆循环，整图 1712 IR ops 触发 VPUX
+`TileActShaveKernelTask` 编译失败。
+
+**前端 / IR 改动**：
+- `npux/frontend/aten_lowering.py`：新增 `eye`、`copy`、`slice_scatter`/`select_scatter`
+  lowering，后两者用静态 int64 坐标落**单条 `ScatterND`**（避免展开成几十轮
+  `Slice/Reshape/Concat`）；`_lower_conv1d` 支持 depthwise（`groups==C`）拆成 k 次
+  Slice+Expand+Mul+Add。
+- `npux/frontend/torch_export.py`：`_is_effectful_node` 保留无消费者的原地写节点（排除
+  `aten.__and__` 等双下划线魔术方法）；仅在含 GatedDeltaNet 的图上检测视图 `copy_` 并调用
+  `ep.run_decompositions(decomp_table={})` 功能化（`keep_effectful` 仅对这些图开启）；
+  `_adaptive_gated_delta_chunk` 导出期按 seq 长度把 `chunk_size` 取 2 的幂（≤64）并还原属性；
+  `_MASK_USERS` 补 `triu/tril`。
+- `npux/frontend/ir_export.py`：rank≥4 同形 `Add` 展平 1D→Add→Reshape 回原形（绕开 VPUX
+  `shape=[1,2,1,2]` 布局 bug）；3D `Concat(axis=2)` 转置成 axis=1 拼接再转回。
+- `npux/backends/cpu/executor.py`：新增 `ScatterND` numpy 执行器，修 `_topk` 单输出节点访问
+  `node.outputs[1]`。
+- `bench/x7_op_calib.py` / `.json`：`ScatterND` 标定通过（5D 整行更新，n_layers=5，
+  blob_bytes=39120，条目 25→26）。
+
+**结果（`bench/x32_linear_attention.py`，1 层 hidden=64 seq=8 f16 batched_mm）**：
+- `qwen3_next_linear`（Qwen3Next linear_attention + MoE）：321 节点，IR 396 ops，1 段全 NPU，
+  0 回退，cos 0.9999997，maxabs 2.88e-3，rel 9.21e-4
+- `qwen3_5_moe_linear`（Qwen3.5-MoE linear_attention + MoE）：304 节点，IR 379 ops，1 段全 NPU，
+  0 回退，cos 0.9999997，maxabs 4.35e-3，rel 1.41e-3
+
+两例 IR 均含 15 个 `ScatterND`、4 个 `Trilu`、3 个 `TopK`，`compile_errors={}`。
+**2/2 单段全 NPU 0 回退**。
+
+**验收**：`bench/x32_linear_attention.py` **2/2**（`docs/x32_linear_attention.json`）；
+`tests/test_xpu_x32_linear_attention.py` 6 项；全量 **448 passed**；
+`bench/selfcheck.py --full` ALL GREEN 3 项（217.1s）；注册表 345→**354** 键。
+报告 `docs/x32_linear_attention_2026-12-19.md`。
+
+**遗留（X33 候选）**：① Qwen3-Next / Qwen3.5-MoE hybrid 多层（linear+full 混合）与 seq16/32/64
+延长验证；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/
+`split_with_sizes` 动态分段；③ Lfm2/Lfm2Moe 混合 conv+full_attention 2 层；④ Gemma3n /
+Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；⑤ topk 双输出合并 pass；
+`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。

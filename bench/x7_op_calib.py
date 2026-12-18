@@ -159,6 +159,20 @@ def _(gb, x):
     return "y", (1, 2)
 
 
+@case("ScatterND", (1, 2, 1, 8, 8))
+def _(gb, x):
+    # 模拟 GatedDeltaNet 的 `attn[..., i, :] = row`：5D 张量沿 dim3 整行写回
+    idx = np.zeros((1, 2, 1, 8, 5), dtype=np.int64)
+    for h in range(2):
+        for k in range(8):
+            idx[0, h, 0, k, :] = [0, h, 0, 5, k]
+    upd = np.ones((1, 2, 1, 8), dtype=np.float16) * np.float16(0.25)
+    gb.add_weight("idx", idx)
+    gb.add_weight("upd", upd)
+    gb.add_op("ScatterND", [x, "idx", "upd"], ["y"])
+    return "y"
+
+
 # --- X13 批次 A：统计 / 取整 / 三角 / TopK 家族的 IR 算子 ---
 
 @case("Round", (1, 8))

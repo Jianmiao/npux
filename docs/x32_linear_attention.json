@@ -1,0 +1,111 @@
+{
+  "cases": 2,
+  "all_npu": 2,
+  "rows": [
+    {
+      "name": "qwen3_next_linear",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          321
+        ]
+      ],
+      "graph_ops": 396,
+      "ir_types": {
+        "Cast": 8,
+        "Gather": 4,
+        "Mul": 48,
+        "Pow": 4,
+        "ReduceMean": 4,
+        "Add": 31,
+        "Sqrt": 6,
+        "Div": 7,
+        "Gemm": 8,
+        "Reshape": 62,
+        "Slice": 72,
+        "Concat": 1,
+        "Transpose": 10,
+        "Pad": 6,
+        "Identity": 6,
+        "Sigmoid": 6,
+        "Exp": 5,
+        "Neg": 3,
+        "Abs": 1,
+        "Log": 1,
+        "Relu": 1,
+        "ReduceSum": 11,
+        "Unsqueeze": 18,
+        "Trilu": 4,
+        "MatMul": 10,
+        "Sub": 6,
+        "Squeeze": 30,
+        "ScatterND": 15,
+        "Expand": 2,
+        "Softmax": 1,
+        "TopK": 3,
+        "Clip": 2
+      },
+      "compile_errors": {},
+      "cos": 0.999999706514992,
+      "maxabs": 0.0028810501098632812,
+      "rel": 0.0009211575575054559,
+      "compile_run_ms": 8432.8
+    },
+    {
+      "name": "qwen3_5_moe_linear",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          304
+        ]
+      ],
+      "graph_ops": 379,
+      "ir_types": {
+        "Cast": 8,
+        "Gather": 4,
+        "Mul": 48,
+        "Pow": 4,
+        "ReduceMean": 4,
+        "Add": 31,
+        "Sqrt": 6,
+        "Div": 7,
+        "Gemm": 10,
+        "Transpose": 10,
+        "Reshape": 50,
+        "Pad": 6,
+        "Slice": 66,
+        "Identity": 6,
+        "Sigmoid": 6,
+        "Exp": 5,
+        "Neg": 3,
+        "Abs": 1,
+        "Log": 1,
+        "Relu": 1,
+        "ReduceSum": 11,
+        "Unsqueeze": 18,
+        "Trilu": 4,
+        "MatMul": 10,
+        "Sub": 6,
+        "Squeeze": 30,
+        "ScatterND": 15,
+        "Expand": 2,
+        "Softmax": 1,
+        "TopK": 3,
+        "Clip": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999997331964833,
+      "maxabs": 0.004354953765869141,
+      "rel": 0.0014056830968800854,
+      "compile_run_ms": 3843.9
+    }
+  ]
+}

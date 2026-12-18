@@ -1280,6 +1280,19 @@ def _lower_full(node, weights):
     return _lower_const_fill(node, weights, float(fill))
 
 
+@register("eye.default", "eye", "eye.m")
+def _lower_eye(node, weights):
+    """torch.eye(n, m) → 内联单位矩阵常量（GatedDeltaNet 的 chunk 下三角构造）。"""
+    b = _Builder(node, weights)
+    shape = tuple(int(v) for v in b.out_shape)
+    if len(shape) != 2:
+        raise LoweringUnsupported(f"eye 输出不是 2D: {shape}")
+    arr = np.eye(shape[0], shape[1], dtype=np.float32)
+    c = b.const(arr, "eye", dtype=np.float32)
+    b.op("Identity", [c], dtype=b.out_dtype)
+    return b.finish()
+
+
 @register("fill_.Scalar", "fill_.Tensor")
 def _lower_fill_inplace(node, weights):
     """fill_(v)：整张量填常量。**只允许 self 不是「某个常量基张量的视图」**。
@@ -2826,6 +2839,134 @@ def _lower_where(node, weights):
     return b.finish()
 
 
+@register("copy.default", "copy")
+def _lower_copy(node, weights):
+    """功能化图里的纯 copy(self, src)：输出是 src 按 self.shape 广播后的副本。"""
+    b = _Builder(node, weights)
+    src_val = _arg(node.args, node.kwargs, 1, "src")
+    src = _operand(b, src_val, "src")
+    src_shape = _arg_shape(src_val, "copy src")
+    if tuple(src_shape) == tuple(b.out_shape):
+        _same_shape_copy(b, src)
+    else:
+        try:
+            np.broadcast_shapes(tuple(src_shape), tuple(b.out_shape))
+        except ValueError:
+            raise LoweringUnsupported(
+                f"copy 无法把 src {src_shape} 广播到 {b.out_shape}") from None
+        shape = b.const(np.asarray(list(b.out_shape), dtype=np.int64),
+                        "shape", dtype=np.int64)
+        b.op("Expand", [src, shape])
+    return b.finish()
+
+
+@register("slice_scatter.default", "slice_scatter")
+def _lower_slice_scatter(node, weights):
+    """slice_scatter(self, src, dim, start, end, step=1)：沿单维区间替换。
+
+    Qwen3-Next 的 GatedDeltaNet 原地写经 torch.export 功能化后会落到这个算子；
+    用单个 ScatterNDUpdate（indices 静态常量）把 src 写回 self，避免展开成
+    63 轮 × 多层 Slice/Concat 把 VPUX 编译器压垮。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    src_val = _arg(args, node.kwargs, 1, "src")
+    dim = int(_arg(args, node.kwargs, 2, "dim", 0))
+    start = _arg(args, node.kwargs, 3, "start", None)
+    end = _arg(args, node.kwargs, 4, "end", None)
+    step = _arg(args, node.kwargs, 5, "step", 1)
+    step = 1 if step is None else int(step)
+    if step != 1:
+        raise LoweringUnsupported(f"slice_scatter step={step} 暂不展开")
+    self_shape = _arg_shape(self_val, "slice_scatter self")
+    src_shape = _arg_shape(src_val, "slice_scatter src")
+    nd = len(self_shape)
+    if nd == 0:
+        raise LoweringUnsupported("slice_scatter 不支持 0 维")
+    dim %= nd
+    dim_size = int(self_shape[dim])
+    start = 0 if start is None else int(start)
+    end = dim_size if end is None else int(end)
+    if start < 0:
+        start += dim_size
+    if end < 0:
+        end += dim_size
+    start = max(0, min(start, dim_size))
+    end = max(0, min(end, dim_size))
+    if end < start:
+        end = start
+    expect_src = list(self_shape)
+    expect_src[dim] = end - start
+    if tuple(src_shape) != tuple(expect_src):
+        raise LoweringUnsupported(
+            f"slice_scatter src 形状 {src_shape} 与期望 {tuple(expect_src)} 不一致")
+    x = _operand(b, self_val, "self")
+    s = _operand(b, src_val, "src")
+    if start == 0 and end == dim_size:
+        _same_shape_copy(b, s)
+        return b.finish()
+    if end == start:
+        _same_shape_copy(b, x)
+        return b.finish()
+    # indices 形状 = src_shape + (rank,)，最后一维是目标张量的多维坐标。
+    # 用静态网格生成，写回区域是 dim 维的 [start, end) 区间。
+    coords = []
+    ranges = [np.arange(start, end, dtype=np.int64) if j == dim
+              else np.arange(int(self_shape[j]), dtype=np.int64)
+              for j in range(nd)]
+    grids = np.meshgrid(*ranges, indexing="ij")
+    idx = np.stack([np.broadcast_to(g, src_shape) for g in grids], axis=-1)
+    idx = np.ascontiguousarray(idx.astype(np.int64))
+    idx_name = b.const(idx, "sidx", dtype=np.int64)
+    b.op("ScatterND", [x, idx_name, s], attrs={"axis": 0})
+    return b.finish()
+
+
+@register("select_scatter.default", "select_scatter")
+def _lower_select_scatter(node, weights):
+    """select_scatter(self, src, dim, index)：把 self 沿 dim 的单个切片替换成 src。"""
+    b = _Builder(node, weights)
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    src_val = _arg(args, node.kwargs, 1, "src")
+    dim = int(_arg(args, node.kwargs, 2, "dim"))
+    index = int(_arg(args, node.kwargs, 3, "index"))
+    self_shape = _arg_shape(self_val, "select_scatter self")
+    src_shape = _arg_shape(src_val, "select_scatter src")
+    nd = len(self_shape)
+    if nd == 0:
+        raise LoweringUnsupported("select_scatter 不支持 0 维")
+    dim %= nd
+    dim_size = int(self_shape[dim])
+    if index < 0:
+        index += dim_size
+    if not (0 <= index < dim_size):
+        raise LoweringUnsupported(f"select_scatter index={index} 越界")
+    expect_src = list(self_shape[:dim]) + list(self_shape[dim + 1:])
+    if tuple(src_shape) != tuple(expect_src):
+        raise LoweringUnsupported(
+            f"select_scatter src 形状 {src_shape} 与期望 {tuple(expect_src)} 不一致")
+    x = _operand(b, self_val, "self")
+    s = _operand(b, src_val, "src")
+    # src 是被 select 掉 dim 后的切片；indices 的最后一维按 base 秩给坐标。
+    base_ranges = [np.arange(int(d), dtype=np.int64) for d in self_shape]
+    src_axes = [j for j in range(nd) if j != dim]
+    grids = np.meshgrid(*[base_ranges[j] for j in src_axes], indexing="ij")
+    cols = []
+    ga = 0
+    for j in range(nd):
+        if j == dim:
+            cols.append(np.full(src_shape, index, dtype=np.int64))
+        else:
+            cols.append(np.broadcast_to(grids[ga], src_shape))
+            ga += 1
+    idx = np.ascontiguousarray(np.stack(cols, axis=-1).astype(np.int64))
+    idx_name = b.const(idx, "sidx", dtype=np.int64)
+    b.op("ScatterND", [x, idx_name, s], attrs={"axis": 0})
+    return b.finish()
+
+
 @register("scatter_.value", "scatter.value")
 def _lower_scatter_value(node, weights):
     """scatter_(self, dim, index, value) 的单索引切片形态（MoE 分组路由掩码）。
@@ -3466,8 +3607,8 @@ def _lower_conv1d(node, weights):
     pad_v = _arg(args, node.kwargs, 4, "padding", 0)
     pad = int(pad_v[0]) if isinstance(pad_v, (list, tuple)) else int(pad_v)
     groups = int(_arg(args, node.kwargs, 6, "groups", 1))
-    if groups != 1:
-        raise LoweringUnsupported("conv1d groups != 1 暂不展开")
+    if groups != 1 and not (groups == c and c_in == 1 and o_ch == c):
+        raise LoweringUnsupported("conv1d groups != 1 仅支持 depthwise（groups==C）暂不展开")
 
     xin = x
     if pad:
@@ -3482,6 +3623,38 @@ def _lower_conv1d(node, weights):
     n_win = (lp - k) // stride + 1
     if n_win <= 0:
         raise LoweringUnsupported(f"conv1d 窗口算不出输出长度: L={lp} k={k} s={stride}")
+    if groups != 1:
+        # X32：depthwise conv1d（groups==C, weight [C,1,k]）直接按 kernel 偏移拆成
+        # k 次 Slice + 逐通道权重 Expand/Mul 再累加；避免 im2col 后的分组 MatMul。
+        acc = None
+        for off in range(k):
+            sl_shape = (n, c, n_win)
+            piece = _add_slice_op(b, xin, [off], [off + n_win * stride], [2], [stride],
+                                  shape=sl_shape)
+            wc = b.const(np.asarray(w_arr[:, 0, off], dtype=np.float32).reshape(1, c, 1),
+                         "dw", dtype=np.float32)
+            we = _expand_to(b, wc, (1, c, 1), sl_shape, b.out_dtype)
+            prod = b._tmp("dwprod")
+            b.op("Mul", [piece, we], prod, shape=sl_shape, dtype=b.out_dtype)
+            if acc is None:
+                acc = prod
+            else:
+                hit = b._tmp("dwacc")
+                b.op("Add", [acc, prod], hit, shape=sl_shape, dtype=b.out_dtype)
+                acc = hit
+        bias = _arg(args, node.kwargs, 2, "bias")
+        if bias is not None:
+            bn = _tensor_node(bias, "conv1d bias")
+            if bn.name not in weights:
+                raise LoweringUnsupported("conv1d bias 不是 lifted parameter/buffer")
+            bc = b.const(np.asarray(weights[bn.name], dtype=np.float32).reshape(1, c, 1),
+                         "bias", dtype=np.float32)
+            be = _expand_to(b, bc, (1, c, 1), (n, c, n_win), b.out_dtype)
+            hit = b._tmp("bias")
+            b.op("Add", [acc, be], hit, shape=(n, c, n_win), dtype=b.out_dtype)
+            acc = hit
+        b.op("Identity", [acc], output=b.node_name, shape=(n, c, n_win), dtype=b.out_dtype)
+        return b.finish()
     # im2col：(N,C,L) → (N,C,n_win,k) → (N,C,k,n_win) → (N, C·k, n_win)
     pieces = []
     for off in range(k):

@@ -513,5 +513,29 @@
     ],
     "blob_bytes": 23912,
     "ok": true
+  },
+  "ScatterND": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "ScatterND"
+    ],
+    "input_shape": [
+      1,
+      2,
+      1,
+      8,
+      8
+    ],
+    "n_layers": 5,
+    "layers": [
+      "idx",
+      "scatternd_0",
+      "upd",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 39120,
+    "ok": true
   }
 }
