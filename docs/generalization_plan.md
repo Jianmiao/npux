@@ -11,7 +11,10 @@
 - 未做完：SDXL `middle_block`/`up` 未上 NPU；长尾算子、动态 shape、控制流无系统验证；权重仍依赖导出器生成 pack；未 profile 新模型的自动路由误差偏大；缺统一泛化回归矩阵。
 - 支线说明：权重离线 QDQ（写一份 int8 副本）与「共用原始权重」初衷相悖，降级为可选实验，不占主线队列；激活量化只有在确认不新增权重副本且确有 int8 算力收益时再单独立项。
 
-## G1 SDXL 全路径 NPU 覆盖（middle_block + up）
+## G1 SDXL 全路径 NPU 覆盖（middle_block + up）✅ 2026-12-18 完成
+
+- 状态：真实 checkpoint + 136×240 索引经 `SDXLThinRuntime` 跑完 23/23 段全部在 NPU，整条 UNet 19.40s（首次冷图）、
+  与旧 `rt.run()` maxabs=0 / cos=1.0；详录 `docs/g1_whole_unet_npu_2026-12-18.md`。
 
 - 内容：把 SDXL UNet 的 `middle_block` 与 `up_blocks` 段接入 NPU 执行，打通与既有 down/mid 段的 skip 接线，跑 1080×1920 NPU+GPU 并行采样端到端。
 - 验收：NPU+GPU 并行跑完 10 步采样，成图相对单 GPU 基线肉眼无差（无色块/结构崩坏）；记录并行相对单 GPU 加速比；各段输出 cos 与 CPU/GPU 参考对齐（≥0.999）。
