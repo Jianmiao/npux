@@ -1,0 +1,204 @@
+{
+  "cases": 11,
+  "all_npu": 11,
+  "rows": [
+    {
+      "name": "falcon_mqa",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          87
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.999999899755399,
+      "maxabs": 0.0001601874828338623,
+      "rel": 0.000626378323650787,
+      "compile_run_ms": 5241.2
+    },
+    {
+      "name": "falcon_nd",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          93
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998800423581,
+      "maxabs": 0.00021988153457641602,
+      "rel": 0.0007197930804646324,
+      "compile_run_ms": 1006.9
+    },
+    {
+      "name": "falcon_alibi",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          70
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998985172699,
+      "maxabs": 0.00018280744552612305,
+      "rel": 0.0007154268015395089,
+      "compile_run_ms": 1004.3
+    },
+    {
+      "name": "gpt_bigcode_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          65
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998731442515,
+      "maxabs": 0.00019957125186920166,
+      "rel": 0.0006453673437859745,
+      "compile_run_ms": 1009.1
+    },
+    {
+      "name": "persimmon_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          98
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998708847389,
+      "maxabs": 0.00018711388111114502,
+      "rel": 0.000782661355265054,
+      "compile_run_ms": 1011.0
+    },
+    {
+      "name": "olmo_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          96
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999995766807099,
+      "maxabs": 0.0034499168395996094,
+      "rel": 0.0011611891893366722,
+      "compile_run_ms": 1022.4
+    },
+    {
+      "name": "olmo2_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          127
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999965501136732,
+      "maxabs": 0.0009897798299789429,
+      "rel": 0.003151532324236941,
+      "compile_run_ms": 1245.5
+    },
+    {
+      "name": "bloom_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          83
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998855072242,
+      "maxabs": 0.00023919343948364258,
+      "rel": 0.0006290230416328454,
+      "compile_run_ms": 1009.0
+    },
+    {
+      "name": "gptj_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          114
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998627316166,
+      "maxabs": 0.00029768049716949463,
+      "rel": 0.0011359701123346327,
+      "compile_run_ms": 1023.5
+    },
+    {
+      "name": "mpt_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          63
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997814036745,
+      "maxabs": 0.00029474496841430664,
+      "rel": 0.0012945954762200221,
+      "compile_run_ms": 1007.5
+    },
+    {
+      "name": "gemma2_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          152
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999987843469424,
+      "maxabs": 0.005133628845214844,
+      "rel": 0.001459090113790326,
+      "compile_run_ms": 1498.3
+    }
+  ]
+}

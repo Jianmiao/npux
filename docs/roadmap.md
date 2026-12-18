@@ -2344,3 +2344,21 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 **验收**：`bench/x22_decoder_sweep.py` **6/6 单段全 NPU 0 回退**（`docs/x22_decoder_sweep.json`）；全量 **357 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表 334→**336**（`numpy_T` 两别名）。报告 `docs/x22_runtime_index_decoder_2026-12-19.md`。
 
 **遗留（X23 候选）**：Falcon 的 MQA / `new_decoder_architecture=True` / `alibi=True` 变体还各有少量回退（`index`/`lift_fresh_copy` 常量 tuple/dict 取值、`broadcast_to`、alibi 的 `to`/`mul`/`reshape` 链）；`t5_encoder` 的 vpux `TileActShaveKernelTask` 限制继续留档；decoder 扫用 1 层微型随机权重，长上下文/多层形状桶化与性能对标未做。
+
+
+## X23（2026-12-19）decoder 类架构第三轮 + f16 数值健壮性
+
+**动机**：X22 的 Falcon 还有 MQA/GQA/ALiBi 三个变体未覆盖，decoder 家族里剩余差异最大的 GPTBigCode/Persimmon/OLMo/OLMo2/BLOOM/GPT-J/MPT/Gemma2 也尚未搬上单段全 NPU；同时 f16 通道上的标量大数、`to(bool)` 语义与小激活 RMSNorm 精度需要一并收口。
+
+**前端 / 数值修复**：
+- `index.Tensor` 支持 None 占位（`x[:, None, :]` 单非 None 索引：常量内联或运行时 `Cast(i32)+Reshape+Gather`）；`expand` 注册补 `broadcast_to.default`/`broadcast_to`；`flatten` 中间维改 `Reshape`；`repeat` 支持 rank 扩展（左侧补 1 维再 Tile）；`pow.Scalar` 注册；bf16 常量子图用真实 torch CPU 求值折叠成 f32 inline weight（保留 bf16 守卫拒绝路径）。
+- `_F16_SAFE_BIG=30000` + `_safe_f16_scalar()`：`where.ScalarOther/ScalarSelf` 与 `masked_fill` 的 `±finfo.max` 钳到安全值，避免 f16 `-inf` 后 `inf*0=NaN`；`to(bool)` 对 float 改为 `Sub→Abs→Mul(4096)→Clip(0,1)` 的非零→1 数值掩码。
+- 修复 `where.ScalarSelf` 参数顺序 bug（`(condition, scalar_self, tensor_other)` 的标量在索引 1、张量在索引 2），此前会绕过 `_safe_f16_scalar` 且形状错误。
+- `partition_exported` 增加 user output 过滤后的不动点 DCE，删掉无消费者的 `call_function` 分支（Gemma2 残留滑窗 bool 分支不再切出 fallback 段）。
+- 新增 `npux/ir/rmsnorm_scale.py`：识别 `Pow(2)→ReduceMean(axis=-1,keepdims)→Add(eps)→Sqrt→Div(1,s)→Mul(x,inv/Expand)` 并改写为 `xs=x*k, Pow(xs,2), eps*k², Mul(xs,inv)`；`k=64` 在 Gemma2（embedding 乘 sqrt(hidden) 后激活可达 5.4）平方溢出（cos 0.9535），改 `DEFAULT_SCALE=8.0` 后溢出阈值 `|x|<32`，OLMo2 小激活 cos 0.9999966 / maxabs 9.9e-4、Gemma2 cos 0.9999988 / maxabs 5.13e-3。
+
+**decoder 第三轮**（`bench/x23_decoder_sweep.py`）：`falcon_mqa`（87 节点，cos 0.9999999，maxabs 1.60e-4）、`falcon_nd`（93，0.9999999，2.20e-4）、`falcon_alibi`（70，0.9999999，1.83e-4）、`gpt_bigcode_l1`（65，0.9999999，2.00e-4）、`persimmon_l1`（98，0.9999999，1.87e-4）、`olmo_l1`（96，0.9999996，3.45e-3）、`olmo2_l1`（127，0.9999966，9.90e-4）、`bloom_l1`（83，0.9999999，2.39e-4）、`gptj_l1`（114，0.9999999，2.98e-4）、`mpt_l1`（63，0.9999998，2.95e-4）、`gemma2_l1`（152，0.9999988，5.13e-3）——**11/11 单段全 NPU 0 回退**。
+
+**验收**：`bench/x23_decoder_sweep.py` **11/11**（`docs/x23_decoder_sweep.json`）；X22 基线复跑 6/6；`tests/test_xpu_x23_decoder_sweep.py` 11 项 + `tests/test_xpu_x23_lowering.py` 7 项；全量 **375 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表 336→**339**。报告 `docs/x23_decoder_sweep_2026-12-19.md`。
+
+**遗留（X24 候选）**：`qwen2_moe` 仍有约 12 个 fallback（bool 掩码 `and/expand`、`topk` 缺静态 shape、`argsort`、`empty_like`、`histc`、`transformers.grouped_mm_fallback`）；`deepseek_v3` 需用正确微型 config 判定；`gptj`/`bloom`/`falcon_alibi` 的 `ir_export.py` f16 cast overflow RuntimeWarning 待追源；`t5_encoder` 的 vpux `TileActShaveKernelTask` 限制继续留档。

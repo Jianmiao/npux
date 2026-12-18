@@ -547,10 +547,13 @@ def _lower_flatten(node, weights):
         start += nd
     if end < 0:
         end += nd
+    if not (0 <= start <= end < nd):
+        raise LoweringUnsupported(f"flatten dims 越界: start={start}, end={end}, nd={nd}")
     if end != nd - 1:
-        raise LoweringUnsupported("flatten end_dim 非最后一维暂不展开")
-    if not (0 <= start < nd):
-        raise LoweringUnsupported(f"flatten start_dim={start} 越界")
+        # X23：中间维合并（Falcon new_decoder_architecture 的 `flatten(2, 3)`）——
+        # 相邻维合并是连续 view，直接 Reshape 到节点目标 shape。
+        b.op("Reshape", [x], attrs={"shape": list(b.out_shape)})
+        return b.finish()
     b.op("Flatten", [x], attrs={"axis": start})
     return b.finish()
 
@@ -956,7 +959,7 @@ def _lower_upsample_bilinear(node, weights):
     return _lower_upsample(node, weights, "linear")
 
 
-@register("expand.default", "expand")
+@register("expand.default", "expand", "broadcast_to.default", "broadcast_to")
 def _lower_expand(node, weights):
     b = _Builder(node, weights)
     x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
@@ -1703,7 +1706,7 @@ def _lower_log1p(node, weights):
     return b.finish()
 
 
-@register("pow.Tensor_Scalar", "pow.Tensor_Tensor", "pow.default")
+@register("pow.Tensor_Scalar", "pow.Tensor_Tensor", "pow.Scalar", "pow.default")
 def _lower_pow(node, weights):
     b = _Builder(node, weights)
     args = node.args
@@ -2555,6 +2558,22 @@ def _guard_input_dtypes(node) -> None:
 # round-to-nearest 处理，与 PyTorch 的严格比较在边界上可能差一节（已知边界）。
 
 _MASK_BIG = 4096.0
+# f16 最大 65504；给掩码常量留出加减余量，超出这个界的有限大数（典型是
+# torch.finfo(torch.float32).min = -3.4028e38）在 f16 里会变 ±inf，
+# 进而 `inf * 0` 出 NaN。夹到 ±30000 后仍是 softmax 意义下的“无穷远”。
+_F16_SAFE_BIG = 30000.0
+
+
+def _safe_f16_scalar(v):
+    """把标量事件钳进 f16 可表示且留有余量的范围；nan 原样保留。"""
+    f = float(v)
+    if np.isnan(f):
+        return f
+    if f > _F16_SAFE_BIG:
+        return _F16_SAFE_BIG
+    if f < -_F16_SAFE_BIG:
+        return -_F16_SAFE_BIG
+    return f
 
 _CMP_SCALAR = ("gt.Scalar", "lt.Scalar", "ge.Scalar", "le.Scalar", "eq.Scalar", "ne.Scalar")
 _CMP_TENSOR = ("gt.Tensor", "lt.Tensor", "ge.Tensor", "le.Tensor", "eq.Tensor", "ne.Tensor")
@@ -2706,21 +2725,27 @@ def _lower_where(node, weights):
     m = _mask_operand(b, _arg(args, node.kwargs, 0, "condition"), "where condition")
     a_val = _arg(args, node.kwargs, 1, "input")
     c_val = _arg(args, node.kwargs, 2, "other")
-    # where.ScalarOther / ScalarSelf：一支是 Python 标量（T5 的相对位置分桶）。
-    # 标量直接铺成同形状常量——vpux 的非标量隐式广播会把首行复制到所有行。
-    if _is_node(c_val):
+    # where.ScalarOther / ScalarSelf：一支是 Python 标量（T5 的相对位置分桶、
+    # MPT 的 finfo.min 注意力掩码）。标量直接铺成同形状常量——vpux 的非标量隐式
+    # 广播会把首行复制到所有行。±finfo.max 这类值在 f16 里会变 ±inf，
+    # 后续 `(a - b) * 0` 产生 inf*0=NaN（MPT 整图 NaN 的根因），先夹到 f16 安全值。
+    a_is_node = _is_node(a_val)
+    c_is_node = _is_node(c_val)
+    if a_is_node and c_is_node:
         a = _operand(b, a_val, "a")
         c = _operand(b, c_val, "b")
-    elif _is_node(a_val):
+    elif a_is_node:
         a = _operand(b, a_val, "a")
         shape = tuple(int(v) for v in _arg_shape(a_val, "where a"))
-        c = b.const(np.full(shape, float(c_val), dtype=np.float32), "cst", dtype=np.float32)
-    elif _is_node(a_val) is False and not _is_node(c_val):
-        raise LoweringUnsupported("where 两支都是标量")
-    else:
+        c = b.const(np.full(shape, _safe_f16_scalar(c_val), dtype=np.float32), "cst", dtype=np.float32)
+    elif c_is_node:
+        # where.ScalarSelf 的参数顺序是 (condition, scalar_self, tensor_other)，
+        # 标量在索引 1、张量在索引 2，必须按各自是否为节点分别处理。
         c = _operand(b, c_val, "b")
         shape = tuple(int(v) for v in _arg_shape(c_val, "where b"))
-        a = b.const(np.full(shape, float(a_val), dtype=np.float32), "cst", dtype=np.float32)
+        a = b.const(np.full(shape, _safe_f16_scalar(a_val), dtype=np.float32), "cst", dtype=np.float32)
+    else:
+        raise LoweringUnsupported("where 两支都是标量")
     try:
         a, c = _broadcast_pair(b, a, _arg_shape(a_val, "where a"), c,
                                _arg_shape(c_val, "where b"))
@@ -2746,7 +2771,7 @@ def _lower_masked_fill(node, weights):
         raise LoweringUnsupported("masked_fill 的 value 是张量，暂不展开")
     if not isinstance(val, (int, float, np.number)):
         raise LoweringUnsupported(f"masked_fill 的 value 不是标量: {type(val).__name__}")
-    v = b.const(np.float32(float(val)), "fill", dtype=np.float32)
+    v = b.const(np.float32(_safe_f16_scalar(val)), "fill", dtype=np.float32)
     d = b._tmp("diff")
     b.op("Sub", [v, x], output=d)
     p = b._tmp("prod")
@@ -3185,8 +3210,13 @@ def _lower_repeat(node, weights):
     x = _operand(b, x_val, "x")
     shape = _arg_shape(x_val, "repeat 输入")
     repeats = _dims(_arg(args, node.kwargs, 1, "repeats"), "repeat repeats")
-    if len(repeats) != len(shape):
-        raise LoweringUnsupported(f"repeat 维度不符: {shape} × {repeats}")
+    if len(repeats) < len(shape):
+        # torch.repeat 在 repeats 比输入短时左侧补 1（与 numpy.tile 一致）
+        repeats = [1] * (len(shape) - len(repeats)) + list(repeats)
+    elif len(repeats) > len(shape):
+        # repeats 比输入长时输入左侧补一维（GPT-J 的 embed_positions.repeat(1,1,1)）
+        shape = (1,) * (len(repeats) - len(shape)) + tuple(shape)
+        x = _reshape_to(b, x, shape, "pad")
     rp = b.const(np.asarray(repeats, dtype=np.int64), "reps", dtype=np.int64)
     b.op("Tile", [x, rp], attrs=None,
          shape=tuple(int(s) * int(r) for s, r in zip(shape, repeats)))
@@ -3398,12 +3428,127 @@ def _lower_cumsum(node, weights):
     return b.finish()
 
 
+def _const_eval_torch(node, weights, _cache=None, _depth: int = 0):
+    """X23：把「只依赖常量/权重」的节点在 CPU 上用 torch 真算出来（不落盘）。
+
+    Falcon alibi 的位置/斜率链是纯常量：`ones → arange → pow → cumsum → sub → mul
+    → unsqueeze → to(bfloat16) → mul → reshape → to(float32)`。NPU IR 不承载 bf16，
+    但这条链按真实 torch 语义（含 bf16 舍入）求值后就是一个 f32 常量，直接内联即可
+    逐位对齐 PyTorch。只对「输出/输入涉及 bf16」的节点尝试，求解失败返回 None，
+    仍走原 guard 回退（bf16 模型权重/激活不会被静默截断）。
+    """
+    import torch
+
+    if _cache is None:
+        _cache = {}
+    if not _is_node(node):
+        if hasattr(node, "detach"):
+            return node.detach().cpu()
+        if isinstance(node, (bool, int, float)):
+            return node
+        return None
+    if node.name in _cache:
+        return _cache[node.name]
+    if _depth > 48:
+        return None
+    _cache[node.name] = None  # 防环
+    res = None
+    try:
+        if node.op == "placeholder":
+            if node.name in weights:
+                arr = np.asarray(weights[node.name])
+                res = torch.from_numpy(np.ascontiguousarray(arr))
+        elif node.op == "call_function":
+            args = []
+            ok = True
+            for a in node.args:
+                if _is_node(a):
+                    v = _const_eval_torch(a, weights, _cache, _depth + 1)
+                    if v is None:
+                        ok = False
+                        break
+                    args.append(v)
+                elif isinstance(a, (list, tuple)):
+                    vals = []
+                    for item in a:
+                        if _is_node(item):
+                            v = _const_eval_torch(item, weights, _cache, _depth + 1)
+                            if v is None:
+                                ok = False
+                                break
+                            vals.append(v)
+                        else:
+                            vals.append(item)
+                    if not ok:
+                        break
+                    args.append(type(a)(vals))
+                else:
+                    args.append(a)
+            kwargs = {}
+            if ok:
+                for k, a in (node.kwargs or {}).items():
+                    if _is_node(a):
+                        v = _const_eval_torch(a, weights, _cache, _depth + 1)
+                        if v is None:
+                            ok = False
+                            break
+                        kwargs[k] = v
+                    else:
+                        kwargs[k] = a
+            if ok and callable(node.target):
+                with torch.no_grad():
+                    out = node.target(*args, **kwargs)
+                if isinstance(out, torch.Tensor):
+                    if out.numel() <= 1_000_000:
+                        res = out.detach().cpu()
+    except Exception:
+        res = None
+    _cache[node.name] = res
+    return res
+
+
+def _fold_bf16_const_node(node, weights):
+    """把涉及 bf16 的纯常量节点折叠成 f32 常量（真实 torch 语义，含 bf16 舍入）。"""
+    import torch
+
+    val = node.meta.get("val") if hasattr(node, "meta") else None
+    out_dt = _dtype_name(val)
+    touch_bf16 = out_dt == "bfloat16"
+    if not touch_bf16:
+        refs: list = []
+        _iter_tensor_nodes(node.args, refs)
+        _iter_tensor_nodes(node.kwargs, refs)
+        for ref in refs:
+            if _dtype_name(ref.meta.get("val") if hasattr(ref, "meta") else None) == "bfloat16":
+                touch_bf16 = True
+                break
+    if not touch_bf16:
+        return None
+    res = _const_eval_torch(node, weights)
+    if res is None:
+        return None
+    out_shape = _static_shape(val, f"节点 {node.name}")
+    arr = np.ascontiguousarray(res.float().numpy().reshape(out_shape))
+    wname = f"{node.name}__c0_fold"
+    reshaped = arr.reshape(1) if arr.ndim == 0 else arr
+    return LoweredNode(
+        node=node.name,
+        ops=[LoweredOp("Reshape", [wname], [node.name], {"shape": list(out_shape)})],
+        shapes={wname: tuple(reshaped.shape), node.name: out_shape},
+        dtypes={wname: "float32", node.name: "float32"},
+        inline_weights={wname: np.ascontiguousarray(reshaped)},
+    )
+
+
 def lower_aten(node, weight_arrays: dict[str, np.ndarray]) -> LoweredNode:
     """按 ``aten::<op>.<overload>`` 注册表翻译一个 FX 节点。"""
     key = _op_key(node)
     fn = _REGISTRY.get(key)
     if fn is None:
         raise LoweringUnsupported(f"未适配的 ATen 算子 {key}")
+    folded = _fold_bf16_const_node(node, weight_arrays)
+    if folded is not None:
+        return folded
     _guard_input_dtypes(node)
     try:
         return fn(node, weight_arrays)
@@ -3515,6 +3660,21 @@ def _lower_to_layout(node, weights):
     x = _operand(b, x_val, "x")
     src = _dtype_name(x_val.meta.get("val")) if hasattr(x_val, "meta") else None
     dst = _dst_dtype_name(node)
+    if dst == "bool" and src in ("float16", "float32"):
+        # 浮点张量转 bool 按「非零」语义：`x != 0` 的数值掩码写法。
+        # MPT 的 `where(...).to(bool)` 把 0 / finfo.min 变成 False / True，
+        # 不能当恒等（否则 -30000 会被 masked_fill 当作扩展系数，整图溢出 NaN）。
+        dtype = b.mask_dtype
+        zero = b.const(np.float32(0.0), "zero", dtype=np.float32)
+        big = b.const(np.float32(_MASK_BIG), "big", dtype=np.float32)
+        d = b._tmp("zd")
+        b.op("Sub", [x, zero], output=d, dtype=dtype)
+        a = b._tmp("absd")
+        b.op("Abs", [d], output=a, dtype=dtype)
+        sc = b._tmp("sc")
+        b.op("Mul", [a, big], output=sc, dtype=dtype)
+        b.op("Clip", [sc], output=b.node_name, attrs={"min": 0.0, "max": 1.0}, dtype=dtype)
+        return b.finish()
     if dst in (None, "bool") or dst == src or b.mask_mode:
         # bool 目标在数值掩码模式下就是「0/1 不动」。但输入是整数（int64 的
         # attention_mask、int32 索引）时不能只做 Reshape——搬数据层会沿用整数精度，
@@ -3847,12 +4007,53 @@ def _lower_index_tensor(node, weights):
     idx_list = _arg(args, node.kwargs, 1, "indices")
     if not isinstance(idx_list, (list, tuple)) or not idx_list:
         raise LoweringUnsupported("index.Tensor 只支持索引张量列表")
-    if any(v is None for v in idx_list):
-        raise LoweringUnsupported("index.Tensor 不支持 None / slice 混合索引")
+    if any(v is not None and not (_is_node(v) or hasattr(v, "detach")) for v in idx_list):
+        raise LoweringUnsupported("index.Tensor 不支持 slice 步长 / 非张量索引")
     xshape = _arg_shape(x_val, "index 输入")
-    if len(idx_list) == 1 and len(xshape) >= 1:
+    non_none = [(pos, v) for pos, v in enumerate(idx_list) if v is not None]
+    if not non_none:
+        x = _operand(b, x_val, "x")
+        _same_shape_copy(b, x)
+        return b.finish()
+    if len(non_none) == 1 and non_none[0][0] > 0:
+        # X23：`x[:, :, idx]` / `x[:, idx]`（导出成 [None, None, idx]）——非首维单索引，
+        # Gather(axis=dim) 直接选该维；idx 可为常量或运行期整数张量，多元素形状最后补 Reshape。
+        dim = int(non_none[0][0])
+        if dim >= len(xshape):
+            raise LoweringUnsupported(f"index.Tensor 索引维 {dim} 超出输入秩 {len(xshape)}")
+        idx_val = non_none[0][1]
+        out_shape = tuple(int(v) for v in b.out_shape)
+        const = _eval_int_const(idx_val, weights)
+        if const is not None:
+            idx_arr = np.asarray(const, dtype=np.int64)
+            ishape = tuple(int(v) for v in idx_arr.shape)
+            head = int(np.prod(ishape)) if ishape else 1
+            idx_c = b.const(np.ascontiguousarray(idx_arr.reshape(-1).astype(np.int32)),
+                            "lin", dtype=np.int32)
+        else:
+            ishape = _arg_shape(idx_val, "index.Tensor 索引")
+            head = int(np.prod(ishape)) if ishape else 1
+            dt = _dtype_name(idx_val.meta.get("val") if hasattr(idx_val, "meta") else None)
+            if dt not in ("int64", "int32", "int16", "int8", "uint8", "long", "int"):
+                raise LoweringUnsupported(f"index.Tensor 索引 dtype={dt} 不是整型")
+            cur = _operand(b, idx_val, "idx")
+            c = b._tmp("idx32")
+            b.op("Cast", [cur], output=c, attrs={"to": 6}, shape=ishape, dtype="int32")
+            idx_flat = b._tmp("idxflat")
+            b.op("Reshape", [c], idx_flat, attrs={"shape": [head]}, shape=(head,), dtype="int32")
+            idx_c = idx_flat
+        gshape = tuple(int(v) for v in xshape[:dim]) + (head,) + tuple(int(v) for v in xshape[dim + 1:])
+        x = _operand(b, x_val, "x")
+        gth = b._tmp("gth")
+        b.op("Gather", [x, idx_c], gth, attrs={"axis": dim, "batch_dims": 0}, shape=gshape)
+        if out_shape != gshape:
+            b.op("Reshape", [gth], attrs={"shape": list(out_shape)})
+        else:
+            _same_shape_copy(b, gth)
+        return b.finish()
+    if len(non_none) == 1 and len(xshape) >= 1:
         # x[idx]：等价 Gather(axis=0)，索引可以是常数也可以是运行期张量（任意秩输入）
-        idx_val = idx_list[0]
+        idx_val = non_none[0][1]
         x = _operand(b, x_val, "x")
         out_shape = tuple(int(v) for v in b.out_shape)
         row_shape = tuple(int(v) for v in xshape[1:])
@@ -3882,8 +4083,8 @@ def _lower_index_tensor(node, weights):
         else:
             b.op("Gather", [x, idx_c], attrs={"axis": 0, "batch_dims": 0}, shape=gshape)
         return b.finish()
-    any_runtime = any(_eval_int_const(v, weights) is None for v in idx_list)
-    if len(idx_list) != 2:
+    any_runtime = any(_eval_int_const(v, weights) is None for _, v in non_none)
+    if len(non_none) != 2 or len(idx_list) != 2:
         if any_runtime:
             raise _runtime_index_unsupported("index.Tensor（多索引形态）")
         raise LoweringUnsupported("index.Tensor 只支持 1~2 个整数索引张量")

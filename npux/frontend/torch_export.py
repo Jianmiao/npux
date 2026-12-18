@@ -563,13 +563,15 @@ def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
         gb.add_output(nm, tensor_shapes.get(nm) or lowered[nm].shapes[nm],
                       tensor_dtypes.get(nm) or lowered[nm].dtypes.get(nm, "float32"))
 
+    from ..ir.rmsnorm_scale import apply_rmsnorm_scaling
+
     return TorchSegment(
         index=seg_index,
         kind="npu",
         node_names=names,
         aten_targets=[str(n.target) for n in nodes],
         ir_ops=[t for _, t in op_decls],
-        graph=gb.build(),
+        graph=apply_rmsnorm_scaling(gb.build()),
         inputs=inputs,
         outputs=outputs,
     )
@@ -742,6 +744,41 @@ def partition_exported(
         _user_out = set()
     if _user_out:
         graph_outputs &= _user_out
+
+    # 死代码清理：transformers 5.x 的 Gemma2 等会把不用的滑窗掩码分支留在导出图里
+    # （`and_2 → expand` 没有任何消费者也不在图输出），这些 bool 节点没法下沉、
+    # 还会把整图切成 "npu/fallback/npu" 三段。纯函数式导出图里无消费者的
+    # call_function 节点删掉不改变语义，迭代到不动点（连带上游死链）。
+    dead: set[str] = set()
+    while True:
+        live_consumers: set[str] = set()
+        for node in ep.graph.nodes:
+            if node.op == "output" or node.name in dead:
+                continue
+            refs = []
+            _collect_tensor_args(node.args, refs)
+            _collect_tensor_args(node.kwargs, refs)
+            live_consumers.update(r.name for r in refs)
+        newly_dead = [
+            node for node in ep.graph.nodes
+            if node.op == "call_function" and node.name not in dead
+            and node.name not in graph_outputs and node.name not in live_consumers
+        ]
+        if not newly_dead:
+            break
+        for node in newly_dead:
+            dead.add(node.name)
+            ep.graph.erase_node(node)
+    if dead:
+        consumers = {}
+        for node in ep.graph.nodes:
+            if node.op != "call_function":
+                continue
+            refs = []
+            _collect_tensor_args(node.args, refs)
+            _collect_tensor_args(node.kwargs, refs)
+            for ref in refs:
+                consumers.setdefault(ref.name, []).append(node.name)
 
     by_name_all = {n.name: n for n in ep.graph.nodes}
 
