@@ -288,6 +288,11 @@ class WeightPack:
     def weight_dtype(self) -> str:
         return str(self.data.get("weight_dtype") or "float16")
 
+    def precision_boundary(self) -> dict | None:
+        """bf16→f16(2^k 缩放) 精度边界元数据（非 bf16 边界包返回 None）。"""
+        meta = self.data.get("metadata") or {}
+        return meta.get("bf16_boundary")
+
     @property
     def pool_bytes(self) -> int:
         return int(self.data.get("pool_bytes", 0) or 0)

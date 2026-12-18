@@ -1,6 +1,12 @@
 # CHANGELOG
 
 
+## Unreleased — BF16 精度边界（2^k 缩放）接入通用 WeightPack
+
+- 新增 `npux/dynamic/bf16_boundary.py`：`scale_to_f16` 把 bf16 语义权重按 2^k 只缩不放压进 f16，记录 scale/k/lossless/flushed/worst_rel；`scale_bf16_graph` 对 MatMul/Gemm/Conv 权重（含 bias）缩放并插 2^(-k) Mul 链恢复尺度；`export_bf16_pack` 导出 architecture=bf16_boundary 的 WeightPack；`WeightPack.precision_boundary()` 读取元数据。
+- 验证：`tests/test_bf16_boundary.py` 3 项（超 f16 权重 1e6 的 tiny MatMul CPU/真实 NPU cos>0.9999）；真实 mobilenetv2（一个 Conv 权重×1e6，bf16 语义）导出 pool 6.98MB、scale=2^-8，NPU vs f32 参考 cos=0.999954 / maxabs=0.0298，NPU vs CPU pack cos=0.999950；全量 `pytest tests` **100 passed**。详录 `docs/bf16_weightpack_2026-12-18.md`。
+
+
 ## Unreleased — NPU 端 int8 QDQ 权重图
 
 - 新增 `npux/dynamic/qdq.py`：`quantize_graph_qdq` 对 MatMul/Gemm/Conv 权重做 per-tensor 对称 int8 量化并插入 `DequantizeLinear` 节点；`export_qdq_pack` 走 `build_dynamic_graph(..., extract_int8=True)` 导出 WeightPack，int8 权重进动态池（条目 dtype=int8、无 scale_offset），scale/zp 留图常量。
