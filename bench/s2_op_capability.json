@@ -180,5 +180,61 @@
     "ok": true,
     "blob_bytes": 63384,
     "layers": 1
+  },
+  "GroupNormalization": {
+    "model": "x1-calibration",
+    "node": 1,
+    "ok": true,
+    "blob_bytes": 73880,
+    "layers": 1
+  },
+  "BatchNormalization": {
+    "model": "x1-calibration",
+    "node": 1,
+    "ok": true,
+    "blob_bytes": 72928,
+    "layers": 2
+  },
+  "AveragePool": {
+    "model": "x1-calibration",
+    "node": 1,
+    "ok": true,
+    "blob_bytes": 71256,
+    "layers": 1
+  },
+  "Resize": {
+    "model": "x1-calibration",
+    "node": 1,
+    "ok": true,
+    "blob_bytes": 81504,
+    "layers": 1
+  },
+  "Pad": {
+    "model": "x1-calibration",
+    "node": 1,
+    "ok": true,
+    "blob_bytes": 66688,
+    "layers": 1
+  },
+  "Expand": {
+    "model": "x1-calibration",
+    "node": 1,
+    "ok": true,
+    "blob_bytes": 65128,
+    "layers": 1
+  },
+  "Sub": {
+    "model": "x1-calibration",
+    "node": 1,
+    "ok": true,
+    "blob_bytes": 66632,
+    "layers": 1
+  },
+  "Abs": {
+    "model": "x1-calibration",
+    "node": 1,
+    "ok": true,
+    "blob_bytes": 70552,
+    "layers": 1
   }
 }

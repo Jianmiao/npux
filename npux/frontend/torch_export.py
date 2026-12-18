@@ -1,16 +1,16 @@
-"""PyTorch ``torch.export`` 前端（PoC）：ATen 图切分 → NPU 子图 + PyTorch 回退。
+"""PyTorch ``torch.export`` 前端：ATen 注册表 lowering → NPU 子图 + PyTorch 回退。
 
-目标不是把 NPU 伪装成 ``torch.xpu`` 原生设备，而是踩在 PyTorch 的图上：
+X1 起不再是硬编码 9 个算子的 PoC：
 - 用 ``torch.export.export`` 抓到完整的 ATen FX 图；
-- 对能下沉的算子（线性层 / ReLU / ReduceMean / Add ...）建 NPUX IR 段，
-  直接交给现有 NPU 后端（VCL → blob）编译执行；
-- 其余算子留在 PyTorch 里执行，回退设备优先 XPU，其次 CPU（``auto``）。
+- 通过 ``aten_lowering`` 的 ``aten::<op>.<overload>`` 注册表把节点翻译成
+  1..N 个 NPUX IR op（SiLU/GELU 等展开成原语链），逐个 IR op 查 NPU 能力表；
+- 能力表通过的连续节点合并成 NPU 子图（VCL → blob）编译执行，其余算子留在
+  PyTorch 里执行，回退设备优先 XPU，其次 CPU（``auto``）。
 
-PoC 约束：
+约束：
 - 权重仍来自原模型的 ``state_dict``，只在内存里作为 IR 常量参与编译，不落
-  ``weights.bin`` / 任何新文件；
-- 当前只支持静态 shape 和最基本的线性/逐点/规约 ATen 算子，遇到未适配或
-  能力表不认的算子就切成回退段（例如 ``aten.sin`` 会回退到 PyTorch）。
+  ``weights.bin`` / 任何新文件，不经过 ONNX/OpenVINO 图格式；
+- 当前只支持静态 shape；未注册或能力表不认的算子按节点回退到 PyTorch。
 """
 
 from __future__ import annotations
@@ -22,20 +22,11 @@ from typing import Any
 import numpy as np
 
 from ..ir import Graph, GraphBuilder, Op
+from .aten_lowering import LoweredNode, LoweredOp, LoweringUnsupported, lower_aten
 
 
 class TorchExportError(RuntimeError):
     """torch.export 前端无法处理当前图。"""
-
-
-@dataclass
-class LoweredNode:
-    """一个 ATen 节点下沉成 NPUX IR 后的描述。"""
-
-    ir_type: str
-    inputs: list[str]
-    attrs: dict = field(default_factory=dict)
-    weights: dict[str, np.ndarray] = field(default_factory=dict)
 
 
 @dataclass
@@ -97,10 +88,6 @@ class TorchExportPlan:
                 )
                 fb_i += 1
         return "\n".join(lines)
-
-
-class _Fallback(Exception):
-    """内部用：该节点不能下沉到 NPU。"""
 
 
 def _dtype_name(val) -> str:
@@ -194,110 +181,6 @@ def _collect_tensor_args(value, out: list) -> None:
             _collect_tensor_args(v, out)
 
 
-def _req_node(value, what: str):
-    if not (hasattr(value, "op") and hasattr(value, "name")):
-        raise _Fallback(f"{what} 不是 FX 张量节点")
-    return value
-
-
-def _lower_aten(node, weight_arrays: dict[str, np.ndarray]) -> LoweredNode:
-    """把一个 ATen FX 节点翻译成 NPUX IR 描述；不支持时抛 _Fallback。"""
-    key = str(node.target)
-    if key.startswith("aten."):
-        key = key[5:]
-    args = node.args
-
-    def _node_at(i, what="输入"):
-        if i >= len(args):
-            raise _Fallback(f"{key} 缺少{what}")
-        return _req_node(args[i], f"{key} 的{what}")
-
-    def _weights_for(names):
-        return {nm: weight_arrays[nm] for nm in names if nm in weight_arrays}
-
-    if key in ("linear.default", "linear"):
-        x = _node_at(0, "x")
-        w = _node_at(1, "weight")
-        if w.name not in weight_arrays:
-            raise _Fallback("linear 权重不是 lifted parameter/buffer")
-        inputs = [x.name, w.name]
-        names = [w.name]
-        b = args[2] if len(args) > 2 else None
-        if b is not None:
-            b = _req_node(b, "linear 的 bias")
-            if b.name not in weight_arrays:
-                raise _Fallback("linear bias 不是 lifted parameter/buffer")
-            inputs.append(b.name)
-            names.append(b.name)
-        return LoweredNode("Gemm", inputs,
-                           {"transB": 1, "alpha": 1.0, "beta": 1.0},
-                           _weights_for(names))
-
-    if key in ("addmm.default", "addmm"):
-        b = _node_at(0, "bias")
-        a = _node_at(1, "mat1")
-        c = _node_at(2, "mat2")
-        alpha = float(node.kwargs.get("alpha", 1.0))
-        beta = float(node.kwargs.get("beta", 1.0))
-        inputs = [a.name, c.name, b.name]
-        return LoweredNode(
-            "Gemm", inputs,
-            {"transB": 0, "alpha": alpha, "beta": beta},
-            _weights_for([n for n in inputs if n in weight_arrays]),
-        )
-
-    if key in ("mm.default", "mm", "matmul.default", "matmul"):
-        a = _node_at(0, "mat1")
-        b = _node_at(1, "mat2")
-        inputs = [a.name, b.name]
-        return LoweredNode(
-            "MatMul", inputs,
-            {"transpose_a": False, "transpose_b": False},
-            _weights_for([n for n in inputs if n in weight_arrays]),
-        )
-
-    if key in ("relu.default", "relu"):
-        x = _node_at(0, "x")
-        return LoweredNode("Relu", [x.name], {})
-
-    if key in ("add.Tensor", "add.default") and len(args) >= 2:
-        a, b = _req_node(args[0], "add 的 a"), _req_node(args[1], "add 的 b")
-        if float(node.kwargs.get("alpha", 1.0)) != 1.0:
-            raise _Fallback("add 的 alpha 非 1 暂不展开")
-        return LoweredNode("Add", [a.name, b.name], {},
-                           _weights_for([n for n in (a.name, b.name) if n in weight_arrays]))
-
-    if key in ("sub.Tensor", "sub.default") and len(args) >= 2:
-        a, b = _req_node(args[0], "sub 的 a"), _req_node(args[1], "sub 的 b")
-        return LoweredNode("Sub", [a.name, b.name], {},
-                           _weights_for([n for n in (a.name, b.name) if n in weight_arrays]))
-
-    if key in ("mul.Tensor", "mul.default") and len(args) >= 2:
-        a, b = _req_node(args[0], "mul 的 a"), _req_node(args[1], "mul 的 b")
-        return LoweredNode("Mul", [a.name, b.name], {},
-                           _weights_for([n for n in (a.name, b.name) if n in weight_arrays]))
-
-    if key in ("div.Tensor", "div.default") and len(args) >= 2:
-        a, b = _req_node(args[0], "div 的 a"), _req_node(args[1], "div 的 b")
-        return LoweredNode("Div", [a.name, b.name], {},
-                           _weights_for([n for n in (a.name, b.name) if n in weight_arrays]))
-
-    if key in ("mean.dim", "mean.default"):
-        x = _node_at(0, "x")
-        dims = _size_of_arg(args[1]) if len(args) > 1 else None
-        keepdim = bool(args[2]) if len(args) > 2 else False
-        attrs = {"keepdims": int(keepdim)}
-        if dims is not None:
-            attrs["axes"] = dims
-        return LoweredNode("ReduceMean", [x.name], attrs)
-
-    if key in ("sin.default", "sin"):
-        # 故意也给出 IR 名字，让能力表来决定它能不能上 NPU；
-        # 目前能力表没有 Sin，因此会自动落进 PyTorch 回退段。
-        x = _node_at(0, "x")
-        return LoweredNode("Sin", [x.name], {})
-
-    raise _Fallback(f"未适配的 ATen 算子 {key}")
 
 
 def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
@@ -316,30 +199,38 @@ def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
 
     for node in nodes:
         low = lowered[node.name]
-        for inp in low.inputs:
-            if inp in weight_arrays:
-                if inp not in weights_added:
-                    gb.add_weight(inp, weight_arrays[inp])
-                    weights_added.add(inp)
-                continue
-            if inp in produced_so_far:
-                continue
-            if inp not in inputs:
-                shp = tensor_shapes.get(inp)
-                if shp is None:
-                    raise TorchExportError(f"段 {seg_index} 的输入 {inp} 没有 shape")
-                dt = tensor_dtypes.get(inp, "float32")
-                gb.add_input(inp, shp, dt)
-                inputs.append(inp)
+        for op_spec in low.ops:
+            for inp in op_spec.inputs:
+                if inp in weight_arrays:
+                    if inp not in weights_added:
+                        gb.add_weight(inp, weight_arrays[inp])
+                        weights_added.add(inp)
+                    continue
+                if inp in low.inline_weights:
+                    if inp not in weights_added:
+                        gb.add_weight(inp, low.inline_weights[inp])
+                        weights_added.add(inp)
+                    continue
+                if inp in produced_so_far:
+                    continue
+                if inp not in inputs:
+                    shp = tensor_shapes.get(inp) or low.shapes.get(inp)
+                    if shp is None:
+                        raise TorchExportError(f"段 {seg_index} 的输入 {inp} 没有 shape")
+                    dt = tensor_dtypes.get(inp) or low.dtypes.get(inp, "float32")
+                    gb.add_input(inp, shp, dt)
+                    inputs.append(inp)
 
-        out_shape = tensor_shapes.get(node.name)
-        if out_shape is None:
-            raise TorchExportError(f"算子 {node.name} 的输出没有 shape")
-        out_dtype = tensor_dtypes.get(node.name, "float32")
-        gb.set_shape(node.name, out_shape, out_dtype)
-        gb.add_op(low.ir_type, low.inputs, [node.name], name=node.name, **low.attrs)
-        op_decls.append((node.name, low.ir_type))
-        produced_so_far.add(node.name)
+            for out_name in op_spec.outputs:
+                out_shape = low.shapes.get(out_name) or tensor_shapes.get(out_name)
+                if out_shape is None:
+                    raise TorchExportError(f"算子 {node.name} 的输出 {out_name} 没有 shape")
+                out_dtype = low.dtypes.get(out_name) or tensor_dtypes.get(out_name, "float32")
+                gb.set_shape(out_name, out_shape, out_dtype)
+                gb.add_op(op_spec.ir_type, op_spec.inputs, op_spec.outputs,
+                          name=out_name, **op_spec.attrs)
+                op_decls.append((out_name, op_spec.ir_type))
+                produced_so_far.add(out_name)
 
     outputs: list[str] = []
     for nm in names:
@@ -347,7 +238,8 @@ def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
         if nm in graph_outputs or any(u not in produced for u in users):
             outputs.append(nm)
     for nm in outputs:
-        gb.add_output(nm, tensor_shapes[nm], tensor_dtypes.get(nm, "float32"))
+        gb.add_output(nm, tensor_shapes.get(nm) or lowered[nm].shapes[nm],
+                      tensor_dtypes.get(nm) or lowered[nm].dtypes.get(nm, "float32"))
 
     return TorchSegment(
         index=seg_index,
@@ -414,14 +306,28 @@ def partition_exported(ep, backend=None) -> TorchExportPlan:
         if node.op != "call_function":
             continue
         try:
-            low = _lower_aten(node, weight_arrays)
-        except _Fallback as exc:
-            decisions.append((node, "fallback", None, str(exc)))
+            low = lower_aten(node, weight_arrays)
+        except LoweringUnsupported as exc:
+            decisions.append((node, "fallback", None, f"unsupported_lowering: {exc}"))
             continue
-        op = Op(low.ir_type, node.name, low.inputs, [node.name], low.attrs)
-        if not backend.supports(op):
+        unsupported: list[str] = []
+        for i, op_spec in enumerate(low.ops):
+            op = Op(
+                op_spec.ir_type,
+                node.name if i == 0 else op_spec.outputs[0],
+                op_spec.inputs,
+                op_spec.outputs,
+                op_spec.attrs,
+            )
+            try:
+                ok = bool(backend.supports(op))
+            except Exception:
+                ok = False
+            if not ok:
+                unsupported.append(op_spec.ir_type)
+        if unsupported:
             decisions.append((node, "fallback", low,
-                              f"IR {low.ir_type} 未通过 NPU 能力表"))
+                              f"unsupported_capability: IR {','.join(unsupported)} 未通过 NPU 能力表"))
         else:
             decisions.append((node, "npu", low, ""))
 
@@ -461,9 +367,9 @@ def partition_exported(ep, backend=None) -> TorchExportPlan:
 def export_module_graph(module, example_inputs, name: str = "torch_export"):
     """把整张 ``torch.export`` 图转成一个 NPUX IR Graph（不切分）。
 
-    只覆盖 ``_lower_aten`` 已实现的算子；遇到未适配算子抛 ``TorchExportError``。
-    供原先把整段 torch 模块导成单图的调用方（如 diffusion 段编译）使用，
-    不落盘、不经过外部图格式。
+    覆盖 ``aten_lowering`` 注册表已实现的算子；遇到未适配算子抛
+    ``TorchExportError``。供原先把整段 torch 模块导成单图的调用方（如
+    diffusion 段编译）使用，不落盘、不经过外部图格式。
     """
     import torch
 
@@ -474,6 +380,7 @@ def export_module_graph(module, example_inputs, name: str = "torch_export"):
     gb = GraphBuilder(name)
     added_weights: set[str] = set()
     added_inputs: set[str] = set()
+    produced_so_far: set[str] = set()
     shapes: dict[str, tuple] = {}
     dtypes: dict[str, str] = {}
 
@@ -494,22 +401,42 @@ def export_module_graph(module, example_inputs, name: str = "torch_export"):
         val = node.meta.get("val")
         if val is None or not hasattr(val, "shape"):
             raise TorchExportError(f"节点 {node.name} 缺少 meta['val']")
-        low = _lower_aten(node, weight_arrays)
-        for inp in low.inputs:
-            if inp in weight_arrays:
-                if inp not in added_weights:
-                    gb.add_weight(inp, weight_arrays[inp])
-                    added_weights.add(inp)
-            elif inp in shapes:
-                if inp not in added_inputs:
-                    gb.add_input(inp, shapes[inp], dtypes.get(inp, "float32"))
-                    added_inputs.add(inp)
-        shp = _shape_of_node(node)
-        dt = _dtype_name(val)
-        shapes[node.name] = shp
-        dtypes[node.name] = dt
-        gb.set_shape(node.name, shp, dt)
-        gb.add_op(low.ir_type, low.inputs, [node.name], name=node.name, **low.attrs)
+        try:
+            low = lower_aten(node, weight_arrays)
+        except LoweringUnsupported as exc:
+            raise TorchExportError(f"节点 {node.name} 无法 lowering: {exc}") from exc
+
+        for op_spec in low.ops:
+            for inp in op_spec.inputs:
+                if inp in weight_arrays:
+                    if inp not in added_weights:
+                        gb.add_weight(inp, weight_arrays[inp])
+                        added_weights.add(inp)
+                elif inp in low.inline_weights:
+                    if inp not in added_weights:
+                        gb.add_weight(inp, low.inline_weights[inp])
+                        added_weights.add(inp)
+                elif inp in produced_so_far:
+                    continue
+                elif inp in shapes:
+                    if inp not in added_inputs:
+                        gb.add_input(inp, shapes[inp], dtypes.get(inp, "float32"))
+                        added_inputs.add(inp)
+                else:
+                    raise TorchExportError(f"节点 {node.name} 的输入 {inp} 没有 shape")
+
+        for op_spec in low.ops:
+            for out_name in op_spec.outputs:
+                shp = low.shapes.get(out_name) or shapes.get(out_name)
+                if shp is None:
+                    shp = _shape_of_node(node)
+                dt = low.dtypes.get(out_name) or dtypes.get(out_name, "float32")
+                shapes[out_name] = shp
+                dtypes[out_name] = dt
+                gb.set_shape(out_name, shp, dt)
+                gb.add_op(op_spec.ir_type, op_spec.inputs, op_spec.outputs,
+                          name=out_name, **op_spec.attrs)
+                produced_so_far.add(out_name)
 
     out_node = next((n for n in ep.graph.nodes if n.op == "output"), None)
     if out_node is None:
@@ -613,6 +540,14 @@ class TorchExportRunner:
         self._params = {}
         user_inputs, params, _ = _collect_placeholders(ep)
         self._params = params
+        # 回退权重只在设备上搬一次：之前每轮 run 都把 state_dict 重新搬到 XPU/CPU。
+        self._params_on_device: dict[str, Any] = {}
+        for name, t in params.items():
+            tt = t.detach() if getattr(t, "requires_grad", False) else t
+            try:
+                self._params_on_device[name] = _move_tensors(tt, self.device)
+            except Exception:
+                self._params_on_device[name] = tt
         if compile_now:
             self.compile()
 
@@ -696,8 +631,12 @@ class TorchExportRunner:
         for name, val in zip(self.plan.user_inputs, inputs):
             t = torch.as_tensor(val)
             env[name] = t.detach() if t.requires_grad else t
-        for name, t in self._params.items():
-            env[name] = t.detach() if getattr(t, "requires_grad", False) else t
+        for name in self._params:
+            if name in self._params_on_device:
+                env[name] = self._params_on_device[name]
+            else:
+                t = self._params[name]
+                env[name] = t.detach() if getattr(t, "requires_grad", False) else t
 
         nodes_by_name = {n.name: n for n in self.ep.graph.nodes}
         trace: list[dict] = []
