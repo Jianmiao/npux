@@ -35,6 +35,16 @@ def _cases():
 
         return _M
 
+    class _Linear(nn.Module):
+        """真实 nn.Linear：权重是 lifted parameter，而不是字面量。"""
+
+        def __init__(self, in_features, out_features):
+            super().__init__()
+            self.net = nn.Linear(in_features, out_features)
+
+        def forward(self, x):
+            return self.net(x)
+
     x2 = lambda: torch.randn(2, 8)
     x3 = lambda: torch.randn(2, 8, 16)
     x4 = lambda: torch.randn(2, 3, 8, 8)
@@ -78,7 +88,7 @@ def _cases():
         ("elementwise", "where", m(lambda x: torch.where(x > 0, x, torch.zeros_like(x))), x2),
         ("elementwise", "masked_fill", m(lambda x: x.masked_fill(x < 0, 0.0)), x2),
         # --- 矩阵 ---
-        ("matmul", "linear", m(lambda x: F.linear(x, torch.ones(4, 8))), x2),
+        ("matmul", "linear", lambda: _Linear(8, 4), x2),
         ("matmul", "addmm", lambda: nn.Linear(8, 4), x2),
         ("matmul", "mm", m(lambda x: x @ torch.ones(8, 4)), x2),
         ("matmul", "bmm", m(lambda x: torch.bmm(x, torch.ones(2, 8, 4))), lambda: torch.randn(2, 4, 8)),

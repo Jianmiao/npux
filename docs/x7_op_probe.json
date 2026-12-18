@@ -1,11 +1,11 @@
 {
   "torch": "2.14.1+cpu",
   "cases": 80,
-  "all_npu": 76,
-  "partial": 2,
+  "all_npu": 78,
+  "partial": 0,
   "fallback": 2,
   "export_fail": 0,
-  "all_npu_coverage": 95.0,
+  "all_npu_coverage": 97.5,
   "rows": [
     {
       "group": "activation",
@@ -465,17 +465,15 @@
       "group": "matmul",
       "case": "linear",
       "export_ok": true,
-      "nodes": 2,
+      "nodes": 1,
       "npu_nodes": 1,
-      "fallback_nodes": 1,
+      "fallback_nodes": 0,
       "pruned": [],
-      "fallback_reasons": {
-        "linear": "unsupported_lowering: linear 权重不是 lifted parameter/buffer"
-      },
+      "fallback_reasons": {},
       "npu_ir_ops": {
-        "ones": "Identity"
+        "linear": "Gemm"
       },
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "matmul",
@@ -656,20 +654,17 @@
       "case": "normalize_l2",
       "export_ok": true,
       "nodes": 4,
-      "npu_nodes": 1,
-      "fallback_nodes": 3,
-      "pruned": [
-        "clamp_min"
-      ],
-      "fallback_reasons": {
-        "linalg_vector_norm": "unsupported_capability: IR ReduceL2 未通过 NPU 能力表",
-        "clamp_min": "cost_model_pruned: 1 节点估算收益 0.50ms < 边界代价 1.00ms",
-        "expand_as": "unsupported_lowering: 未适配的 ATen 算子 expand_as.default"
-      },
+      "npu_nodes": 4,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
       "npu_ir_ops": {
-        "div": "Div"
+        "linalg_vector_norm": "Mul,ReduceSum,Sqrt,Clip,Expand,Div",
+        "clamp_min": "Mul,ReduceSum,Sqrt,Clip,Expand,Div",
+        "expand_as": "Mul,ReduceSum,Sqrt,Clip,Expand,Div",
+        "div": "Mul,ReduceSum,Sqrt,Clip,Expand,Div"
       },
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "reduce",

@@ -833,6 +833,16 @@ def _lower_expand(node, weights):
     return b.finish()
 
 
+@register("expand_as.default", "expand_as")
+def _lower_expand_as(node, weights):
+    """expand_as 就是按本节点的目标 shape 做 Expand（F.normalize 里很常见）。"""
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    shape = b.const(np.asarray(list(b.out_shape), dtype=np.int64), "shape", dtype=np.int64)
+    b.op("Expand", [x, shape])
+    return b.finish()
+
+
 def _add_slice_op(b: _Builder, x: str, starts, ends, axes, steps,
                   output: str | None = None, shape: tuple | None = None):
     starts_l = [int(v) for v in starts]
@@ -1574,7 +1584,13 @@ def _lower_vector_norm(node, weights):
         dl = _dims(dims, "norm dim")
         if dl:
             attrs["axes"] = dl
-    b.op("ReduceL2", [x], attrs=attrs)
+    # 不用 IR 的 ReduceL2：vpux 的 QueryNetwork 对它有内部异常（x7 标定实测）。
+    # sqrt(sum(x^2)) 与 ReduceL2 数值等价，且 Mul/ReduceSum/Sqrt 三项都已标定过。
+    sq = b._tmp("sq")
+    b.op("Mul", [x, x], output=sq)
+    sm = b._tmp("sumsq")
+    b.op("ReduceSum", [sq], output=sm, attrs=attrs)
+    b.op("Sqrt", [sm], output=b.node_name)
     return b.finish()
 
 

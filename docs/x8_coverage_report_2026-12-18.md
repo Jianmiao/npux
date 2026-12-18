@@ -119,3 +119,7 @@ SDXL UNet 的 attention 里有 `masked_fill`/`where`，LLM 里有 `index_select`
 - 短期：用 SDXL thin runtime 的 attention 段做一次「掩码链上 NPU」的端到端对拍。
 - 中期：`ReduceL2` 若编译器仍不支持，改走 `Sqrt(ReduceSum(x²))`（要一次精度对拍确认）。
 - 长期：`gather` 的语义差异要么在 lowering 里做 index 重排，要么就保持拒绝——不接受近似。
+
+---
+
+**2026-12-18 后续（X10）**：本报告的 95.0% 是 X8 收口时的数字。随后 X10 把 `linalg_vector_norm` 改成 `Sqrt(ReduceSum(x²))` 绕开 vpux 建不出的 `ReduceL2`，并补了 `expand_as`，探针到 **97.5%（78/80，partial 清零）**；`linear` 用例也改用真实 `nn.Linear`（原来用字面量权重导致失真）。细节见 `docs/roadmap.md` 的 X10 条目。

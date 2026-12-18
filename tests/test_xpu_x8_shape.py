@@ -97,6 +97,27 @@ class _AdaptiveMaxPool(nn.Module):
         return torch.nn.functional.adaptive_max_pool2d(x, (1, 1))
 
 
+class _Normalize(nn.Module):
+    def forward(self, x):
+        return torch.nn.functional.normalize(x, p=2, dim=-1)
+
+
+def test_normalize_l2_numeric():
+    """F.normalize 走 sqrt(sum(x^2)) 而不是 ReduceL2（vpux 对 ReduceL2 建不出图）。"""
+    torch.manual_seed(0)
+    _run(_Normalize().eval(), (torch.randn(4, 16),))
+
+
+def test_normalize_l2_graph_all_npu():
+    backend = _require_npu()
+    ep = torch.export.export(_Normalize().eval(), (torch.randn(4, 16),), strict=False)
+    plan = partition_exported(ep, backend=backend)
+    assert all(seg.kind == "npu" for seg in plan.segments), plan.segments
+    ops = [t for s in plan.segments for t in s.ir_ops]
+    assert "ReduceL2" not in ops
+    assert {"Mul", "ReduceSum", "Sqrt"} <= set(ops)
+
+
 def test_max_dim_values_numeric():
     torch.manual_seed(0)
     _run(_MaxDimValues().eval(), (torch.randn(2, 8),))
