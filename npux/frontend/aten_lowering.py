@@ -138,6 +138,8 @@ class _Builder:
         # where/masked_fill、且它不是图输出时才会打上。
         self.mask_mode = False
         self.mask_dtype = None
+        # 整型输出（int64 索引常量等）：NPU 上没有 i64 激活，统一按 i32 承载
+        self.int_mode = False
         meta = getattr(node, "meta", {}) or {}
         if self.out_dtype == "bool":
             if not meta.get("npux_mask_node"):
@@ -145,6 +147,9 @@ class _Builder:
             self.mask_mode = True
             self.mask_dtype = meta.get("npux_mask_dtype") or "float16"
             self.out_dtype = self.mask_dtype
+        elif self.out_dtype in ("int64", "int32", "int8", "uint8"):
+            self.int_mode = True
+            self.out_dtype = "int32"
         elif self.out_dtype not in ("float32", "float16"):
             raise LoweringUnsupported(f"输出 dtype {self.out_dtype} 暂不支持")
         self.ops: list[LoweredOp] = []
@@ -946,10 +951,34 @@ def _lower_select(node, weights):
 
 @register("gather.default", "gather")
 def _lower_gather(node, weights):
-    # torch.gather 的输出形状 = index.shape（逐 batch 元素选择），而 ONNX/IR Gather
-    # 是「data[:axis] + index.shape + data[axis+1:]」的拼接语义，两者不是同一个算子。
-    # embedding 已单独映射成合法的 axis=0 Gather；普通 gather 先回退，避免静默错形状。
-    raise LoweringUnsupported("aten.gather 与 IR Gather 语义不一致，暂回退到 PyTorch")
+    """torch.gather 是逐元素语义 → IR ``GatherElements``（不是 ONNX 的 Gather）。
+
+    ``out[i][j] = data[.. idx[i][j] 沿 dim ..]``：索引与 data 同秩，输出形状 =
+    index 形状，正好对上 GatherElements。越界行为 Torch 语义未定义，交给上层保证。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    data_val = _arg(args, node.kwargs, 0, "input")
+    dim = int(_arg(args, node.kwargs, 1, "dim"))
+    idx_val = _arg(args, node.kwargs, 2, "index")
+    data_shape = _arg_shape(data_val, "gather data")
+    if dim < 0:
+        dim += len(data_shape)
+    x = _operand(b, data_val, "data")
+    arr = _const_index_array(idx_val, weights)
+    if arr is not None:
+        # torch.export 把字面量索引放成 lift_fresh_copy/常量链，直接内联成 i32 权重
+        idx = b.const(np.ascontiguousarray(arr.astype(np.int32)), "idx", dtype=np.int32)
+    elif _is_node(idx_val):
+        idx = _operand(b, idx_val, "index")
+        dt = b.dtypes.get(idx) or _dtype_name(
+            idx_val.meta.get("val") if hasattr(idx_val, "meta") else None)
+        if dt not in ("int32", "int64"):
+            raise LoweringUnsupported(f"gather index dtype={dt} 不是整型")
+    else:
+        raise LoweringUnsupported(f"gather index 类型不认识: {type(idx_val).__name__}")
+    b.op("GatherElements", [x, idx], attrs={"axis": dim})
+    return b.finish()
 
 
 @register("embedding.default", "embedding")
@@ -1015,19 +1044,24 @@ def _lower_cast(node, weights):
     x = _operand(b, x_val, "x")
     x_val_node = _tensor_node(x_val, "cast 输入")
     in_val = x_val_node.meta.get("val") if hasattr(x_val_node, "meta") else None
-    if _dtype_name(in_val) != b.out_dtype:
-        raise LoweringUnsupported(
-            f"cast {_dtype_name(in_val)}->{b.out_dtype} 暂不展开")
-    # 同精度 cast 等价于恒等；用 Reshape 同 shape 走已校准的 IR 路径。
-    b.op("Reshape", [x], attrs={"shape": list(b.out_shape)})
+    in_dt = _dtype_name(in_val)
+    if in_dt == b.out_dtype:
+        # 同精度 cast 等价于恒等；用 Reshape 同 shape 走已校准的 IR 路径。
+        b.op("Reshape", [x], attrs={"shape": list(b.out_shape)})
+        return b.finish()
+    if (in_dt, b.out_dtype) not in {("float32", "float16"), ("float16", "float32")}:
+        raise LoweringUnsupported(f"cast {in_dt}->{b.out_dtype} 暂不展开")
+    # torch ScalarType：1=float32、10=float16
+    b.op("Cast", [x], attrs={"to": 10 if b.out_dtype == "float16" else 1})
     return b.finish()
 
 
 def _lower_const_fill(node, weights, fill) -> LoweredNode:
     b = _Builder(node, weights)
-    arr = np.full(b.out_shape, fill, dtype=np.float32)
-    c = b.const(arr, "fill", dtype=np.float32)
-    b.op("Identity", [c])
+    dt = np.int32 if b.int_mode else np.float32
+    arr = np.full(b.out_shape, fill, dtype=dt)
+    c = b.const(arr, "fill", dtype=dt)
+    b.op("Identity", [c], dtype=b.out_dtype)
     return b.finish()
 
 

@@ -272,7 +272,13 @@ _SPLIT_TARGETS = {
     "aten.split_with_sizes.default",
     "aten.chunk.default",
 }
-_INDEX_CONSUMERS = {"aten.index_select.default", "aten.embedding.default"}
+# 导出器插入的「形状断言」节点：运行期不产出张量，吸收后不参与切分
+_ASSERT_OPS = {
+    "aten._assert_tensor_metadata.default",
+    "aten._assert_tensor_metadata",
+    "aten.sym_constrain_range_for_size.default",
+}
+_INDEX_CONSUMERS = {"aten.index_select.default", "aten.embedding.default", "aten.gather.default"}
 # 多输出算子：只取 values（getitem 0）时可以吸收，取 indices 不行
 _MULTI_OUT_ABSORB = {"aten.max.dim", "aten.min.dim", "aten.adaptive_max_pool2d.default"}
 # 索引常量链上允许出现的「原样传递」算子（导出器会插 lift_fresh_copy / detach_）
@@ -308,6 +314,10 @@ def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
         users = consumers.get(node.name, [])
         if tgt == "<built-in function getitem>" and _dead(node.name):
             absorbed.add(node.name)  # 死节点：多输出算子另一项的 getitem 常见
+            continue
+        if tgt in _ASSERT_OPS:
+            # 导出器的形状断言节点：运行期没有输出张量，吸收掉不参与切分
+            absorbed.add(node.name)
             continue
         if not users:
             continue

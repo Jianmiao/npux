@@ -2119,3 +2119,17 @@ ViT/ConvNeXt/DeepLab/RegNet/ShuffleNet/DenseNet 目前是随机权重结构验�
 
 **2026-12-18 追加（X11：SDPA 掩码下沉 + 两个真 bug）**：`scaled_dot_product_attention` 的 `is_causal=True` 与 float/bool `attn_mask` 不再回退——causal 在 lowering 阶段生成常量下三角偏置（上限 400 万元素），bool 掩码走 X8 的数值 0/1 通道（`bias=(1-m)*-1e4`，sdpa 加进 `_MASK_USERS`），整条 attention 落**单段 NPU**，causal / bool-mask 两例 cos=0.9999999、maxabs=1.3e-3。过程中挖出并修掉两个会算错值的既有 bug：① `_lower_compare` 的 `le` 没换操作数（算成 `x>t`，语义反了），且 `ge/le` 在等号处 `+0.5` 给出半开掩码——causal 对角线被平均（`where` 实测 [1][1]=8.5 而正确是 16，整图 cos 0.989）；现在 `gt/lt` 用 `+0`、`ge/le` 用 `+1`，六种比较极性与等号语义全部对拍通过。② IR/vpux 对**非标量**隐式广播不可靠（`(16,1)-(1,16)` 把首行复制到所有行，输出形状对、数值错），新增 `_broadcast_pair`，在 add/sub/mul/div、六种比较、where、masked_fill、sdpa 偏置上一律显式插 `Expand`。新增 `tests/test_xpu_x11_sdpa_mask.py` 12 项；探针加 `sdpa_causal`/`sdpa_bool_mask` 两例，**82 用例 all_npu 80、partial 0、fallback 2、97.6%**；全量 `pytest tests` **266 passed**、selfcheck ALL GREEN 3 项。详录 `docs/x11_sdpa_mask_2026-12-18.md`。
 
+
+**2026-12-18 追加（X12：探针 82/82 = 100.0%，算子覆盖清零）**：X7 探针最后两个 fallback 收口。
+
+① `torch.gather` 之前被拒绝的理由“与 IR `Gather` 语义不一致”其实是**选错算子**——torch.gather 是逐元素语义（`out[i][j] = data[.. idx[i][j] 沿 dim ..]`），对应 IR 的 **`GatherElements`**（attrs `{"axis": dim}`），不是拼接语义的 `Gather`。但同时发现第二个坑：`torch.tensor([[0,3],[1,7]])` 这种字面量索引在 torch.export 里不是常量折叠，而是一条 `placeholder(c_lifted_tensor_0) → lift_fresh_copy → detach_ → gather` 的链；`gather` 不在 `_INDEX_CONSUMERS` 里，这条链没被吸收，`detach_` 自己走 lowering 后段里声明了 `lift_fresh_copy` 输入却没人产出 → `NPU 段 0 缺少输入 lift_fresh_copy`。修法：`gather` 加进 `_INDEX_CONSUMERS`（让整条常量索引链被吸收），`_lower_gather` 用 `_const_index_array` 把值内联成 **i32 权重**。
+
+② `x.to(float16)` 之前只允许同精度 Cast。现在 `f32↔f16` 走 IR `Cast`（attrs `to` 用 torch ScalarType：1=f32、10=f16）。单向 `x.to(float16)` **位精确**（4096 元素零差异）；相邻的 `f32→f16→f32` 被 vpux 折成恒等，输出逐位等于输入——比 torch 的“量化再升回”少一次舍入，单测按此口径断言。另需 `ir_export._emit_cast` 开一个例外：真正的 f16→f32 上采样不能被他处“浮点 Cast 一律并到权重精度”的规则压回 f16。
+
+③ int 输出统一按 i32 承载：`_Builder.int_mode`（out_dtype ∈ int64/int32/int8/uint8 时整段按 i32），`_lower_const_fill` 在 int_mode 下产 `np.int32` 常量——这样 `torch.zeros(..., dtype=torch.long)` 当索引源也能下沉。`aten._assert_tensor_metadata.default` / `sym_constrain_range_for_size` 这类导出器形状断言节点（运行期不产张量）加入 `_ASSERT_OPS` 并在 `_absorbed_nodes` 里吸收。
+
+④ `bench/x7_op_calib.py` 补 `GatherElements` 标定用例（输入 (1,8) f16、idx (1,2) int32、axis=1 → 输出 (1,2)），`--only GatherElements` 实测 **query=True compile=True**；整跑 17 项 16 ok（仅 `ReduceL2` QUERY_FAIL，已知 vpux 问题）。`pux/capability.py` 补文档条目（真实门禁仍是 `query_table()` + 两份 JSON）。
+
+⑤ 回归口径同步更新（负向用例跟着事实改）：`tests/test_xpu_x3_weights.py` 的“mixed cast 必须回退”改成“下沉且语义保持（cos≥0.9999、maxabs≤5e-3）”；`tests/test_xpu_x7_coverage.py` 的“f32→f16 必须回退”改成“bf16 仍回退”，“gather 语义不一致必须拒绝”改成“必须落 `GatherElements`、不能落 `Gather`”。
+
+验收：`tests/test_xpu_x12_gather_cast.py` 7 项全过（gather dim1/dim0 数值、单段全 NPU、f16 单向位精确、f16 中间段真算 f16、相邻互转折叠、cast 到 int 仍拒绝）；**探针 82 用例 all_npu 82 / partial 0 / fallback 0 / export_fail 0 = 100.0%**；全量 `pytest tests` **274 passed**；selfcheck ALL GREEN 3 项；X6 矩阵 **16/16**。

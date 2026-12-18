@@ -1,11 +1,11 @@
 {
   "torch": "2.14.1+cpu",
   "cases": 82,
-  "all_npu": 80,
+  "all_npu": 82,
   "partial": 0,
-  "fallback": 2,
+  "fallback": 0,
   "export_fail": 0,
-  "all_npu_coverage": 97.56,
+  "all_npu_coverage": 100.0,
   "rows": [
     {
       "group": "activation",
@@ -1082,16 +1082,15 @@
       "group": "shape",
       "case": "gather",
       "export_ok": true,
-      "nodes": 2,
-      "npu_nodes": 0,
-      "fallback_nodes": 2,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
       "pruned": [],
-      "fallback_reasons": {
-        "zeros": "unsupported_lowering: 输出 dtype int64 暂不支持",
-        "gather": "unsupported_lowering: aten.gather 与 IR Gather 语义不一致，暂回退到 PyTorch"
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "gather": "GatherElements"
       },
-      "npu_ir_ops": {},
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "shape",
@@ -1139,16 +1138,15 @@
       "group": "shape",
       "case": "to_float16",
       "export_ok": true,
-      "nodes": 2,
-      "npu_nodes": 0,
-      "fallback_nodes": 2,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
       "pruned": [],
-      "fallback_reasons": {
-        "_assert_tensor_metadata_default": "unsupported_lowering: 节点 _assert_tensor_metadata_default 缺少静态 shape",
-        "to": "unsupported_lowering: cast float32->float16 暂不展开"
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "to": "Cast"
       },
-      "npu_ir_ops": {},
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "shape",

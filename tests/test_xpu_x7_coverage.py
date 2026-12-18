@@ -302,24 +302,31 @@ def test_x7_sin_still_falls_back():
     assert "unsupported_capability" in reasons and "Sin" in reasons
 
 
-def test_x7_float_cast_still_falls_back():
-    """f32→f16 是显式精度边界，不能在 f32 图里静默造 f16 张量。"""
-    plan = _partition(_wrap(lambda x: x.to(torch.float16)), (_x2(),))
+def test_x7_float_cast_to_bf16_still_falls_back():
+    """X12 放开的是 f32↔f16；bf16 没有落地通道，仍然回退。"""
+    plan = _partition(_wrap(lambda x: x.to(torch.bfloat16)), (_x2(),))
     assert plan.npu_nodes == []
     reasons = " ".join(
         r for seg in plan.segments if seg.kind == "fallback" for r in seg.fallback_reasons.values()
     )
-    assert "cast float32->float16" in reasons
+    assert "bfloat16" in reasons
 
 
-def test_x7_gather_semantics_still_rejected():
+def test_x7_gather_lowers_to_gather_elements():
+    """X12 起 gather 走 IR GatherElements（逐元素语义），不再是"语义不一致"。"""
     idx = torch.zeros(2, 1, dtype=torch.long)
     plan = _partition(_wrap(lambda x: torch.gather(x, 1, idx)), (_x2(),))
-    assert plan.npu_nodes == []
-    reasons = " ".join(
-        r for seg in plan.segments if seg.kind == "fallback" for r in seg.fallback_reasons.values()
-    )
-    assert "语义不一致" in reasons
+    assert not plan.fallback_nodes, plan.fallback_nodes
+    assert any("GatherElements" in seg.ir_ops for seg in plan.npu_segments)
+
+
+def test_x7_gather_is_not_silently_onnx_gather():
+    """IR 里必须是 GatherElements（逐元素），不能是 ONNX 语义的 Gather（拼接）。"""
+    idx = torch.zeros(2, 1, dtype=torch.long)
+    plan = _partition(_wrap(lambda x: torch.gather(x, 1, idx)), (_x2(),))
+    ops = [op for seg in plan.npu_segments for op in seg.ir_ops]
+    assert "GatherElements" in ops
+    assert "Gather" not in ops
 
 
 def test_x7_einsum_diagonal_rejected():

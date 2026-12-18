@@ -67,6 +67,7 @@ OPS = {
     "Pad": (DMA, "任意", "padding 量为常量", "DOC", ""),
     "Split": (DMA, "任意", "split 尺寸常量", "DOC", ""),
     "Gather": (DMA, "任意", "索引在界内，编译期不可越界", "DOC", "embedding 查表也走这条"),
+    "GatherElements": (DMA, "任意", "索引与 data 同秩，i32 索引（int64 在边界降位）", "E2E", "torch.gather 的逐元素语义"),
 
     # ---- 索引写回：DMA 拷贝 + SHAVE 算地址 ----
     "ScatterND": (MIXED, "f16/f32", "indices 常量或小张量；目标 buffer 需整块写", "E2E", "KV 桶按位置写回"),

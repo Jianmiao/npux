@@ -151,13 +151,25 @@ def _(gb, x):
     return "y"
 
 
+@case("GatherElements", (1, 8))
+def _(gb, x):
+    idx = np.zeros((1, 2), dtype=np.int32)
+    gb.add_weight("idx", idx)
+    gb.add_op("GatherElements", [x, "idx"], ["y"], axis=1)
+    return "y", (1, 2)
+
+
 def _build(ir_type):
     shape, fn = CASES[ir_type]
     gb = GraphBuilder(f"x7_calib_{ir_type.lower()}")
     x = gb.add_input("x", shape, dtype="float16")
     out = fn(gb, x.name)
-    gb.set_shape(out, shape)
-    gb.add_output(out, shape, dtype="float16")
+    if isinstance(out, tuple):  # 输出 shape 与输入不同的用例（Gather/GatherElements 等）
+        out, out_shape = out
+    else:
+        out_shape = shape
+    gb.set_shape(out, out_shape)
+    gb.add_output(out, out_shape, dtype="float16")
     return gb.build()
 
 

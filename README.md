@@ -1,6 +1,6 @@
 # NPUX — Intel NPU × XPU 自建推理后端
 
-[![tests](https://img.shields.io/badge/tests-266%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![tests](https://img.shields.io/badge/tests-274%20passed-brightgreen)](https://github.com/Jianmiao/npux)
 [![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
 
 NPUX 是一个面向 Intel Meteor Lake 平台的自研推理后端：核心路径绕开 OpenVINO runtime，
@@ -45,10 +45,10 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | SDXL + ComfyUI | SDXL 23 段整条 UNet 全 NPU；共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
 | 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关）；Swin-T shape 链折叠通过 |
 | KV cache | llama/qwen 构造器与 WeightPack 会话支持增量解码与显式 cache 张量 |
-| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 266 项为门禁 |
+| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 274 项为门禁 |
 | PyTorch 图接入 PoC | `torch.export` ATen 图自动切 NPU 子图 + PyTorch XPU/CPU 回退，TinyNet 实测 NPU→XPU→NPU cos=0.99999994（`docs/poc_torch_export_npu_2026-12-18.md`） |
 | XPU 生态接入 X1–X6 | ATen lowering 注册表 + `TorchExportRunner` 产品化（动态分桶/混合段/权重零副本）+ `torch.compile(backend="npux")` 自动接入 + ComfyUI 通用子模块节点；X6 矩阵 CPU/XPU × 四基准 × 静态/动态 **16/16** 全绿 |
-| 算子覆盖（X7–X11） | torch.export 探针 82 用例 **97.6%** 整段落 NPU；注册表 230 个 ATen 键；bool 掩码走数值 0/1（vpux 无布尔链）；SDPA 支持 causal 与 float/bool attn_mask；剩余 2 个 fallback 是 gather 语义与 f32→f16 精度边界（partial 已清零） |
+| 算子覆盖（X7–X12） | torch.export 探针 82 用例 **100%** 整段落 NPU（partial/fallback/export_fail 全 0）；注册表 230 个 ATen 键；bool 掩码走数值 0/1（vpux 无布尔链）；SDPA 支持 causal 与 float/bool attn_mask；`gather` 走 IR `GatherElements`、int64 索引常量内联为 i32、`f32↔f16` 走 `Cast` |
 | blob 兼容预检 | `npux.compat.check_blob()`，编译前拦版本不匹配 |
 
 ### 实测结果（本机，非对外基准）
@@ -56,7 +56,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - 五模型 NPU 延迟（min of 7）：resnet18 3.40 ms、mobilenetv2 2.27 ms、bert 15.57 ms、
   whisper-tiny 33.73 ms、qwen2.5-0.5b prefill 39.24 ms，cos 全部 ≥0.99998。
 - G6 泛化矩阵（ONNX 清理前历史记录，`--reps 3`，62.47s）：**24/24 cells 全绿**；清理后 ONNX 入口、
-  相关资产与基准脚本已删除，当前回归以单测 266 项为准。
+  相关资产与基准脚本已删除，当前回归以单测 274 项为准。
 - SDXL 1080×1920，8 步（ComfyUI 0.19.3）：纯 GPU API wall 159.44 s、采样约 131 s；
   NPU+GPU 并行 API wall **134.95 s**、采样合计 **97.35 s**（稳态约 11.9 s/步），
   成图对纯 GPU PSNR 25.95 dB；10 步并行 API wall **155.56 s**、采样 117.41 s。
@@ -65,7 +65,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - G4 原生挂载：mobilenetv2 导出 2.63s、无 6.98MB `weights.bin`、cos=0.99999153；
   SDXL 1672 权重/5.12GB 挂载 init 4.55s（1632 权重直拷 4.48GB、40 权重转置、峰值临时 56.3MB）；
   Qwen3.5-4B GGUF（q4_k+f32）挂载子图 cos=0.99999992，NPU/XPU 共用池 maxabs=6.1e-5。
-- 测试：`.\.venv\Scripts\python.exe -m pytest tests` → **266 passed**。
+- 测试：`.\.venv\Scripts\python.exe -m pytest tests` → **274 passed**。
 - PyTorch 图接入 PoC：`torch.export` 抓 ATen 图，`Gemm/Relu/ReduceMean/Add` 下沉 NPU，`aten.sin` 自动回退到 PyTorch XPU（ComfyUI torch 2.13.0+xpu）或 CPU；实测 trace 为 NPU→XPU→NPU，cos=0.99999994，权重只在内存编译、不写 `weights.bin`。记录见 `docs/poc_torch_export_npu_2026-12-18.md`。
 - XPU 生态接入（X5）：`torch.compile(model, backend="npux", options={"fallback_device": "xpu"})` 在 ComfyUI embedded torch+xpu 跑通 `NPU → XPU(sin) → NPU`（cos=0.999999946，maxabs=4.12e-4，events=1，权重 host 共享、磁盘写入 0）；通用子模块 `Conv2d+ReLU` 走 NPU、cos=0.999999954。演示：`bench/x5_comfyui_npux_demo.py`。
 - XPU 生态接入（X6 矩阵）：`bench/torch_xpu_matrix.py` 在 ComfyUI embedded torch 2.13.0+xpu 跑 CPU/XPU fallback × TinyNet/TinyConvBlock/TinyResBlock/TinyDecoderBlock × 静态/动态 shape **16/16 cells 全绿**；cos 0.999999634–0.999999949，maxabs ≤0.00199，权重 host 共享/临时拷贝 0 B/磁盘写入 0 B；结果 `docs/x6_matrix_2026-12-18.json`，报告 `docs/xpu_integration_report_2026-12-18.md`。
@@ -74,6 +74,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - 真实掩码链（X9）：SDXL/ComfyUI 形态的 attention（`pos<6` → `~mask` → `masked_fill(-1e4)` → `softmax` → `@v`）编译成**单条 8 节点 NPU 段**，无 `Select/Greater/Less` 布尔链，cos=0.9999999 / maxabs=1.02e-3；`mask==0` 的 float 掩码变体同样整段 NPU；bool 逃逸（把 mask 当返回值）仍明确回退。全量 **252 passed**，记录 `docs/x9_attention_mask_2026-12-18.md`。
 - 归一化收口（X10）：`F.normalize` / `linalg_vector_norm(ord=2)` 改走 `sqrt(sum(x^2))`（`ReduceL2` 在 vpux 上 QueryNetwork 直接失败），补 `expand_as` → `Expand`，`F.normalize` 整图 3 段全 NPU、cos=1.0 / maxabs=0；探针覆盖率 **97.5%**（78/80，partial 清零），全量 **254 passed**。
 - SDPA 掩码下沉（X11）：`scaled_dot_product_attention` 支持 `is_causal=True`（常量下三角偏置）与 float/bool `attn_mask`，整段落 NPU，cos=0.9999999 / maxabs=1.3e-3；同轮修掉两个会算错值的 bug——`ge`/`le` 极性写反且等号处给 0.5、IR 非标量隐式广播把首行复制到所有行（改为显式 `Expand`）；探针 82 用例 **97.6%**、全量 **266 passed**，报告 `docs/x11_sdpa_mask_2026-12-18.md`。
+- 算子覆盖收口（X12）：`gather` 改走逐元素语义的 `GatherElements`（字面量 int64 索引内联为 i32 权重，NPU 无 i64 激活），`f32↔f16` 跨精度转换走 `Cast`（单向位精确）；探针 **82/82 = 100.0%**（partial/fallback/export_fail 全 0），全量 **274 passed**；顺带修掉常量索引链 `lift_fresh_copy`/`detach_` 未吸收导致段输入悬空的真 bug；报告 `docs/x12_gather_cast_2026-12-18.md`。
 - 清理：自研 OpenCL GPU 后端与离线 QDQ 实验已移除（`docs/cleanup_gpu_qdq_2026-12-18.md`）；
   ONNX 前端 / `.onnx` 加载分支 / Qwen3.5 ONNX 图生成链路 / 相关测试、文档与资产已移除
   （`docs/cleanup_onnx_2026-12-18.md`）；设备收敛为 CPU/NPU，SDXL 并行保留 PyTorch XPU。
@@ -106,6 +107,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | X9 | 真实 attention 掩码链（长度掩码 → 取反 → masked_fill → softmax → @v）整段 8 节点上 NPU，cos 0.9999999；ComfyUI 风格 `mask==0` 同样全段 NPU | `docs/x9_attention_mask_2026-12-18.md` |
 | X10 | `linalg_vector_norm` 改走 `Sqrt(ReduceSum(x²))` 绕开 vpux 建不出的 `ReduceL2`，补 `expand_as`；探针 **97.5%**、partial 清零 | `docs/x8_coverage_report_2026-12-18.md` |
 | X11 | SDPA 支持 causal 与 float/bool attn_mask；修 `ge/le` 极性与等号 0.5、IR 非标量隐式广播两个真 bug；探针 **97.6%**（82 用例） | `docs/x11_sdpa_mask_2026-12-18.md` |
+| X12 | `gather`→IR `GatherElements`（int64 字面量索引内联成 i32 权重）、`f32↔f16` 跨精度 `Cast`；探针 82 用例 **100.0%**（82/82，partial/fallback 全 0） | `docs/x12_gather_cast_2026-12-18.md` |
 
 ## 安装与跑通
 
@@ -117,7 +119,7 @@ cd npux
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,formats,hf]"
 .\.venv\Scripts\python.exe examples\mlp_e2e.py          # 最小端到端 + numpy 对拍
-.\.venv\Scripts\python.exe -m pytest tests               # 266 passed
+.\.venv\Scripts\python.exe -m pytest tests               # 274 passed
 ```
 
 运行时（`npux/`、`examples/`、`tests/`）不 import、不加载 OpenVINO runtime 或任何外部图推理 runtime。

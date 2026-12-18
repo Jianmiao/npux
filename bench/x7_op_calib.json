@@ -324,5 +324,25 @@
     ],
     "blob_bytes": 50616,
     "ok": true
+  },
+  "GatherElements": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "GatherElements"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 4,
+    "layers": [
+      "gatherelements_0",
+      "idx",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 38128,
+    "ok": true
   }
 }

@@ -1169,7 +1169,14 @@ class IrExporter:
         # 标量链（var 的 1/N 就是这条链）。它们会和已经被存成 f16 的常量直接做
         # 减法/乘法，vpux 的元素类型合并直接拒（f32 vs f16）。所以除真实权重
         # 外的浮点 Cast 一律并到权重精度，图上只留一种浮点类型。
-        if et == "f32" and self.weight_dtype in ("float16", "bfloat16"):
+        # 例外：真正的 f16→f32 上采样（显式 .to(float32)）必须保留 f32，
+        # 否则回程精度会被压成 f16（X12 实测 roundtrip 差 5e-4）。
+        in_dt = None
+        if self._graph is not None and hasattr(self._graph, "dtype_of"):
+            in_dt = self._graph.dtype_of(op.inputs[0])
+        if et == "f32" and in_dt == "float16":
+            pass
+        elif et == "f32" and self.weight_dtype in ("float16", "bfloat16"):
             et = "f16" if self.weight_dtype == "float16" else "bf16"
         lay = self._new_layer("Convert", op.name, data={"destination_type": et})
         self._bind_inputs(lay, op.inputs[:1])

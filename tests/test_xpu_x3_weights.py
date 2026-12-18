@@ -152,7 +152,13 @@ def test_bf16_model_falls_back_without_silent_truncation():
         runner.close()
 
 
-def test_mixed_precision_cast_falls_back_and_keeps_semantics():
+def test_mixed_precision_cast_lowers_and_keeps_semantics():
+    """f32→f16→f32 相邻互转在 X12 起下沉 NPU（vpux 把这对 Convert 折成恒等）。
+
+    数值上比 torch 的"f16 量化后再升回"更精确（少一次舍入），偏差在 f16
+    一个 ulp 量级，远低于验收阈值。
+    """
+
     class MixedCast(nn.Module):
         def forward(self, x):
             h = x.to(torch.float16)
@@ -164,12 +170,8 @@ def test_mixed_precision_cast_falls_back_and_keeps_semantics():
     x = torch.randn(2, 8)
     ep = torch.export.export(model, (x,))
     plan = partition_exported(ep, backend=_npu_backend())
-    fb_reasons = {
-        n: why for seg in plan.segments if seg.kind == "fallback"
-        for n, why in seg.fallback_reasons.items()
-    }
-    assert any("cast" in why for why in fb_reasons.values()), fb_reasons
-    assert all("Cast" not in seg.ir_ops for seg in plan.npu_segments)
+    assert not plan.fallback_nodes, plan.fallback_nodes
+    assert any("Cast" in seg.ir_ops for seg in plan.npu_segments)
 
     runner = TorchExportRunner(
         ep, backend=_npu_backend(), fallback_device="cpu", compile_cache=False
