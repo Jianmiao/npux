@@ -1,6 +1,6 @@
 """独立 HTTP 服务适配器：把 WeightPack 暴露为 /info、/health、/run。
 
-不依赖 ComfyUI / onnx / torch，只用标准库 + numpy；输入输出使用 JSON +
+不依赖 ComfyUI / ONNX / torch，只用标准库 + numpy；输入输出使用 JSON +
 base64 编码的 ndarray（dtype/shape/原始字节，或 base64 的 .npy 字节）：
 
 POST /run
@@ -71,9 +71,9 @@ class PackService:
     """把 WeightPack + SegmentGraph + 后端 executor 封成线程内可调用的服务对象。
 
     HTTP handler 之外也可直接被其他 Python 服务/测试复用。
-    - 不传 executors 时按 plan 按需创建 NPU runtime 与 CPU/GPU OnnxSegmentExecutor；
+    - 不传 executors 时按 plan 按需创建 NPU runtime 与 CPU/GPU IRSegmentExecutor；
       只有 plan 真的用到 NPU 才打开 NPU runtime；
-    - 默认 ``fallback="cpu"``：NPU 段执行失败时自动回退 CPU ONNX（需 pack 含源 ONNX）；
+    - 默认 ``fallback="cpu"``：NPU 段执行失败时自动回退 CPU 自研 IR 执行（需 pack 含 IR 图）；
       传 ``fallback=None`` 可关闭。
     """
 
@@ -96,18 +96,18 @@ class PackService:
         if executors is None and fallback is None:
             fallback = "cpu"
         self.fallback = fallback
-        self._onnx_execs: dict[str, object] = {}
+        self._ir_execs: dict[str, object] = {}
         self.executors = executors if executors is not None else {}
 
-    def _get_onnx_exec(self, dev: str):
-        from .onnx_executor import OnnxSegmentExecutor
+    def _get_ir_exec(self, dev: str):
+        from .ir_executor import IRSegmentExecutor
 
         dev = str(dev).lower()
         if dev not in ("cpu", "gpu"):
             raise ValueError(f"PackService fallback/plan 只支持 cpu/gpu，收到 {dev!r}")
-        if dev not in self._onnx_execs:
-            self._onnx_execs[dev] = OnnxSegmentExecutor(self.pack, device=dev, log=self.log)
-        return self._onnx_execs[dev]
+        if dev not in self._ir_execs:
+            self._ir_execs[dev] = IRSegmentExecutor(self.pack, device=dev, log=self.log)
+        return self._ir_execs[dev]
 
     def _resolve_fallback(self, plan: RoutePlan):
         fb = self.fallback
@@ -118,7 +118,7 @@ class PackService:
             if fdev not in ("cpu", "gpu"):
                 raise ValueError(f"fallback 只支持 cpu/gpu 或 executor，收到 {fb!r}")
             try:
-                return self._get_onnx_exec(fdev)
+                return self._get_ir_exec(fdev)
             except Exception as exc:  # noqa: BLE001
                 self.log(f"[service] 警告：{fdev} 回退执行器不可用（{exc}）")
                 return None
@@ -139,7 +139,7 @@ class PackService:
         for dev in sorted(needed - {"npu"}):
             if dev not in ("cpu", "gpu"):
                 raise ValueError(f"RoutePlan 使用了未知设备 {dev!r}；可用：npu / cpu / gpu")
-            ex_map[dev] = self._get_onnx_exec(dev)
+            ex_map[dev] = self._get_ir_exec(dev)
         return ex_map, self._resolve_fallback(plan)
 
     def run(self, feeds: dict[str, np.ndarray], plan=None):
@@ -157,12 +157,12 @@ class PackService:
             self.runtime.close()
             self.runtime = None
             self._owns_runtime = False
-        for ex in list(self._onnx_execs.values()):
+        for ex in list(self._ir_execs.values()):
             try:
                 ex.close()
             except Exception:  # noqa: BLE001
                 pass
-        self._onnx_execs.clear()
+        self._ir_execs.clear()
 
 
 class _Handler(BaseHTTPRequestHandler):

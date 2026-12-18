@@ -53,6 +53,6 @@
 ## 下一步建议（Phase 2）
 
 1. 把 SDXL 23 段 manifest 改成节点级张量 DAG 或桥接器，ComfyUI 插件改为 WeightPack + RoutePlan 薄适配。
-2. 增加 `OnnxSegmentExecutor`（保留每段源 ONNX，GPU/CPU 用 onnxruntime/现有 OpenVINO 路径执行），实现真正跨设备 DAG 执行与自动回退。
+2. 增加 `IRSegmentExecutor`（保留每段原生 IR 图，GPU/CPU 用自研执行器执行），实现真正跨设备 DAG 执行与自动回退。
 3. 多段合并池导出批量 API（一次把多段 ONNX/子图打成一个 WeightPack）。
 4. 接 S5 代价模型生成 RoutePlan（含拷贝/同步代价），LLM prefill/decode 分桶、KV cache 作为显式输入输出张量。

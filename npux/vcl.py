@@ -1,6 +1,6 @@
 """VCL（VPUX Compiler Library）绑定。
 
-把 OpenVINO 的 NPU 编译器当成一个独立 C 库来用：
+把 Intel NPU 的 VCL 编译器当成独立 C 库来用：
   IR(xml+weights) → vclExecutableCreate → blob(ELF64)
 
 不依赖 openvino.dll / ov::Core / npu plugin。

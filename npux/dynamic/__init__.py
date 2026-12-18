@@ -7,8 +7,8 @@
 - WeightPack 负责把「架构/布局/dtype/分段」固化成可移植包；
 - SegmentGraph + SegmentExecutor/RoutePlan 负责把任意分段 DAG 调度到 NPU/GPU/CPU。
 
-导出器依赖 onnx，按需惰性导入；只跑 runtime 的环境（如 ComfyUI python）
-不需要安装 onnx。
+导出器按需惰性导入，只跑 runtime 的环境
+（如 ComfyUI python）不需要安装导出期依赖。
 """
 
 from .manifest import MANIFEST_VERSION, ALIGN, load_manifest, save_manifest
@@ -26,15 +26,18 @@ from .weightpack import WeightPack, WeightPackError, build_weightpack, PACK_FORM
 
 
 def __getattr__(name):
+    if name == "build_dynamic_graph":
+        from .exporter import build_dynamic_graph
+        return build_dynamic_graph
     if name == "build_dynamic_onnx":
         from .exporter import build_dynamic_onnx
         return build_dynamic_onnx
     if name == "build_segment_pack":
         from .multi_export import build_segment_pack
         return build_segment_pack
-    if name in ("OnnxSegmentExecutor", "OnnxSegmentError"):
-        from . import onnx_executor
-        return getattr(onnx_executor, name)
+    if name in ("IRSegmentExecutor", "IRSegmentError"):
+        from . import ir_executor
+        return getattr(ir_executor, name)
     if name == "XpuWeightStager":
         from .xpu_bridge import XpuWeightStager
         return XpuWeightStager
@@ -61,10 +64,11 @@ __all__ = [
     "PACK_VERSION",
     "load_manifest",
     "save_manifest",
+    "build_dynamic_graph",
     "build_dynamic_onnx",
     "build_segment_pack",
-    "OnnxSegmentExecutor",
-    "OnnxSegmentError",
+    "IRSegmentExecutor",
+    "IRSegmentError",
     "DynamicModelRuntime",
     "WeightPack",
     "WeightPackError",

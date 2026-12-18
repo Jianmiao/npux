@@ -1,5 +1,7 @@
 """S4：GPU 后端的回归测试（无 GPU 时自动跳过）。"""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -32,14 +34,14 @@ def test_gpu_available_and_named():
     assert g.can_execute()
 
 
-def test_supports_uses_measured_table():
+def test_supports_uses_self_kernel_table():
     g = GpuBackend()
     t = gpu_query_table()
-    assert len(t) >= 26, "能力表没加载"
+    assert len(t) >= 20, "自研 GPU 能力表没加载"
     for op in ("MatMul", "Conv", "Softmax"):
-        assert g.supports(type("O", (), {"type": op})())
+        assert g.supports(SimpleNamespace(type=op, attrs={}))
     # 表里没有的算子必须判 False（不回落白名单）
-    assert not g.supports(type("O", (), {"type": "NoSuchOp"})())
+    assert not g.supports(SimpleNamespace(type="NoSuchOp", attrs={}))
 
 
 def test_compile_and_run_matches_numpy():
@@ -50,10 +52,10 @@ def test_compile_and_run_matches_numpy():
         y = cg.run({cg.inputs[0]: x})[cg.outputs[0]]
         ref = x @ w
         assert y.shape == (2, 4)
-        # GPU plugin 默认以 f16 执行（f32 IR 也走 f16 kernel），实测误差 ~1.7e-3
+        # 自研 OpenCL kernel 以 f32 执行，与 numpy 参考误差应很小
         assert np.max(np.abs(y - ref)) < 5e-3
-        assert cg.meta["nodes"] == 2
-        assert cg.meta["xml_bytes"] > 0
+        assert cg.meta["path"] == "self-kernel"
+        assert cg.meta["ops"] == 2
     finally:
         cg.close()
 

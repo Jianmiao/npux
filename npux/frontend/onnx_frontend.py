@@ -81,6 +81,7 @@ class OnnxFrontend:
         # ---- 权重 ----
         weights = {}
         const_names = set()
+        initializer_names = {init.name for init in g.initializer}
         for init in g.initializer:
             arr = numpy_helper.to_array(init)
             if arr.dtype == np.float64:
@@ -254,6 +255,20 @@ class OnnxFrontend:
         else:
             graph.meta["folded_ops"] = 0
             graph.meta["ops_after_fold"] = len(graph.ops)
+        # Constant 节点/静态折叠产生的权重是编译期常量（reshape shape、clip min/max 等），
+        # 不能抽成动态权重池输入；标记出来供通用导出器保留在 IR 常量表里。
+        # 只把小型/非浮点的编译期常量留在 IR 常量表；大浮点权重交给导出器
+        # 抽进 weights.bin 动态权重池，避免 base64 JSON 膨胀。
+        constant_weights = []
+        for k, v in graph.weights.items():
+            if k in initializer_names:
+                continue
+            arr = np.asarray(v)
+            if not np.issubdtype(arr.dtype, np.floating):
+                constant_weights.append(k)
+            elif arr.size <= 65536:
+                constant_weights.append(k)
+        graph.meta["constant_weights"] = sorted(constant_weights)
         return graph
 
 

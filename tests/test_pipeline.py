@@ -2,10 +2,7 @@
 import numpy as np
 import pytest
 
-pytest.importorskip("openvino")
-
 from npux.backends.cpu import CpuBackend
-from npux.backends.gpu import GpuBackend
 from npux.ir import Graph, GraphBuilder
 from npux.pipeline import StreamPool
 

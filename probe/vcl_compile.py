@@ -1,10 +1,10 @@
 """PoC 01 — 完全绕开 OpenVINO runtime，直接用 VCL C API 把 IR 编译成 blob。
 
 流程：
-  1. 用 ov.save_model 生成一份标准 OpenVINO IR（xml + bin），仅当作"输入素材"
+  1. 用 npux 自研 GraphBuilder + IrExporter 生成 VCL XML/BIN 输入素材
   2. 按 vcl.h 规定的字节布局拼出 modelIRData
   3. ctypes 调 vclCompilerCreate / vclExecutableCreate / vclExecutableGetSerializableBlob
-  4. 不加载 openvino.dll，不创建 ov::Core
+  4. 不加载 OpenVINO runtime，不创建 ov::Core
 
 如果这里能拿到 blob，说明后端的第一块基石成立：编译器是可被我方代码驱动的独立组件。
 """
@@ -72,21 +72,20 @@ def pack_ir(xml_bytes: bytes, weights_bytes: bytes, ver: VclVersion) -> bytes:
 
 
 def build_ir(tmpdir: str):
-    """造一个真实的小模型并保存为 IR。这里用 OpenVINO 仅作为 IR 生成器。"""
-    import openvino as ov
-    from openvino import opset13 as ops
+    """用 npux 自研 IR 导出器生成一份小模型的 VCL XML/BIN。"""
+    from npux.ir import GraphBuilder
+    from npux.frontend.ir_export import export_ir
 
-    x = ops.parameter([1, 64, 512], np.float16, name="x")
-    w = ops.constant(np.random.randn(512, 512).astype(np.float16))
-    y = ops.relu(ops.matmul(x, w, False, False), name="y")
-    model = ov.Model([y], [x], "poc_mlp")
-    xml_path = os.path.join(tmpdir, "m.xml")
-    ov.save_model(model, xml_path, compress_to_fp16=False)
-    with open(xml_path, "rb") as f:
-        xml = f.read()
-    with open(os.path.join(tmpdir, "m.bin"), "rb") as f:
-        wbin = f.read()
-    return xml, wbin
+    w = np.random.randn(512, 512).astype(np.float16)
+    gb = GraphBuilder("poc_mlp")
+    gb.add_input("x", (1, 64, 512), "float16")
+    gb.add_weight("w", w)
+    gb.add_op("MatMul", ["x", "w"], ["mm"], name="mm")
+    gb.set_shape("mm", (1, 64, 512), "float16")
+    gb.add_op("Relu", ["mm"], ["y"], name="y")
+    gb.set_shape("y", (1, 64, 512), "float16")
+    gb.add_output("y", (1, 64, 512), "float16")
+    return export_ir(gb.build(), weight_dtype="float16")
 
 
 def main():

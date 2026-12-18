@@ -9,7 +9,7 @@
     print(m.explain())
     print(m.generate("你好", max_new=16)["text"])
 
-首次调用编译 80 张图并存 blob（约 3.4 GB），之后直接 import_model 加载。
+首次调用编译 80 张图；进程内缓存编译结果，不再使用 OpenVINO blob 缓存。
 """
 from __future__ import annotations
 
@@ -227,42 +227,79 @@ def _graph_of(model_dir, kv, int8, gdir=None, compiled=None):
     )
 
 
+class _Port(str):
+    """兼容旧 OV 风格的端口对象：本质是张量名字符串。"""
+
+    def get_any_name(self):
+        return str(self)
+
+    @property
+    def any_name(self):
+        return str(self)
+
+
+class _CompiledNet:
+    """把自研 CompiledGraph 包成旧调用方 (callable + .inputs/.outputs) 的形状。"""
+
+    def __init__(self, cg, graph):
+        self.cg = cg
+        self.inputs = [_Port(t.name) for t in graph.inputs]
+        self.outputs = [_Port(t.name) for t in graph.outputs]
+
+    def __call__(self, feeds):
+        if isinstance(feeds, dict):
+            f = {str(k): v for k, v in feeds.items()}
+        else:
+            if len(feeds) != len(self.inputs):
+                raise ValueError(f"输入数不匹配：期望 {len(self.inputs)} 个，收到 {len(feeds)} 个")
+            f = {str(n): v for n, v in zip(self.inputs, feeds)}
+        return self.cg.run(f)
+
+    def close(self):
+        try:
+            self.cg.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 class _Cache:
     def __init__(self, root, enabled=True):
         self.root = root
         self.enabled = enabled
         self.hit = 0
         self.miss = 0
-        if enabled:
-            os.makedirs(root, exist_ok=True)
+        self._mem = {}
 
     def compile(self, path, dev, extra=""):
-        import openvino as ov
-        core = ov.Core()
-        bp = os.path.join(self.root, _file_key(path, dev, extra) + ".blob") if self.enabled else None
-        if bp and os.path.exists(bp) and os.path.getsize(bp) > 0:
-            try:
-                self.hit += 1
-                return core.import_model(open(bp, "rb").read(), dev)
-            except Exception:
-                # 缓存坏了（比如磁盘写满留下的残件），删掉重编
-                self.hit -= 1
-                try:
-                    os.remove(bp)
-                except OSError:
-                    pass
+        from .frontend.onnx_frontend import OnnxFrontend
+
+        dev_u = str(dev).upper()
+        abs_path = os.path.abspath(path)
+        try:
+            st = os.stat(abs_path)
+            ck = (abs_path, dev_u, str(extra), int(st.st_size), int(st.st_mtime_ns))
+        except OSError:
+            ck = (abs_path, dev_u, str(extra))
+        if self.enabled and ck in self._mem:
+            self.hit += 1
+            return self._mem[ck]
         self.miss += 1
-        cm = core.compile_model(core.read_model(path), dev)
-        if bp:
-            try:
-                blob = cm.export_model()
-                blob = blob.getvalue() if hasattr(blob, "getvalue") else bytes(blob)
-                if blob:
-                    with open(bp, "wb") as f:
-                        f.write(blob)
-            except Exception:
-                pass
-        return cm
+        graph = OnnxFrontend().load(abs_path)
+        if dev_u in ("NPU",):
+            from .backends.npu import NpuBackend
+            cg = NpuBackend().compile(graph, shapes=dict(graph.shapes))
+        elif dev_u in ("GPU", "XPU"):
+            from .backends.gpu import GpuBackend
+            cg = GpuBackend().compile(graph, shapes=dict(graph.shapes))
+        elif dev_u in ("CPU", "HOST"):
+            from .backends.cpu import CpuCompiled
+            cg = CpuCompiled(graph, dict(graph.shapes))
+        else:
+            raise ValueError(f"nf_load 不支持的设备：{dev!r}（可用 NPU/GPU/CPU）")
+        net = _CompiledNet(cg, graph)
+        if self.enabled:
+            self._mem[ck] = net
+        return net
 
 
 def load(path, kv=32, int8=True, dev="NPU", logits_dev="GPU",

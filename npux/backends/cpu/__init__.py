@@ -1,7 +1,7 @@
 """CPU 后端。
 
 S1 先用 numpy 做参考实现（慢但绝对正确，充当对拍基准），
-后续按需替换为 OpenVINO CPU plugin 或自写 SIMD kernel。
+当前走自研 numpy/torch 执行器；不依赖 OpenVINO / ONNX Runtime。
 """
 
 import numpy as np

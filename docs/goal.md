@@ -65,10 +65,10 @@
 ## 四、进度锚点（每轮更新这五行）
 
 - 当前阶段：**通用化 Phase 2（跨设备 DAG / CPU-GPU 执行回退 / 多段合并打包）已完成，v0.8 方向继续**
-- 已达标：覆盖率 59/62、四格式端到端（含真实 HF 权重三容器）、五模型回归全绿、代价模型误差 ≤10%、R9 变长、真实权重 cpu-vs-hf cos=1.0；WeightPack + SegmentGraph + RoutePlan + CLI/HTTP；OnnxSegmentExecutor（OpenVINO/ORT CPU/GPU）、fallback、多段 ONNX 合并打包，`pytest tests -q` **69 passed**
+- 已达标：覆盖率 59/62、四格式端到端（含真实 HF 权重三容器）、五模型回归全绿、代价模型误差 ≤10%、R9 变长、真实权重 cpu-vs-hf cos=1.0；WeightPack + SegmentGraph + RoutePlan + CLI/HTTP；IRSegmentExecutor（自研 IR + 自研 NPU/CPU/GPU 执行，运行时不依赖 OpenVINO/ONNX Runtime）、fallback、多段自研 IR 合并打包，`pytest tests -q` **69 passed**
 - 未达标：自动 RoutePlan 尚未接 S5 代价模型（当前 plan 需显式指定）；SDXL 23 段与 ComfyUI 插件仍走专用路径；Swin-T 的 shape 链（Concat_5/Reshape_4）未折成常量，输出残留 -1 并把 stage2 推成 0×0；GPU 自研（0.13–0.37×，已冻结为支线）
-- 最近一次有效结论：真实 mobilenetv2 / bert-base 重打包含源 ONNX 的 WeightPack，新 pack NPU 输出与原 pack bit-exact（maxabs=0.0），CPU(OpenVINO) 对拍 cos 0.9999896 / 0.9999986；多段 tiny DAG CPU/GPU 混合 plan 与 NPU→CPU fallback 通过
-- 下一项：S5 代价模型自动生成 RoutePlan（含拷贝/同步/段边界代价）、SDXL/ComfyUI 切 WeightPack + SegmentGraph 薄适配层、int8/bf16 打包与 LLM KV cache 接口
+- 最近一次有效结论：真实 mobilenetv2 / bert-base 重打包为原生 IR WeightPack，新 pack NPU 输出与原 pack bit-exact（maxabs=0.0），自研 CPU 后端对拍 cos 0.9999995 / 0.9999986；修复大权重折叠后 bert blob 25.3MB→2.81MB、graph.json 416MB→0.43MB；多段 tiny DAG CPU/GPU 混合 plan 与 NPU→CPU fallback 通过
+- 下一项：清理历史 bench 对照脚本中的 OpenVINO 依赖并归档；S5 代价模型自动生成 RoutePlan（含拷贝/同步/段边界代价）、SDXL/ComfyUI 切 WeightPack + SegmentGraph 薄适配层、int8/bf16 打包与 LLM KV cache 接口
 - 历史结论：S7 向量化只在小 N 提速 1.46×，大 N 无效；双缓冲 0.81× 已回滚
 
 

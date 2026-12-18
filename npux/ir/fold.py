@@ -12,7 +12,9 @@ import numpy as np
 
 # 只有单输出、纯函数、且我们能用 numpy 精确复现的算子
 _FOLDABLE = {
-    "Identity", "Shape", "Mod", "Div", "Mul", "Add", "Sub", "Pow", "Neg",
+    # Identity 不折叠：它常挂在权重端口上，折掉会在 IR 里复制一份常量权重，
+    # 让 NPU blob 膨胀；导出器会把 Identity 直接别名到源张量。
+    "Shape", "Mod", "Div", "Mul", "Add", "Sub", "Pow", "Neg",
     "Sqrt", "Erf", "Cast", "Concat", "Unsqueeze", "Squeeze", "Reshape",
     "Slice", "Gather", "Transpose", "Abs", "Exp", "Cos", "Sin", "Where",
     "Equal", "Greater", "Less", "Not", "ConstantOfShape", "Expand",
@@ -141,6 +143,31 @@ def _eval(op, ins, w, graph):
     raise ValueError(t)
 
 
+# 位置编码/形状算术常量都很小；带大权重张量的 Gather/Transpose/MatMul 等
+# 是模型的数据通路，不能折叠成新的常量副本（否则会把权重复制多份并撑爆 IR）。
+_MAX_FOLD_ELEMS = 65536
+
+
+def _fold_too_large(op, w):
+    """判断这次折叠是否会把大权重复制/展开成新的常量副本。"""
+    for i in op.inputs:
+        try:
+            if np.asarray(w[i]).size > _MAX_FOLD_ELEMS:
+                return True
+        except Exception:
+            return True
+    # Expand/ConstantOfShape 的输出尺寸来自常量 shape 输入，先查一下避免白算大数组。
+    if op.type == "Expand" and len(op.inputs) >= 2:
+        try:
+            target = [int(x) for x in np.asarray(w[op.inputs[1]]).ravel()]
+            src = np.asarray(w[op.inputs[0]])
+            if int(np.prod(target)) > _MAX_FOLD_ELEMS and src.size > 1:
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def fold_static(graph, max_rounds=32, verbose=False):
     """就地折叠，返回 (折叠掉的算子数, 剩余算子数)。"""
     folded = 0
@@ -170,6 +197,8 @@ def fold_static(graph, max_rounds=32, verbose=False):
                 continue
             if not all(i in w for i in op.inputs):
                 continue
+            if _fold_too_large(op, w):
+                continue
             try:
                 val = _eval(op, op.inputs, w, graph)
             except Exception:
@@ -178,7 +207,10 @@ def fold_static(graph, max_rounds=32, verbose=False):
             # 折成 inf 再 Cast 会把下游常量弄坏。留给运行时算子处理。
             if np.issubdtype(np.asarray(val).dtype, np.floating) and not np.all(np.isfinite(val)):
                 continue
-            w[op.outputs[0]] = np.ascontiguousarray(val)
+            val = np.ascontiguousarray(val)
+            if np.asarray(val).size > _MAX_FOLD_ELEMS:
+                continue
+            w[op.outputs[0]] = val
             drop.append(id(op))
         if not drop:
             break

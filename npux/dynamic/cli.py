@@ -2,13 +2,13 @@
 
 用法示例::
 
-    # ONNX → 动态 blob/pool → WeightPack
+    # 自研 IR JSON / 可选 ONNX 导入 → 动态 blob/pool → WeightPack
     python -m npux.dynamic.cli export-onnx model.onnx --out-dir out/pack_my \
         --name my_model --architecture my-arch --weight-dtype float16
 
-    # 多个 ONNX segment → 单个 WeightPack
+    # 多个 segment（自研 IR JSON，或可选 ONNX 导入）→ 单个 WeightPack
     python -m npux.dynamic.cli export-segments --out-dir out/pack_dag \
-        --segment seg_a=a.onnx --segment seg_b=b.onnx --architecture my-dag
+        --segment seg_a=a.graph.json --segment seg_b=b.graph.json --architecture my-dag
 
     # 已有 manifest.json → 固化进新目录
     python -m npux.dynamic.cli pack manifest.json --out-dir out/pack_my \
@@ -87,7 +87,6 @@ def cmd_export_onnx(args) -> int:
         architecture=args.architecture,
         metadata=_parse_kv(args.metadata),
         transforms=transforms,
-        include_onnx=not args.no_onnx,
         log=_stderr_log if args.verbose else (lambda _s: None),
     )
     print(json.dumps(pack.info(), ensure_ascii=False, indent=2))
@@ -103,9 +102,11 @@ def _parse_segments(specs: list[str]) -> list[dict]:
             path = path.strip()
             if not name or not path:
                 raise SystemExit(f"--segment 需要 name=path.onnx，收到 {item!r}")
-            out.append({"name": name, "onnx": path})
+            out.append({"name": name, "onnx": path} if path.lower().endswith(".onnx")
+                       else {"name": name, "graph_path": path})
         else:
-            out.append({"onnx": item})
+            out.append({"onnx": item} if item.lower().endswith(".onnx")
+                       else {"graph_path": item})
     return out
 
 
@@ -122,7 +123,6 @@ def cmd_export_segments(args) -> int:
         architecture=args.architecture or "generic-multi-segment",
         weight_dtype=args.weight_dtype,
         metadata=_parse_kv(args.metadata),
-        include_onnx=not args.no_onnx,
         transforms=transforms,
         log=log,
     )
@@ -141,7 +141,6 @@ def cmd_pack(args) -> int:
         metadata=_parse_kv(args.metadata),
         transforms=_parse_transforms(args.transform),
         allow_missing_pool=args.allow_missing_pool,
-        include_onnx=not args.no_onnx,
         log=_stderr_log,
     )
     print(json.dumps(pack.info(), ensure_ascii=False, indent=2))
@@ -283,20 +282,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--save-dynamic-onnx", action="store_true")
     p.add_argument("--metadata", action="append", default=[], help="key=value，可重复")
     p.add_argument("--transform", action="append", default=[], help="JSON 对象，可重复")
-    p.add_argument("--no-onnx", action="store_true", help="打包时不保留源 ONNX（不允许 CPU/GPU 回退）")
     p.add_argument("--verbose", action="store_true")
     p.set_defaults(func=cmd_export_onnx)
 
-    p = sub.add_parser("export-segments", help="多个 ONNX segment → 单个 WeightPack（跨设备 DAG）")
+    p = sub.add_parser("export-segments", help="多个自研 IR/可选 ONNX segment → 单个 WeightPack（跨设备 DAG）")
     p.add_argument("--out-dir", required=True)
     p.add_argument("--segment", action="append", required=True,
-                   help="name=path.onnx 或 path.onnx，可重复（顺序即拓扑提示）")
+                   help="name=path.graph.json 或 name=path.onnx，可重复（顺序即拓扑提示）")
     p.add_argument("--name", default=None)
     p.add_argument("--architecture", default="generic-multi-segment")
     p.add_argument("--weight-dtype", default="float16", choices=["float16", "float32"])
     p.add_argument("--metadata", action="append", default=[])
     p.add_argument("--transform", action="append", default=[])
-    p.add_argument("--no-onnx", action="store_true")
     p.add_argument("--verbose", action="store_true")
     p.set_defaults(func=cmd_export_segments)
 
@@ -309,7 +306,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--transform", action="append", default=[])
     p.add_argument("--allow-missing-pool", action="store_true",
                    help="允许 runtime_filled 模型（如 SDXL 运行时从 checkpoint 灌池）")
-    p.add_argument("--no-onnx", action="store_true", help="打包时不保留源 ONNX")
     p.set_defaults(func=cmd_pack)
 
     p = sub.add_parser("info", help="查看 pack 元信息")

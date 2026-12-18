@@ -1,11 +1,13 @@
-"""多段 ONNX → 单个 WeightPack 的批量导出。
+"""多段原生 IR → 单个 WeightPack 的批量导出。
 
-一次把多个已切好的 ONNX segment 编成一份 ``pack.json + weights.bin + blobs/``
-（可同时保留每段源 ``onnx/``），权重按 256B 对齐合并到同一块池；权重名自动加
-``<segment>::`` 前缀避免跨段重名，blob 端口仍用原 initializer 名（由 ``input`` 记录）。
+支持三种 segment 规格：
+  * ``{"graph": npux.ir.Graph, "name": "seg_a"}``：直接吃自研 IR；
+  * ``{"graph_path": "seg_a.graph.json", "name": "seg_a"}``：读自研 IR JSON；
+  * ``{"onnx": "seg_a.onnx", "name": "seg_a"}``：可选外部 ONNX 导入适配器。
 
-段间张量按名连线：前一段 ONNX 的 output 名要等于后一段 ONNX 的 input 名；
-``SegmentGraph.from_manifest`` 会校验 DAG 是否连通/有环/输出是否唯一。
+每段导出 ``blob + 权重 + graph.json``；多段权重按 256B 对齐合并到同一块池，权重名
+自动加 ``<segment>::`` 前缀避免跨段重名，blob 端口仍用原权重名（由 ``input`` 记录）。
+每段图结构保存到 ``ir/<safe>.json``，CPU/GPU 回退从池还原权重后直接执行自研 IR。
 """
 
 from __future__ import annotations
@@ -15,8 +17,10 @@ import shutil
 import tempfile
 from typing import Iterable, Mapping
 
-from .exporter import build_dynamic_onnx
-from .manifest import ALIGN, MANIFEST_VERSION, align_up, load_manifest, save_manifest
+from ..ir import Graph
+from ..ir.serialize import load_graph
+from .exporter import build_dynamic_graph
+from .manifest import ALIGN, MANIFEST_VERSION, align_up, save_manifest
 from .weightpack import WeightPack, build_weightpack
 
 
@@ -47,6 +51,35 @@ def _copy_file(src: str, dst: str) -> None:
     os.replace(tmp, dst_abs)
 
 
+def _resolve_segment_graph(spec: Mapping, i: int):
+    """返回 (Graph, 源描述 dict, 建议段名)。"""
+    g = spec.get("graph")
+    if g is not None:
+        if not isinstance(g, Graph):
+            raise TypeError(f"第 {i} 个 segment 的 graph 必须是 npux.ir.Graph")
+        return g, {"source_kind": "npux-ir", "source_name": g.name}, g.name
+    graph_path = spec.get("graph_path") or spec.get("ir")
+    if graph_path:
+        p = os.path.abspath(str(graph_path))
+        if not os.path.isfile(p):
+            raise FileNotFoundError(f"segment IR 图不存在：{p}")
+        if p.lower().endswith(".onnx"):
+            from ..frontend.onnx_frontend import OnnxFrontend
+            g = OnnxFrontend().load(p)
+            return g, {"source_kind": "onnx-import", "source_name": os.path.basename(p)}, os.path.splitext(os.path.basename(p))[0]
+        g = load_graph(p)
+        return g, {"source_kind": "npux-ir", "source_name": os.path.basename(p)}, os.path.splitext(os.path.basename(p))[0]
+    onnx_path = spec.get("onnx")
+    if onnx_path:
+        p = os.path.abspath(str(onnx_path))
+        if not os.path.isfile(p):
+            raise FileNotFoundError(f"segment ONNX 不存在：{p}")
+        from ..frontend.onnx_frontend import OnnxFrontend
+        g = OnnxFrontend().load(p)
+        return g, {"source_kind": "onnx-import", "source_name": os.path.basename(p)}, os.path.splitext(os.path.basename(p))[0]
+    raise ValueError(f"第 {i} 个 segment 缺少 graph / graph_path / onnx")
+
+
 def build_segment_pack(
     segments: Iterable[Mapping | str],
     out_dir: str,
@@ -55,17 +88,11 @@ def build_segment_pack(
     architecture: str = "generic-multi-segment",
     weight_dtype: str = "float16",
     metadata: dict | None = None,
-    include_onnx: bool = True,
+    include_ir: bool = True,
     transforms=None,
     log=None,
 ) -> WeightPack:
-    """把多个 ONNX segment 批量导出为一个自包含 WeightPack。
-
-    每个 segment 支持：
-      - 字符串：ONNX 路径（段名取文件名 stem）；
-      - dict：``{"onnx": path, "name": "seg_a", "min_weight_elems": 1,
-        "keep_initializers": [...], "lazy": false}``。
-    """
+    """把多个 segment 批量导出为一个自包含 WeightPack。"""
     specs = list(segments or [])
     if not specs:
         raise ValueError("build_segment_pack 需要至少一个 segment")
@@ -78,25 +105,24 @@ def build_segment_pack(
     seen_names: set[str] = set()
     for i, raw in enumerate(specs):
         if isinstance(raw, str):
-            spec = {"onnx": raw}
+            if raw.lower().endswith(".onnx"):
+                spec = {"onnx": raw}
+            else:
+                spec = {"graph_path": raw}
         elif isinstance(raw, Mapping):
             spec = dict(raw)
         else:
             raise TypeError(f"segment 规格必须是路径或 dict，收到 {type(raw).__name__}")
-        onnx_path = spec.get("onnx")
-        if not onnx_path:
-            raise ValueError(f"第 {i} 个 segment 缺少 onnx 路径")
-        onnx_abs = os.path.abspath(onnx_path)
-        if not os.path.isfile(onnx_abs):
-            raise FileNotFoundError(f"segment ONNX 不存在：{onnx_abs}")
-        seg_name = str(spec.get("name") or os.path.splitext(os.path.basename(onnx_abs))[0])
+        graph, src_desc, fallback_name = _resolve_segment_graph(spec, i)
+        seg_name = str(spec.get("name") or fallback_name)
         if not seg_name or "::" in seg_name:
             raise ValueError(f"segment 名非法：{seg_name!r}（不能为空或包含 '::'）")
         if seg_name in seen_names:
             raise ValueError(f"segment 名重复：{seg_name!r}")
         seen_names.add(seg_name)
         spec["name"] = seg_name
-        spec["_onnx_abs"] = onnx_abs
+        spec["_graph"] = graph
+        spec["_source"] = src_desc
         norm.append(spec)
 
     work_root = tempfile.mkdtemp(prefix=".seg_build_", dir=out_abs)
@@ -109,16 +135,15 @@ def build_segment_pack(
             seg_name = spec["name"]
             safe = _unique_safe(seg_name, used_safe)
             bdir = os.path.join(work_root, f"{i:02d}_{safe}")
-            src_onnx = spec["_onnx_abs"]
-            log(f"[seg-pack] ({i+1}/{len(norm)}) 导出 {seg_name}: {src_onnx}")
-            local_manifest = build_dynamic_onnx(
-                src_onnx,
+            graph = spec["_graph"]
+            log(f"[seg-pack] ({i+1}/{len(norm)}) 导出 {seg_name}: {spec['_source'].get('source_name')}")
+            local_manifest = build_dynamic_graph(
+                graph,
                 bdir,
                 name=seg_name,
                 weight_dtype=weight_dtype,
                 min_weight_elems=int(spec.get("min_weight_elems", 1)),
                 keep_initializers=spec.get("keep_initializers", spec.get("keep", ())),
-                save_dynamic_onnx=False,
                 log=log,
             )
             local_seg = dict(local_manifest["segments"][0])
@@ -150,20 +175,23 @@ def build_segment_pack(
             local_seg["name"] = seg_name
             local_seg["lazy"] = bool(spec.get("lazy", local_seg.get("lazy", False)))
 
-            if include_onnx:
-                onnx_rel = f"onnx/{safe}.onnx"
-                _copy_file(src_onnx, os.path.join(out_abs, onnx_rel))
-                local_seg["onnx"] = onnx_rel
-                local_seg["onnx_bytes"] = os.path.getsize(os.path.join(out_abs, onnx_rel))
+            if include_ir:
+                ir_src = local_seg.get("ir") or "graph.json"
+                ir_src_abs = os.path.join(bdir, ir_src)
+                ir_rel = f"ir/{safe}.json"
+                _copy_file(ir_src_abs, os.path.join(out_abs, ir_rel))
+                local_seg["ir"] = ir_rel
+                local_seg["ir_bytes"] = os.path.getsize(os.path.join(out_abs, ir_rel))
             else:
-                local_seg.pop("onnx", None)
-                local_seg.pop("onnx_bytes", None)
+                local_seg.pop("ir", None)
+                local_seg.pop("ir_bytes", None)
 
             combined_segments.append(local_seg)
+            src = spec["_source"]
             source_meta.append({
                 "name": seg_name,
-                "source_onnx": os.path.basename(src_onnx),
-                "source_onnx_bytes": os.path.getsize(src_onnx),
+                "source_kind": src.get("source_kind"),
+                "source_name": src.get("source_name"),
                 "num_nodes": int((local_manifest.get("metadata") or {}).get("num_nodes", 0)),
                 "num_weights": len(local_seg.get("weights", [])),
             })
@@ -181,7 +209,7 @@ def build_segment_pack(
     manifest = {
         "manifest_version": MANIFEST_VERSION,
         "name": name or os.path.basename(out_abs),
-        "kind": "onnx-dynamic-multi",
+        "kind": "npux-dynamic-multi",
         "align": ALIGN,
         "weight_dtype": weight_dtype,
         "pool": "weights.bin",
@@ -207,7 +235,6 @@ def build_segment_pack(
         weight_dtype=weight_dtype,
         metadata=metadata,
         transforms=transforms,
-        include_onnx=include_onnx,
         log=log,
     )
     # 段间张量必须能组成合法 DAG；不连通/重名输出/有环在这里尽早拦住。

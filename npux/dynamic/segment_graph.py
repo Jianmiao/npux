@@ -358,15 +358,15 @@ def open_pack_executors(pack, plan=None, *, fallback="cpu", executors=None,
     plan_obj.validate(graph.seg_by_name.keys())
     log_fn = log or (lambda _s: None)
 
-    from .onnx_executor import OnnxSegmentExecutor
+    from .ir_executor import IRSegmentExecutor
 
     rt = None
-    onnx_execs: dict[str, OnnxSegmentExecutor] = {}
+    ir_execs: dict[str, IRSegmentExecutor] = {}
 
-    def _get_onnx(dev: str) -> OnnxSegmentExecutor:
-        if dev not in onnx_execs:
-            onnx_execs[dev] = OnnxSegmentExecutor(pack_obj, device=dev, log=log_fn)
-        return onnx_execs[dev]
+    def _get_ir(dev: str) -> IRSegmentExecutor:
+        if dev not in ir_execs:
+            ir_execs[dev] = IRSegmentExecutor(pack_obj, device=dev, log=log_fn)
+        return ir_execs[dev]
 
     def _resolve_fallback():
         if not fallback:
@@ -376,7 +376,7 @@ def open_pack_executors(pack, plan=None, *, fallback="cpu", executors=None,
             if fdev not in ("cpu", "gpu"):
                 raise ValueError(f"fallback 只支持 cpu/gpu 或 executor/mapping，收到 {fallback!r}")
             try:
-                return _get_onnx(fdev)
+                return _get_ir(fdev)
             except Exception as exc:  # noqa: BLE001
                 log_fn(f"[run_pack] 警告：{fdev} 回退执行器不可用（{exc}），继续按 plan 执行")
                 return None
@@ -388,7 +388,7 @@ def open_pack_executors(pack, plan=None, *, fallback="cpu", executors=None,
                 rt.close()
             except Exception:  # noqa: BLE001
                 pass
-        for ex in onnx_execs.values():
+        for ex in ir_execs.values():
             try:
                 ex.close()
             except Exception:  # noqa: BLE001
@@ -411,7 +411,7 @@ def open_pack_executors(pack, plan=None, *, fallback="cpu", executors=None,
                     raise SegmentGraphError(
                         f"RoutePlan 使用了未知设备 {dev!r}；可用：npu / cpu / gpu"
                     )
-                ex_map[dev] = _get_onnx(dev)
+                ex_map[dev] = _get_ir(dev)
             fb_obj = _resolve_fallback()
             devices = sorted(needed)
     except Exception:
@@ -429,9 +429,9 @@ def run_pack(pack_path: str, feeds: Mapping[str, np.ndarray], *,
              log=print) -> tuple[dict[str, np.ndarray], dict]:
     """独立 CLI/脚本入口：加载 WeightPack → 按 RoutePlan 调度设备 → 执行全图。
 
-    - plan 默认 ``npu``；路由到 ``cpu``/``gpu`` 的段用 ``OnnxSegmentExecutor``
-      （从 pack 内保留的源 ONNX 执行，需 openvino 或 onnxruntime）；
-    - ``fallback`` 默认 ``"cpu"``：NPU 段失败时自动回退到 CPU ONNX 执行；
+    - plan 默认 ``npu``；路由到 ``cpu``/``gpu`` 的段用 ``IRSegmentExecutor``
+      （从 pack 内保留的自研 IR 图执行，权重从权重池还原）；
+    - ``fallback`` 默认 ``"cpu"``：NPU 段失败时自动回退到 CPU 自研 IR 执行；
       传 ``None``/``False`` 可关闭；
     - 只有 plan 确实用到 ``npu`` 时才打开 NPU runtime，纯 CPU/GPU 计划不需要 NPU。
     """

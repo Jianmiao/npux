@@ -1,6 +1,6 @@
-"""端到端：IR → VCL 编译 blob → Level Zero 执行 → 与 numpy 对拍。
+"""端到端：自研 IR → VCL 编译 blob → Level Zero 执行 → 与 numpy 对拍。
 
-这是自建后端的最小完整闭环，全程不加载 openvino.dll 的 Core。
+这是自建后端的最小完整闭环，只借 VCL 编译器 C API，不加载 OpenVINO runtime。
 """
 
 import os
@@ -12,9 +12,8 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-import openvino as ov
-from openvino import opset13 as ops
-
+from npux.ir import GraphBuilder
+from npux.frontend.ir_export import export_ir
 import npux as nf
 
 OUT = os.path.join(ROOT, "probe")
@@ -24,15 +23,19 @@ rng = np.random.default_rng(20261212)
 D = 512
 W = (rng.standard_normal((D, D)) * 0.05).astype(np.float16)
 
-# ---- 1. 造 IR（OpenVINO 只当序列化工具） ----
-x_param = ops.parameter([1, 64, D], np.float16, name="x")
-y = ops.relu(ops.matmul(x_param, ops.constant(W), False, False), name="y")
-model = ov.Model([y], [x_param], "mlp_relu")
-
+# ---- 1. 造自研 IR 并导出 VCL 可编译的 XML/BIN ----
+gb = GraphBuilder("mlp_relu")
+gb.add_input("x", (1, 64, D), "float16")
+gb.add_weight("W", W)
+gb.add_op("MatMul", ["x", "W"], ["mm"], name="mm")
+gb.set_shape("mm", (1, 64, D), "float16")
+gb.add_op("Relu", ["mm"], ["y"], name="y")
+gb.set_shape("y", (1, 64, D), "float16")
+gb.add_output("y", (1, 64, D), "float16")
+xml, wbin = export_ir(gb.build(), weight_dtype="float16")
 xml_path = os.path.join(OUT, "mlp.xml")
-ov.save_model(model, xml_path, compress_to_fp16=False)
-xml = open(xml_path, "rb").read()
-wbin = open(os.path.join(OUT, "mlp.bin"), "rb").read()
+with open(xml_path, "wb") as f:
+    f.write(xml)
 print(f"[1] IR  xml={len(xml)}B  weights={len(wbin)}B")
 
 # ---- 2. 编译 ----
