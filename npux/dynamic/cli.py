@@ -206,16 +206,16 @@ def cmd_run(args) -> int:
 
     plan_arg = _load_plan(args.plan)
     auto_prof = None
-    if args.auto_profile:
-        from .auto_plan import ensure_auto_profile, is_auto_plan
+    from .auto_plan import ensure_auto_profile, is_auto_plan
 
-        if not is_auto_plan(plan_arg):
-            print("[warn] --auto-profile 仅对 --plan auto 生效，已忽略", file=sys.stderr)
-        else:
+    if is_auto_plan(plan_arg):
+        if not getattr(args, "no_auto_profile", False):
             auto_prof = ensure_auto_profile(
                 pack, feeds, plan=plan_arg, repeat=args.profile_repeat,
                 warmup=args.profile_warmup, log=log_fn,
             )
+    elif args.auto_profile:
+        print("[warn] --auto-profile 仅对 --plan auto 生效，已忽略", file=sys.stderr)
     plan = resolve_route_plan(plan_arg, graph, pack, log=log_fn)
     plan.validate(graph.seg_by_name.keys())
 
@@ -386,7 +386,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--profile-out", default=None,
                    help="把本次 record 的段耗时合并写入 profile JSON（可配合 --plan auto 复用）")
     p.add_argument("--auto-profile", action="store_true",
-                   help="配合 --plan auto：pack 缺有效 profile 时先用本次输入自动采集并写入 profile.json")
+                   help="（兼容保留；--plan auto 默认已自动采集）pack 缺有效 profile 时自动采集并写入 profile.json")
+    p.add_argument("--no-auto-profile", action="store_true",
+                   help="配合 --plan auto：关闭缺 profile 时的自动采集（只用已有 profile/代价模型）")
     p.add_argument("--profile-repeat", type=int, default=2)
     p.add_argument("--profile-warmup", type=int, default=1)
     p.add_argument("--verbose", action="store_true")

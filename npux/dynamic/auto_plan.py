@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import statistics
@@ -140,6 +141,72 @@ def normalize_manifest_and_dir(pack_or_manifest, base_dir: str | None = None) ->
 PROFILE_FILENAME = "profile.json"
 
 
+def model_fingerprint(pack_or_manifest, base_dir: str | None = None) -> str:
+    """模型指纹：由段结构/权重布局/IR 算子签名生成，不读取大权重池内容。
+
+    profile 缓存用它校验「同一份 profile 是否仍属于当前模型」；权重布局、
+    段切分、IO shape 或 IR 结构变化都会让旧 profile 失效。
+    """
+    manifest, bdir = normalize_manifest_and_dir(pack_or_manifest, base_dir)
+    h = hashlib.sha256()
+
+    def upd(tag: str, val) -> None:
+        h.update(tag.encode())
+        h.update(b"|")
+        h.update(json.dumps(val, sort_keys=True, ensure_ascii=False,
+                            separators=(",", ":"), default=str).encode("utf-8"))
+        h.update(b"\n")
+
+    upd("name", manifest.get("name"))
+    upd("weight_dtype", manifest.get("weight_dtype"))
+    upd("pool_bytes", int(manifest.get("pool_bytes") or 0))
+    upd("manifest_fp", manifest.get("fingerprint"))
+    upd("native_source", manifest.get("native_source"))
+    src = manifest.get("source")
+    if isinstance(src, Mapping):
+        upd("source", {k: v for k, v in src.items() if k not in ("index", "path")})
+    else:
+        upd("source", src)
+    for seg in manifest.get("segments") or []:
+        nm = str(seg.get("name") or "")
+        upd("seg", nm)
+        upd("seg_blob", [seg.get("blob"), seg.get("blob_bytes")])
+        upd("seg_io", {
+            "inputs": [{k: it.get(k) for k in ("name", "port", "shape", "dtype", "device_dtype")}
+                       for it in (seg.get("inputs") or []) if isinstance(it, Mapping)],
+            "outputs": [{k: it.get(k) for k in ("name", "legacy_name", "shape", "dtype")}
+                        for it in (seg.get("outputs") or []) if isinstance(it, Mapping)],
+        })
+        upd("seg_weights", [
+            {k: w.get(k) for k in ("name", "input", "shape", "offset", "nbytes",
+                                   "dtype", "source_dtype", "ckpt", "native_name")}
+            for w in (seg.get("weights") or []) if isinstance(w, Mapping)
+        ])
+        ir_rel = seg.get("ir")
+        if ir_rel and bdir:
+            p = str(ir_rel) if os.path.isabs(str(ir_rel)) else os.path.join(bdir, str(ir_rel))
+            if os.path.isfile(p):
+                try:
+                    with open(p, "r", encoding="utf-8") as f:
+                        g = json.load(f)
+                    ops = g.get("ops") or []
+                    upd("ir_ops", [
+                        [o.get("type"), o.get("name"), o.get("inputs"), o.get("outputs")]
+                        for o in ops if isinstance(o, Mapping)
+                    ])
+                    upd("ir_io", {
+                        "inputs": g.get("inputs"),
+                        "outputs": g.get("outputs"),
+                        "shapes": g.get("shapes"),
+                        "dtypes": g.get("dtypes"),
+                    })
+                except Exception:  # noqa: BLE001
+                    upd("ir_file", [os.path.basename(p), os.path.getsize(p)])
+            else:
+                upd("ir_missing", str(ir_rel))
+    return h.hexdigest()[:24]
+
+
 def load_profile(path: str) -> dict:
     """读取 profile.json（或直接是 {segment: {device: us}} 的 JSON）。"""
     with open(path, "r", encoding="utf-8") as f:
@@ -209,12 +276,30 @@ def _coerce_profile(profile, manifest: Mapping[str, Any], base_dir: str | None):
     if raw is None:
         return None, {"source": None, "ignored": None, "path": path_used}
 
-    pf = raw.get("fingerprint")
-    mf = manifest.get("fingerprint")
-    if pf and mf and str(pf) != str(mf):
+    expected_fp = model_fingerprint(manifest, base_dir)
+    pf_model = raw.get("model_fingerprint")
+    pf_legacy = raw.get("fingerprint")
+    mf_legacy = manifest.get("fingerprint")
+    if pf_model and str(pf_model) != expected_fp:
         return None, {"source": None,
-                      "ignored": f"fingerprint mismatch ({pf} != {mf})",
+                      "ignored": f"fingerprint mismatch ({pf_model} != {expected_fp})",
                       "path": path_used}
+    if not pf_model:
+        if pf_legacy and mf_legacy:
+            if str(pf_legacy) != str(mf_legacy):
+                return None, {"source": None,
+                              "ignored": f"fingerprint mismatch ({pf_legacy} != {mf_legacy})",
+                              "path": path_used}
+        elif pf_legacy:
+            if str(pf_legacy) != expected_fp:
+                return None, {"source": None,
+                              "ignored": f"fingerprint mismatch ({pf_legacy} != {expected_fp})",
+                              "path": path_used}
+        elif mf_legacy or source != "inline":
+            # 缓存/文件 profile 必须带指纹；手工内联 profile 允许不带
+            return None, {"source": None,
+                          "ignored": "profile 缺少模型指纹（fingerprint）",
+                          "path": path_used}
     segs = raw.get("segments")
     if not isinstance(segs, Mapping):
         return None, {"source": None, "ignored": "profile 缺少 segments", "path": path_used}
@@ -223,7 +308,13 @@ def _coerce_profile(profile, manifest: Mapping[str, Any], base_dir: str | None):
         if isinstance(devs, Mapping):
             clean[str(seg)] = {str(k).lower(): float(v) for k, v in devs.items()
                                if isinstance(v, (int, float))}
-    return clean, {"source": source, "ignored": None, "path": path_used}
+    return clean, {
+        "source": source, "ignored": None, "path": path_used,
+        "model_fingerprint": expected_fp,
+        "profile_fingerprint": pf_model or pf_legacy,
+        "errors": raw.get("errors") if isinstance(raw.get("errors"), Mapping) else {},
+        "segment_times_include_overhead": bool(raw.get("segment_times_include_overhead")),
+    }
 
 
 def profile_pack(pack_or_manifest, feeds: Mapping[str, np.ndarray], *,
@@ -281,10 +372,13 @@ def profile_pack(pack_or_manifest, feeds: Mapping[str, np.ndarray], *,
     segments = {seg: {d: round(float(statistics.median(vals)), 3)
                       for d, vals in dm.items()}
                 for seg, dm in seg_times.items()}
+    mfp = model_fingerprint(manifest, bdir)
     out = {
         "version": 1,
         "pack": manifest.get("name"),
-        "fingerprint": manifest.get("fingerprint"),
+        "fingerprint": str(manifest.get("fingerprint") or mfp),
+        "model_fingerprint": mfp,
+        "segment_times_include_overhead": True,
         "repeat": reps,
         "warmup": warm,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -380,14 +474,24 @@ def build_auto_route_plan(pack_or_manifest, *, base_dir: str | None = None,
     switch_us = max(0.0, t_us) + max(0.0, b_us)
 
     # 每段代价 = 计算时间 + 额外段边界开销（首段不付；单段包不付）。
+    # profile_pack 实测的 record wall_s 已包含段执行自身开销，避免二次叠加；
+    # 手工内联 profile 或非实测格子仍按 S5 段开销叠加。
+    prof_has_overhead = bool(prof_info.get("segment_times_include_overhead") and prof_segs)
     seg_cost = {}
+    seg_overheads: dict[tuple[str, str], float] = {}
     for i, name in enumerate(graph.seg_order):
         seg_cost[name] = {}
         for dev in devs:
             c = float(work[name][dev])
+            add_over = 0.0
             if n_seg > 1 and i > 0:
-                c += overhead_map[dev]
-            seg_cost[name][dev] = c
+                measured_cell = bool(
+                    prof_segs and dev in (prof_segs.get(name) or {})
+                )
+                if not (prof_has_overhead and measured_cell):
+                    add_over = overhead_map[dev]
+            seg_cost[name][dev] = c + add_over
+            seg_overheads[(name, dev)] = add_over
 
     # DP：状态 (段序号, 当前设备)。sequential 拓扑序（与 SegmentGraph.run 一致）。
     INF = float("inf")
@@ -424,8 +528,8 @@ def build_auto_route_plan(pack_or_manifest, *, base_dir: str | None = None,
 
     # 统计预测中的项，便于解释“为什么这么切”。
     compute_us = sum(work[name][assignment[name]] for name in graph.seg_order)
-    seg_over_us = sum(overhead_map[assignment[name]] for i, name in enumerate(graph.seg_order)
-                      if n_seg > 1 and i > 0)
+    seg_over_us = sum(seg_overheads.get((name, assignment[name]), 0.0)
+                      for name in graph.seg_order)
     switches = sum(1 for a, b in zip(assignment_list, assignment_list[1:]) if a != b)
     breakdown = {
         "compute_us": round(compute_us, 3),
@@ -453,7 +557,10 @@ def build_auto_route_plan(pack_or_manifest, *, base_dir: str | None = None,
         "profile": {"source": prof_info.get("source") if prof_segs else None,
                     "path": prof_info.get("path"),
                     "cells_used": prof_used,
-                    "ignored": prof_info.get("ignored")},
+                    "ignored": prof_info.get("ignored"),
+                    "model_fingerprint": prof_info.get("model_fingerprint"),
+                    "profile_fingerprint": prof_info.get("profile_fingerprint"),
+                    "errors": prof_info.get("errors") or {}},
     }
     plan = RoutePlan(default=default_dev, overrides=overrides, meta=meta)
     return AutoPlanResult(plan=plan, predicted_us=breakdown["predicted_us"],
@@ -518,9 +625,18 @@ def ensure_auto_profile(pack_or_manifest, feeds: Mapping[str, np.ndarray], *,
         except Exception:  # noqa: BLE001
             meta = {}
     used = int(((meta.get("profile") or {}).get("cells_used")) or 0)
-    if not force and total_cells > 0 and used >= total_cells:
-        log_fn(f"[auto-profile] 已有完整 profile（{used}/{total_cells}），跳过采集")
+    prof_meta = meta.get("profile") or {}
+    ignored = prof_meta.get("ignored")
+    if (not force and meta.get("known_model") and len(segs) == 1
+            and used == 0):
+        # 已有 S5 整图实测标定的单段已知模型直接用标定值，不额外采集
+        log_fn(f"[auto-profile] 已知模型 {meta['known_model']} 单段标定可用，跳过采集")
         return None
+    if not force and total_cells > 0 and used > 0 and not ignored:
+        log_fn(f"[auto-profile] 已有有效 profile（{used}/{total_cells}），跳过采集")
+        return None
+    if ignored and not force:
+        log_fn(f"[auto-profile] 旧 profile 失效（{ignored}），重新采集")
     log_fn(f"[auto-profile] 采集设备 {devs}，repeat={repeat}, warmup={warmup}")
     prof = profile_pack(
         pack_or_manifest, feeds, devices=devs, repeat=repeat, warmup=warmup,

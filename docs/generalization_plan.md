@@ -41,8 +41,13 @@
 - 内容：原生权重文件（ONNX / safetensors / pth / gguf）直接挂载进 WeightPack/运行时，支持直接引用原始权重缓冲，不再强制由导出器重写成 pack；NPU 与 GPU 读到的是同一份内存里的原始权重，零复制。
 - 验收：mobilenetv2、SDXL、LLM 三类真实权重可原地加载；NPU+GPU 共用同一权重缓冲（峰值内存增量≈0，无整份副本）；记录加载耗时与内存对比。
 
-## G5 无 profile 新模型的自动路由
+## G5 无 profile 新模型的自动路由 ✅ 2026-12-18 完成
 
+- 状态：`model_fingerprint()` 模型指纹 + `profile.json` 校验/缓存；`plan=auto` 默认自动采集（`--no-auto-profile` 可关），
+  实测 profile 单元格不再二次叠加段开销。未知模型 `unknown_cv_2seg`（真实 2 段 mobilenetv2）穷举 4 路由：
+  oracle `npu+npu` 实际 6506.5µs，自动 profile 后路由 `npu+npu` 实际 6958.3µs（差距 **6.94% ≤10%**），
+  预测 7050.0µs（误差 +1.32%，旧通用粗估预测误差 -20.0%）；首次自动采集 0.258s，二次缓存命中，输出 maxabs=0；
+  新增 `tests/test_g5_auto_profile.py` 4 项，全量 `pytest tests` **119 passed**；详录 `docs/g5_auto_route_2026-12-18.md`。
 - 内容：未提供 `profile.json` 的新模型自动采集段耗时（`--auto-profile` 已有基础），用实测替代 S5 的 40 段线性粗估；缓存 profile 并做模型指纹校验。
 - 验收：未知模型上 `plan=auto` 的结果与「穷举/人工最优静态路由」差距在可接受范围（目标 ≤10%），不再出现粗估 17–39% 的中位偏差；采集过程无需用户手写配置。
 
