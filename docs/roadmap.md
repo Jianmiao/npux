@@ -2406,3 +2406,14 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 **验收**：`bench/x26_decoder_sweep.py` **7/7**（`docs/x26_decoder_sweep.json`）；`tests/test_xpu_x26_decoder_sweep.py` 7 项；全量 **403 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表保持 **341**。报告 `docs/x26_decoder_sweep_2026-12-19.md`。
 
 **遗留（X27 候选）**：MoE 稀疏路由链（`topk` 静态 shape、`getitem` indices、`argsort`、`empty_like`、`index_put_`、`histc`、`transformers.grouped_mm_fallback`，影响 qwen2_moe sparse 层/flex_olmo/DeepSeek-V3 MoE 层）；混合 attention+conv/SSM 架构（gemma3n/olmo_hybrid/zamba2/jamba/Lfm2 混合层）；`gptj`/`bloom`/`falcon_alibi`/`xglm` f16 cast overflow warning；`t5_encoder` vpux `TileActShaveKernelTask` 限制。
+
+
+## X27（2026-12-19）decoder 类架构第六轮（更多 MoE 架构 dense 层）
+
+**动机**：按「MoE/MLA 先打通 dense 层」路线继续覆盖 GLM-4-MoE / ERNIE-4.5-MoE / EXAONE-MoE；本轮不新增 lowering。
+
+**结果**（`bench/x27_decoder_sweep.py`，1 层 4 头 hidden=64/128、seq=8、f16）：`glm4_moe_dense`（first_k_dense_replace=1，124 节点，graph_ops 161，cos 0.9999999，maxabs 1.61e-4）、`ernie45_moe_dense`（moe_layer_start_index=1，127，170，0.9999999，1.61e-4）、`exaone_moe_dense`（first_k_dense_replace=1，140，185，0.9999998，1.87e-4）——**3/3 单段全 NPU 0 回退**。未纳入：`deepseek_v2_dense` 的复数 RoPE（`polar`/`view_as_complex`）当前 8+ 回退；`glm4_moe_lite` 本微型配置导出段为空（退化常量图），待查 config 语义。
+
+**验收**：`bench/x27_decoder_sweep.py` **3/3**（`docs/x27_decoder_sweep.json`）；`tests/test_xpu_x27_decoder_sweep.py` 3 项；全量 **406 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表保持 **341**。报告 `docs/x27_decoder_sweep_2026-12-19.md`。
+
+**遗留（X28 候选）**：MoE 稀疏路由链仍未下沉；`deepseek_v2` 复数 RoPE 重写；混合 attention+conv/SSM 架构（gemma3n/olmo_hybrid/zamba2/jamba/Lfm2 混合层）；`gptj`/`bloom`/`falcon_alibi`/`xglm` f16 cast overflow warning；`t5_encoder` vpux `TileActShaveKernelTask` 限制。

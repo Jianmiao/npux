@@ -1,0 +1,63 @@
+{
+  "cases": 3,
+  "all_npu": 3,
+  "rows": [
+    {
+      "name": "glm4_moe_dense",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          124
+        ]
+      ],
+      "graph_ops": 161,
+      "compile_errors": {},
+      "cos": 0.999999858686899,
+      "maxabs": 0.00016094744205474854,
+      "rel": 0.0006236005649298035,
+      "compile_run_ms": 5250.5
+    },
+    {
+      "name": "ernie45_moe_dense",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          127
+        ]
+      ],
+      "graph_ops": 170,
+      "compile_errors": {},
+      "cos": 0.9999998567505188,
+      "maxabs": 0.00016094744205474854,
+      "rel": 0.0006235989087567582,
+      "compile_run_ms": 1106.9
+    },
+    {
+      "name": "exaone_moe_dense",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          140
+        ]
+      ],
+      "graph_ops": 185,
+      "compile_errors": {},
+      "cos": 0.9999998256109425,
+      "maxabs": 0.00018678605556488037,
+      "rel": 0.0006421873490270567,
+      "compile_run_ms": 1045.3
+    }
+  ]
+}
