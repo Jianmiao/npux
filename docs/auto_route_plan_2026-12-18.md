@@ -17,9 +17,23 @@
 - 自动路由若需要 NPU 但 `open_runtime()` 失败，会自动去掉 NPU 重新规划到其余候选设备（不会在 `executors` 显式传入时生效）；普通手动 plan 行为不变。
 - CLI `run --plan auto`、HTTP `POST /run {"plan":"auto"}` 均可直接用。
 
+## 离线 / 在线 profile（未知模型实测收口）
+
+- 新增 `profile_pack()` / `load_profile()` / `save_profile()` / `record_to_profile()`（均在 `npux/dynamic/auto_plan.py`）：
+  - `python -m npux.dynamic.cli profile <pack> --input ... --devices npu,cpu --repeat 3 --warmup 1`
+    逐设备整图运行，按段取中位耗时，写 `<pack>/profile.json`；
+  - `profile.json` 字段：`version / pack / fingerprint / repeat / warmup / created_at / devices / segments{seg:{dev:us}} / errors`；
+  - `--plan auto` 优先读显式 `profile`，否则自动读取 pack 目录下 `profile.json`；
+  - `fingerprint` 与 pack 不一致时自动忽略旧 profile（meta.profile.ignored 记录原因），避免换权重后误用旧耗时；
+  - `run --plan auto --profile-out profile.json` 可把本次 record 的段耗时合并落盘，作为在线补充。
+- 实测（2026-12-18，`artifacts/packs/mobilenetv2_ir`）：
+  - `profile` 实测：`npu=7777.0 µs`、`cpu=40357.5 µs`（repeat=2, warmup=1）；
+  - 随后 `run --plan auto`：`source=profile predicted=7777.0us assignment={'mobilenetv2':'npu'}`，与实测一致；CLI wall 12.9 ms（含冷启动）。
+- 回归：`tests/test_auto_plan.py` 9 项（含 profile 自动检测、指纹失效忽略、CPU profile 落盘后 auto 复用、CLI profile→auto 全链路）；全量 `pytest tests -q` **78 passed**。
+
 ## 验证
 
-- `pytest tests/test_auto_plan.py tests/test_phase2_dynamic.py -q`：13 passed。
+- `pytest tests/test_auto_plan.py tests/test_phase2_dynamic.py -q`：16 passed。
 - 自动规划：`mobilenetv2_ir` → `npu`（1 segment，2026-12-18 实测预测 1947.4 µs）；`bert-base_ir` → `npu`（13191.3 µs）。
 - 真实 CLI 跑 `mobilenetv2_ir --plan auto --fallback cpu --verbose`：`[auto-plan] source=s5:mobilenetv2 predicted=1947.4us assignment={'mobilenetv2': 'npu'}`，输出正常，wall 13.0 ms（含 NPU runtime 冷启动）。
 - tiny 2 段 DAG 自动规划选 CPU（未知小模型用通用粗估，避免为几十微秒的段付 NPU 1.1 ms 段开销 + 5.4 ms 切换代价）。

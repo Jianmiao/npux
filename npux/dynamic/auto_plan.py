@@ -22,7 +22,10 @@ from __future__ import annotations
 
 import json
 import os
+import statistics
+import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Mapping
 
 import numpy as np
@@ -134,6 +137,164 @@ def normalize_manifest_and_dir(pack_or_manifest, base_dir: str | None = None) ->
     raise TypeError(f"无法解析 WeightPack/manifest：{type(pack_or_manifest).__name__}")
 
 
+PROFILE_FILENAME = "profile.json"
+
+
+def load_profile(path: str) -> dict:
+    """读取 profile.json（或直接是 {segment: {device: us}} 的 JSON）。"""
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"profile 不是 JSON 对象：{path}")
+    if isinstance(data.get("segments"), dict):
+        return data
+    # 兼容直接 {seg: {dev: us}} 写法
+    return {"version": 1, "segments": data}
+
+
+def save_profile(path: str, profile: Mapping[str, Any]) -> str:
+    """落盘 profile；若传入直接映射则包一层 version/segments。"""
+    if isinstance(profile.get("segments"), dict):
+        data = dict(profile)
+    else:
+        data = {"version": 1, "segments": dict(profile)}
+    data.setdefault("version", 1)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+    return path
+
+
+def record_to_profile(record: list[dict]) -> dict[str, dict[str, float]]:
+    """把一次 SegmentGraph.run 的 record 转成 {segment: {device: median_us}}。"""
+    acc: dict[str, dict[str, list[float]]] = {}
+    for e in record or []:
+        seg = str(e.get("segment"))
+        dev = str(e.get("device"))
+        wall = e.get("wall_s")
+        if not seg or not dev or wall is None:
+            continue
+        acc.setdefault(seg, {}).setdefault(dev, []).append(float(wall) * 1e6)
+    return {seg: {dev: round(float(statistics.median(vals)), 3)
+                  for dev, vals in devs.items()}
+            for seg, devs in acc.items() if devs}
+
+
+def _coerce_profile(profile, manifest: Mapping[str, Any], base_dir: str | None):
+    """返回 (segments_mapping, info)。支持路径、内联映射、pack 目录自动 profile.json。"""
+    raw = None
+    source = None
+    path_used = None
+    if isinstance(profile, str):
+        path_used = profile
+        raw = load_profile(profile)
+        source = "file"
+    elif isinstance(profile, Mapping):
+        if isinstance(profile.get("segments"), dict):
+            raw = dict(profile)
+            source = "inline"
+        else:
+            return dict(profile), {"source": "inline", "ignored": None, "path": None}
+    elif base_dir:
+        cand = os.path.join(base_dir, PROFILE_FILENAME)
+        if os.path.isfile(cand):
+            try:
+                raw = load_profile(cand)
+                source = "auto-file"
+                path_used = cand
+            except Exception:  # noqa: BLE001
+                raw = None
+    if raw is None:
+        return None, {"source": None, "ignored": None, "path": path_used}
+
+    pf = raw.get("fingerprint")
+    mf = manifest.get("fingerprint")
+    if pf and mf and str(pf) != str(mf):
+        return None, {"source": None,
+                      "ignored": f"fingerprint mismatch ({pf} != {mf})",
+                      "path": path_used}
+    segs = raw.get("segments")
+    if not isinstance(segs, Mapping):
+        return None, {"source": None, "ignored": "profile 缺少 segments", "path": path_used}
+    clean = {}
+    for seg, devs in segs.items():
+        if isinstance(devs, Mapping):
+            clean[str(seg)] = {str(k).lower(): float(v) for k, v in devs.items()
+                               if isinstance(v, (int, float))}
+    return clean, {"source": source, "ignored": None, "path": path_used}
+
+
+def profile_pack(pack_or_manifest, feeds: Mapping[str, np.ndarray], *,
+                 devices: list[str] | tuple[str, ...] = ("npu", "cpu"),
+                 repeat: int = 3, warmup: int = 1,
+                 runtime_kwargs: dict | None = None, log=None,
+                 base_dir: str | None = None) -> dict:
+    """对每个设备分别整图运行，按段取中位耗时，生成可落盘的 profile。
+
+    任一设备执行失败（例如 NPU 缺少某算子）只跳过该设备并在返回值的
+    ``errors`` 里记录，不影响其他设备。
+    """
+    from .segment_graph import RoutePlan, open_pack_executors
+
+    manifest, bdir = normalize_manifest_and_dir(pack_or_manifest, base_dir)
+    if not hasattr(pack_or_manifest, "to_manifest") and not isinstance(pack_or_manifest, str):
+        raise TypeError("profile_pack 需要 WeightPack 或 pack 路径")
+    pack_src = pack_or_manifest
+    log_fn = log or (lambda _s: None)
+    devs = [str(d).lower() for d in devices]
+    reps = max(1, int(repeat))
+    warm = max(0, int(warmup))
+    seg_times: dict[str, dict[str, list[float]]] = {}
+    errors: dict[str, str] = {}
+
+    for dev in devs:
+        try:
+            pack_obj, graph, plan_obj, ex_map, fb_obj, close_fn, _used = open_pack_executors(
+                pack_src, plan=RoutePlan(default=dev), fallback=None,
+                runtime_kwargs=runtime_kwargs, log=log_fn,
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors[dev] = f"{type(exc).__name__}: {exc}"
+            log_fn(f"[profile] 跳过 {dev}：打开失败（{exc}）")
+            continue
+        try:
+            for _ in range(warm):
+                try:
+                    graph.run(ex_map, feeds, plan=plan_obj, fallback=None)
+                except Exception as exc:  # noqa: BLE001
+                    raise RuntimeError(f"warmup 失败：{exc}") from exc
+            for _ in range(reps):
+                rec: list[dict] = []
+                graph.run(ex_map, feeds, plan=plan_obj, record=rec, fallback=None)
+                one = record_to_profile(rec)
+                for seg, dm in one.items():
+                    for d, us in dm.items():
+                        seg_times.setdefault(seg, {}).setdefault(d, []).append(us)
+        except Exception as exc:  # noqa: BLE001
+            errors[dev] = f"{type(exc).__name__}: {exc}"
+            log_fn(f"[profile] 跳过 {dev}：执行失败（{exc}）")
+        finally:
+            close_fn()
+
+    segments = {seg: {d: round(float(statistics.median(vals)), 3)
+                      for d, vals in dm.items()}
+                for seg, dm in seg_times.items()}
+    out = {
+        "version": 1,
+        "pack": manifest.get("name"),
+        "fingerprint": manifest.get("fingerprint"),
+        "repeat": reps,
+        "warmup": warm,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "devices": sorted({d for dm in segments.values() for d in dm}),
+        "segments": segments,
+        "errors": errors,
+    }
+    return out
+
+
 def build_auto_route_plan(pack_or_manifest, *, base_dir: str | None = None,
                           devices: list[str] | tuple[str, ...] | None = None,
                           cost_model: CostModel | str | None = None,
@@ -164,33 +325,43 @@ def build_auto_route_plan(pack_or_manifest, *, base_dir: str | None = None,
     known = _match_known_model(str(manifest.get("name") or ""), cost)
     feats = {name: _load_ir_summary(seg_by_name[name], bdir) for name in graph.seg_order}
     n_seg = len(graph.seg_order)
-
+    prof_segs, prof_info = _coerce_profile(profile, manifest, bdir)
+    prof_used = 0
     work: dict[str, dict[str, float]] = {name: {} for name in graph.seg_order}
-    source = "generic-fit"
-    for name in graph.seg_order:
-        for dev in devs:
-            if profile and name in profile and dev in profile[name]:
-                work[name][dev] = float(profile[name][dev])
-                source = "profile"
-    if known is not None and not (profile and all(
-            name in profile for name in graph.seg_order)):
-        source = f"s5:{known}"
+    if prof_segs:
+        for name in graph.seg_order:
+            for dev in devs:
+                v = (prof_segs.get(name) or {}).get(dev)
+                if isinstance(v, (int, float)) and float(v) > 0:
+                    work[name][dev] = float(v)
+                    prof_used += 1
+    if known is not None:
         if n_seg == 1:
             for dev in devs:
-                work[graph.seg_order[0]][dev] = cost.full_us(known, dev)
+                if dev not in work[graph.seg_order[0]]:
+                    work[graph.seg_order[0]][dev] = cost.full_us(known, dev)
         else:
-            # 多段包：用通用特征比例分摊已知模型的整图实测。
+            # 多段包：未由 profile 覆盖的格子用通用特征比例分摊已知模型整图实测。
             raw = {name: {dev: _generic_us(feats[name], dev) for dev in devs}
                    for name in graph.seg_order}
             for dev in devs:
                 tot = sum(raw[name][dev] for name in graph.seg_order)
                 full = cost.full_us(known, dev)
                 for name in graph.seg_order:
-                    work[name][dev] = full * raw[name][dev] / tot if tot > 0 else float("inf")
+                    if dev not in work[name]:
+                        work[name][dev] = full * raw[name][dev] / tot if tot > 0 else float("inf")
     for name in graph.seg_order:
         for dev in devs:
             if dev not in work[name]:
                 work[name][dev] = _generic_us(feats[name], dev)
+
+    total_cells = n_seg * len(devs)
+    if prof_used:
+        source = "profile" if prof_used >= total_cells else f"profile({prof_used}/{total_cells})"
+    elif known is not None:
+        source = f"s5:{known}"
+    else:
+        source = "generic-fit"
 
     overhead_map = {d: 0.0 for d in devs}
     if segment_overhead_us is not None:
@@ -279,6 +450,10 @@ def build_auto_route_plan(pack_or_manifest, *, base_dir: str | None = None,
                            for name, dev in assignment.items()},
         "assignment": assignment,
         "features": feats,
+        "profile": {"source": prof_info.get("source") if prof_segs else None,
+                    "path": prof_info.get("path"),
+                    "cells_used": prof_used,
+                    "ignored": prof_info.get("ignored")},
     }
     plan = RoutePlan(default=default_dev, overrides=overrides, meta=meta)
     return AutoPlanResult(plan=plan, predicted_us=breakdown["predicted_us"],

@@ -50,6 +50,10 @@ def __getattr__(name):
     if name in ("build_meta_sdxl_model", "load_sdxl_unet_from_pool"):
         from . import comfy_loader
         return getattr(comfy_loader, name)
+    if name in ("build_auto_route_plan", "resolve_route_plan", "profile_pack",
+                "load_profile", "save_profile", "record_to_profile"):
+        from . import auto_plan
+        return getattr(auto_plan, name)
     if name in ("PackService", "PackHTTPServer", "make_server", "serve",
                 "encode_arrays", "decode_arrays"):
         from . import http_server
@@ -80,6 +84,12 @@ __all__ = [
     "CallableExecutor",
     "RoutePlan",
     "run_pack",
+    "build_auto_route_plan",
+    "resolve_route_plan",
+    "profile_pack",
+    "load_profile",
+    "save_profile",
+    "record_to_profile",
     "PackService",
     "PackHTTPServer",
     "make_server",

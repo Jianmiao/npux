@@ -222,6 +222,21 @@ def cmd_run(args) -> int:
         close_fn()
     assert outs is not None
     records = list(rec)
+    if args.profile_out:
+        from .auto_plan import load_profile, record_to_profile, save_profile
+
+        p = args.profile_out
+        try:
+            prof = load_profile(p) if os.path.isfile(p) else {"version": 1, "segments": {}}
+        except Exception:  # noqa: BLE001
+            prof = {"version": 1, "segments": {}}
+        prof["version"] = 1
+        prof["pack"] = info.get("name")
+        prof["fingerprint"] = info.get("fingerprint")
+        prof.setdefault("segments", {})
+        for seg, dm in record_to_profile(records).items():
+            prof["segments"].setdefault(seg, {}).update(dm)
+        save_profile(p, prof)
 
     if args.out:
         if args.out.lower().endswith(".npy"):
@@ -245,11 +260,35 @@ def cmd_run(args) -> int:
         "devices": devices,
         "fallback": fallback,
         "record": records,
+        **({"profile_out": args.profile_out} if args.profile_out else {}),
     }
     if args.record_out:
         with open(args.record_out, "w", encoding="utf-8") as f:
             json.dump(summary, f, ensure_ascii=False, indent=2)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_profile(args) -> int:
+    from .auto_plan import profile_pack, save_profile
+    from .segment_graph import SegmentGraph
+    from .weightpack import WeightPack
+
+    pack = WeightPack.load(args.pack)
+    pack.validate()
+    graph = SegmentGraph.from_manifest(pack.to_manifest())
+    feeds = _load_feeds(args.input)
+    missing = [t for t in graph.inputs if t not in feeds]
+    if missing:
+        raise SystemExit(f"缺少图输入：{missing}（需要 {graph.inputs}）")
+    devices = [x.strip().lower() for x in args.devices.split(",") if x.strip()]
+    log_fn = _stderr_log if args.verbose else (lambda _s: None)
+    prof = profile_pack(pack, feeds, devices=devices, repeat=args.repeat,
+                        warmup=args.warmup, log=log_fn)
+    out = args.out or os.path.join(pack.base_dir, "profile.json")
+    prof["saved_to"] = out
+    save_profile(out, prof)
+    print(json.dumps(prof, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -327,8 +366,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="主设备失败时的回退（默认 cpu；none 关闭）")
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--record-out", default=None)
+    p.add_argument("--profile-out", default=None,
+                   help="把本次 record 的段耗时合并写入 profile JSON（可配合 --plan auto 复用）")
     p.add_argument("--verbose", action="store_true")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("profile", help="分设备实测每段耗时并写入 profile.json（供 --plan auto 使用）")
+    p.add_argument("pack")
+    p.add_argument("--input", action="append", default=[], help="name=path.npy，可重复")
+    p.add_argument("--devices", default="npu,cpu", help="逗号分隔候选设备（默认 npu,cpu）")
+    p.add_argument("--repeat", type=int, default=3)
+    p.add_argument("--warmup", type=int, default=1)
+    p.add_argument("--out", default=None, help="输出路径（默认 pack 目录下 profile.json）")
+    p.add_argument("--verbose", action="store_true")
+    p.set_defaults(func=cmd_profile)
 
     p = sub.add_parser("serve", help="启动独立 HTTP 服务（GET /health /info，POST /run）")
     p.add_argument("pack")

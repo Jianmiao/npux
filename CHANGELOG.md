@@ -11,8 +11,13 @@
 - `RoutePlan` 新增 `meta`，`to_dict()` 自动路由时带 `auto`（predicted_us/breakdown/
   assignment 等）；`run_pack` 统计新增 `predicted_us`；自动路由遇 NPU 打开失败自动
   去掉 NPU 重规划。
-- 回归：新增 `tests/test_auto_plan.py`；全量 `pytest tests -q` **75 passed**；
-  真实 `mobilenetv2_ir --plan auto` 选择 NPU（预测 1947.4 µs，CLI wall 13.0 ms 含冷启动）。
+- 新增 `profile_pack()` / `load_profile()` / `save_profile()` / `record_to_profile()` 与
+  CLI `profile` 子命令：分设备实测每段耗时写 `<pack>/profile.json`；`plan="auto"` 自动读取
+  并按 `fingerprint` 校验（不匹配忽略旧 profile）；`run --profile-out` 支持把本次 record
+  段耗时合并落盘。
+- 回归：新增 `tests/test_auto_plan.py`；全量 `pytest tests -q` **78 passed**；
+  真实 `mobilenetv2_ir` profile 实测 npu 7777.0 µs / cpu 40357.5 µs，`--plan auto` 读
+  profile 后选择 NPU 且预测 7777.0 µs 与实测一致（CLI wall 12.9 ms 含冷启动）。
 
 ## Unreleased — 通用化 Phase 2（自研 IR、跨设备 DAG / CPU/GPU 自研执行回退 / 多段合并打包）
 
