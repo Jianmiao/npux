@@ -2603,6 +2603,35 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X34（2026-12-19）MiniMax / Jamba 混合架构整模型全 NPU
+
+**动机**：X33 打通 Qwen 系列与 Lfm2 的混合层后，继续扫 transformers 5.5.4
+里其余带线性/状态空间混合的架构。
+
+**结果（`bench/x34_hybrid_arch_sweep.py`，hidden=64、seq=8、f16）**：
+
+- **MiniMax**：默认 eager 路由导出 `argsort`/`histc`/`grouped_mm_fallback`
+  （不支持）；改用 `experts_implementation="batched_mm"` 后 0 回退：
+  - `minimax_linear`（1 层 linear_attention）：108 节点 / 128 IR ops，
+    cos 0.9999995，maxabs 4.43e-4，rel 1.27e-3
+  - `minimax_full`（1 层 full_attention）：154 / 200，cos 0.9999997，
+    maxabs 2.83e-4，rel 1.06e-3
+  - `minimax_hybrid2`（linear+full 2 层）：253 / 316，cos 0.9999993，
+    maxabs 8.69e-4，rel 1.56e-3
+- **Jamba**（mamba + attention + MoE）：慢速 mamba 路径导出成静态张量图后 0 回退：
+  - `jamba_mamba2`（2 层 mamba）：357 / 513，cos 0.9999998，maxabs 2.99e-4，rel 1.14e-3
+  - `jamba_attn2`（2 层 attention+MoE）：185 / 255，cos 0.9999998，maxabs 1.68e-4，rel 7.20e-4
+  - `jamba_mixed2`（attention+mamba 2 层）：272 / 392，cos 0.9999998，maxabs 2.36e-4，rel 7.38e-4
+
+无新增 lowering / IR 算子（注册表保持 **354** 键）。
+
+**验收**：`bench/x34_hybrid_arch_sweep.py` **6/6**（`docs/x34_hybrid_arch_sweep.json`）；
+`tests/test_xpu_x34_hybrid_arch_sweep.py` 6 项；全量 **462 passed**；
+`bench/selfcheck.py --full` ALL GREEN 3 项。
+报告 `docs/x34_hybrid_arch_sweep_2026-12-19.md`。
+
+**遗留（X35 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / LongcatFlash / NllbMoe 混合架构（Gemma3n layer_types 校验报 ValueError，Zamba2 validate_layer_type 失败，NllbMoe 需 encoder/decoder 双输入）；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
+
 ## X33（2026-12-19）混合层整模型全 NPU（linear+full / conv+full）
 
 **动机**：X32 打通单层 `linear_attention` 后，Qwen3-Next / Qwen3.5-MoE 两层混合
