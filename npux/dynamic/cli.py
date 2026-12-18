@@ -196,8 +196,6 @@ def cmd_run(args) -> int:
     info = pack.validate()
     graph = SegmentGraph.from_manifest(pack.to_manifest())
     log_fn = _stderr_log if args.verbose else (lambda _s: None)
-    plan = resolve_route_plan(_load_plan(args.plan), graph, pack, log=log_fn)
-    plan.validate(graph.seg_by_name.keys())
     feeds = _load_feeds(args.input)
     missing = [t for t in graph.inputs if t not in feeds]
     if missing:
@@ -205,6 +203,21 @@ def cmd_run(args) -> int:
     extra = [t for t in feeds if t not in graph.inputs]
     if extra:
         print(f"[warn] 输入里有多余张量，将被忽略：{extra}", file=sys.stderr)
+
+    plan_arg = _load_plan(args.plan)
+    auto_prof = None
+    if args.auto_profile:
+        from .auto_plan import ensure_auto_profile, is_auto_plan
+
+        if not is_auto_plan(plan_arg):
+            print("[warn] --auto-profile 仅对 --plan auto 生效，已忽略", file=sys.stderr)
+        else:
+            auto_prof = ensure_auto_profile(
+                pack, feeds, plan=plan_arg, repeat=args.profile_repeat,
+                warmup=args.profile_warmup, log=log_fn,
+            )
+    plan = resolve_route_plan(plan_arg, graph, pack, log=log_fn)
+    plan.validate(graph.seg_by_name.keys())
 
     fallback = None if args.fallback == "none" else args.fallback
     rec: list[dict] = []
@@ -261,6 +274,10 @@ def cmd_run(args) -> int:
         "fallback": fallback,
         "record": records,
         **({"profile_out": args.profile_out} if args.profile_out else {}),
+        **({"auto_profile": {"segments": sorted(auto_prof.get("segments") or {}),
+                             "devices": auto_prof.get("devices", []),
+                             "errors": auto_prof.get("errors", {})}}
+           if auto_prof is not None else {}),
     }
     if args.record_out:
         with open(args.record_out, "w", encoding="utf-8") as f:
@@ -368,6 +385,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--record-out", default=None)
     p.add_argument("--profile-out", default=None,
                    help="把本次 record 的段耗时合并写入 profile JSON（可配合 --plan auto 复用）")
+    p.add_argument("--auto-profile", action="store_true",
+                   help="配合 --plan auto：pack 缺有效 profile 时先用本次输入自动采集并写入 profile.json")
+    p.add_argument("--profile-repeat", type=int, default=2)
+    p.add_argument("--profile-warmup", type=int, default=1)
     p.add_argument("--verbose", action="store_true")
     p.set_defaults(func=cmd_run)
 

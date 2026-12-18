@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## Unreleased — 自动路由缺 profile 时自动采集（auto-profile）
+
+- `auto_plan.py` 新增 `is_auto_plan()` / `auto_plan_devices()` /
+  `ensure_auto_profile()`：`--plan auto` 在 pack 没有有效/完整 `profile.json` 时用本次
+  feeds 调 `profile_pack()` 逐设备实测，并写回 `<pack>/profile.json`（已有完整 profile
+  则跳过；单设备失败记入 errors 不阻断其他设备；旧指纹 profile 会被新结果覆盖）。
+- `run_pack(..., auto_profile=True, profile_repeat=2, profile_warmup=1)` 在打开执行器前
+  自动采集，stats 增加 `auto_profile`；CLI `run` 新增 `--auto-profile`、
+  `--profile-repeat`、`--profile-warmup`（仅对 `--plan auto` 生效）。
+- 回归：新增 2 项测试（采集/跳过与 `run_pack`/CLI 自动采集再路由），
+  `tests/test_auto_plan.py` 11 项通过，全量 `pytest tests -q` **84 passed**。
+
 ## Unreleased — SDXL/ComfyUI 切 WeightPack + SegmentGraph 薄适配层
 
 - `sdxl_adapter.py`：`legacy_index_to_manifest()` 现在把旧 SDXL 动态索引的 23 段还原成

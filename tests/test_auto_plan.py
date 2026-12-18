@@ -202,3 +202,66 @@ def test_cli_profile_then_auto_run(tmp_path):
     assert summary["devices"] == ["cpu"]
     assert summary["plan"]["auto"]["profile"]["cells_used"] == 2
     np.testing.assert_allclose(np.load(yp), (x @ w1) @ w2, atol=1e-4, rtol=1e-4)
+
+
+def test_ensure_auto_profile_captures_missing_and_skips_complete(tmp_path):
+    import os
+    import numpy as np
+    from npux.dynamic.auto_plan import build_auto_route_plan, ensure_auto_profile
+
+    pack, out_dir, _, _ = _tiny_pack(tmp_path, name="tiny_auto_profile")
+    x = np.random.default_rng(3).standard_normal((1, 4)).astype(np.float32)
+    before = build_auto_route_plan(out_dir, devices=["cpu"])
+    assert before.plan.meta["profile"]["cells_used"] == 0
+    prof = ensure_auto_profile(
+        pack, {"x": x}, devices=["cpu"], repeat=1, warmup=0, log=lambda s: None)
+    assert prof is not None
+    assert prof["segments"].keys() == {"a", "b"}
+    assert prof["errors"] == {}
+    assert os.path.isfile(os.path.join(out_dir, "profile.json"))
+    # 第二次：已有完整 profile，跳过重复采集
+    again = ensure_auto_profile(
+        pack, {"x": x}, devices=["cpu"], repeat=1, warmup=0, log=lambda s: None)
+    assert again is None
+    after = build_auto_route_plan(out_dir, devices=["cpu"])
+    assert after.plan.meta["source"] == "profile"
+    assert after.assignment == {"a": "cpu", "b": "cpu"}
+
+
+def test_run_pack_auto_profile_and_cli_flag(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+    import numpy as np
+    from npux.dynamic.segment_graph import run_pack
+
+    _, out_dir, w1, w2 = _tiny_pack(tmp_path, name="tiny_auto_capture")
+    x = np.random.default_rng(3).standard_normal((1, 4)).astype(np.float32)
+    out, stats = run_pack(
+        out_dir, {"x": x}, plan="auto:cpu", fallback=None,
+        auto_profile=True, profile_repeat=1, profile_warmup=0,
+        log=lambda s: None,
+    )
+    assert os.path.isfile(os.path.join(out_dir, "profile.json"))
+    assert stats["auto_profile"]["devices"] == ["cpu"]
+    assert stats["plan"]["auto"]["profile"]["cells_used"] == 2
+    assert stats["devices"] == ["cpu"]
+    np.testing.assert_allclose(out["y"], (x @ w1) @ w2, atol=1e-4, rtol=1e-4)
+
+    # CLI：删掉 profile 后用 --plan auto --auto-profile 自动采集再路由
+    os.remove(os.path.join(out_dir, "profile.json"))
+    xp = str(tmp_path / "x.npy")
+    yp = str(tmp_path / "y.npy")
+    np.save(xp, x)
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cmd = [sys.executable, "-m", "npux.dynamic.cli", "run", out_dir,
+           "--plan", "auto:cpu", "--auto-profile", "--profile-repeat", "1",
+           "--profile-warmup", "0", "--fallback", "none",
+           "--input", f"x={xp}", "--out", yp]
+    r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    summary = json.loads(r.stdout)
+    assert summary["auto_profile"]["devices"] == ["cpu"]
+    assert summary["plan"]["auto"]["profile"]["cells_used"] == 2
+    np.testing.assert_allclose(np.load(yp), (x @ w1) @ w2, atol=1e-4, rtol=1e-4)

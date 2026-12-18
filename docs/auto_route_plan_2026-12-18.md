@@ -44,3 +44,16 @@
 - 未知模型的线性估计中位误差约 17–39%（S5 40 段样本，CPU 最差），只作第一版路由决策；精确路由请传 `profile` 或后续接在线标定/profile 落盘。
 - 当前 DP 按 `SegmentGraph.topo_order` 串行决策，尚未对并行分支的并发占用建模；多流调度仍属后续。
 - `plan="auto"` 默认只考虑 `npu,cpu`；需要把自研 GPU 纳入候选时传 `plan="auto:npu,cpu,gpu"` 或 `{"mode":"auto","devices":["npu","gpu","cpu"]}`。
+## 自动 profile 采集（2026-12-18 追加）
+
+- 新增 `is_auto_plan()` / `auto_plan_devices()` / `ensure_auto_profile()`：
+  - 当 `--plan auto` 且 pack 目录下 profile 缺失或与当前 `fingerprint`/段集合不完整时，
+    用本次输入 feeds 调 `profile_pack()` 自动采集并写回 `<pack>/profile.json`；
+  - 已有完整 profile（覆盖候选设备 × 全部段）则跳过，不重复执行；
+  - 单设备失败（如 NPU 不可用）只记在 profile.errors，不阻断 CPU 等其他设备采集；
+  - 覆盖指纹不匹配的旧 profile（重新采集后按新 fingerprint 落盘）。
+- `run_pack(..., auto_profile=True, profile_repeat=2, profile_warmup=1)` 在打开执行器前采集，
+  stats 增加 `auto_profile`；CLI `run` 新增 `--auto-profile`、`--profile-repeat`、
+  `--profile-warmup`（仅 `--plan auto` 生效）。
+- 回归：新增 2 项测试（`ensure_auto_profile` 采集/跳过，`run_pack` 与 CLI 自动采集后再路由），
+  `tests/test_auto_plan.py` 11 项通过。

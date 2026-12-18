@@ -454,6 +454,9 @@ def run_pack(pack_path: str, feeds: Mapping[str, np.ndarray], *,
              runtime_kwargs: dict | None = None,
              fallback: str | SegmentExecutor | Mapping | None = "cpu",
              executors=None,
+             auto_profile: bool = False,
+             profile_repeat: int = 2,
+             profile_warmup: int = 1,
              log=print) -> tuple[dict[str, np.ndarray], dict]:
     """独立 CLI/脚本入口：加载 WeightPack → 按 RoutePlan 调度设备 → 执行全图。
 
@@ -461,12 +464,23 @@ def run_pack(pack_path: str, feeds: Mapping[str, np.ndarray], *,
       （从 pack 内保留的自研 IR 图执行，权重从权重池还原）；
     - ``fallback`` 默认 ``"cpu"``：NPU 段失败时自动回退到 CPU 自研 IR 执行；
       传 ``None``/``False`` 可关闭；
-    - 只有 plan 确实用到 ``npu`` 时才打开 NPU runtime，纯 CPU/GPU 计划不需要 NPU。
+    - 只有 plan 确实用到 ``npu`` 时才打开 NPU runtime，纯 CPU/GPU 计划不需要 NPU；
+    - ``auto_profile=True`` 且 plan 为 auto 时，若 pack 缺有效 profile 会先用当前
+      feeds 采集并写入 ``<pack>/profile.json``，再按新 profile 自动路由。
     """
     from .weightpack import WeightPack
 
     pack_obj = pack_path if isinstance(pack_path, WeightPack) else WeightPack.load(pack_path)
     info = pack_obj.validate()
+    auto_prof = None
+    if auto_profile:
+        from .auto_plan import ensure_auto_profile, is_auto_plan
+
+        if is_auto_plan(plan):
+            auto_prof = ensure_auto_profile(
+                pack_obj, feeds, plan=plan, repeat=profile_repeat, warmup=profile_warmup,
+                runtime_kwargs=runtime_kwargs, log=log,
+            )
     rec = record if record is not None else []
     pack_obj, graph, plan_obj, ex_map, fb_obj, close_fn, devices = open_pack_executors(
         pack_obj, plan=plan, fallback=fallback, executors=executors,
@@ -486,4 +500,10 @@ def run_pack(pack_path: str, feeds: Mapping[str, np.ndarray], *,
         "devices": devices,
         "record": rec,
     }
+    if auto_prof is not None:
+        stats["auto_profile"] = {
+            "segments": sorted(auto_prof.get("segments") or {}),
+            "devices": auto_prof.get("devices", []),
+            "errors": auto_prof.get("errors", {}),
+        }
     return outs, stats

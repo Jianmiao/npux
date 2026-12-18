@@ -65,10 +65,10 @@
 ## 四、进度锚点（每轮更新这五行）
 
 - 当前阶段：**通用化 Phase 2（自研 IR / 跨设备 DAG / 自动 RoutePlan / SDXL 薄适配）已完成，v0.8 方向继续**
-- 已达标：覆盖率 59/62、四格式端到端（含真实 HF 权重三容器）、五模型回归全绿、代价模型误差 ≤10%、R9 变长、真实权重 cpu-vs-hf cos=1.0；WeightPack + SegmentGraph + RoutePlan + CLI/HTTP；IRSegmentExecutor（自研 IR + 自研 NPU/CPU/GPU 执行，运行时不依赖 OpenVINO/ONNX Runtime）、fallback、多段自研 IR 合并打包；`plan="auto"` 接 S5 代价模型（含 COPY 700us + 同步/边界 4696.5us + 段开销），支持 `cli profile` / `profile.json` 实测段耗时落盘与指纹校验；SDXL 旧 23 段索引已能生成带 skip 接线的通用 WeightPack（runtime_filled）+ SegmentGraph，ComfyUI 插件 prestartup 与采样 hook 走 `SDXLThinRuntime` 薄适配层（含 `run_prefix` 混合切分）；`pytest tests -q` **82 passed**
+- 已达标：覆盖率 59/62、四格式端到端（含真实 HF 权重三容器）、五模型回归全绿、代价模型误差 ≤10%、R9 变长、真实权重 cpu-vs-hf cos=1.0；WeightPack + SegmentGraph + RoutePlan + CLI/HTTP；IRSegmentExecutor（自研 IR + 自研 NPU/CPU/GPU 执行，运行时不依赖 OpenVINO/ONNX Runtime）、fallback、多段自研 IR 合并打包；`plan="auto"` 接 S5 代价模型（含 COPY 700us + 同步/边界 4696.5us + 段开销），支持 `cli profile` / `profile.json` 实测段耗时落盘与指纹校验；SDXL 旧 23 段索引已能生成带 skip 接线的通用 WeightPack（runtime_filled）+ SegmentGraph，ComfyUI 插件 prestartup 与采样 hook 走 `SDXLThinRuntime` 薄适配层（含 `run_prefix` 混合切分）；`--plan auto` 支持 `--auto-profile` 缺 profile 时用本次 feeds 自动采集并写回 `profile.json`；`pytest tests -q` **84 passed**
 - 未达标：未提供 profile 的未知新模型自动路由仍用 S5 40 段线性粗估（中位误差 17–39%）；Swin-T 的 shape 链（Concat_5/Reshape_4）未折成常量，输出残留 -1 并把 stage2 推成 0×0；GPU 自研（0.13–0.37×，已冻结为支线）
-- 最近一次有效结论：真实 SDXL 136×240 动态索引 → WeightPack：23 段、1672 权重、pool 5120.34MB、runtime_filled=True、校验通过（build 1.93s），SegmentGraph 还原 9 个 skip 张量与 out45=up3(skip0/skip1) 接线；新增薄适配层 4 项测试覆盖 DAG 接线、pack 固化、`run`/`run_prefix` 及 DynamicModelRuntime 语义输入；全量 `pytest tests -q` 82 passed
-- 下一项：int8/bf16 打包与 LLM KV cache 接口；未知模型 profile 自动采集与多段混合路由实测
+- 最近一次有效结论：真实 SDXL 136×240 动态索引 → WeightPack：23 段、1672 权重、pool 5120.34MB、runtime_filled=True、校验通过（build 1.93s），SegmentGraph 还原 9 个 skip 张量与 out45=up3(skip0/skip1) 接线；新增薄适配层 4 项测试覆盖 DAG 接线、pack 固化、`run`/`run_prefix` 及 DynamicModelRuntime 语义输入；新增 auto-profile 自动采集（`ensure_auto_profile`、`run_pack(auto_profile=True)`、CLI `--auto-profile`）2 项测试；全量 `pytest tests -q` 84 passed
+- 下一项：int8/bf16 打包与 LLM KV cache 接口；多段混合路由实测
 - 历史结论：S7 向量化只在小 N 提速 1.46×，大 N 无效；双缓冲 0.81× 已回滚
 
 

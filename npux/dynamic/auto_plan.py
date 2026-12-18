@@ -461,6 +461,82 @@ def build_auto_route_plan(pack_or_manifest, *, base_dir: str | None = None,
                           breakdown=breakdown, devices=list(devs))
 
 
+def is_auto_plan(obj) -> bool:
+    """判断 plan 参数是否要求自动路由（auto / auto:dev1,dev2 / dict mode=auto）。"""
+    if isinstance(obj, str):
+        s = obj.strip().lower()
+        return s == "auto" or s.startswith("auto:")
+    if isinstance(obj, Mapping):
+        return str(obj.get("mode", "")).lower() == "auto"
+    return False
+
+
+def auto_plan_devices(plan=None) -> list[str] | None:
+    """从 auto plan 参数中提取候选设备；未显式指定时返回 None。"""
+    if isinstance(plan, str) and plan.strip().lower().startswith("auto:"):
+        tail = plan.split(":", 1)[1]
+        devs = [x.strip().lower() for x in tail.split(",") if x.strip()]
+        return devs or None
+    if isinstance(plan, Mapping):
+        d = plan.get("devices")
+        if isinstance(d, str):
+            devs = [x.strip().lower() for x in d.split(",") if x.strip()]
+            return devs or None
+        if isinstance(d, (list, tuple)):
+            devs = [str(x).strip().lower() for x in d if str(x).strip()]
+            return devs or None
+    return None
+
+
+def ensure_auto_profile(pack_or_manifest, feeds: Mapping[str, np.ndarray], *,
+                        plan=None, devices: list[str] | tuple[str, ...] | None = None,
+                        repeat: int = 2, warmup: int = 1,
+                        runtime_kwargs: dict | None = None,
+                        base_dir: str | None = None, force: bool = False,
+                        log=None) -> dict | None:
+    """自动路由缺少有效 profile 时，用当前 feeds 采集一次并写入 ``<pack>/profile.json``。
+
+    返回新采集的 profile；已有完整 profile（或已知模型且不强制）时返回 None。
+    采集中单个设备失败只记录在 profile.errors 里，不阻断其他设备。
+    """
+    from .weightpack import WeightPack
+
+    manifest, bdir = normalize_manifest_and_dir(pack_or_manifest, base_dir)
+    if not isinstance(pack_or_manifest, (WeightPack, str)):
+        raise TypeError("ensure_auto_profile 需要 WeightPack 或 pack 路径")
+    log_fn = log or (lambda _s: None)
+    devs = [str(d).strip().lower() for d in (devices or auto_plan_devices(plan) or ("npu", "cpu")) if str(d).strip()]
+    if not devs:
+        devs = ["npu", "cpu"]
+    segs = list(manifest.get("segments") or [])
+    total_cells = len(segs) * len(devs)
+    meta = {}
+    if total_cells > 0:
+        try:
+            cur = build_auto_route_plan(pack_or_manifest, base_dir=bdir, devices=devs)
+            meta = cur.plan.meta
+        except Exception:  # noqa: BLE001
+            meta = {}
+    used = int(((meta.get("profile") or {}).get("cells_used")) or 0)
+    if not force and total_cells > 0 and used >= total_cells:
+        log_fn(f"[auto-profile] 已有完整 profile（{used}/{total_cells}），跳过采集")
+        return None
+    log_fn(f"[auto-profile] 采集设备 {devs}，repeat={repeat}, warmup={warmup}")
+    prof = profile_pack(
+        pack_or_manifest, feeds, devices=devs, repeat=repeat, warmup=warmup,
+        runtime_kwargs=runtime_kwargs, log=log_fn, base_dir=bdir,
+    )
+    if bdir:
+        path = os.path.join(bdir, PROFILE_FILENAME)
+        try:
+            save_profile(path, prof)
+            log_fn(f"[auto-profile] 已写入 {path}（devices={prof.get('devices')} "
+                   f"errors={prof.get('errors')}）")
+        except Exception as exc:  # noqa: BLE001
+            log_fn(f"[auto-profile] 写入 {path} 失败：{exc}")
+    return prof
+
+
 def resolve_route_plan(obj, graph=None, pack=None, *, base_dir: str | None = None,
                        log=None):
     """把 ``None`` / str / dict / RoutePlan 统一解析为 RoutePlan。
