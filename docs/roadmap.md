@@ -2601,6 +2601,43 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 `bench/selfcheck.py --full` ALL GREEN 3 项（217.1s）；注册表 345→**354** 键。
 报告 `docs/x32_linear_attention_2026-12-19.md`。
 
+**遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
+
+## X33（2026-12-19）混合层整模型全 NPU（linear+full / conv+full）
+
+**动机**：X32 打通单层 `linear_attention` 后，Qwen3-Next / Qwen3.5-MoE 两层混合
+（`linear_attention` + `full_attention`）仍有少量回退；Lfm2/Lfm2Moe 的
+`conv` + `full_attention` 两层混合也未纳入验收。
+
+**前端改动**：
+- `npux/frontend/aten_lowering.py`：`_lower_cast` 放行
+  int64/int32→float32/float16（`full_attention` 位置/掩码整数链；IR 在 f16
+  编译时仍按 weight dtype 统一到 f16）；`_lower_slice_scatter` 改用
+  `slice(start, end, step).indices(dim_size)` 生成静态 indices，支持任意
+  step、`end` 超 `dim_size` 钳位与空选择（退化为同形 copy），仍落单条
+  `ScatterND`（IR `ScatterNDUpdate`）。
+- 无新增 IR 算子、无新增注册键（注册表保持 **354**）。
+
+**结果（`bench/x33_hybrid_layers.py`，hidden=64、seq=8、f16；
+seq16 例外单层 linear_attention）**：
+- `qwen3_next_hybrid2`：494 节点，618 IR ops，1 段全 NPU，0 回退，
+  cos 0.9999993，maxabs 4.63e-3，rel 1.83e-3
+- `qwen3_5_moe_hybrid2`：505 节点，737 IR ops，1 段全 NPU，0 回退，
+  cos 0.9999992，maxabs 4.53e-3，rel 1.81e-3
+- `lfm2_hybrid2`：167 节点，222 IR ops，1 段全 NPU，0 回退，
+  cos 0.9999997，maxabs 2.47e-4，rel 9.48e-4
+- `lfm2_moe_hybrid2`：167 节点，222 IR ops，1 段全 NPU，0 回退，
+  cos 0.9999997，maxabs 3.09e-4，rel 1.05e-3
+- `qwen3_next_linear_seq16`：449 节点，548 IR ops，1 段全 NPU，0 回退，
+  cos 0.9999887，maxabs 2.68e-2，rel 8.57e-3（rel 口径达标）
+
+**5/5 单段全 NPU 0 回退**。
+
+**验收**：`bench/x33_hybrid_layers.py` **5/5**（`docs/x33_hybrid_layers.json`）；
+`tests/test_xpu_x33_hybrid_layers.py` 8 项；全量 **456 passed**；
+`bench/selfcheck.py --full` ALL GREEN 3 项（233.8s）。
+报告 `docs/x33_hybrid_layers_2026-12-19.md`。
+
 **遗留（X33 候选）**：① Qwen3-Next / Qwen3.5-MoE hybrid 多层（linear+full 混合）与 seq16/32/64
 延长验证；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/
 `split_with_sizes` 动态分段；③ Lfm2/Lfm2Moe 混合 conv+full_attention 2 层；④ Gemma3n /

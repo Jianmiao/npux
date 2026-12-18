@@ -1230,7 +1230,13 @@ def _lower_cast(node, weights):
         # 同精度 cast 等价于恒等；用 Reshape 同 shape 走已校准的 IR 路径。
         b.op("Reshape", [x], attrs={"shape": list(b.out_shape)})
         return b.finish()
-    if (in_dt, b.out_dtype) not in {("float32", "float16"), ("float16", "float32")}:
+    # 整数常量/索引链转浮点（如位置 id / arange 进入 full_attention 的浮点掩码链）；
+    # IR 在 f16 编译时会把输出浮点 Cast 统一到 weight dtype。
+    if (in_dt, b.out_dtype) not in {
+        ("float32", "float16"), ("float16", "float32"),
+        ("int64", "float32"), ("int64", "float16"),
+        ("int32", "float32"), ("int32", "float16"),
+    }:
         raise LoweringUnsupported(f"cast {in_dt}->{b.out_dtype} 暂不展开")
     # torch ScalarType：1=float32、10=float16
     b.op("Cast", [x], attrs={"to": 10 if b.out_dtype == "float16" else 1})
@@ -2877,8 +2883,8 @@ def _lower_slice_scatter(node, weights):
     end = _arg(args, node.kwargs, 4, "end", None)
     step = _arg(args, node.kwargs, 5, "step", 1)
     step = 1 if step is None else int(step)
-    if step != 1:
-        raise LoweringUnsupported(f"slice_scatter step={step} 暂不展开")
+    if step == 0:
+        raise LoweringUnsupported("slice_scatter step=0 无效")
     self_shape = _arg_shape(self_val, "slice_scatter self")
     src_shape = _arg_shape(src_val, "slice_scatter src")
     nd = len(self_shape)
@@ -2888,31 +2894,27 @@ def _lower_slice_scatter(node, weights):
     dim_size = int(self_shape[dim])
     start = 0 if start is None else int(start)
     end = dim_size if end is None else int(end)
-    if start < 0:
-        start += dim_size
-    if end < 0:
-        end += dim_size
-    start = max(0, min(start, dim_size))
-    end = max(0, min(end, dim_size))
-    if end < start:
-        end = start
+    # 按 Python/torch slice 语义统一处理 start/end/step（正负 step 与越界钳位）。
+    norm_start, norm_stop, norm_step = slice(start, end, step).indices(dim_size)
+    selected = np.arange(norm_start, norm_stop, norm_step, dtype=np.int64)
     expect_src = list(self_shape)
-    expect_src[dim] = end - start
+    expect_src[dim] = int(selected.size)
     if tuple(src_shape) != tuple(expect_src):
         raise LoweringUnsupported(
             f"slice_scatter src 形状 {src_shape} 与期望 {tuple(expect_src)} 不一致")
     x = _operand(b, self_val, "self")
     s = _operand(b, src_val, "src")
-    if start == 0 and end == dim_size:
+    full_span = (selected.size == dim_size
+                 and np.array_equal(selected, np.arange(dim_size, dtype=np.int64)))
+    if full_span:
         _same_shape_copy(b, s)
         return b.finish()
-    if end == start:
+    if selected.size == 0:
         _same_shape_copy(b, x)
         return b.finish()
     # indices 形状 = src_shape + (rank,)，最后一维是目标张量的多维坐标。
-    # 用静态网格生成，写回区域是 dim 维的 [start, end) 区间。
-    coords = []
-    ranges = [np.arange(start, end, dtype=np.int64) if j == dim
+    # 用静态网格生成，写回区域是 dim 维的 selected 索引序列。
+    ranges = [selected if j == dim
               else np.arange(int(self_shape[j]), dtype=np.int64)
               for j in range(nd)]
     grids = np.meshgrid(*ranges, indexing="ij")
