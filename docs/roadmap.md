@@ -2430,3 +2430,45 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 **验收**：`bench/x28_decoder_sweep.py` **1/1**（`docs/x28_decoder_sweep.json`）；`tests/test_xpu_x28_complex_rope.py` 3 项；全量 **409 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表保持 **341**。报告 `docs/x28_complex_rope_2026-12-19.md`。
 
 **遗留（X29 候选）**：MoE 稀疏路由链仍未下沉；混合 attention+conv/SSM 架构（gemma3n/olmo_hybrid/zamba2/jamba/Lfm2 混合层）；`gptj`/`bloom`/`falcon_alibi`/`xglm` f16 cast overflow warning；`t5_encoder` vpux `TileActShaveKernelTask` 限制。
+
+
+## X29（2026-12-19）MoE 稀疏路由层全 NPU（transformers `batched_mm`）
+
+**动机**：X24–X28 只覆盖 MoE dense 层；稀疏路由在默认 `grouped_mm` 路径依赖
+`transformers.grouped_mm_fallback` 动态逐 expert 循环，无法静态导出。改用 transformers 内置
+`experts_implementation="batched_mm"` 的纯静态写法，补齐其路由链缺口。
+
+**前端 / 导出改动**：
+- `npux/frontend/torch_export.py`：`_MULTI_OUT_ABSORB` 允许 `topk` 的 values(0) 与
+  indices(1) 两个 getitem 都吸收；`_MASK_USERS` 补 `aten.masked_fill_.Scalar/Tensor`
+  （`invalid_mask = expert_ids >= num_experts` → `masked_fill_(invalid_mask.unsqueeze(-1), 0)`）。
+- `npux/frontend/aten_lowering.py`：`getitem(topk, 1)` 发双输出 `TopK([values, indices])`，
+  indices 走 i32 激活通道；idx=0 保持单输出 values。
+- `npux/frontend/ir_export.py`：修 `_emit_clip` 单边界默认值写反（原 `min=None→+fmax`、
+  `max=None→-fmax`，GptOss `clamp(x, max=7)` 生成 Illegal Clamp 被 vpux 拒），改为
+  `min=-fmax`/`max=+fmax`（f16 默认边界 ±65504）。
+
+**结果**（`bench/x29_decoder_sweep.py`，1 层 4 头 hidden=64、seq=8、f16、权重 normal_(0,0.05)、
+`experts_implementation="batched_mm"`）：
+- `qwen2_moe_sparse`：157 节点，graph_ops 204，cos 0.9999998，maxabs 2.07e-4，rel 9.11e-4
+- `qwen3_moe_sparse`：164，214，0.9999999，9.79e-5，6.88e-4
+- `mixtral_sparse`：150，196，0.9999998，3.44e-4，8.99e-4
+- `olmoe_sparse`：164，214，0.9999999，1.46e-4，5.58e-4
+- `flex_olmo_sparse`：164，214，0.9999987，7.22e-4，2.77e-3
+- `afmoe_sparse`：141，181，0.9999905，1.73e-3，5.59e-3
+- `gptoss_sparse`：158，181，0.9999998，1.33e-4，5.55e-4
+- `lfm2_moe_sparse`：168，219，0.9999999，1.79e-4，8.56e-4
+
+**8/8 单段全 NPU 0 回退、compile_errors 空**。
+
+**验收**：`bench/x29_decoder_sweep.py` **8/8**（`docs/x29_decoder_sweep.json`）；
+`tests/test_xpu_x29_moe_sparse.py` 11 项（8 整网 + TopK values/indices + 原地 masked_fill_ 链 +
+clamp max-only）；全量 **420 passed**；`bench/selfcheck.py --full` ALL GREEN（3 项 181.2s）；
+注册表保持 **341**。报告 `docs/x29_moe_sparse_2026-12-19.md`。
+
+**遗留（X30 候选）**：① topk values/indices 目前各发一个 TopK 层（重复计算，后续合并双输出）；
+② GLM4-MoE/EXAONE-MoE/Solar-Open/DeepSeek-V2 sparse 路由器 gate 权重显式 cast f32
+（不是 lifted parameter）且带 `scatter_.value` expert mask 构造，仍 1–2 回退；Mistral4 sparse
+同样卡 `scatter_.value`；Phimoe sparse 还缺 `max.dim` indices 输出；
+③ 混合 attention+conv/SSM 架构未扫；④ `gptj`/`bloom`/`falcon_alibi`/`xglm` f16 cast overflow
+warning、`glm4_moe_lite` 微型配置退化图、`t5_encoder` vpux `TileActShaveKernelTask` 限制留档。

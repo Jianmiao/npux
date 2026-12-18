@@ -1393,9 +1393,8 @@ def _lower_getitem_split(node, weights):
         end = idx + 1
         sq_dim = dim
     elif pkey in ("topk.default", "topk"):
-        # topk(values, indices) 的「只取 values」用法：直接发 TopK，输出绑到 getitem 名。
-        if idx != 0:
-            raise LoweringUnsupported("topk 的 indices 输出暂不支持")
+        # topk(values, indices)：idx=0 只取 values；idx=1 取 indices（TopK 双输出，
+        # values 端口也一起绑定以满足 vpux TopK 层形状）。
         base = pa[0]
         k = pa[1]
         dim = int(pa[2]) if len(pa) > 2 and pa[2] is not None else -1
@@ -1404,7 +1403,20 @@ def _lower_getitem_split(node, weights):
         b = _Builder(node, weights)
         x = _operand(b, base, "x")
         kk = b.const(np.asarray(int(k), dtype=np.int64), "k", dtype=np.int64)
-        b.op("TopK", [x, kk], attrs={"axis": dim, "largest": int(largest), "sorted": int(srt)})
+        attrs = {"axis": dim, "largest": int(largest), "sorted": int(srt)}
+        if idx == 0:
+            b.op("TopK", [x, kk], attrs=attrs)
+        elif idx == 1:
+            vals = b._tmp("vals")
+            out_shape = b.out_shape
+            b.ops.append(LoweredOp("TopK", [x, kk], [vals, b.node_name], dict(attrs)))
+            in_dtype = _dtype_name(getattr(base, "meta", {}).get("val"))
+            b.shapes[vals] = out_shape
+            b.dtypes[vals] = in_dtype if in_dtype in ("float32", "float16") else "float32"
+            b.shapes[b.node_name] = out_shape
+            b.dtypes[b.node_name] = "int32"
+        else:
+            raise LoweringUnsupported(f"topk 输出下标 {idx} 非法")
         return b.finish()
     elif pkey in ("adaptive_max_pool2d.default", "adaptive_max_pool2d"):
         if idx != 0:

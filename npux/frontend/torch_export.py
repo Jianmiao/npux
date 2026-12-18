@@ -281,6 +281,9 @@ _MASK_USERS = {
     "aten.where.ScalarSelf",
     "aten.masked_fill.Scalar",
     "aten.masked_fill.Tensor",
+    # X29：transformers batched_mm MoE 用的是原地 masked_fill_（invalid_mask）
+    "aten.masked_fill_.Scalar",
+    "aten.masked_fill_.Tensor",
     # 掩码取反：链式布尔（lt → logical_not → masked_fill）也要能标成数值掩码
     "aten.logical_not.default",
     "aten.bitwise_not.default",
@@ -429,8 +432,10 @@ def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
                 absorbed.add(node.name)
             continue
         if tgt in _MULTI_OUT_ABSORB:
-            # 所有消费者都只取第 0 项（values）才吸收；取 indices 的留给回退
+            # topk：values(0) 与 indices(1) 都已支持，两者都吸收；其余多输出算子
+            # 仍只吸收 values(0)，取 indices 的留给回退。
             ok = True
+            allow_indices = tgt == "aten.topk.default"
             for u in users:
                 if targets.get(u) != "<built-in function getitem>":
                     ok = False
@@ -439,7 +444,8 @@ def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
                 if user is None or len(user.args) < 2:
                     ok = False
                     break
-                if int(user.args[1]) != 0 and not _dead(u):
+                sel = int(user.args[1])
+                if sel != 0 and not (allow_indices and sel == 1) and not _dead(u):
                     ok = False
                     break
             if ok:

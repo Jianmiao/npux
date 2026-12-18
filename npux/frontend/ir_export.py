@@ -1358,10 +1358,10 @@ class IrExporter:
         if len(op.inputs) > 2 and op.inputs[2]:
             self._ensure_const(op.inputs[2])
             mx = float(np.asarray(self._const_vals[op.inputs[2]]).ravel()[0])
-        fmax = 3.4028234663852886e38
+        fmax = 65504.0 if self.weight_dtype == "float16" else 3.4028234663852886e38
         lay = self._new_layer("Clamp", op.name, data={
-            "min": fmax if mn is None else float(mn),
-            "max": -fmax if mx is None else float(mx),
+            "min": -fmax if mn is None else float(mn),
+            "max": fmax if mx is None else float(mx),
         })
         self._bind_inputs(lay, op.inputs[:1])
         self._bind_out(lay, op.outputs[0], self._shape_of_op_out(op), self.weight_dtype)

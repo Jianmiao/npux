@@ -1,0 +1,158 @@
+{
+  "cases": 8,
+  "all_npu": 8,
+  "rows": [
+    {
+      "name": "qwen2_moe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          157
+        ]
+      ],
+      "graph_ops": 204,
+      "compile_errors": {},
+      "cos": 0.9999998379815812,
+      "maxabs": 0.00020743906497955322,
+      "rel": 0.0009111966503884875,
+      "compile_run_ms": 6157.2
+    },
+    {
+      "name": "qwen3_moe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          164
+        ]
+      ],
+      "graph_ops": 214,
+      "compile_errors": {},
+      "cos": 0.9999998667627858,
+      "maxabs": 9.794533252716064e-05,
+      "rel": 0.0006884136824759181,
+      "compile_run_ms": 1459.6
+    },
+    {
+      "name": "mixtral_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          150
+        ]
+      ],
+      "graph_ops": 196,
+      "compile_errors": {},
+      "cos": 0.9999998396509908,
+      "maxabs": 0.0003438293933868408,
+      "rel": 0.0008989740070513786,
+      "compile_run_ms": 1237.2
+    },
+    {
+      "name": "olmoe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          164
+        ]
+      ],
+      "graph_ops": 214,
+      "compile_errors": {},
+      "cos": 0.9999998616865149,
+      "maxabs": 0.00014571845531463623,
+      "rel": 0.0005584454669064383,
+      "compile_run_ms": 1467.0
+    },
+    {
+      "name": "flex_olmo_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          164
+        ]
+      ],
+      "graph_ops": 214,
+      "compile_errors": {},
+      "cos": 0.9999986848588321,
+      "maxabs": 0.0007222071290016174,
+      "rel": 0.002769252551787391,
+      "compile_run_ms": 1313.5
+    },
+    {
+      "name": "afmoe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          141
+        ]
+      ],
+      "graph_ops": 181,
+      "compile_errors": {},
+      "cos": 0.9999905128259136,
+      "maxabs": 0.0017259716987609863,
+      "rel": 0.005588908264662995,
+      "compile_run_ms": 1390.3
+    },
+    {
+      "name": "gptoss_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          158
+        ]
+      ],
+      "graph_ops": 181,
+      "compile_errors": {},
+      "cos": 0.9999998145178983,
+      "maxabs": 0.00013300776481628418,
+      "rel": 0.0005551859568181513,
+      "compile_run_ms": 1624.6
+    },
+    {
+      "name": "lfm2_moe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          168
+        ]
+      ],
+      "graph_ops": 219,
+      "compile_errors": {},
+      "cos": 0.9999998528926247,
+      "maxabs": 0.00017867982387542725,
+      "rel": 0.0008559586672828484,
+      "compile_run_ms": 1334.7
+    }
+  ]
+}
