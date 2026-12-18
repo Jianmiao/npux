@@ -1,0 +1,114 @@
+{
+  "cases": 6,
+  "all_npu": 6,
+  "rows": [
+    {
+      "name": "gemma_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          126
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997757790829,
+      "maxabs": 0.0034151077270507812,
+      "rel": 0.0011356851148898038,
+      "compile_run_ms": 5576.9
+    },
+    {
+      "name": "gpt_neox_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          96
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999999165182454,
+      "maxabs": 0.0002279132604598999,
+      "rel": 0.0005728573841672631,
+      "compile_run_ms": 1005.4
+    },
+    {
+      "name": "phi_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          105
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.999999888474274,
+      "maxabs": 0.0002286285161972046,
+      "rel": 0.0008759924069619901,
+      "compile_run_ms": 1019.4
+    },
+    {
+      "name": "cohere_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          123
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997812830476,
+      "maxabs": 0.00029534101486206055,
+      "rel": 0.0009625400022300624,
+      "compile_run_ms": 1022.3
+    },
+    {
+      "name": "stablelm_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          105
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998853130564,
+      "maxabs": 0.00025269389152526855,
+      "rel": 0.0010054238817994324,
+      "compile_run_ms": 1026.8
+    },
+    {
+      "name": "falcon_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          87
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.999999877624083,
+      "maxabs": 0.00018011033535003662,
+      "rel": 0.0006039009392615651,
+      "compile_run_ms": 1021.0
+    }
+  ]
+}

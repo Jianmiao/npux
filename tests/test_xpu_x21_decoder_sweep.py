@@ -5,7 +5,7 @@
   单段全 NPU、compile_errors 为空、cos/maxabs 达标；
 - ``test_emit_neg_from_slice_uses_subtract`` 守住 vpux UnrollPermuteDMA 失败的绕行：
   Slice 之后接 Neg 必须落成 Subtract(0, x) 而不是 Multiply(-1)；
-- ``test_runtime_index_diagnostic_*`` 守住「运行时整数索引不下沉」的显式诊断。
+- 运行时整数索引诊断/下沉的用例在 X22 迁到 ``tests/test_xpu_x22_runtime_index.py``。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from npux.frontend.torch_export import TorchExportRunner, partition_exported  # noqa: E402
+from npux.frontend.torch_export import TorchExportRunner  # noqa: E402
 
 torch.set_num_threads(1)
 
@@ -152,65 +152,3 @@ def test_diff_and_trig_lowering_all_npu():
             runner.close()
         assert _cos(out, ref) >= 0.9999, tag
         assert float((out.float() - ref.float()).abs().max()) <= tol, tag
-
-
-def _runtime_index_partition():
-    class IdxSel(torch.nn.Module):
-        def forward(self, x, idx):
-            return torch.index_select(x, 1, idx)
-
-    class IdxT(torch.nn.Module):
-        def forward(self, x, i0, i1):
-            return x[i0, i1]
-
-    sel = torch.export.export(
-        IdxSel().eval(), (torch.randn(2, 8), torch.tensor([3, 1], dtype=torch.long))
-    )
-    idx = torch.export.export(
-        IdxT().eval(),
-        (torch.randn(8, 8), torch.tensor([1, 2], dtype=torch.long),
-         torch.tensor([3, 4], dtype=torch.long)),
-    )
-    return partition_exported(sel), partition_exported(idx)
-
-
-def test_runtime_index_diagnostic_explicit_reason():
-    """运行时整数索引不下沉：回退原因必须带统一前缀 + 说明，并能从 plan 直接捞出。"""
-    plan_sel, plan_idx = _runtime_index_partition()
-    for plan, node, op_name in ((plan_sel, "index_select", "index_select"),
-                                (plan_idx, "index", "index.Tensor")):
-        assert node in plan.fallback_nodes
-        why = plan.runtime_index_fallbacks[node]
-        assert why.startswith("unsupported_lowering: 运行时整数索引不下沉")
-        assert op_name in why and "f16" in why
-        assert node in plan.describe()
-        assert "运行时整数索引不下沉" in plan.describe()
-
-
-def test_runtime_index_diagnostic_in_summary():
-    """runner.summary() 里也能看到这条诊断（不再静默回退）。"""
-    backend = _require_npu()
-
-    class IdxSel(torch.nn.Module):
-        def forward(self, x, idx):
-            return torch.index_select(x, 1, idx)
-
-    torch.manual_seed(0)
-    args = (torch.randn(2, 8), torch.tensor([3, 1], dtype=torch.long))
-    model = IdxSel().eval()
-    runner = TorchExportRunner.from_module(
-        model, args, backend=backend, fallback_device="cpu"
-    )
-    try:
-        runner.compile()
-        out = runner.run(*args)
-        with torch.no_grad():
-            ref = model(*args)
-        s = runner.summary()
-    finally:
-        runner.close()
-    assert "index_select" in s["runtime_index_fallbacks"]
-    assert "运行时整数索引不下沉" in s["runtime_index_fallbacks"]["index_select"]
-    fb_segs = [seg for seg in s["segments"] if seg["kind"] == "fallback"]
-    assert fb_segs and "index_select" in fb_segs[0]["fallback_reasons"]
-    assert float((out.float() - ref.float()).abs().max()) == 0.0

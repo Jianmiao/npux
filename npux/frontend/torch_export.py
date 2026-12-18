@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import os
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any
@@ -70,10 +71,11 @@ class TorchExportPlan:
 
     @property
     def runtime_index_fallbacks(self) -> dict[str, str]:
-        """X21 显式诊断：因「运行时整数索引不下沉」而回退的节点 → 原因。
+        """显式诊断：因「运行时整数索引不下沉」而回退的节点 → 原因。
 
-        这类回退以前是静默的（只有一句含糊的「暂不展开」）；统一前缀之后，调用方
-        可以直接从 plan/summary 里挑出这类节点并打印出原因。
+        X21 把这类回退从静默改成统一前缀；X22 起 index_select 与 1 索引 / 2D 满秩
+        两索引的 index.Tensor 运行时索引已真正下沉（i32 激活通道实测可用），这里
+        只兜住剩余不支持的多索引形态，调用方仍可直接从 plan/summary 里挑出原因。
         """
         out: dict[str, str] = {}
         for seg in self.segments:
@@ -296,6 +298,11 @@ _MASK_USERS = {
     "aten.transpose.int",
     "aten.contiguous.default",
     "aten.clone.default",
+    # X22：Falcon no-vmap 掩码链里常量 True 走 lift_fresh_copy → detach_ → to；
+    # 这些透传节点也必须留在白名单，否则最上游常量节点不会被标成数值掩码。
+    "aten.lift_fresh_copy.default",
+    "aten.detach_.default",
+    "aten.detach.default",
     # X18：transformers 传 padding attention_mask 时，掩码链上还有 to / new_ones /
     # __and__ / index 这些 bool 节点；它们同样只是把 0/1 掩码搬位置或多路求交。
     "aten.to.dtype_layout",
@@ -1317,6 +1324,54 @@ def _inline_grad_enabled_hops(ep) -> int:
     return inlined
 
 
+@contextmanager
+def _force_no_vmap_masks():
+    """导出期临时关掉 transformers 掩码构造里的 ``torch.vmap``（X22）。
+
+    transformers 5.x 的 ``create_causal_mask`` 在收到 ``and_mask_function`` /
+    ``or_mask_function`` 时（Falcon 无条件传了常量 True）走 ``torch.vmap`` 分支，
+    导出图会留下 ``_add_batch_dim`` / ``_remove_batch_dim`` / ``lazy_load_decompositions``
+    等 functorch 节点——既不是 ATen 也算不了静态掩码。推理是静态 shape，掩码函数
+    在非 vmap 分支按广播语义同样成立（Falcon 实测与 eager 逐位一致）。
+
+    只改导出这一次调用期间的内存字典，``finally`` 里原样还原；transformers 没装
+    或接口变了就静默跳过，不引入硬依赖。
+    """
+    try:
+        from transformers import masking_utils as _mu
+    except Exception:
+        yield False
+        return
+    table = getattr(_mu, "ALL_MASK_ATTENTION_FUNCTIONS", None)
+    if not hasattr(table, "items"):
+        yield False
+        return
+    try:
+        saved = dict(table.items())
+    except Exception:
+        yield False
+        return
+
+    def _wrap(fn):
+        def _no_vmap(*args, **kwargs):
+            kwargs["use_vmap"] = False
+            return fn(*args, **kwargs)
+
+        return _no_vmap
+
+    try:
+        for k, fn in saved.items():
+            if callable(fn):
+                table[k] = _wrap(fn)
+        yield True
+    finally:
+        try:
+            table.clear()
+            table.update(saved)
+        except Exception:
+            pass
+
+
 class TorchExportRunner:
     """编译并执行一张 ``torch.export`` 图：NPU 段走 NPUX，其余走 PyTorch。
 
@@ -1502,14 +1557,15 @@ class TorchExportRunner:
         strict = bool(kwargs.get("strict", False))
         ep = None
         export_err = None
-        for export_strict in (True, False):
-            try:
-                ep = torch.export.export(module, example_inputs, strict=export_strict)
-                break
-            except Exception as exc:
-                export_err = exc
-                if strict:
+        with _force_no_vmap_masks():
+            for export_strict in (True, False):
+                try:
+                    ep = torch.export.export(module, example_inputs, strict=export_strict)
                     break
+                except Exception as exc:
+                    export_err = exc
+                    if strict:
+                        break
         if ep is None:
             msg = f"torch.export 失败: {type(export_err).__name__}: {export_err}"
             if strict:

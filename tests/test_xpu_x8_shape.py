@@ -163,9 +163,13 @@ def test_index_select_graph_all_npu():
     assert [t for s in plan.segments if s.kind == "npu" for t in s.ir_ops] == ["Gather"]
 
 
-def test_index_select_dynamic_index_falls_back():
+def test_index_select_dynamic_index_lowers_to_gather():
+    """X22：运行时整数索引的 index_select 已下沉成 Gather（x8 时曾回退）。"""
     backend = _require_npu()
     args = (torch.randn(2, 8), torch.tensor([0, 2]))
     ep = torch.export.export(_IndexSelectDynamic().eval(), args, strict=False)
     plan = partition_exported(ep, backend=backend, cost_aware=False)
-    assert "index_select" in set(plan.fallback_nodes), plan.segments
+    assert not plan.fallback_nodes, plan.segments
+    assert plan.npu_nodes == ["index_select"], plan.segments
+    assert [t for s in plan.segments if s.kind == "npu" for t in s.ir_ops] == ["Cast", "Gather"]
+    assert not plan.runtime_index_fallbacks, plan.runtime_index_fallbacks

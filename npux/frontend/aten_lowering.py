@@ -22,17 +22,16 @@ class LoweringUnsupported(RuntimeError):
 
 
 def _runtime_index_unsupported(op_desc: str) -> LoweringUnsupported:
-    """「运行时整数索引不下沉」的统一显式诊断（X21）。
+    """「运行时整数索引不下沉」的统一显式诊断（X21；X22 起只覆盖剩余索引形态）。
 
-    索引张量若不能静态求值，下沉后会在 IR 里成为 i32 中间张量；整图精度统一
-    （``_norm_dtype``）会把中间端口写成 f16，而 vpux 的 Gather 索引端口只收
-    整数，编译必失败。所以这类节点只能回退 PyTorch——这里给出明确、可检索
-    的原因（以前只是一句「暂不展开」的静默回退）。
+    X22 实测：f16 档里 i32 Parameter、int32 的 Add 中间张量、ArgMax/TopK 的整数输出
+    作为 vpux Gather 的索引端口都能编译并跑对（整图精度统一只动浮点/bool）。所以
+    1 个运行时索引张量与 2D 满秩两索引（设备上算线性索引）都已下沉。这里留给仍然
+    不支持的形态：多索引但索引个数/输入秩超出可线性化范围、且索引含运行期张量。
     """
     return LoweringUnsupported(
-        f"运行时整数索引不下沉：{op_desc} 的索引是运行期张量（静态求值失败）；"
-        "IR 侧 i32 中间张量会被整图精度统一成 f16，vpux Gather 索引端口只收整数，"
-        "该节点回退 PyTorch"
+        f"运行时整数索引不下沉：{op_desc} 的索引是运行期张量，且属于当前不支持的索引形态"
+        "（仅支持 1 个整数索引张量，或 2D 输入的两个满秩整数索引张量）；该节点回退 PyTorch"
     )
 
 
@@ -225,14 +224,25 @@ class _Builder:
 
 
 def _operand(b: _Builder, v, what: str, *, allow_scalar: bool = True) -> str:
-    """FX 节点直接引用；标量/单元素常量变成内存 inline weight。"""
+    """FX 节点直接引用；标量/单元素常量变成内存 inline weight。
+
+    X22：整数节点（``b.int_mode``，如索引链上的 ``idx + 1``）的标量常量必须落成
+    i32 常量——以前一律落 float32，导出时被压成 f16，vpux 判 ``Add(i32, f16)``
+    element type 不一致直接拒。
+    """
     if _is_node(v):
         return v.name
+    int_mode = bool(getattr(b, "int_mode", False))
     if allow_scalar and isinstance(v, (int, float, bool, np.number)):
+        if int_mode:
+            return b.const(np.asarray(int(v), dtype=np.int32).reshape(1), tag=what,
+                           dtype=np.int32)
         return b.const(float(v), tag=what)
     if allow_scalar and hasattr(v, "detach") and hasattr(v, "shape"):
         arr = v.detach().cpu().numpy()
         if arr.size == 1:
+            if int_mode:
+                return b.const(arr.astype(np.int32).reshape(1), tag=what, dtype=np.int32)
             return b.const(arr.astype(np.float32).reshape(1), tag=what)
     raise LoweringUnsupported(f"{what} 不是张量节点或标量: {type(v).__name__}")
 
@@ -579,6 +589,24 @@ def _lower_permute(node, weights):
     if sorted(dims) != list(range(nd)):
         raise LoweringUnsupported(f"permute dims 非合法排列: {dims}")
     b.op("Transpose", [x], attrs={"perm": dims})
+    return b.finish()
+
+
+@register("numpy_T.default", "numpy_T")
+def _lower_numpy_t(node, weights):
+    """`x.T`：dim >= 2 时等价于按维逆序的 permute（1D/0D 是恒等）。
+
+    X22：Falcon 的权重按 [in, out] 存放，`F.linear(x, weight.T)` 在导出图里是
+    `aten.numpy_T` 而不是 `aten.t` / `transpose`，直接映射到已有的 Transpose。
+    """
+    b = _Builder(node, weights)
+    x_val = _arg(node.args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    nd = len(_arg_shape(x_val, "numpy_T 输入"))
+    if nd < 2:
+        _same_shape_copy(b, x)
+        return b.finish()
+    b.op("Transpose", [x], attrs={"perm": list(reversed(range(nd)))})
     return b.finish()
 
 
@@ -1474,6 +1502,22 @@ def _lower_lift_fresh_copy(node, weights):
     """常量张量的 copy_：值直接内联成内存权重，运行时不额外占张量。"""
     b = _Builder(node, weights)
     v = _arg(node.args, node.kwargs, 0, "self")
+    if getattr(b, "mask_mode", False):
+        # X22：Falcon 的掩码链里 `torch.tensor(True)` 导出成常量 bool 的
+        # lift_fresh_copy；数值掩码模式下 True=1，直接把值化成浮点常量内联，
+        # 不能让 bool 权重直通到 f16/f32 端口。
+        arr = None
+        if _is_node(v) and v.name in weights:
+            arr = np.asarray(weights[v.name])
+        elif hasattr(v, "detach"):
+            arr = v.detach().cpu().numpy()
+        if arr is None:
+            raise LoweringUnsupported("lift_fresh_copy 掩码常量来源不可求值")
+        md = np.float16 if b.out_dtype == "float16" else np.float32
+        farr = np.ascontiguousarray((arr != 0).astype(md).reshape(b.out_shape))
+        c = b.const(farr, "lift", dtype=md)
+        b.op("Reshape", [c], attrs={"shape": list(b.out_shape)})
+        return b.finish()
     if _is_node(v):
         _same_shape_copy(b, _operand(b, v, "x"))
     elif hasattr(v, "detach"):
@@ -2416,9 +2460,22 @@ def _lower_index_select(node, weights):
     dim = int(_arg(args, node.kwargs, 1, "dim")) % len(in_shape)
     idx_val = _arg(args, node.kwargs, 2, "index")
     arr = _const_index_array(idx_val, weights)
-    if arr is None:
-        raise _runtime_index_unsupported("index_select")
-    idx = b.const(np.ascontiguousarray(np.asarray(arr).astype(np.int64)), "index", dtype=np.int64)
+    if arr is not None:
+        idx = b.const(np.ascontiguousarray(np.asarray(arr).astype(np.int64)), "index", dtype=np.int64)
+    else:
+        # X22：运行期索引直接下沉。整图精度统一（_norm_dtype）只动浮点和 bool，整数端口
+        # 保得住；f16 档里 i32 Parameter / 整数中间张量（Add / ArgMax / TopK 输出等）
+        # 已实测能被 vpux Gather 的索引端口接受。与 gather / embedding 一致，无条件补
+        # 一次 Convert 到 i32（索引链若被记成浮点也在这里拉回整数）。
+        tval = getattr(idx_val, "meta", {}).get("val") if hasattr(idx_val, "meta") else None
+        dt = _dtype_name(tval)
+        if dt not in ("int64", "int32", "int16", "int8", "uint8", "long", "int"):
+            raise LoweringUnsupported(f"index_select 索引 dtype={dt} 不是整型")
+        idx = _operand(b, idx_val, "index")
+        ishape = _arg_shape(idx_val, "index_select 索引")
+        c = b._tmp("idx32")
+        b.op("Cast", [idx], output=c, attrs={"to": 6}, shape=ishape, dtype="int32")
+        idx = c
     b.op("Gather", [x, idx], attrs={"axis": dim, "batch_dims": 0})
     return b.finish()
 
@@ -3776,12 +3833,13 @@ def _eval_int_const(v, weights, depth: int = 8):
 
 @register("index.Tensor")
 def _lower_index_tensor(node, weights):
-    """`x[i0, i1]`（x 为 2D、两个**常量**整数索引张量）→ 一次 Gather。
+    """``x[i0, i1]`` → Gather。
 
-    语义：``out[p, ...] = x[i0[p], i1[p]]``，索引形状按广播提前算好，
-    线性索引 ``lin = i0 * n1 + i1`` 在 lowering 期就算成常量 i32 权重。
-    只有索引能静态求值时才下沉——运行时整数索引需要 IR 侧保留 i32 中间张量，
-    当前整图精度统一会把它们写成 f16，编译器不接受。
+    - 索引可静态求值：``lin = i0 * n1 + i1`` 在 lowering 期算成常量 i32 权重；
+    - 索引含运行期张量（X22）：1 个索引走 Gather(axis=0)；2D 输入的两个满秩索引
+      在设备上以 i32 算 ``lin = i0 * n1 + i1``（Cast → 乘系数 → Expand 广播 → Add）
+      再 Gather。i32 Parameter / 整数中间张量在 f16 档 IR 里能保住整数端口。
+    - 其余「多索引 + 运行期」形态（非 2D 输入、索引个数 > 2）仍回退并给显式诊断。
     """
     b = _Builder(node, weights)
     args = node.args
@@ -3792,8 +3850,8 @@ def _lower_index_tensor(node, weights):
     if any(v is None for v in idx_list):
         raise LoweringUnsupported("index.Tensor 不支持 None / slice 混合索引")
     xshape = _arg_shape(x_val, "index 输入")
-    if len(idx_list) == 1 and len(xshape) >= 2:
-        # x[idx]：等价 Gather(axis=0)，索引可以是常数也可以是运行期张量
+    if len(idx_list) == 1 and len(xshape) >= 1:
+        # x[idx]：等价 Gather(axis=0)，索引可以是常数也可以是运行期张量（任意秩输入）
         idx_val = idx_list[0]
         x = _operand(b, x_val, "x")
         out_shape = tuple(int(v) for v in b.out_shape)
@@ -3802,46 +3860,86 @@ def _lower_index_tensor(node, weights):
         if const is not None:
             idx_c = b.const(np.asarray(const.reshape(-1), dtype=np.int32), "lin",
                             dtype=np.int32)
+            head = int(np.prod(const.shape))
         else:
             idx_c = _operand(b, idx_val, "idx")
+            idx_shape = _arg_shape(idx_val, "index.Tensor 索引")
             dt = b.dtypes.get(idx_c) or _dtype_name(
                 idx_val.meta.get("val") if hasattr(idx_val, "meta") else None)
             if dt not in ("int32", "int64"):
                 raise LoweringUnsupported(f"index.Tensor 索引 dtype={dt} 不是整型")
             if b.dtypes.get(idx_c) in ("float16", "float32") or b.dtypes.get(idx_c) is None:
                 c = b._tmp("idx32")
-                b.op("Cast", [idx_c], output=c, attrs={"to": 6}, dtype="int32")
+                b.op("Cast", [idx_c], output=c, attrs={"to": 6},
+                     shape=idx_shape, dtype="int32")
                 idx_c = c
+            head = int(np.prod(idx_shape))
         gth = b._tmp("gth")
-        head = int(np.prod(const.shape)) if const is not None else out_shape[0]
         gshape = (head,) + row_shape
-        if len(row_shape) > 1 or out_shape[:1] != gshape[:1] or out_shape != gshape:
+        if out_shape != gshape:
             b.op("Gather", [x, idx_c], gth, attrs={"axis": 0, "batch_dims": 0}, shape=gshape)
             b.op("Reshape", [gth], attrs={"shape": list(out_shape)})
         else:
             b.op("Gather", [x, idx_c], attrs={"axis": 0, "batch_dims": 0}, shape=gshape)
         return b.finish()
+    any_runtime = any(_eval_int_const(v, weights) is None for v in idx_list)
     if len(idx_list) != 2:
+        if any_runtime:
+            raise _runtime_index_unsupported("index.Tensor（多索引形态）")
         raise LoweringUnsupported("index.Tensor 只支持 1~2 个整数索引张量")
     if len(xshape) != 2:
+        if any_runtime:
+            raise _runtime_index_unsupported(f"index.Tensor（{len(xshape)}D 输入两索引）")
         raise LoweringUnsupported(f"index.Tensor 仅支持 2D 输入，收到 {xshape}")
     n0, n1 = int(xshape[0]), int(xshape[1])
     out_shape = tuple(int(v) for v in b.out_shape)
     i0 = _eval_int_const(idx_list[0], weights)
     i1 = _eval_int_const(idx_list[1], weights)
-    if i0 is None or i1 is None:
-        raise _runtime_index_unsupported("index.Tensor")
-    i0b = np.broadcast_to(i0, out_shape)
-    i1b = np.broadcast_to(i1, out_shape)
-    lin = (i0b.astype(np.int64) * n1 + i1b.astype(np.int64)).reshape(-1)
     x = _operand(b, x_val, "x")
     x_flat = b._tmp("xf")
     b.op("Reshape", [x], x_flat, attrs={"shape": [n0 * n1]}, shape=(n0 * n1,))
-    idx_c = b.const(lin.astype(np.int32), "lin", dtype=np.int32)
-    gth = b._tmp("gth")
-    b.op("Gather", [x_flat, idx_c], gth, attrs={"axis": 0, "batch_dims": 0},
-         shape=(int(lin.size),))
-    b.op("Reshape", [gth], attrs={"shape": list(out_shape)})
+    if i0 is not None and i1 is not None:
+        i0b = np.broadcast_to(i0, out_shape)
+        i1b = np.broadcast_to(i1, out_shape)
+        lin = (i0b.astype(np.int64) * n1 + i1b.astype(np.int64)).reshape(-1)
+        idx_c = b.const(lin.astype(np.int32), "lin", dtype=np.int32)
+        gth = b._tmp("gth")
+        b.op("Gather", [x_flat, idx_c], gth, attrs={"axis": 0, "batch_dims": 0},
+             shape=(int(lin.size),))
+        b.op("Reshape", [gth], attrs={"shape": list(out_shape)})
+        return b.finish()
+    # X22：至少一方是运行期索引。常数一方直接广播成 out_shape 的 i32 常量；运行期
+    # 一方 Cast 到 i32 → 乘系数（i0 乘 n1）→ 显式 Expand 到 out_shape，最后 Add。
+    parts: list[str] = []
+    for val, scale in ((idx_list[0], n1), (idx_list[1], 1)):
+        carr = _eval_int_const(val, weights)
+        if carr is not None:
+            arr = np.broadcast_to(np.asarray(carr, dtype=np.int64), out_shape) * scale
+            parts.append(b.const(np.ascontiguousarray(arr.astype(np.int32)),
+                                 "lin", dtype=np.int32))
+            continue
+        t = _tensor_node(val, "index.Tensor 索引")
+        dt = _dtype_name(t.meta.get("val") if hasattr(t, "meta") else None)
+        if dt not in ("int64", "int32", "int16", "int8", "uint8", "long", "int"):
+            raise LoweringUnsupported(f"index.Tensor 索引 dtype={dt} 不是整型")
+        ishape = _arg_shape(t, "index.Tensor 索引")
+        cur = _operand(b, t, "idx")
+        c = b._tmp("idx32")
+        b.op("Cast", [cur], output=c, attrs={"to": 6}, shape=ishape, dtype="int32")
+        cur = c
+        if scale != 1:
+            sn = b.const(np.asarray(scale, dtype=np.int32), "scale", dtype=np.int32)
+            m = b._tmp("mul")
+            b.op("Mul", [cur, sn], output=m, attrs={}, shape=ishape, dtype="int32")
+            cur = m
+        parts.append(_expand_to(b, cur, ishape, out_shape, dtype="int32"))
+    if len(parts) == 2:
+        lin = b._tmp("lin")
+        b.op("Add", [parts[0], parts[1]], output=lin, attrs={}, shape=out_shape, dtype="int32")
+        lin_name = lin
+    else:
+        lin_name = parts[0]
+    b.op("Gather", [x_flat, lin_name], attrs={"axis": 0, "batch_dims": 0}, shape=out_shape)
     return b.finish()
 
 

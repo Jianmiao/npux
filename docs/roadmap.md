@@ -2324,3 +2324,23 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 **验收**：`bench/x21_decoder_sweep.py` **8/8 单段全 NPU 0 回退**（cos ≥ 0.9999997、maxabs ≤ 3.2e-4，`docs/x21_decoder_sweep.json`）；`tests/test_xpu_x21_decoder_sweep.py` 12 项；全量 **338 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表 330→**334**。报告 `docs/x21_decoder_sweep_2026-12-18.md`。
 
 **遗留（X22 候选）**：`t5_encoder` 的 vpux `TileActShaveKernelTask` / vertical-fusion 限制继续留档；运行时整数索引真要下沉需后端支持 i32 激活通道（不让 `_norm_dtype` 拍成 f16）；decoder 扫用 2 层以内微型随机权重，长上下文/多层形状桶化与性能对标未做。
+
+
+## X22（2026-12-19）运行时整数索引下沉 + decoder 类架构第二轮
+
+**动机**：X21 把「运行时整数索引不下沉」做成显式诊断；微图实证显示 f16 档下 Graph 的 i32 Parameter / int Add 中间张量 / ArgMax·TopK 输出本来就能编译通过（`ir_export._norm_dtype` 只统一 float/bool，整数端口原样保留），于是真正把索引下沉。同时继续把 decoder 家族里前向写法最远的六个架构搬上单段全 NPU。
+
+**X22-1 运行时整数索引下沉**（`aten_lowering.py`）：
+- `_lower_index_select`：运行时索引 → 校验整型 → `Cast(to=6, shape=idx_shape, dtype="int32")` → `Gather(axis=dim, batch_dims=0)`；
+- `_lower_index_tensor` 单索引分支放宽到任意秩（`x[i0, 2]` 被拆成 `select` 后剩 1D 的 `index.Tensor` 也能接），const/运行期统一 `head=prod(idx_shape)`、`out_shape != gshape` 时补 Reshape；
+- `_lower_index_tensor` 两索引分支：含运行期索引时设备端算 `lin = i0*n1 + i1`（常数一方广播成 i32 常量，运行期一方 `Cast(to=6)` → 可选 `Mul` → `Expand` → `Add`），x Reshape 成 `(n0*n1,)` 后 `Gather(axis=0)`；
+- `_operand` 增加 `int_mode` 分支：整数节点的标量常量落成 int32（否则 `idx+1` 被压 f16，vpux 报 `element type 不一致` / `VclError vclExecutableCreate failed: INVALID_ARGUMENT`）；
+- 剩余形态（3D 输入两索引 / 多索引）保留 `_runtime_index_unsupported` 诊断。实测 8 种写法全部 0 fallback、无 compile_errors、maxabs ≤ 5.3e-4；新测试 `tests/test_xpu_x22_runtime_index.py` 13 项；旧 `test_xpu_x8_shape.py::test_index_select_dynamic_index_falls_back` 更新为 `..._lowers_to_gather`（断言 `Cast + Gather`）。
+
+**X22-2 decoder 架构第二轮**（`bench/x22_decoder_sweep.py`）：
+- `gemma_l1`（126 节点，cos 0.9999998，maxabs 3.42e-3）、`gpt_neox_l1`（96，0.9999999，2.28e-4）、`phi_l1`（105，0.9999999，2.29e-4）、`cohere_l1`（123，0.9999998，2.95e-4）、`stablelm_l1`（105，0.9999999，2.53e-4）、`falcon_l1`（87，0.9999999，1.80e-4）——**6/6 单段全 NPU 0 回退**；
+- Falcon 三处：① transformers 5.5.4 `create_causal_mask` 见 `and_mask_function` 走 `torch.vmap`，导出图留 `_add_batch_dim`/`_remove_batch_dim`/`_vmap_increment_nesting`/`lazy_load_decompositions` 等 functorch 节点 → `torch_export._force_no_vmap_masks()` 只在 export 调用期间把 `masking_utils.ALL_MASK_ATTENTION_FUNCTIONS` 包一层强制 `use_vmap=False`，`finally` 原样还原（非 vmap 分支 `ep.module()` 与 eager 输出 maxabs 0.0）；② 权重按 `[in,out]` 存，`weight.T` 导出成 `aten.numpy_T` → 新增 `_lower_numpy_t`（dim≥2 落 `Transpose(perm=reversed(range(nd)))`）；③ 非 vmap 掩码链常量 True 是 `lift_fresh_copy(bool常量) → detach_ → to`：`_MASK_USERS` 补 `lift_fresh_copy`/`detach_`/`detach`，`_lower_lift_fresh_copy` 在 `mask_mode` 下把 bool 常量化成 0/1 浮点常量内联；新测试 `tests/test_xpu_x22_decoder_sweep.py` 8 项（6 架构 + numpy_T + vmap 表还原）。
+
+**验收**：`bench/x22_decoder_sweep.py` **6/6 单段全 NPU 0 回退**（`docs/x22_decoder_sweep.json`）；全量 **357 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表 334→**336**（`numpy_T` 两别名）。报告 `docs/x22_runtime_index_decoder_2026-12-19.md`。
+
+**遗留（X23 候选）**：Falcon 的 MQA / `new_decoder_architecture=True` / `alibi=True` 变体还各有少量回退（`index`/`lift_fresh_copy` 常量 tuple/dict 取值、`broadcast_to`、alibi 的 `to`/`mul`/`reshape` 链）；`t5_encoder` 的 vpux `TileActShaveKernelTask` 限制继续留档；decoder 扫用 1 层微型随机权重，长上下文/多层形状桶化与性能对标未做。
