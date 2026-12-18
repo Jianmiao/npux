@@ -17,6 +17,7 @@ if _PLUGIN_DIR not in sys.path:
     sys.path.insert(0, _PLUGIN_DIR)
 
 import npux_plugin_runtime as npr  # noqa: E402
+from npux_generic_torch import NPUXGenericTorchRunner  # noqa: E402
 
 
 def _checkpoint_choices():
@@ -236,6 +237,7 @@ NODE_CLASS_MAPPINGS = {
     "NPUXSetMode": NPUXSetMode,
     "NPUXSampler": NPUXSampler,
     "NPUXStatus": NPUXStatus,
+    "NPUXGenericTorchRunner": NPUXGenericTorchRunner,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -243,4 +245,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "NPUXSetMode": "NPUX 推理模式切换",
     "NPUXSampler": "NPUX KSampler",
     "NPUXStatus": "NPUX 状态",
+    "NPUXGenericTorchRunner": "NPUX 通用 Torch 子模块",
 }

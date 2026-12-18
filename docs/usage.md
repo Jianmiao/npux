@@ -71,6 +71,44 @@ D:\ComfyUI_windows_portable_intel\python_embeded\python.exe bench\poc_torch_expo
 
 判据：`Gemm/Relu/ReduceMean/Add` 切进 NPU 段，`sin` 自动回退 PyTorch，混合输出 cos ≥ 0.99999。
 
+#### 3.2.1 `torch.compile(backend="npux")`（X5 自动一步接入）
+
+适合已有 PyTorch 模型/ComfyUI 子模块，希望不改 forward 代码就直接让能下沉的算子走 NPU、
+其余算子留在 PyTorch XPU/CPU：
+
+```python
+import npux.frontend.torch_compile_backend  # 导入即注册 backend="npux"
+cm = torch.compile(model.eval(), backend="npux")
+y = cm(x)
+```
+
+XPU 回退可显式指定（ComfyUI embedded torch+xpu 环境实测）：
+
+```python
+cm = torch.compile(model.eval(), backend="npux", options={"fallback_device": "xpu"})
+```
+
+- 两种形态并存：
+  - 显式稳定：`TorchExportRunner.from_module(model, (x,), fallback_device="auto")`
+    （支持动态 shape 分桶、权重零副本、磁盘零写入、逐段 trace）；
+  - 自动一步：`torch.compile(model, backend="npux")`，backend 内部复用同一套
+    ATen lowering / 切分 / `TorchExportRunner`。
+- 捕获/重写/导出/编译失败或 NPU 不可用时自动退回原 FX GraphModule eager 执行，
+  原因记录在 `last_compile_summary()` / `compile_history()`。
+- 权重只保持原始张量的 host 共享视图，不写 `weights.bin`、不生成 QDQ、不调用
+  ONNX/OpenVINO runtime；`summary()` 中 `disk_weight_bytes_written=0`。
+- ComfyUI 通用节点：`NPUXGenericTorchRunner`（`comfy_plugin/ComfyUI-NPUX/npux_generic_torch.py`），
+  先 `register_torch_submodule(name, module, (example,))` 注册普通图像子模块，再在画布上接
+  `IMAGE → NPUX 通用 Torch 子模块 → IMAGE`；SDXL `SDXLThinRuntime` 路径保持独立不动。
+- 验收演示（ComfyUI embedded torch+xpu）：
+
+```powershell
+D:\ComfyUI_windows_portable_intel\python_embeded\python.exe bench\x5_comfyui_npux_demo.py
+```
+
+本机实测：`NPU → XPU(sin) → NPU`，cos=0.999999946，maxabs=4.12e-4，events=1，
+`disk_weight_bytes_written=0`。
+
 ### 3.3 通用 WeightPack CLI（原生 IR graph.json → 校验 → 自动路由运行）
 
 ```powershell

@@ -65,6 +65,23 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
    - 可单独放在画布上执行，同时返回 `STRING` 输出与 UI 文本（池大小、LoRA、keep_heavy、
      hybrid 切分、驻留图数量、日志路径）
 
+5. **NPUX 通用 Torch 子模块** `NPUXGenericTorchRunner`
+   - 输入 `IMAGE`（ComfyUI BHWC），内部转 NCHW 执行已注册的普通 `torch.nn.Module`
+     图像子模块，再转回 BHWC 输出 `IMAGE` 与 `STATUS` JSON
+   - 支持 `method=export_runner`（显式 `TorchExportRunner`，失败安全降级）与
+     `method=torch_compile`（`torch.compile(backend="npux")`）；`fallback_device`
+     可选 `auto/cpu/xpu`，非 NPU 算子留在 PyTorch XPU/CPU 执行
+   - 不依赖 ONNX/OpenVINO runtime，不写 `weights.bin`/QDQ 权重副本，权重共享原张量
+   - 使用前在任意自定义节点或脚本里注册子模块（示例见 `npux_generic_torch.py` 顶部注释）：
+
+```python
+from npux_generic_torch import register_torch_submodule
+register_torch_submodule("my_filter", MyImageFilter().eval(),
+                         (torch.randn(1, 3, 64, 64),))
+```
+
+   - 现有 SDXL `SDXLThinRuntime` 路径保持不变；通用节点与它互不依赖。
+
 ## 推荐工作流
 
 `NPUX SDXL 共享池加载器` →

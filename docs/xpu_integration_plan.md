@@ -161,7 +161,7 @@ ATen FX 图（torch.export / Dynamo）
 - 含 `if`/循环或导出断裂的模型能稳定走 fallback，不崩溃；
 - 未知算子/非法输入给出可读错误或自动回退，不产生静默错误结果。
 
-### X5 — 自动接入层（torch.compile backend 与工具适配）
+### X5 — 自动接入层（torch.compile backend 与工具适配）【已完成；报告 `docs/x5_compile_backend_report_2026-12-18.md`】
 
 目标：把「XPU 适配的代码自动用上 NPU」做成可复制接入方式。
 
