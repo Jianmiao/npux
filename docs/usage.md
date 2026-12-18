@@ -109,6 +109,22 @@ D:\ComfyUI_windows_portable_intel\python_embeded\python.exe bench\x5_comfyui_npu
 本机实测：`NPU → XPU(sin) → NPU`，cos=0.999999946，maxabs=4.12e-4，events=1，
 `disk_weight_bytes_written=0`。
 
+#### 3.2.2 X6 回归矩阵（CPU/XPU fallback × 四基准 × 静态/动态 shape）
+
+```powershell
+# CPU fallback（仓库 venv，torch 2.14.1+cpu）
+.\.venv\Scripts\python.exe bench\torch_xpu_matrix.py --fallbacks cpu --iters 5
+# CPU + XPU fallback（ComfyUI embedded，torch 2.13.0+xpu）
+D:\ComfyUI_windows_portable_intel\python_embeded\python.exe bench\torch_xpu_matrix.py `
+    --fallbacks cpu,xpu --iters 5 --json docs\x6_matrix_2026-12-18.json
+```
+
+- 16 格 = 2 fallback（cpu/xpu）× 4 模型 × 2 模式（static batch=2 / dynamic batch=2→1→3）；
+  每格检查 cos ≥ 0.9999、maxabs ≤ 5e-3、NPU 节点 > 0、权重 host 共享零拷贝、磁盘权重写入 0，
+  并记录冷编译耗时、首次调用、稳态耗时、边界/staging 开销与纯 fallback eager 基线。
+- 本机实测全部 **16/16 OK**：cos 0.999999634–0.999999949，maxabs 2.61e-4–1.99e-3；
+  static events=1、dynamic events=3。详细表见 `docs/xpu_integration_report_2026-12-18.md`。
+
 ### 3.3 通用 WeightPack CLI（原生 IR graph.json → 校验 → 自动路由运行）
 
 ```powershell
@@ -183,12 +199,12 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
 |---|---|
 | 运行路径 | 自研 NPU 执行（VCL 编译 + Level Zero `ZE_extension_graph`）；CPU 自研执行器；SDXL 并行 GPU 分支走 PyTorch XPU；全程不 import/不加载 OpenVINO runtime 或外部图推理 runtime |
 | 权重格式 | `.safetensors` / `.pth` / `.gguf` 统一 `nf.load()`；原生 IR（`GraphBuilder` / `graph.json`）；`torch.export` 桥接；WeightPack 自包含包（`pack.json + weights.bin + blobs + ir`）；`NativeWeightSource` 原生挂载（无 `weights.bin`） |
-| 已验证模型 | 历史五模型回归与 G6 24/24 为 ONNX 清理前记录；清理后保留 SDXL 23 段整条 UNet 全 NPU、LLM WeightPack + KV cache 与原生 IR 单测 102 项全绿 |
+| 已验证模型 | 历史五模型回归与 G6 24/24 为 ONNX 清理前记录；清理后保留 SDXL 23 段整条 UNet 全 NPU、LLM WeightPack + KV cache、XPU 生态接入 X1–X6 矩阵 16/16 与原生 IR 单测 148 项全绿 |
 | 路由 | 手选 `cpu`/`npu`/混合 plan；`--plan auto` 走 S5 代价模型；未知模型自动 profile + `model_fingerprint` 指纹校验缓存；失败自动回退（默认 cpu，`--fallback none` 关闭） |
 | 算子与异常 | CPU 执行器 73 个算子（含 19 个长尾：Reduce*/激活*/InstanceNorm/LRN/ConstantOfShape/Trilu/ArgMax/ArgMin/TopK/Resize 等）；IR 导出 39 类；显式回退/拒绝记录；`abs_relu` 探针实测自动切成 cpu(Abs)→npu(Relu)→cpu(Abs)→npu(Add) |
 | 动态 shape / 控制流 | 动态 batch/seq 按桶编译复用；shape 链静态折叠；控制流静态 IR 导出显式拒绝 |
 | SDXL / ComfyUI | `SDXLThinRuntime` + WeightPack + SegmentGraph 薄适配；插件 prestartup、共享 5.12GB 池、纯 GPU / NPU / NPU+GPU 并行切换；1080×1920 240×135 latent |
-| 回归与自检 | `bench/selfcheck.py`（单测 + torch.export PoC，`--full` 加 mlp_e2e）；`pytest tests` 102 项 |
+| 回归与自检 | `bench/selfcheck.py`（单测 + torch.export PoC，`--full` 加 mlp_e2e）；`pytest tests` 148 项；`bench/torch_xpu_matrix.py` X6 矩阵 16/16 |
 
 ## 6. 已知不支持 / 严格边界
 
@@ -225,7 +241,7 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
 ## 8. 自检与排障
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests                  # 102 passed
+.\.venv\Scripts\python.exe -m pytest tests                  # 148 passed
 .\.venv\Scripts\python.exe bench\selfcheck.py --full        # 单测 + torch.export PoC + mlp_e2e
 ```
 

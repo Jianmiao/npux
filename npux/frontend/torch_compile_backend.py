@@ -322,7 +322,8 @@ def npux_backend(gm, example_inputs, **options):
                         {
                             "weight_placeholders": len(weight_positions),
                             "user_placeholders": len(user_positions),
-                            "compile_total_ms": round(
+                            # backend 回调本身耗时（不含延迟到首次运行期的 export/compile）
+                            "backend_callback_ms": round(
                                 (time.perf_counter() - t0) * 1000.0, 3
                             ),
                         },

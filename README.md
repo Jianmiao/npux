@@ -1,6 +1,6 @@
 # NPUX — Intel NPU × XPU 自建推理后端
 
-[![tests](https://img.shields.io/badge/tests-102%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![tests](https://img.shields.io/badge/tests-148%20passed-brightgreen)](https://github.com/Jianmiao/npux)
 [![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
 
 NPUX 是一个面向 Intel Meteor Lake 平台的自研推理后端：核心路径绕开 OpenVINO runtime，
@@ -45,9 +45,9 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | SDXL + ComfyUI | SDXL 23 段整条 UNet 全 NPU；共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
 | 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关）；Swin-T shape 链折叠通过 |
 | KV cache | llama/qwen 构造器与 WeightPack 会话支持增量解码与显式 cache 张量 |
-| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 102 项为门禁 |
+| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 148 项为门禁 |
 | PyTorch 图接入 PoC | `torch.export` ATen 图自动切 NPU 子图 + PyTorch XPU/CPU 回退，TinyNet 实测 NPU→XPU→NPU cos=0.99999994（`docs/poc_torch_export_npu_2026-12-18.md`） |
-| XPU 生态接入 X1–X5 | ATen lowering 注册表 + `TorchExportRunner` 产品化（动态分桶/混合段/权重零副本）+ `torch.compile(backend="npux")` 自动接入 + ComfyUI 通用子模块节点 |
+| XPU 生态接入 X1–X6 | ATen lowering 注册表 + `TorchExportRunner` 产品化（动态分桶/混合段/权重零副本）+ `torch.compile(backend="npux")` 自动接入 + ComfyUI 通用子模块节点；X6 矩阵 CPU/XPU × 四基准 × 静态/动态 **16/16** 全绿 |
 | blob 兼容预检 | `npux.compat.check_blob()`，编译前拦版本不匹配 |
 
 ### 实测结果（本机，非对外基准）
@@ -55,7 +55,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - 五模型 NPU 延迟（min of 7）：resnet18 3.40 ms、mobilenetv2 2.27 ms、bert 15.57 ms、
   whisper-tiny 33.73 ms、qwen2.5-0.5b prefill 39.24 ms，cos 全部 ≥0.99998。
 - G6 泛化矩阵（ONNX 清理前历史记录，`--reps 3`，62.47s）：**24/24 cells 全绿**；清理后 ONNX 入口、
-  相关资产与基准脚本已删除，当前回归以单测 102 项为准。
+  相关资产与基准脚本已删除，当前回归以单测 148 项为准。
 - SDXL 1080×1920，8 步（ComfyUI 0.19.3）：纯 GPU API wall 159.44 s、采样约 131 s；
   NPU+GPU 并行 API wall **134.95 s**、采样合计 **97.35 s**（稳态约 11.9 s/步），
   成图对纯 GPU PSNR 25.95 dB；10 步并行 API wall **155.56 s**、采样 117.41 s。
@@ -64,9 +64,10 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - G4 原生挂载：mobilenetv2 导出 2.63s、无 6.98MB `weights.bin`、cos=0.99999153；
   SDXL 1672 权重/5.12GB 挂载 init 4.55s（1632 权重直拷 4.48GB、40 权重转置、峰值临时 56.3MB）；
   Qwen3.5-4B GGUF（q4_k+f32）挂载子图 cos=0.99999992，NPU/XPU 共用池 maxabs=6.1e-5。
-- 测试：`.\.venv\Scripts\python.exe -m pytest tests` → **102 passed**。
+- 测试：`.\.venv\Scripts\python.exe -m pytest tests` → **148 passed**。
 - PyTorch 图接入 PoC：`torch.export` 抓 ATen 图，`Gemm/Relu/ReduceMean/Add` 下沉 NPU，`aten.sin` 自动回退到 PyTorch XPU（ComfyUI torch 2.13.0+xpu）或 CPU；实测 trace 为 NPU→XPU→NPU，cos=0.99999994，权重只在内存编译、不写 `weights.bin`。记录见 `docs/poc_torch_export_npu_2026-12-18.md`。
 - XPU 生态接入（X5）：`torch.compile(model, backend="npux", options={"fallback_device": "xpu"})` 在 ComfyUI embedded torch+xpu 跑通 `NPU → XPU(sin) → NPU`（cos=0.999999946，maxabs=4.12e-4，events=1，权重 host 共享、磁盘写入 0）；通用子模块 `Conv2d+ReLU` 走 NPU、cos=0.999999954。演示：`bench/x5_comfyui_npux_demo.py`。
+- XPU 生态接入（X6 矩阵）：`bench/torch_xpu_matrix.py` 在 ComfyUI embedded torch 2.13.0+xpu 跑 CPU/XPU fallback × TinyNet/TinyConvBlock/TinyResBlock/TinyDecoderBlock × 静态/动态 shape **16/16 cells 全绿**；cos 0.999999634–0.999999949，maxabs ≤0.00199，权重 host 共享/临时拷贝 0 B/磁盘写入 0 B；结果 `docs/x6_matrix_2026-12-18.json`，报告 `docs/xpu_integration_report_2026-12-18.md`。
 - 清理：自研 OpenCL GPU 后端与离线 QDQ 实验已移除（`docs/cleanup_gpu_qdq_2026-12-18.md`）；
   ONNX 前端 / `.onnx` 加载分支 / Qwen3.5 ONNX 图生成链路 / 相关测试、文档与资产已移除
   （`docs/cleanup_onnx_2026-12-18.md`）；设备收敛为 CPU/NPU，SDXL 并行保留 PyTorch XPU。
@@ -84,6 +85,17 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | G7 | README/使用指南、支持/不支持清单、三行示例 | 本文 + `docs/usage.md` |
 | 清理 | 删除自研 OpenCL GPU 后端与离线 QDQ 实验，保留 SDXL PyTorch XPU 并行 | `docs/cleanup_gpu_qdq_2026-12-18.md` |
 
+## XPU 生态接入 X1–X6（2026-12-18 全部完成）
+
+| 项 | 内容 | 记录 |
+|---|---|---|
+| X1 | ATen lowering 注册表 + 三基准模型（TinyConvBlock 6/6、TinyResBlock 7/7、TinyDecoderBlock 24/24 全 NPU），逐 op 能力检查/回退原因 | `docs/x1_lowering_report_2026-12-18.md` |
+| X2 | `TorchExportRunner 2.0`：参数预置、fallback 整段 FX 执行、边界 staging 与 `last_trace`、进程内编译缓存、失败全 fallback | `docs/x2_runner_report_2026-12-18.md` |
+| X3 | 权重/内存约束：host 共享视图零副本、非连续临时拷贝编译后释放、磁盘零权重写入、dtype 守卫 | `docs/x3_weights_memory_report_2026-12-18.md` |
+| X4 | 动态 shape 分桶与缓存、超桶回退、控制流 eager 回退、静态 runner 可读错误、边界语义 | `docs/x4_dynamic_report_2026-12-18.md` |
+| X5 | `torch.compile(model, backend="npux")` 自动接入、失败安全回退、ComfyUI 通用节点 `NPUXGenericTorchRunner`、embedded XPU `NPU→XPU→NPU` | `docs/x5_compile_backend_report_2026-12-18.md` |
+| X6 | `bench/torch_xpu_matrix.py`：CPU/XPU × 四基准 × 静态/动态 **16/16** 全绿；矩阵 JSON 与收口报告 | `docs/xpu_integration_report_2026-12-18.md` |
+
 ## 安装与跑通
 
 环境要求：Windows + Intel Meteor Lake NPU（已安装 NPU 驱动）；Python ≥ 3.10。
@@ -94,7 +106,7 @@ cd npux
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,formats,hf]"
 .\.venv\Scripts\python.exe examples\mlp_e2e.py          # 最小端到端 + numpy 对拍
-.\.venv\Scripts\python.exe -m pytest tests               # 102 passed
+.\.venv\Scripts\python.exe -m pytest tests               # 148 passed
 ```
 
 运行时（`npux/`、`examples/`、`tests/`）不 import、不加载 OpenVINO runtime 或任何外部图推理 runtime。
@@ -232,8 +244,11 @@ NPU 输出余弦均 ≥0.999984。历史外部 runtime 对照脚本与结果已�
 .\.venv\Scripts\python.exe bench\p2_formats.py            # 四格式端到端
 .\.venv\Scripts\python.exe bench\g6_matrix.py --reps 3    # G6 泛化回归矩阵（24 cells）
 .\.venv\Scripts\python.exe bench\selfcheck.py             # 快检
-.\.venv\Scripts\python.exe bench\selfcheck.py --full      # 全量自检（含 G6 矩阵，发布闸）
-.\.venv\Scripts\python.exe -m pytest tests                # 102 项
+.\.venv\Scripts\python.exe bench\selfcheck.py --full      # 全量自检（发布闸）
+.\.venv\Scripts\python.exe -m pytest tests                # 148 项
+.\.venv\Scripts\python.exe bench\torch_xpu_matrix.py --fallbacks cpu --iters 5
+D:\ComfyUI_windows_portable_intel\python_embeded\python.exe bench\torch_xpu_matrix.py --fallbacks cpu,xpu --iters 5 --json docs\x6_matrix_2026-12-18.json
+D:\ComfyUI_windows_portable_intel\python_embeded\python.exe bench\x5_comfyui_npux_demo.py
 ```
 
 每个基准脚本会落一份同名 `.json`，数字以文件为准；进度与取舍记录在
@@ -255,7 +270,7 @@ comfy_plugin/
   ComfyUI-NPUX/     ComfyUI 插件：prestartup、节点、配置模板（SDXL GPU 分支走 PyTorch XPU）
 bench/              可复现脚本与结果（含 g6_matrix.py）
 docs/               usage、roadmap、goal、generalization_plan、g1–g6 验收记录、coverage_gap、performance
-tests/              102 项单测
+tests/              148 项单测
 ```
 
 ## 已知限制
@@ -268,6 +283,11 @@ tests/              102 项单测
 - Meteor Lake NPU **不支持动态 shape**，必须 bucketing；桶外默认回 CPU；If/Loop/Scan 走 CPU 回退。
 - `GridSample` / `NonZero` / `NonMaxSuppression` 为 NPU 硬限制；blob 只能用同一代编译器产
   （compatibility_string `compiler=8.4;npu=3720`）；NPU IO 不吃 int64，边界统一转 int32 再转回。
+- `torch.compile` 捕获遵循 PyTorch 设备规则：模型权重在 CPU 而输入为 XPU 张量时会先报设备不匹配；
+  推荐 CPU 输入 + `options={"fallback_device": "xpu"}`（已实测），或模型与输入同设备后再编译。
+- 四基准是毫秒级微型模型：NPU 段稳态约 0.9–2.4 ms、边界开销约 0.02–0.58 ms、staging 峰值 96 B–6 KB，
+  该量级下纯 CPU/XPU eager 仅 0.06–1.1 ms，延迟优势不成立（受 NPU 调度/同步地板支配），真实收益应在
+  大模型上验证；本矩阵的门禁是正确性、零权重副本/零磁盘写入与稳定回退，不宣称微型模型加速。
 - 自研 OpenCL GPU 后端与离线 QDQ 实验已移除：`device="gpu"` 不再支持，默认路径不会生成 int8 权重副本；
   SDXL 并行中的 GPU 分支仍走 PyTorch XPU。ONNX 入口、`.onnx` 加载、ONNX 版 Qwen3.5 图生成与全部 `.onnx`
   资产已删除；外部模型请走原生 IR（`GraphBuilder`）或 PyTorch `torch.export` 桥接。

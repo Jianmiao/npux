@@ -187,7 +187,7 @@ ATen FX 图（torch.export / Dynamo）
 - 至少一个真实 ComfyUI embedded python（torch+xpu）脚本跑通 `NPU → XPU → NPU`；
 - 文档给出 3 行可复制接入示例，不要求用户安装 ONNX/OpenVINO runtime。
 
-### X6 — 回归、性能与收口报告
+### X6 — 回归、性能与收口报告【已完成；报告 `docs/xpu_integration_report_2026-12-18.md`，数据 `docs/x6_matrix_2026-12-18.json`】
 
 目标：把结果固化为门禁与可复跑数据。
 
