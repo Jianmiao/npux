@@ -621,10 +621,26 @@ def _lower_cat(node, weights):
     if not isinstance(seq, (list, tuple)) or not seq:
         raise LoweringUnsupported("cat 输入不是非空序列")
     inputs = []
+    kept_shapes = []
+    dim_raw = int(_arg(args, node.kwargs, 1, "dim", 0))
     for v in seq:
+        # 空常量（GPT-2 的 `past_key_values` 初值就是 shape [0]）在 Concat 里是恒等项，
+        # 留着会被 vpux 判成「rank 不一致」（[0] vs [2,4,16,16]）。
+        try:  # 空常量判定是尽力而为，求值失败不影响正常 Concat
+            arr = _eval_int_const(v, weights) if _is_node(v) else None
+        except Exception:
+            arr = None
+        if arr is not None and np.asarray(arr).size == 0:
+            continue
         inputs.append(_operand(b, v, "cat 输入"))
-    dim = int(_arg(args, node.kwargs, 1, "dim", 0))
-    first_shape = _arg_shape(seq[0], "cat 输入")
+        kept_shapes.append(_arg_shape(v, "cat 输入"))
+    if not inputs:
+        raise LoweringUnsupported("cat 全为空常量")
+    if len(inputs) == 1:
+        _same_shape_copy(b, inputs[0])
+        return b.finish()
+    dim = dim_raw
+    first_shape = kept_shapes[0]
     if first_shape:
         dim = dim % len(first_shape)
     b.op("Concat", inputs, attrs={"axis": dim})
@@ -3487,12 +3503,28 @@ def _eval_int_const(v, weights, depth: int = 8):
         shape = _arg(a, kw, 1, "shape")
         shape = [int(x) for x in _dims(shape, "eval reshape")]
         return base.reshape(shape)
+    if key in ("empty.memory_format", "empty.default", "new_empty.default", "new_empty"):
+        # 只认「零元素」的空张量（GPT-2 的 past_key_values 初值）；空张量里的值是垃圾，
+        # 非零元素的情况下求值没有意义，直接放弃。
+        arg_i = 1 if key.startswith("new_empty") else 0
+        size = [int(x) for x in _dims(_arg(a, kw, arg_i, "size"), "eval empty")]
+        if int(np.prod(size)) != 0:
+            return None
+        return np.zeros(size, dtype=np.float32)
     if key in ("expand.default", "expand"):
         base = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
         if base is None:
             return None
         size = [int(x) for x in _dims(_arg(a, kw, 1, "size"), "eval expand")]
-        return np.broadcast_to(base, tuple(size)).copy()
+        # expand 里的 -1 是「保留原维度」（PyTorch 语义），numpy 的 broadcast_to 不认
+        target = []
+        for j, dim_v in enumerate(size):
+            src_axis = base.ndim - (len(size) - j)
+            if dim_v == -1 and 0 <= src_axis < base.ndim:
+                target.append(int(base.shape[src_axis]))
+            else:
+                target.append(dim_v)
+        return np.broadcast_to(base, tuple(target)).copy()
     if key in ("t.default", "t", "transpose.int"):
         base = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
         if base is None:

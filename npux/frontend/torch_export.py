@@ -1668,7 +1668,25 @@ class TorchExportRunner:
 
         if isinstance(arg, Node):
             if arg.name not in env:
-                raise TorchExportError(f"运行时缺少占位值 {arg.name}")
+                # 被吸收的节点（典型：split/chunk 只把 getitem 切出来，自身不产出）
+                # 万一还有 fallback 路径要它的值，就在这儿按需补算一次，而不是直接报错。
+                node = self._nodes_by_name.get(arg.name)
+                if node is not None and node.op == "call_function":
+                    guard = getattr(self, "_materializing", None)
+                    if guard is None:
+                        guard = self._materializing = set()
+                    if arg.name in guard:
+                        raise TorchExportError(f"运行时占位值 {arg.name} 循环依赖")
+                    guard.add(arg.name)
+                    try:
+                        nargs = self._resolve_arg(node.args, env, device)
+                        nkwargs = self._resolve_arg(node.kwargs, env, device)
+                        with torch.no_grad():
+                            env[arg.name] = _move_tensors(node.target(*nargs, **nkwargs), device)
+                    finally:
+                        guard.discard(arg.name)
+                else:
+                    raise TorchExportError(f"运行时缺少占位值 {arg.name}")
             val = env[arg.name]
             moved = _move_tensors(val, device)
             env[arg.name] = moved

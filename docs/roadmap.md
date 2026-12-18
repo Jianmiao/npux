@@ -2280,3 +2280,11 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 - 精度链路修复：bool 归一浮点（不再写 BOOLEAN）、搬数据层继承输入精度、Parameter 跟随整图精度、`TensorSpec` 与 XML 端口一致、`to(bool)` 整数输入走 Cast。
 - `bench/x18_padding_mask.py` 3/3 单段全 NPU；`tests/test_xpu_x18_padding_mask.py` 5 项；全量 316 passed；注册表 318 键。报告 `docs/x18_padding_mask_2026-12-18.md`。
 - 已知限制：运行时整数索引不下沉；padding-mask 链需 f16 档编译（f32 档 VCL 标量常量不降精度）。
+
+## X19（2026-12-18）跨架构族摸底：BERT token_type / DistilBERT / GPT-2 / ViT
+
+- 四个架构族一次过：BERT 带 `token_type_ids`、DistilBERT（无 token_type）、GPT-2 causal（`Conv1D` 转置权重 + 空 `past_key_values`）、ViT（patch-embed Conv2d + cls/pos 嵌入）。
+- `_lower_cat`：常量求值后 `numel()==0` 的操作数丢弃（GPT-2 的空 past 是 `[0]`，留着会被 vpux 判 rank 不一致）；只剩一个操作数就 `_same_shape_copy` 收口。
+- `_eval_int_const`：补 `empty/new_empty`（只认零元素）、修 `expand(-1)` 的 PyTorch 语义；空常量判定做成尽力而为（求值失败不影响正常 Concat）。
+- `TorchExportRunner._resolve_arg`：被吸收节点（split/chunk 等）仍被 fallback 路径引用时按需补算，不再报「缺少占位值」。
+- `bench/x19_hf_arch.py` 4/4 单段全 NPU；`tests/test_xpu_x19_hf_arch.py` 6 项；全量 322 passed；注册表 318 键不变。报告 `docs/x19_hf_arch_2026-12-18.md`。

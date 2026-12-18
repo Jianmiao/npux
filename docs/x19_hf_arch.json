@@ -1,0 +1,78 @@
+{
+  "cases": 4,
+  "all_npu": 4,
+  "rows": [
+    {
+      "name": "bert_token_type",
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          66
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.999999847194026,
+      "maxabs": 0.0003744959831237793,
+      "rel": 0.0009896099616850996,
+      "input_effect": 0.05236805975437164,
+      "compile_run_ms": 1906.2,
+      "ok": true
+    },
+    {
+      "name": "distilbert_mask",
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          72
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998424341691,
+      "maxabs": 0.00024024397134780884,
+      "rel": 0.0011008832398695014,
+      "input_effect": 0.03132185339927673,
+      "compile_run_ms": 1301.4,
+      "ok": true
+    },
+    {
+      "name": "gpt2_causal",
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          113
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998370185813,
+      "maxabs": 0.00028887391090393066,
+      "rel": 0.0010712148447191584,
+      "input_effect": 0.12399705499410629,
+      "compile_run_ms": 1144.0,
+      "ok": true
+    },
+    {
+      "name": "vit_tiny",
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          55
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998698298126,
+      "maxabs": 0.00026848912239074707,
+      "rel": 0.0008834584106731268,
+      "input_effect": null,
+      "compile_run_ms": 1123.1,
+      "ok": true
+    }
+  ]
+}
