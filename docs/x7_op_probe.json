@@ -1,0 +1,1167 @@
+{
+  "torch": "2.14.1+cpu",
+  "cases": 80,
+  "all_npu": 70,
+  "partial": 4,
+  "fallback": 6,
+  "export_fail": 0,
+  "all_npu_coverage": 87.5,
+  "rows": [
+    {
+      "group": "activation",
+      "case": "relu",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "relu": "Relu"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "relu6_hardtanh",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "hardtanh": "Clip"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "hardswish",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "hardswish": "HardSwish"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "hardsigmoid",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "hardsigmoid": "HardSigmoid"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "leaky_relu",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "leaky_relu": "LeakyRelu"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "elu",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "elu": "Elu"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "selu",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "selu": "Selu"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "gelu_exact",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "gelu": "Mul,Erf,Add,Mul,Mul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "gelu_tanh",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "gelu": "Pow,Mul,Add,Mul,Tanh,Add,Mul,Mul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "silu",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "silu": "Sigmoid,Mul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "mish",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "mish": "Abs,Neg,Exp,Add,Log,Relu,Add,Tanh,Mul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "softplus",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "softplus": "Abs,Neg,Exp,Add,Log,Relu,Add"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "sigmoid",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "sigmoid": "Sigmoid"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "tanh",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "tanh": "Tanh"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "exp",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "exp": "Exp"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "log",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "log": "Log"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "pow_scalar",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "pow_1": "Pow"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "rsqrt",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "rsqrt": "Sqrt,Div"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "sqrt",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "sqrt": "Sqrt"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "clamp",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "clamp": "Clip"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "activation",
+      "case": "dropout_eval",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "dropout": "Reshape"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "elementwise",
+      "case": "add",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "add": "Add"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "elementwise",
+      "case": "sub",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "sub": "Sub"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "elementwise",
+      "case": "mul",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "mul": "Mul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "elementwise",
+      "case": "div",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "div": "Div"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "elementwise",
+      "case": "add_tensor",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 2,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "ones_like": "Expand,Add",
+        "add": "Expand,Add"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "elementwise",
+      "case": "mul_tensor",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 2,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "ones_like": "Expand,Mul",
+        "mul": "Expand,Mul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "elementwise",
+      "case": "rsub",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "rsub": "Sub"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "elementwise",
+      "case": "addcmul",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "addcmul": "Mul,Mul,Add"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "elementwise",
+      "case": "lerp",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 2,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "mul": "Mul,Sub,Mul,Add",
+        "lerp": "Mul,Sub,Mul,Add"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "elementwise",
+      "case": "where",
+      "export_ok": true,
+      "nodes": 3,
+      "npu_nodes": 0,
+      "fallback_nodes": 3,
+      "pruned": [
+        "zeros_like"
+      ],
+      "fallback_reasons": {
+        "gt": "unsupported_lowering: 未适配的 ATen 算子 gt.Scalar",
+        "zeros_like": "cost_model_pruned: 1 节点估算收益 0.50ms < 边界代价 1.00ms",
+        "where": "unsupported_lowering: 未适配的 ATen 算子 where.self"
+      },
+      "npu_ir_ops": {},
+      "all_npu": false
+    },
+    {
+      "group": "elementwise",
+      "case": "masked_fill",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 0,
+      "fallback_nodes": 2,
+      "pruned": [],
+      "fallback_reasons": {
+        "lt": "unsupported_lowering: 未适配的 ATen 算子 lt.Scalar",
+        "masked_fill": "unsupported_lowering: 未适配的 ATen 算子 masked_fill.Scalar"
+      },
+      "npu_ir_ops": {},
+      "all_npu": false
+    },
+    {
+      "group": "matmul",
+      "case": "linear",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 1,
+      "fallback_nodes": 1,
+      "pruned": [],
+      "fallback_reasons": {
+        "linear": "unsupported_lowering: linear 权重不是 lifted parameter/buffer"
+      },
+      "npu_ir_ops": {
+        "ones": "Identity"
+      },
+      "all_npu": false
+    },
+    {
+      "group": "matmul",
+      "case": "addmm",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "linear": "Gemm"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "matmul",
+      "case": "mm",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 2,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "ones": "Identity,MatMul",
+        "matmul": "Identity,MatMul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "matmul",
+      "case": "bmm",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 2,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "ones": "Identity,MatMul",
+        "bmm": "Identity,MatMul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "matmul",
+      "case": "baddbmm",
+      "export_ok": true,
+      "nodes": 3,
+      "npu_nodes": 3,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "zeros": "Identity,Identity,MatMul,Add",
+        "ones": "Identity,Identity,MatMul,Add",
+        "baddbmm": "Identity,Identity,MatMul,Add"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "matmul",
+      "case": "einsum",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "einsum": "Reshape,Transpose,Reshape,MatMul,Reshape"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "matmul",
+      "case": "sdpa",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "scaled_dot_product_attention": "Transpose,MatMul,Mul,Softmax,MatMul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "norm",
+      "case": "layer_norm",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "layer_norm": "LayerNormalization"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "norm",
+      "case": "layer_norm_affine",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "layer_norm": "LayerNormalization"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "norm",
+      "case": "group_norm",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "group_norm": "GroupNormalization"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "norm",
+      "case": "batch_norm_eval",
+      "export_ok": true,
+      "nodes": 3,
+      "npu_nodes": 3,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "zeros": "Identity,Identity,BatchNormalization",
+        "ones": "Identity,Identity,BatchNormalization",
+        "batch_norm": "Identity,Identity,BatchNormalization"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "norm",
+      "case": "instance_norm",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "instance_norm": "InstanceNormalization"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "norm",
+      "case": "rms_norm",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "rms_norm": "Mul,ReduceMean,Add,Sqrt,Div,Reshape"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "norm",
+      "case": "normalize_l2",
+      "export_ok": true,
+      "nodes": 4,
+      "npu_nodes": 1,
+      "fallback_nodes": 3,
+      "pruned": [
+        "clamp_min"
+      ],
+      "fallback_reasons": {
+        "linalg_vector_norm": "unsupported_capability: IR ReduceL2 未通过 NPU 能力表",
+        "clamp_min": "cost_model_pruned: 1 节点估算收益 0.50ms < 边界代价 1.00ms",
+        "expand_as": "unsupported_lowering: 未适配的 ATen 算子 expand_as.default"
+      },
+      "npu_ir_ops": {
+        "div": "Div"
+      },
+      "all_npu": false
+    },
+    {
+      "group": "reduce",
+      "case": "mean_all",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "mean": "ReduceMean"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "reduce",
+      "case": "mean_dim",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "mean": "ReduceMean"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "reduce",
+      "case": "sum_dim",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "sum_1": "ReduceSum"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "reduce",
+      "case": "sum_all",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "sum_1": "ReduceSum"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "reduce",
+      "case": "amax",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "amax": "ReduceMax"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "reduce",
+      "case": "amin",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "amin": "ReduceMin"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "reduce",
+      "case": "max_dim",
+      "export_ok": true,
+      "nodes": 3,
+      "npu_nodes": 0,
+      "fallback_nodes": 3,
+      "pruned": [],
+      "fallback_reasons": {
+        "max_1": "unsupported_lowering: 未适配的 ATen 算子 max.dim",
+        "getitem": "unsupported_lowering: getitem 的生产者不是 split/chunk: max.dim",
+        "getitem_1": "unsupported_lowering: getitem 的生产者不是 split/chunk: max.dim"
+      },
+      "npu_ir_ops": {},
+      "all_npu": false
+    },
+    {
+      "group": "reduce",
+      "case": "softmax",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "softmax": "Softmax"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "reduce",
+      "case": "log_softmax",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "log_softmax": "LogSoftmax"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "conv",
+      "case": "conv2d",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "conv2d": "Conv"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "conv",
+      "case": "conv_transpose2d",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "conv_transpose2d": "ConvTranspose"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "conv",
+      "case": "avg_pool2d",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "avg_pool2d": "AveragePool"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "conv",
+      "case": "max_pool2d",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "max_pool2d": "MaxPool"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "conv",
+      "case": "adaptive_avg_pool2d",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "adaptive_avg_pool2d": "GlobalAveragePool"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "conv",
+      "case": "adaptive_max_pool2d",
+      "export_ok": true,
+      "nodes": 3,
+      "npu_nodes": 0,
+      "fallback_nodes": 3,
+      "pruned": [],
+      "fallback_reasons": {
+        "adaptive_max_pool2d": "unsupported_lowering: 未适配的 ATen 算子 adaptive_max_pool2d.default",
+        "getitem": "unsupported_lowering: getitem 的生产者不是 split/chunk: adaptive_max_pool2d.default",
+        "getitem_1": "unsupported_lowering: getitem 的生产者不是 split/chunk: adaptive_max_pool2d.default"
+      },
+      "npu_ir_ops": {},
+      "all_npu": false
+    },
+    {
+      "group": "conv",
+      "case": "upsample_nearest2d",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "upsample_nearest2d": "Resize"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "conv",
+      "case": "upsample_bilinear2d",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "upsample_bilinear2d": "Resize"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "view",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "view": "Reshape"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "flatten",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "flatten": "Flatten"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "transpose",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "transpose": "Transpose"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "permute",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "permute": "Transpose"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "unsqueeze",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "unsqueeze": "Unsqueeze"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "squeeze",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 2,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "unsqueeze": "Unsqueeze,Squeeze",
+        "squeeze": "Unsqueeze,Squeeze"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "cat",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "cat": "Concat"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "stack",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "stack": "Unsqueeze,Unsqueeze,Concat"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "split",
+      "export_ok": true,
+      "nodes": 3,
+      "npu_nodes": 2,
+      "fallback_nodes": 1,
+      "pruned": [],
+      "fallback_reasons": {
+        "split": "unsupported_lowering: 未适配的 ATen 算子 split.Tensor"
+      },
+      "npu_ir_ops": {
+        "getitem": "Slice,Slice",
+        "getitem_1": "Slice,Slice"
+      },
+      "all_npu": false
+    },
+    {
+      "group": "shape",
+      "case": "select",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "select": "Slice,Squeeze"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "gather",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 0,
+      "fallback_nodes": 2,
+      "pruned": [],
+      "fallback_reasons": {
+        "zeros": "unsupported_lowering: 输出 dtype int64 暂不支持",
+        "gather": "unsupported_lowering: aten.gather 与 IR Gather 语义不一致，暂回退到 PyTorch"
+      },
+      "npu_ir_ops": {},
+      "all_npu": false
+    },
+    {
+      "group": "shape",
+      "case": "index_select",
+      "export_ok": true,
+      "nodes": 3,
+      "npu_nodes": 1,
+      "fallback_nodes": 2,
+      "pruned": [],
+      "fallback_reasons": {
+        "lift_fresh_copy": "unsupported_lowering: 输出 dtype int64 暂不支持",
+        "detach_": "unsupported_lowering: 输出 dtype int64 暂不支持"
+      },
+      "npu_ir_ops": {
+        "index_select": "Gather"
+      },
+      "all_npu": false
+    },
+    {
+      "group": "shape",
+      "case": "embedding",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "embedding": "Gather"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "pad",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "pad": "Pad"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "to_float16",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 0,
+      "fallback_nodes": 2,
+      "pruned": [],
+      "fallback_reasons": {
+        "_assert_tensor_metadata_default": "unsupported_lowering: 节点 _assert_tensor_metadata_default 缺少静态 shape",
+        "to": "unsupported_lowering: cast float32->float16 暂不展开"
+      },
+      "npu_ir_ops": {},
+      "all_npu": false
+    },
+    {
+      "group": "shape",
+      "case": "clone",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "clone": "Reshape"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "shape",
+      "case": "contiguous",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 2,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "transpose": "Transpose,Reshape",
+        "contiguous": "Transpose,Reshape"
+      },
+      "all_npu": true
+    }
+  ]
+}

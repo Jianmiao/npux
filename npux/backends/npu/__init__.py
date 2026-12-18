@@ -27,6 +27,7 @@ SUPPORTED_OPS = {
 _CAP_PATH = Path(__file__).resolve().parents[3] / "bench" / "s2_op_capability.json"
 _QN_PATH = Path(__file__).resolve().parents[3] / "bench" / "s2_query_network.json"
 _PROBE_PATH = Path(__file__).resolve().parents[3] / "bench" / "s3_op_probe.json"
+_X7_PATH = Path(__file__).resolve().parents[3] / "bench" / "x7_op_calib.json"
 _CAP = None
 _QN = None
 
@@ -59,6 +60,18 @@ def query_table() -> dict:
                 if k not in _QN and v.get("query_ok"):
                     _QN[k] = {"query_ok": True, "source": "s3_op_probe",
                               "n_layers": v.get("n_layers")}
+        except Exception:
+            pass
+        try:
+            # X7：ATen lowering 新用到的 IR 算子（激活/归约/卷积转置/实列归一化 …）
+            # 逐个最小图跑 QueryNetwork + 真编译，两个都过才算支持。
+            x7 = json.loads(_X7_PATH.read_text(encoding="utf-8"))
+            for k, v in x7.items():
+                if k in _QN:
+                    continue
+                ok = bool(v.get("query_ok")) and bool(v.get("compile_ok", True))
+                _QN[k] = {"query_ok": ok, "source": "x7_op_calib",
+                          "n_layers": v.get("n_layers")}
         except Exception:
             pass
     return _QN

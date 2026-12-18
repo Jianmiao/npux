@@ -268,10 +268,29 @@ def _lower_addmm(node, weights):
 def _lower_matmul_common(node, weights):
     b = _Builder(node, weights)
     args = node.args
-    a = _operand(b, _arg(args, node.kwargs, 0, "self"), "a")
-    c = _operand(b, _arg(args, node.kwargs, 1, "other"), "b")
+    a_val = _arg(args, node.kwargs, 0, "self")
+    c_val = _arg(args, node.kwargs, 1, "other")
+    a = _operand(b, a_val, "a")
+    c = _operand(b, c_val, "c")
+    c = _dedupe_matmul_rhs(b, a, c, c_val)
     b.op("MatMul", [a, c], attrs={"transpose_a": False, "transpose_b": False})
     return b.finish()
+
+
+def _dedupe_matmul_rhs(b: _Builder, a: str, c: str, c_val) -> str:
+    """MatMul 两个端口同名时直接拒绝。
+
+    实测（2026-12-18）：`x @ x` 被 vpux 折成 xᵀx——形状对、值全错（cos 0.31，
+    输出还对称）。插 Reshape/`x*(1.0)`/`x+0` 都拦不住，编译器会把它们折回同一个
+    张量，所以只能不给它这个机会：重名就回退 PyTorch，宁可少跑一段也不出错值。
+
+    `x @ x.T`、`x.T @ x`、q·kᵀ（sdpa）都没问题——Transpose 之后是两个不同的张量。
+    """
+    if a != c:
+        return c
+    raise LoweringUnsupported(
+        "MatMul 两个操作数是同一个张量（vpux 会折成 xᵀx，实测错值），回退 PyTorch"
+    )
 
 
 for _nm in ("mm.default", "mm", "matmul.default", "matmul", "bmm.default", "bmm"):
@@ -321,21 +340,44 @@ def _lower_gelu(node, weights):
     b = _Builder(node, weights)
     args = node.args
     approx = _arg(args, node.kwargs, 1, "approximate", "none")
-    if approx not in (None, "none"):
-        raise LoweringUnsupported(f"gelu approximate={approx!r} 暂不支持")
     x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
-    c1 = b.const(0.7071067811865476, "inv_sqrt2")
-    one = b.const(1.0, "one")
+    if approx in (None, "none"):
+        c1 = b.const(0.7071067811865476, "inv_sqrt2")
+        one = b.const(1.0, "one")
+        half = b.const(0.5, "half")
+        m1 = b._tmp("m1")
+        e1 = b._tmp("e1")
+        a1 = b._tmp("a1")
+        m2 = b._tmp("m2")
+        b.op("Mul", [x, c1], m1)
+        b.op("Erf", [m1], e1)
+        b.op("Add", [e1, one], a1)
+        b.op("Mul", [x, a1], m2)
+        b.op("Mul", [m2, half], node.name)
+        return b.finish()
+    if approx != "tanh":
+        raise LoweringUnsupported(f"gelu approximate={approx!r} 暂不支持")
+    # tanh 近似：0.5x(1+tanh(√(2/π)(x+0.044715x³)))，全走已校准的 Mul/Add/Tanh/Pow
     half = b.const(0.5, "half")
-    m1 = b._tmp("m1")
-    e1 = b._tmp("e1")
-    a1 = b._tmp("a1")
-    m2 = b._tmp("m2")
-    b.op("Mul", [x, c1], m1)
-    b.op("Erf", [m1], e1)
-    b.op("Add", [e1, one], a1)
-    b.op("Mul", [x, a1], m2)
-    b.op("Mul", [m2, half], node.name)
+    one = b.const(1.0, "one")
+    c3 = b.const(0.044715, "c3")
+    csqrt = b.const(0.7978845608028654, "sqrt_2_over_pi")
+    three = b.const(3.0, "three")
+    p3 = b._tmp("x3")
+    b.op("Pow", [x, three], p3)
+    t1 = b._tmp("t1")
+    b.op("Mul", [p3, c3], t1)
+    t2 = b._tmp("t2")
+    b.op("Add", [x, t1], t2)
+    t3 = b._tmp("t3")
+    b.op("Mul", [t2, csqrt], t3)
+    t4 = b._tmp("t4")
+    b.op("Tanh", [t3], t4)
+    t5 = b._tmp("t5")
+    b.op("Add", [t4, one], t5)
+    t6 = b._tmp("t6")
+    b.op("Mul", [x, t5], t6)
+    b.op("Mul", [t6, half], node.name)
     return b.finish()
 
 
@@ -343,10 +385,14 @@ def _lower_binary(ir_type: str):
     def fn(node, weights):
         b = _Builder(node, weights)
         args = node.args
-        if ir_type == "Add":
-            alpha = float(node.kwargs.get("alpha", args[2] if len(args) > 2 else 1.0))
+        if ir_type in ("Add", "Sub"):
+            alpha = float(_arg(args, node.kwargs, 2, "alpha", 1.0) or 1.0)
             if alpha != 1.0:
-                raise LoweringUnsupported("add 的 alpha 非 1 暂不展开")
+                raise LoweringUnsupported(f"{ir_type} 的 alpha={alpha} 非 1 暂不展开")
+        if ir_type == "Div":
+            rounding = _arg(args, node.kwargs, 2, "rounding_mode")
+            if rounding is not None:
+                raise LoweringUnsupported(f"div rounding_mode={rounding} 暂不展开")
         a = _operand(b, _arg(args, node.kwargs, 0, "self"), "a")
         c = _operand(b, _arg(args, node.kwargs, 1, "other"), "b")
         b.op(ir_type, [a, c])
@@ -575,17 +621,27 @@ def _lower_conv2d(node, weights):
     return b.finish()
 
 
+def _norm_param(b: _Builder, v, what: str, channels: int, fill: float) -> str:
+    """归一化的 scale/bias：None 补默认值；节点直接引用；字面量张量内联成权重。
+
+    X7 放开字面量：`F.batch_norm(x, zeros(C), ones(C))` 这种在导出图里是
+    get_attr/tensor 常量，不是 lifted buffer，之前会把整条 batch_norm 打回 CPU。
+    """
+    if v is None:
+        return b.const(np.full(channels, float(fill), dtype=np.float32), what)
+    if _is_node(v):
+        return v.name
+    if hasattr(v, "detach"):
+        arr = v.detach().cpu().numpy().astype(np.float32).reshape(-1)
+        return b.const(arr, what)
+    if isinstance(v, (list, tuple, np.ndarray)):
+        return b.const(np.asarray(v, dtype=np.float32).reshape(-1), what)
+    raise LoweringUnsupported(f"{what} 既不是张量节点也不是常量: {type(v).__name__}")
+
+
 def _norm_scale_bias(b: _Builder, weight, bias, channels: int):
-    if weight is None:
-        wname = b.const(np.ones(channels, dtype=np.float32), "ones_scale")
-    else:
-        wnode = _tensor_node(weight, "norm weight")
-        wname = wnode.name
-    if bias is None:
-        bname = b.const(np.zeros(channels, dtype=np.float32), "zeros_bias")
-    else:
-        bnode = _tensor_node(bias, "norm bias")
-        bname = bnode.name
+    wname = _norm_param(b, weight, "ones_scale", channels, 1.0)
+    bname = _norm_param(b, bias, "zeros_bias", channels, 0.0)
     return wname, bname
 
 
@@ -663,17 +719,18 @@ def _lower_max_pool2d(node, weights):
 def _lower_batch_norm(node, weights):
     b = _Builder(node, weights)
     args = node.args
-    x = _operand(b, _arg(args, node.kwargs, 0, "input"), "x")
+    x_val = _arg(args, node.kwargs, 0, "input")
+    x = _operand(b, x_val, "x")
     training = bool(_arg(args, node.kwargs, 5, "training", False))
     if training:
         raise LoweringUnsupported("batch_norm training=True 暂不展开")
+    in_shape = _arg_shape(x_val, "batch_norm 输入")
+    channels = int(in_shape[1]) if len(in_shape) > 1 else 1
     names = []
-    for idx, nm in ((1, "weight"), (2, "bias"), (3, "running_mean"), (4, "running_var")):
+    for idx, nm, fill in ((1, "weight", 1.0), (2, "bias", 0.0),
+                          (3, "running_mean", 0.0), (4, "running_var", 1.0)):
         v = _arg(args, node.kwargs, idx, nm)
-        vn = _tensor_node(v, f"batch_norm {nm}")
-        if vn.name not in weights:
-            raise LoweringUnsupported(f"batch_norm {nm} 不是 lifted parameter/buffer")
-        names.append(vn.name)
+        names.append(_norm_param(b, v, f"{nm}", channels, fill))
     eps = float(_arg(args, node.kwargs, 7, "eps", 1e-5))
     b.op("BatchNormalization", [x, *names], attrs={"epsilon": eps})
     return b.finish()
@@ -1011,6 +1068,818 @@ def _lower_getitem_split(node, weights):
 
     b = _Builder(node, weights)
     x = _operand(b, base, "x")
+    _add_slice_op(b, x, [start], [end], [dim], [1])
+    return b.finish()
+
+
+@register("baddbmm.default", "baddbmm")
+def _lower_baddbmm(node, weights):
+    """baddbmm(inp, a, b) = beta·inp + alpha·(a@b)。"""
+    b = _Builder(node, weights)
+    args = node.args
+    # aten::baddbmm(Tensor self, Tensor batch1, Tensor batch2, *, Scalar beta=1, Scalar alpha=1)
+    # beta/alpha 是 keyword-only，位置参数只有 3 个。
+    inp = _operand(b, _arg(args, node.kwargs, 0, "self"), "inp")
+    a_val = _arg(args, node.kwargs, 1, "batch1")
+    c_val = _arg(args, node.kwargs, 2, "batch2")
+    a = _operand(b, a_val, "a")
+    c = _operand(b, c_val, "b")
+    beta = float(node.kwargs.get("beta", 1.0) or 1.0)
+    alpha = float(node.kwargs.get("alpha", 1.0) or 1.0)
+    mm = b._tmp("mm")
+    c = _dedupe_matmul_rhs(b, a, c, c_val)
+    b.op("MatMul", [a, c], mm, attrs={"transpose_a": False, "transpose_b": False})
+    term = mm
+    if alpha != 1.0:
+        ac = b.const(alpha, "alpha")
+        t2 = b._tmp("scaled")
+        b.op("Mul", [term, ac], t2)
+        term = t2
+    base = inp
+    if beta != 1.0:
+        bc = b.const(beta, "beta")
+        t3 = b._tmp("base")
+        b.op("Mul", [base, bc], t3)
+        base = t3
+    b.op("Add", [base, term], node.name)
+    return b.finish()
+
+
+# ---------------------------------------------------------------------------
+# X7：扩大指标覆盖——激活 / 逐元素 / 归约 / 矩阵 / 归一化 / 形状
+#
+# 原则没变：能拆成已校准原生层就拆（Softplus、Mish、GELU-tanh），
+# 能直出一个层就直出（Elo、Selu、HSigmoid、Reduce*），
+# 任何一层没过 NPU 能力表，整节点照旧回退 PyTorch，不会静默错。
+# ---------------------------------------------------------------------------
+
+def _same_shape_copy(b: _Builder, x: str) -> str:
+    """同 shape 的 Reshape：承载 clone/contiguous/detach 这类纯别名语义。
+
+    不用 Identity —— 导出器里的 Identity 只是把输出名改成生产者名，
+    跨段时生产者未必在本段内；Reshape 是真实 DMA 层，边界行为可预期。
+    """
+    return b.op("Reshape", [x], attrs={"shape": list(b.out_shape)})
+
+
+@register("clone.default", "clone", "contiguous.default", "contiguous",
+          "detach.default", "detach", "detach_.default",
+          "_assert_tensor_metadata.default")
+def _lower_alias_copy(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    _same_shape_copy(b, x)
+    return b.finish()
+
+
+@register("lift_fresh_copy.default")
+def _lower_lift_fresh_copy(node, weights):
+    """常量张量的 copy_：值直接内联成内存权重，运行时不额外占张量。"""
+    b = _Builder(node, weights)
+    v = _arg(node.args, node.kwargs, 0, "self")
+    if _is_node(v):
+        _same_shape_copy(b, _operand(b, v, "x"))
+    elif hasattr(v, "detach"):
+        arr = v.detach().cpu().numpy().astype(np.float32).reshape(b.out_shape)
+        c = b.const(np.ascontiguousarray(arr), "lift")
+        b.op("Reshape", [c], attrs={"shape": list(b.out_shape)})
+    else:
+        raise LoweringUnsupported("lift_fresh_copy 输入既不是节点也不是张量常量")
+    return b.finish()
+
+
+def _lower_like_fill(node, weights, fill: float) -> LoweredNode:
+    """zeros_like/ones_like：常量 (1,) + Expand，不按元素数内联权重。"""
+    b = _Builder(node, weights)
+    v = b.const(float(fill), "fill")
+    shape = b.const(np.asarray(list(b.out_shape), dtype=np.int64), "shape", dtype=np.int64)
+    b.op("Expand", [v, shape])
+    return b.finish()
+
+
+@register("zeros_like.default", "zeros_like")
+def _lower_zeros_like(node, weights):
+    return _lower_like_fill(node, weights, 0.0)
+
+
+@register("ones_like.default", "ones_like")
+def _lower_ones_like(node, weights):
+    return _lower_like_fill(node, weights, 1.0)
+
+
+@register("full_like.default", "full_like")
+def _lower_full_like(node, weights):
+    args = node.args
+    fill = _arg(args, node.kwargs, 1, "fill_value")
+    if not isinstance(fill, (int, float, bool, np.number)):
+        raise LoweringUnsupported("full_like 的 fill_value 不是标量")
+    return _lower_like_fill(node, weights, float(fill))
+
+
+# ---- 激活 ----
+
+@register("hardsigmoid.default", "hardsigmoid")
+def _lower_hardsigmoid(node, weights):
+    """torch: clamp(x/6+0.5, 0, 1) → IR alpha=1/6, beta=0.5。"""
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b.op("HardSigmoid", [x], attrs={"alpha": 1.0 / 6.0, "beta": 0.5})
+    return b.finish()
+
+
+@register("hardswish.default", "hardswish")
+def _lower_hardswish(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b.op("HardSwish", [x])
+    return b.finish()
+
+
+@register("leaky_relu.default", "leaky_relu")
+def _lower_leaky_relu(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    slope = float(_arg(args, node.kwargs, 1, "negative_slope", 0.01))
+    b.op("LeakyRelu", [x], attrs={"alpha": slope})
+    return b.finish()
+
+
+@register("elu.default", "elu")
+def _lower_elu(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    alpha = float(_arg(args, node.kwargs, 1, "alpha", 1.0))
+    scale = float(_arg(args, node.kwargs, 2, "scale", 1.0))
+    in_scale = float(_arg(args, node.kwargs, 3, "input_scale", 1.0))
+    if scale != 1.0 or in_scale != 1.0:
+        raise LoweringUnsupported("elu 的 scale/input_scale 非 1 暂不展开")
+    b.op("Elu", [x], attrs={"alpha": alpha})
+    return b.finish()
+
+
+@register("selu.default", "selu")
+def _lower_selu(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b.op("Selu", [x], attrs={"alpha": 1.6732632423543772, "gamma": 1.0507009873554805})
+    return b.finish()
+
+
+@register("softsign.default", "softsign")
+def _lower_softsign(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b.op("Softsign", [x])
+    return b.finish()
+
+
+def _emit_softplus(b: _Builder, x: str, out: str | None = None) -> str:
+    """softplus(x) = x + log(1 + exp(-|x|))。
+
+    稳定形式：exp 的自变量恒 ≤0，f16 下不会溢出。用 log(1+e^x) 直算会在
+    x>11 时把 exp 顶到 f16 上限直接出 inf（实测过的老问题）。
+    """
+    ab = b._tmp("abs")
+    b.op("Abs", [x], ab)
+    ng = b._tmp("neg")
+    b.op("Neg", [ab], ng)
+    ex = b._tmp("exp")
+    b.op("Exp", [ng], ex)
+    one = b.const(1.0, "one")
+    ad = b._tmp("add1")
+    b.op("Add", [ex, one], ad)
+    lg = b._tmp("log1")
+    b.op("Log", [ad], lg)
+    # 正半轴要取 relu(x) 而不是 x：log(1+e^{-|x|}) 只是修正项，
+    # 写成 x + 修正会把负半轴算成 x+log1p(exp(x))（实测 cos 0.68）。
+    rl = b._tmp("relu")
+    b.op("Relu", [x], rl)
+    sp = out or b._tmp("sp")
+    b.op("Add", [rl, lg], sp)
+    return sp
+
+
+@register("softplus.default", "softplus")
+def _lower_softplus(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    beta = float(_arg(args, node.kwargs, 1, "beta", 1.0))
+    if beta != 1.0:
+        raise LoweringUnsupported(f"softplus beta={beta} 非 1 暂不展开")
+    _emit_softplus(b, x, out=node.name)
+    return b.finish()
+
+
+@register("mish.default", "mish")
+def _lower_mish(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    sp = _emit_softplus(b, x)
+    th = b._tmp("tanh")
+    b.op("Tanh", [sp], th)
+    b.op("Mul", [x, th], node.name)
+    return b.finish()
+
+
+@register("log_sigmoid.default", "log_sigmoid")
+def _lower_log_sigmoid(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    sg = b._tmp("sig")
+    b.op("Sigmoid", [x], sg)
+    b.op("Log", [sg], node.name)
+    return b.finish()
+
+
+@register("log.default", "log")
+def _lower_log(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b.op("Log", [x])
+    return b.finish()
+
+
+@register("log1p.default", "log1p")
+def _lower_log1p(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    one = b.const(1.0, "one")
+    ad = b._tmp("add1")
+    b.op("Add", [x, one], ad)
+    b.op("Log", [ad], node.name)
+    return b.finish()
+
+
+@register("pow.Tensor_Scalar", "pow.Tensor_Tensor", "pow.default")
+def _lower_pow(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    e = _operand(b, _arg(args, node.kwargs, 1, "exponent"), "exp")
+    b.op("Pow", [x, e])
+    return b.finish()
+
+
+@register("square.default", "square")
+def _lower_square(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    two = b.const(2.0, "two")
+    b.op("Pow", [x, two])
+    return b.finish()
+
+
+@register("reciprocal.default", "reciprocal")
+def _lower_reciprocal(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b.op("Reciprocal", [x])
+    return b.finish()
+
+
+@register("floor.default", "floor")
+def _lower_floor(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b.op("Floor", [x])
+    return b.finish()
+
+
+@register("ceil.default", "ceil")
+def _lower_ceil(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b.op("Ceil", [x])
+    return b.finish()
+
+
+@register("clamp.default", "clamp", "clamp_min.default", "clamp_min",
+          "clamp_max.default", "clamp_max")
+def _lower_clamp(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    key = _op_key(node)
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    if key.startswith("clamp_min"):
+        lo, hi = _arg(args, node.kwargs, 1, "min"), None
+    elif key.startswith("clamp_max"):
+        lo, hi = None, _arg(args, node.kwargs, 1, "max")
+    else:
+        lo = _arg(args, node.kwargs, 1, "min")
+        hi = _arg(args, node.kwargs, 2, "max")
+    attrs = {}
+    for name, val in (("min", lo), ("max", hi)):
+        if val is None:
+            continue
+        if not isinstance(val, (int, float, np.number)):
+            raise LoweringUnsupported(f"clamp 的 {name} 是张量，暂不展开")
+        attrs[name] = float(val)
+    b.op("Clip", [x], attrs=attrs)
+    return b.finish()
+
+
+@register("hardtanh.default", "hardtanh")
+def _lower_hardtanh(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    lo = float(_arg(args, node.kwargs, 1, "min_val", -1.0))
+    hi = float(_arg(args, node.kwargs, 2, "max_val", 1.0))
+    b.op("Clip", [x], attrs={"min": lo, "max": hi})
+    return b.finish()
+
+
+@register("dropout.default", "dropout", "feature_dropout.default")
+def _lower_dropout(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "input"), "x")
+    p = float(_arg(args, node.kwargs, 1, "p", 0.5) or 0.0)
+    train = bool(_arg(args, node.kwargs, 2, "train", True))
+    if train and p > 0.0:
+        raise LoweringUnsupported("dropout train=True 暂不展开（推理态才等价恒等）")
+    _same_shape_copy(b, x)
+    return b.finish()
+
+
+# ---- 逐元素二元 / 三目 ----
+
+@register("rsub.Scalar", "rsub.Tensor", "rsub.default")
+def _lower_rsub(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    a = _operand(b, _arg(args, node.kwargs, 0, "self"), "a")
+    c = _operand(b, _arg(args, node.kwargs, 1, "other"), "b")
+    alpha = float(_arg(args, node.kwargs, 2, "alpha", 1.0) or 1.0)
+    if alpha != 1.0:
+        raise LoweringUnsupported("rsub 的 alpha 非 1 暂不展开")
+    b.op("Sub", [c, a])
+    return b.finish()
+
+
+@register("addcmul.default", "addcmul")
+def _lower_addcmul(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    s = _operand(b, _arg(args, node.kwargs, 0, "self"), "self")
+    t1 = _operand(b, _arg(args, node.kwargs, 1, "tensor1"), "t1")
+    t2 = _operand(b, _arg(args, node.kwargs, 2, "tensor2"), "t2")
+    val = float(_arg(args, node.kwargs, 3, "value", 1.0) or 1.0)
+    m = b._tmp("prod")
+    b.op("Mul", [t1, t2], m)
+    if val != 1.0:
+        vc = b.const(val, "value")
+        m2 = b._tmp("scaled")
+        b.op("Mul", [m, vc], m2)
+        m = m2
+    b.op("Add", [s, m], node.name)
+    return b.finish()
+
+
+@register("lerp.Scalar", "lerp.Tensor", "lerp.default")
+def _lower_lerp(node, weights):
+    """lerp(s, e, w) = s + w·(e-s)。"""
+    b = _Builder(node, weights)
+    args = node.args
+    s = _operand(b, _arg(args, node.kwargs, 0, "self"), "self")
+    e = _operand(b, _arg(args, node.kwargs, 1, "end"), "end")
+    w = _operand(b, _arg(args, node.kwargs, 2, "weight"), "weight")
+    d = b._tmp("diff")
+    b.op("Sub", [e, s], d)
+    m = b._tmp("wdiff")
+    b.op("Mul", [w, d], m)
+    b.op("Add", [s, m], node.name)
+    return b.finish()
+
+
+# ---- 归约 ----
+
+@register("sum.dim_IntList", "sum.dim_DimnameList")
+def _lower_sum_dim(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    dims = _arg(args, node.kwargs, 1, "dim")
+    keep = bool(_arg(args, node.kwargs, 2, "keepdim", False))
+    attrs: dict = {"keepdims": int(keep)}
+    if dims is not None:
+        dl = _dims(dims, "sum dim")
+        if dl:
+            attrs["axes"] = dl
+    b.op("ReduceSum", [x], attrs=attrs)
+    return b.finish()
+
+
+@register("sum.default")
+def _lower_sum(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    dtype = _arg(args, node.kwargs, 1, "dtype")
+    if dtype is not None and "float" not in str(dtype):
+        raise LoweringUnsupported(f"sum dtype={dtype} 暂不展开")
+    b.op("ReduceSum", [x], attrs={"keepdims": 0})
+    return b.finish()
+
+
+def _lower_minmax(node, weights, ir_type: str) -> LoweredNode:
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    dims = _arg(args, node.kwargs, 1, "dim")
+    keep = bool(_arg(args, node.kwargs, 2, "keepdim", False))
+    attrs: dict = {"keepdims": int(keep)}
+    if dims is not None:
+        dl = _dims(dims, "amax/amin dim")
+        if dl:
+            attrs["axes"] = dl
+    b.op(ir_type, [x], attrs=attrs)
+    return b.finish()
+
+
+@register("amax.default", "amax")
+def _lower_amax(node, weights):
+    return _lower_minmax(node, weights, "ReduceMax")
+
+
+@register("amin.default", "amin")
+def _lower_amin(node, weights):
+    return _lower_minmax(node, weights, "ReduceMin")
+
+
+@register("linalg_vector_norm.default")
+def _lower_vector_norm(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    ordv = _arg(args, node.kwargs, 1, "ord", 2)
+    if float(ordv) != 2.0:
+        raise LoweringUnsupported(f"linalg_vector_norm ord={ordv} 仅支持 2")
+    dims = _arg(args, node.kwargs, 2, "dim")
+    keep = bool(_arg(args, node.kwargs, 3, "keepdim", False))
+    attrs: dict = {"keepdims": int(keep)}
+    if dims is not None:
+        dl = _dims(dims, "norm dim")
+        if dl:
+            attrs["axes"] = dl
+    b.op("ReduceL2", [x], attrs=attrs)
+    return b.finish()
+
+
+@register("log_softmax.int", "log_softmax.default")
+def _lower_log_softmax(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    dim = int(_arg(args, node.kwargs, 1, "dim", -1))
+    dtype = _arg(args, node.kwargs, 2, "dtype")
+    if dtype is not None and "float" not in str(dtype):
+        raise LoweringUnsupported(f"log_softmax dtype={dtype} 暂不展开")
+    in_shape = _arg_shape(x_val, "log_softmax 输入")
+    if in_shape:
+        dim %= len(in_shape)
+    b.op("LogSoftmax", [x], attrs={"axis": dim})
+    return b.finish()
+
+
+# ---- 归一化 ----
+
+@register("instance_norm.default")
+def _lower_instance_norm(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "input")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "instance_norm 输入")
+    if len(in_shape) < 3:
+        raise LoweringUnsupported(f"instance_norm 需要 ≥3D，收到 {in_shape}")
+    if not bool(_arg(args, node.kwargs, 5, "use_input_stats", True)):
+        raise LoweringUnsupported("instance_norm use_input_stats=False 暂不展开")
+    channels = int(in_shape[1])
+    wname, bname = _norm_scale_bias(
+        b,
+        _arg(args, node.kwargs, 3, "weight"),
+        _arg(args, node.kwargs, 4, "bias"),
+        channels,
+    )
+    eps = float(_arg(args, node.kwargs, 7, "eps", 1e-5))
+    b.op("InstanceNormalization", [x, wname, bname], attrs={"epsilon": eps})
+    return b.finish()
+
+
+@register("rms_norm.default", "rms_norm")
+def _lower_rms_norm(node, weights):
+    """rms_norm(x) = x / sqrt(mean(x²)+eps) · γ，全走已校准的逐元素/归约层。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "input")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "rms_norm 输入")
+    norm_shape = _dims(_arg(args, node.kwargs, 1, "normalized_shape"), "normalized_shape")
+    if not norm_shape or len(norm_shape) > len(in_shape):
+        raise LoweringUnsupported(f"rms_norm normalized_shape 非法: {norm_shape}")
+    axes = list(range(len(in_shape) - len(norm_shape), len(in_shape)))
+    weight = _arg(args, node.kwargs, 2, "weight")
+    eps = float(_arg(args, node.kwargs, 3, "eps", 1e-6))
+
+    sq = b._tmp("sq")
+    b.op("Mul", [x, x], sq, shape=in_shape)
+    ms = b._tmp("ms")
+    b.op("ReduceMean", [sq], ms, attrs={"axes": axes, "keepdims": 1}, shape=in_shape)
+    ep = b._tmp("eps")
+    epc = b.const(float(eps), "eps")
+    b.op("Add", [ms, epc], ep, shape=in_shape)
+    st = b._tmp("sqrt")
+    b.op("Sqrt", [ep], st, shape=in_shape)
+    dv = b._tmp("norm")
+    b.op("Div", [x, st], dv, shape=in_shape)
+    if weight is None:
+        b.op("Reshape", [dv], node.name, attrs={"shape": list(b.out_shape)})
+    else:
+        b.op("Mul", [dv, _operand(b, weight, "gamma")], node.name, shape=in_shape)
+    return b.finish()
+
+
+# ---- 矩阵 / 注意力 ----
+
+@register("einsum.default", "einsum")
+def _lower_einsum(node, weights):
+    """双操作数 einsum → Transpose + Reshape + MatMul。
+
+    覆盖 attention/低秩分解的常见形式（bnd,bmd->bnm、ij,jk->ik、bhqd,bhkd->bhqk …）。
+    单输入重复下标（对角）、三操作数、省略号一律回退，不猜语义。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    eq = _arg(args, node.kwargs, 0, "equation")
+    if not isinstance(eq, str):
+        raise LoweringUnsupported("einsum 方程不是字符串")
+    ops = _arg(args, node.kwargs, 1, "operands")
+    if not isinstance(ops, (list, tuple)) or len(ops) != 2:
+        raise LoweringUnsupported("einsum 仅支持双操作数")
+    sa, sb, so = _parse_einsum(eq)
+    a_val, b_val = ops[0], ops[1]
+    sa_shape = _arg_shape(a_val, "einsum A")
+    sb_shape = _arg_shape(b_val, "einsum B")
+    if len(sa) != len(sa_shape) or len(sb) != len(sb_shape):
+        raise LoweringUnsupported(f"einsum 下标数与维度不符: {eq}")
+
+    dims: dict[str, int] = {}
+    for ch, d in zip(sa, sa_shape):
+        dims[ch] = int(d)
+    for ch, d in zip(sb, sb_shape):
+        if ch in dims and dims[ch] != int(d):
+            raise LoweringUnsupported(f"einsum 下标 {ch} 两输入维度不一致")
+        dims[ch] = int(d)
+
+    batch = [c for c in sa if c in sb and c in so]
+    contracted = [c for c in sa if c in sb and c not in so]
+    free_a = [c for c in sa if c not in sb]
+    free_b = [c for c in sb if c not in sa]
+    if any(c not in so for c in free_a + free_b):
+        raise LoweringUnsupported(f"einsum 输出缺少自由下标: {eq}")
+    if sorted(so) != sorted(batch + free_a + free_b):
+        raise LoweringUnsupported(f"einsum 输出下标集合非法: {eq}")
+
+    def _prod(chs):
+        n = 1
+        for c in chs:
+            n *= dims[c]
+        return n
+
+    bt, m, k, n = _prod(batch), _prod(free_a), _prod(contracted), _prod(free_b)
+    names_a = batch + free_a + contracted
+    names_b = batch + contracted + free_b
+    perm_a = [sa.index(c) for c in names_a]
+    perm_b = [sb.index(c) for c in names_b]
+
+    def _prep(val, perm, src_names, tag):
+        cur = _operand(b, val, tag)
+        shape = [dims[c] for c in src_names]
+        if perm != list(range(len(perm))):
+            tp = b._tmp(f"{tag}_perm")
+            b.op("Transpose", [cur], tp, attrs={"perm": perm}, shape=shape)
+            cur = tp
+        rs = b._tmp(f"{tag}_3d")
+        target = [bt, m, k] if tag == "A" else [bt, k, n]
+        b.op("Reshape", [cur], rs, attrs={"shape": target}, shape=tuple(target))
+        return rs
+
+    a3 = _prep(a_val, perm_a, names_a, "A")
+    b3 = _prep(b_val, perm_b, names_b, "B")
+    c3 = b._tmp("mm")
+    b.op("MatMul", [a3, b3], c3, attrs={"transpose_a": False, "transpose_b": False},
+         shape=(bt, m, n))
+
+    cur = c3
+    cur_shape = (bt, m, n)
+    # names_c 的轴序是 batch + free_a + free_b
+    names_c = batch + free_a + free_b
+    order = [names_c.index(c) for c in so]
+    if order != list(range(len(names_c))):
+        tp = b._tmp("out_perm")
+        b.op("Transpose", [cur], tp, attrs={"perm": order},
+             shape=tuple(dims[c] for c in so))
+        cur = tp
+        cur_shape = tuple(dims[c] for c in so)
+    if tuple(cur_shape) != tuple(b.out_shape):
+        b.op("Reshape", [cur], node.name, attrs={"shape": list(b.out_shape)})
+    else:
+        b.op("Reshape", [cur], node.name, attrs={"shape": [int(d) for d in b.out_shape]})
+    return b.finish()
+
+
+def _parse_einsum(eq: str):
+    eq = eq.replace(" ", "")
+    if "..." in eq:
+        raise LoweringUnsupported("einsum 省略号暂不展开")
+    if "->" in eq:
+        lhs, rhs = eq.split("->")
+    else:
+        lhs, rhs = eq, ""
+    subs = lhs.split(",")
+    if len(subs) != 2:
+        raise LoweringUnsupported(f"einsum 仅支持双输入，收到 {len(subs)} 个")
+    a, b = subs
+    if not rhs:
+        seen: dict[str, int] = {}
+        for ch in a + b:
+            seen[ch] = seen.get(ch, 0) + 1
+        rhs = "".join(sorted(ch for ch, cnt in seen.items() if cnt == 1))
+    for s in (a, b):
+        if len(set(s)) != len(s):
+            raise LoweringUnsupported(f"einsum 单输入内重复下标暂不展开: {eq}")
+    return a, b, rhs
+
+
+@register("scaled_dot_product_attention.default")
+def _lower_sdpa(node, weights):
+    """无 mask、无 dropout、非 causal 的 SDPA → MatMul/Softmax/MatMul。"""
+    b = _Builder(node, weights)
+    args = node.args
+    q_val = _arg(args, node.kwargs, 0, "query")
+    k_val = _arg(args, node.kwargs, 1, "key")
+    v_val = _arg(args, node.kwargs, 2, "value")
+    mask = _arg(args, node.kwargs, 3, "attn_mask")
+    dropout = _arg(args, node.kwargs, 4, "dropout_p", 0.0)
+    causal = _arg(args, node.kwargs, 5, "is_causal", False)
+    scale = _arg(args, node.kwargs, 6, "scale")
+    gqa = _arg(args, node.kwargs, 7, "enable_gqa", False)
+    if mask is not None:
+        raise LoweringUnsupported("sdpa 带 attn_mask 暂不展开")
+    if float(dropout or 0.0) != 0.0:
+        raise LoweringUnsupported("sdpa dropout_p != 0（训练态）")
+    if bool(causal):
+        raise LoweringUnsupported("sdpa is_causal=True 暂不展开")
+    if bool(gqa):
+        raise LoweringUnsupported("sdpa enable_gqa=True 暂不展开")
+    qs = _arg_shape(q_val, "sdpa query")
+    ks = _arg_shape(k_val, "sdpa key")
+    vs = _arg_shape(v_val, "sdpa value")
+    if len(qs) != 4 or len(ks) != 4 or len(vs) != 4:
+        raise LoweringUnsupported(f"sdpa 仅支持 4D (B,H,L,E)，收到 {qs},{ks},{vs}")
+    if qs[3] != ks[3] or ks[2] != vs[2]:
+        raise LoweringUnsupported(f"sdpa 维度不自洽: q{qs} k{ks} v{vs}")
+    sc = float(scale) if scale is not None else 1.0 / float(qs[3]) ** 0.5
+
+    q = _operand(b, q_val, "q")
+    k = _operand(b, k_val, "k")
+    v = _operand(b, v_val, "v")
+    kt = b._tmp("kT")
+    b.op("Transpose", [k], kt, attrs={"perm": [0, 1, 3, 2]},
+         shape=(ks[0], ks[1], ks[3], ks[2]))
+    logits = b._tmp("logits")
+    b.op("MatMul", [q, kt], logits, attrs={"transpose_a": False, "transpose_b": False},
+         shape=(qs[0], qs[1], qs[2], ks[2]))
+    sconst = b.const(sc, "scale")
+    scaled = b._tmp("scaled")
+    b.op("Mul", [logits, sconst], scaled, shape=(qs[0], qs[1], qs[2], ks[2]))
+    probs = b._tmp("probs")
+    b.op("Softmax", [scaled], probs, attrs={"axis": 3},
+         shape=(qs[0], qs[1], qs[2], ks[2]))
+    out_shape = (qs[0], qs[1], qs[2], vs[3])
+    if tuple(out_shape) != tuple(b.out_shape):
+        raise LoweringUnsupported(f"sdpa 输出 shape 不自洽: {out_shape} vs {b.out_shape}")
+    b.op("MatMul", [probs, v], node.name, attrs={"transpose_a": False, "transpose_b": False},
+         shape=out_shape)
+    return b.finish()
+
+
+# ---- 卷积 / 池化 ----
+
+@register("conv_transpose2d.input", "conv_transpose2d")
+def _lower_conv_transpose2d(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "input")
+    x = _operand(b, x_val, "x")
+    w = _tensor_node(_arg(args, node.kwargs, 1, "weight"), "conv_transpose2d weight")
+    if w.name not in weights:
+        raise LoweringUnsupported("conv_transpose2d 权重不是 lifted parameter/buffer")
+    w_shape = _arg_shape(w, "conv_transpose2d weight")
+    if len(w_shape) != 4:
+        raise LoweringUnsupported(f"conv_transpose2d 权重不是 4D: {w_shape}")
+    stride = _pair(_arg(args, node.kwargs, 3, "stride", 1), "conv_transpose2d stride")
+    pad = _pair(_arg(args, node.kwargs, 4, "padding", 0), "conv_transpose2d padding", 0)
+    out_pad = _pair(_arg(args, node.kwargs, 5, "output_padding", 0), "output_padding", 0)
+    groups = int(_arg(args, node.kwargs, 6, "groups", 1))
+    dil = _pair(_arg(args, node.kwargs, 7, "dilation", 1), "conv_transpose2d dilation")
+    if dil != [1, 1]:
+        raise LoweringUnsupported("conv_transpose2d dilation != 1 暂不展开")
+    inputs = [x, w.name]
+    bias = _arg(args, node.kwargs, 2, "bias")
+    if bias is not None:
+        bn = _tensor_node(bias, "conv_transpose2d bias")
+        if bn.name not in weights:
+            raise LoweringUnsupported("conv_transpose2d bias 不是 lifted parameter/buffer")
+        inputs.append(bn.name)
+    attrs = {
+        "strides": stride,
+        "pads_begin": pad,
+        "pads_end": pad,
+        "dilations": dil,
+        "group": groups,
+        "auto_pad": "explicit",
+    }
+    if out_pad != [0, 0]:
+        attrs["output_padding"] = out_pad
+        attrs["output_shape"] = [int(b.out_shape[2]), int(b.out_shape[3])]
+    b.op("ConvTranspose", inputs, attrs=attrs)
+    return b.finish()
+
+
+@register("adaptive_avg_pool2d.default")
+def _lower_adaptive_avg_pool2d(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    size = _pair(_arg(args, node.kwargs, 1, "output_size"), "adaptive_avg_pool2d output_size")
+    if size != [1, 1]:
+        raise LoweringUnsupported(f"adaptive_avg_pool2d 仅支持输出 1×1，收到 {size}")
+    b.op("GlobalAveragePool", [x], attrs={"keep_dims": 1})
+    return b.finish()
+
+
+# ---- 形状 / 索引 ----
+
+@register("stack.default", "stack")
+def _lower_stack(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    seq = _arg(args, node.kwargs, 0, "tensors")
+    if not isinstance(seq, (list, tuple)) or not seq:
+        raise LoweringUnsupported("stack 输入不是非空序列")
+    first = _arg_shape(seq[0], "stack 输入")
+    nd = len(first) + 1
+    dim = int(_arg(args, node.kwargs, 1, "dim", 0))
+    if dim < 0:
+        dim += nd
+    if not (0 <= dim < nd):
+        raise LoweringUnsupported(f"stack dim={dim} 越界")
+    unsq_shape = first[:dim] + (1,) + first[dim:]
+    names = []
+    for v in seq:
+        x = _operand(b, v, "stack 输入")
+        u = b._tmp("u")
+        b.op("Unsqueeze", [x], u, attrs={"axes": [dim]}, shape=unsq_shape)
+        names.append(u)
+    b.op("Concat", names, attrs={"axis": dim})
+    return b.finish()
+
+
+@register("index_select.default", "index_select")
+def _lower_index_select(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "index_select 输入")
+    dim = int(_arg(args, node.kwargs, 1, "dim")) % len(in_shape)
+    idx = _operand(b, _arg(args, node.kwargs, 2, "index"), "index", allow_scalar=False)
+    b.op("Gather", [x, idx], attrs={"axis": dim, "batch_dims": 0})
+    return b.finish()
+
+
+@register("narrow.default", "narrow")
+def _lower_narrow(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "narrow 输入")
+    nd = len(in_shape)
+    dim = int(_arg(args, node.kwargs, 1, "dim")) % nd
+    dim_size = int(in_shape[dim])
+    start = int(_arg(args, node.kwargs, 2, "start"))
+    length = int(_arg(args, node.kwargs, 3, "length"))
+    if start < 0:
+        start += dim_size
+    start = max(0, min(start, dim_size))
+    end = min(start + length, dim_size)
     _add_slice_op(b, x, [start], [end], [dim], [1])
     return b.finish()
 

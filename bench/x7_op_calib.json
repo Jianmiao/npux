@@ -1,0 +1,328 @@
+{
+  "HardSwish": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "HardSwish"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 8,
+    "layers": [
+      "hardswish_0",
+      "hardswish_0/add",
+      "hardswish_0/c16",
+      "hardswish_0/c3",
+      "hardswish_0/clip",
+      "hardswish_0/mul",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 36976,
+    "ok": true
+  },
+  "HardSigmoid": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "HardSigmoid"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 5,
+    "layers": [
+      "hardsigmoid_0",
+      "hardsigmoid_0/p1",
+      "hardsigmoid_0/p2",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 35208,
+    "ok": true
+  },
+  "LeakyRelu": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "LeakyRelu"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 4,
+    "layers": [
+      "leakyrelu_0",
+      "leakyrelu_0/slope",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 25784,
+    "ok": true
+  },
+  "Elu": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Elu"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 3,
+    "layers": [
+      "elu_0",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 35776,
+    "ok": true
+  },
+  "Selu": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Selu"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 5,
+    "layers": [
+      "selu_0",
+      "selu_0/p1",
+      "selu_0/p2",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 35208,
+    "ok": true
+  },
+  "Log": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Log"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 3,
+    "layers": [
+      "log_0",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 38000,
+    "ok": true
+  },
+  "Floor": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Floor"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 3,
+    "layers": [
+      "floor_0",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 35952,
+    "ok": true
+  },
+  "Ceil": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Ceil"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 3,
+    "layers": [
+      "ceil_0",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 35144,
+    "ok": true
+  },
+  "ReduceSum": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "ReduceSum"
+    ],
+    "input_shape": [
+      1,
+      16
+    ],
+    "n_layers": 4,
+    "layers": [
+      "reducesum_0",
+      "reducesum_0/axes",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 26456,
+    "ok": true
+  },
+  "ReduceMax": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "ReduceMax"
+    ],
+    "input_shape": [
+      1,
+      16
+    ],
+    "n_layers": 4,
+    "layers": [
+      "reducemax_0",
+      "reducemax_0/axes",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 25344,
+    "ok": true
+  },
+  "ReduceMin": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "ReduceMin"
+    ],
+    "input_shape": [
+      1,
+      16
+    ],
+    "n_layers": 4,
+    "layers": [
+      "reducemin_0",
+      "reducemin_0/axes",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 41680,
+    "ok": true
+  },
+  "ReduceL2": {
+    "query_ok": false,
+    "compile_ok": false,
+    "ir_ops": [
+      "ReduceL2"
+    ],
+    "input_shape": [
+      1,
+      16
+    ],
+    "error": "query: VclError: vclQueryNetworkCreate failed: UNKNOWN\n[NPU_VCL] Compiler returned msg:\nException from src\\inference\\src\\cpp\\core.cpp:105:\nException from src\\core\\xml_util\\src\\xml_deserialize_util.cpp:1286:\nOpset opset1 doesn't contain the operation with type: ReduceL2\n\n\n[NPU_VCL] Failed to query network!\n"
+  },
+  "InstanceNormalization": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "InstanceNormalization"
+    ],
+    "input_shape": [
+      1,
+      8,
+      4,
+      4
+    ],
+    "n_layers": 15,
+    "layers": [
+      "instancenormalization_0/aff",
+      "instancenormalization_0/axes",
+      "instancenormalization_0/bias",
+      "instancenormalization_0/bias_add",
+      "instancenormalization_0/eps",
+      "instancenormalization_0/mean",
+      "instancenormalization_0/nrm",
+      "instancenormalization_0/scale",
+      "instancenormalization_0/sq",
+      "instancenormalization_0/std",
+      "instancenormalization_0/var",
+      "instancenormalization_0/ve"
+    ],
+    "blob_bytes": 44184,
+    "ok": true
+  },
+  "ConvTranspose": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "ConvTranspose"
+    ],
+    "input_shape": [
+      1,
+      8,
+      4,
+      4
+    ],
+    "n_layers": 4,
+    "layers": [
+      "convtranspose_0",
+      "w",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 37960,
+    "ok": true
+  },
+  "Reciprocal": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "Reciprocal"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 4,
+    "layers": [
+      "reciprocal_0",
+      "reciprocal_0/one",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 43680,
+    "ok": true
+  },
+  "LogSoftmax": {
+    "query_ok": true,
+    "compile_ok": true,
+    "ir_ops": [
+      "LogSoftmax"
+    ],
+    "input_shape": [
+      1,
+      8
+    ],
+    "n_layers": 4,
+    "layers": [
+      "logsoftmax_0/log",
+      "logsoftmax_0/sm",
+      "x",
+      "y/sink"
+    ],
+    "blob_bytes": 50616,
+    "ok": true
+  }
+}
