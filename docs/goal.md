@@ -64,11 +64,11 @@
 
 ## 四、进度锚点（每轮更新这五行）
 
-- 当前阶段：**P9 通用模型接入（v0.8 方向）：未适配模型整图上 NPU**
-- 已达标：覆盖率 59/62、四格式端到端（含真实 HF 权重三容器）、五模型回归全绿、代价模型误差 ≤10%、R9 变长、真实权重 cpu-vs-hf cos=1.0
-- 未达标：Swin-T 的 shape 链（Concat_5/Reshape_4）未折成常量，输出残留 -1 并把 stage2 推成 0×0；ViT/ConvNeXt/DeepLab/RegNet/ShuffleNet/DenseNet 待换真实预训练权重复测；GPU 自研（0.13–0.37×，已冻结为支线）
-- 最近一次有效结论：9/10 个通用 ONNX 不改模型代码整图 NPU 编译成功（图像 8/9 + GPT-2 文本 1/1），cos 0.9999889–1.0，编译 0.06–1.06 s，NPU 层占比 100%；int64 输入边界下沉 i32 修通文本模型 Gather
-- 下一项：修 Swin 的 NHWC 轴语义、真实权重复测、把 P9 成功率固化成验收表；历史 v0.7 性能报告与 wheel 已交付
+- 当前阶段：**通用化 Phase 2（跨设备 DAG / CPU-GPU 执行回退 / 多段合并打包）已完成，v0.8 方向继续**
+- 已达标：覆盖率 59/62、四格式端到端（含真实 HF 权重三容器）、五模型回归全绿、代价模型误差 ≤10%、R9 变长、真实权重 cpu-vs-hf cos=1.0；WeightPack + SegmentGraph + RoutePlan + CLI/HTTP；OnnxSegmentExecutor（OpenVINO/ORT CPU/GPU）、fallback、多段 ONNX 合并打包，`pytest tests -q` **69 passed**
+- 未达标：自动 RoutePlan 尚未接 S5 代价模型（当前 plan 需显式指定）；SDXL 23 段与 ComfyUI 插件仍走专用路径；Swin-T 的 shape 链（Concat_5/Reshape_4）未折成常量，输出残留 -1 并把 stage2 推成 0×0；GPU 自研（0.13–0.37×，已冻结为支线）
+- 最近一次有效结论：真实 mobilenetv2 / bert-base 重打包含源 ONNX 的 WeightPack，新 pack NPU 输出与原 pack bit-exact（maxabs=0.0），CPU(OpenVINO) 对拍 cos 0.9999896 / 0.9999986；多段 tiny DAG CPU/GPU 混合 plan 与 NPU→CPU fallback 通过
+- 下一项：S5 代价模型自动生成 RoutePlan（含拷贝/同步/段边界代价）、SDXL/ComfyUI 切 WeightPack + SegmentGraph 薄适配层、int8/bf16 打包与 LLM KV cache 接口
 - 历史结论：S7 向量化只在小 N 提速 1.46×，大 N 无效；双缓冲 0.81× 已回滚
 
 
