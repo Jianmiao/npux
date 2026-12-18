@@ -3259,3 +3259,335 @@ _INPLACE_ALIASES = {
 for _alias, _base in _INPLACE_ALIASES.items():
     if _base in _REGISTRY and _alias not in _REGISTRY:
         _REGISTRY[_alias] = _REGISTRY[_base]
+
+# ---- X18：transformers 的 bool 掩码链（to / new_ones / __and__ / index） ----
+# BERT 传显式 padding attention_mask 时，transformers 会拼一条纯 bool 的链：
+#   to.device → new_ones → ge → to.dtype_layout → __and__ → index.Tensor → to → __and__ → expand → sdpa
+# vpux 建不出布尔链，全部按 0/1 数值承载（与 X8 的数值掩码通道一致）。
+
+
+def _dst_dtype_name(node) -> str | None:
+    kw = dict(getattr(node, "kwargs", {}) or {})
+    dt = kw.get("dtype")
+    if dt is None and len(getattr(node, "args", ()) or ()) > 1:
+        dt = node.args[1]
+    return _dtype_name_of(dt) if dt is not None else None
+
+
+def _dtype_name_of(dt) -> str | None:
+    if isinstance(dt, str):
+        return None
+    name = getattr(dt, "__name__", None)
+    if isinstance(name, str) and name.endswith("bool"):
+        return "bool"
+    text = str(dt)
+    for cand in ("float32", "float16", "int64", "int32", "bool"):
+        if cand in text:
+            return cand
+    return None
+
+
+def _float_cast_to(b) -> int:
+    """整图浮点精度对应的 Cast destination_type（10=f16，1=f32）。
+
+    以权重缓冲区的实际 dtype 为准：TorchExportRunner 默认按 f32 编译，
+    分区器给的 mask_dtype 可能还是 f16，写死一边就会和常量撞型。
+    """
+    for arr in b.weight_arrays.values():
+        a = np.asarray(arr)
+        if a.dtype == np.float16:
+            return 10
+        if a.dtype in (np.float32, np.float64):
+            return 1
+    return 1
+
+
+@register("to.dtype_layout", "to.device", "to.dtype")
+def _lower_to_layout(node, weights):
+    """`to(dtype=...)` / `to(device=...)`：同 dtype 或 bool 目标一律当恒等拷贝。
+
+    bool 目标在数值掩码模式下就是「0/1 float 不动」，所以直接同 shape Reshape。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    src = _dtype_name(x_val.meta.get("val")) if hasattr(x_val, "meta") else None
+    dst = _dst_dtype_name(node)
+    if dst in (None, "bool") or dst == src or b.mask_mode:
+        # bool 目标在数值掩码模式下就是「0/1 不动」。但输入是整数（int64 的
+        # attention_mask、int32 索引）时不能只做 Reshape——搬数据层会沿用整数精度，
+        # 后面的 Mul/Expand 就和 f16 常量撞型（X18：Multiply f32 vs i32）。
+        src_int = src in ("int64", "int32", "int16", "int8", "uint8", "long", "int")
+        if src_int or src is None:
+            # Cast 的目标要跟整图精度一致：TorchExportRunner 默认按 f32 编译，
+            # 这时写死 f16 会和 f32 常量按 Mul 配型时报 element type 不一致。
+            b.op("Cast", [x], attrs={"to": _float_cast_to(b)})
+        else:
+            _same_shape_copy(b, x)
+        return b.finish()
+    if (src, dst) in {("float32", "float16"), ("float16", "float32")}:
+        b.op("Cast", [x], attrs={"to": 10 if dst == "float16" else 1})
+        return b.finish()
+    raise LoweringUnsupported(f"to {src}->{dst} 暂不展开")
+
+
+@register("new_ones.default", "new_zeros.default")
+def _lower_new_fill(node, weights):
+    b = _Builder(node, weights)
+    fill = 1.0 if _op_key(node).startswith("new_ones") else 0.0
+    return _lower_const_fill(node, weights, fill)
+
+
+def _peel_true_and(v, weights):
+    """`(ones & x)` 这种链里剥出 x（只剥「值可求且全 1」的那一侧）。"""
+    if not _is_node(v):
+        return None
+    key = _op_key(v)
+    if key not in ("__and__.Tensor", "__and__", "and.Tensor", "and"):
+        return None
+    left = _arg(v.args, v.kwargs, 0, "self")
+    right = _arg(v.args, v.kwargs, 1, "other")
+    lv = _eval_int_const(left, weights)
+    rv = _eval_int_const(right, weights)
+    if lv is not None and lv.size and np.all(lv == 1):
+        return right
+    if rv is not None and rv.size and np.all(rv == 1):
+        return left
+    return None
+
+
+@register("__and__.Tensor", "and.Tensor")
+def _lower_bool_and(node, weights):
+    """bool 与 = 0/1 相乘（掩码语义下 True=1、False=0）。"""
+    b = _Builder(node, weights)
+    a_val = _arg(node.args, node.kwargs, 0, "self")
+    c_val = _arg(node.args, node.kwargs, 1, "other")
+    # 常量真值直接吃掉：`ones & x` 就是 x。这不只是省一次 Mul——vpux 会把常量
+    # 折叠成 f32，跟 f16 的运行时掩码按 Mul 配型时报 element type 不一致（X18）。
+    av = _eval_int_const(a_val, weights)
+    cv = _eval_int_const(c_val, weights)
+    if av is None or cv is None:
+        # 只能求出一边时，把另一边按「and 链」剥一层：`(ones & x) & y` → `x & y`
+        pa = _peel_true_and(a_val, weights)
+        pc = _peel_true_and(c_val, weights)
+        if pa is not None and _eval_int_const(pa, weights) is not None:
+            a_val = pa
+        if pc is not None and _eval_int_const(pc, weights) is not None:
+            c_val = pc
+        av = _eval_int_const(a_val, weights)
+        cv = _eval_int_const(c_val, weights)
+    for self_val, other_val in ((av, c_val), (cv, a_val)):
+        if self_val is not None and self_val.size:
+            if np.all(self_val == 1):
+                op_name = _operand(b, other_val, "x")
+                op_name = _expand_to(b, op_name, _arg_shape(other_val, "and 恒等"), b.out_shape)
+                # 收口到本节点名：段边界按节点名找张量，temp 名会让下游“缺少输入”
+                _same_shape_copy(b, op_name)
+                return b.finish()
+            if np.all(self_val == 0):
+                b.const(np.zeros(b.out_shape, dtype=np.float32), "zero")
+                return b.finish()
+    a = _operand(b, a_val, "a")
+    c = _operand(b, c_val, "c")
+    a, c = _broadcast_pair(b, a, _arg_shape(a_val, "and 左"), c, _arg_shape(c_val, "and 右"))
+    b.op("Mul", [a, c])
+    return b.finish()
+
+
+@register("__or__.Tensor", "or.Tensor", "logical_or.default")
+def _lower_bool_or(node, weights):
+    b = _Builder(node, weights)
+    a_val = _arg(node.args, node.kwargs, 0, "self")
+    c_val = _arg(node.args, node.kwargs, 1, "other")
+    a = _operand(b, a_val, "a")
+    c = _operand(b, c_val, "c")
+    a, c = _broadcast_pair(b, a, _arg_shape(a_val, "or 左"), c, _arg_shape(c_val, "or 右"))
+    total = b._tmp("sum")
+    b.op("Add", [a, c], total)
+    one = b.const(float(1.0), "one")
+    b.op("Min", [total, one])
+    return b.finish()
+
+
+@register("__xor__.Tensor", "xor.Tensor", "logical_xor.default")
+def _lower_bool_xor(node, weights):
+    b = _Builder(node, weights)
+    a_val = _arg(node.args, node.kwargs, 0, "self")
+    c_val = _arg(node.args, node.kwargs, 1, "other")
+    a = _operand(b, a_val, "a")
+    c = _operand(b, c_val, "c")
+    a, c = _broadcast_pair(b, a, _arg_shape(a_val, "xor 左"), c, _arg_shape(c_val, "xor 右"))
+    b.op("Abs", [b.op("Sub", [a, c], b._tmp("d"))])
+    return b.finish()
+
+
+def _eval_int_const(v, weights, depth: int = 8):
+    """把「由 arange/常量拼出来的整数索引张量」在 lowering 期算成 numpy 数组。
+
+    transformers 的 `mask[:, None, None, :]` 导出成
+    `index.Tensor(mask, [unsqueeze(arange(2)), unsqueeze(arange(16))])`——
+    索引全是静态值，本该直接内联成 Gather 的 i32 权重；如果走运行时索引算术，
+    中间张量会被整图精度统一成 f16，编译器随即拒绝（索引必须是整数）。
+    """
+    if depth < 0:
+        return None
+    if not _is_node(v):
+        if hasattr(v, "detach"):
+            return np.asarray(v.detach().cpu().numpy())
+        if isinstance(v, (int, float, bool)):
+            return np.asarray(v)
+        return None
+    if v.name in weights:
+        return np.asarray(weights[v.name])
+    key = _op_key(v)
+    a = v.args
+    kw = v.kwargs
+    if key in ("lift_fresh_copy.default", "lift_fresh_copy", "detach.default", "detach_.default",
+               "clone.default", "clone", "_to_copy.default", "_to_copy",
+               "to.dtype_layout", "to.device", "to.dtype", "contiguous.default"):
+        return _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+    if key in ("new_ones.default", "new_ones", "ones.default", "ones", "new_full.default",
+               "full.default", "new_zeros.default", "new_zeros", "zeros.default", "zeros"):
+        one = key.split(".")[0] not in ("new_zeros", "zeros")
+        if key.split(".")[0] in ("new_full", "full"):
+            fill = _arg(a, kw, 1, "fill_value", 1)
+            one = float(fill) == 1.0
+        return np.ones((1,), dtype=np.int64) if one else np.zeros((1,), dtype=np.int64)
+    if key.startswith("arange"):
+        if key.endswith("start_step"):
+            start_v = float(_arg(a, kw, 0, "start"))
+            end_v = float(_arg(a, kw, 1, "end"))
+            step = float(_arg(a, kw, 2, "step", 1))
+        elif key.endswith("start"):
+            start_v = float(_arg(a, kw, 0, "start"))
+            end_v = float(_arg(a, kw, 1, "end"))
+            step = 1.0
+        else:
+            end_v = float(_arg(a, kw, 0, "end"))
+            start_v, step = 0.0, 1.0
+        if step == 0:
+            return None
+        return np.arange(start_v, end_v, step).astype(np.int64)
+    if key in ("unsqueeze.default", "unsqueeze"):
+        base = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+        if base is None:
+            return None
+        return np.expand_dims(base, int(_arg(a, kw, 1, "dim")))
+    if key in ("squeeze.default", "squeeze", "squeeze.dim"):
+        base = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+        if base is None:
+            return None
+        dim = _arg(a, kw, 1, "dim", None)
+        return np.squeeze(base) if dim is None else np.squeeze(base, int(dim))
+    if key in ("view.default", "view", "reshape.default", "reshape"):
+        base = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+        if base is None:
+            return None
+        shape = _arg(a, kw, 1, "shape")
+        shape = [int(x) for x in _dims(shape, "eval reshape")]
+        return base.reshape(shape)
+    if key in ("expand.default", "expand"):
+        base = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+        if base is None:
+            return None
+        size = [int(x) for x in _dims(_arg(a, kw, 1, "size"), "eval expand")]
+        return np.broadcast_to(base, tuple(size)).copy()
+    if key in ("t.default", "t", "transpose.int"):
+        base = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+        if base is None:
+            return None
+        if key.startswith("transpose"):
+            d0 = int(_arg(a, kw, 1, "dim0"))
+            d1 = int(_arg(a, kw, 2, "dim1"))
+            return np.swapaxes(base, d0, d1)
+        return base.T
+    if key in ("add.Tensor", "add.Scalar", "add.default", "sub.Tensor", "sub.Scalar",
+               "mul.Tensor", "mul.Scalar"):
+        left = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+        right = _eval_int_const(_arg(a, kw, 1, "other"), weights, depth - 1)
+        if left is None or right is None:
+            return None
+        if key.startswith("add"):
+            return left + right
+        if key.startswith("sub"):
+            return left - right
+        return left * right
+    if key in ("__and__.Tensor", "__and__", "and.Tensor", "__or__.Tensor", "__or__", "or.Tensor",
+               "__xor__.Tensor", "__xor__"):
+        left = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+        right = _eval_int_const(_arg(a, kw, 1, "other"), weights, depth - 1)
+        if left is None or right is None:
+            return None
+        if key.startswith("__and__") or key.startswith("and"):
+            return np.bitwise_and(left.astype(np.int64), right.astype(np.int64))
+        if key.startswith("__or__") or key.startswith("or"):
+            return np.bitwise_or(left.astype(np.int64), right.astype(np.int64))
+        return np.bitwise_xor(left.astype(np.int64), right.astype(np.int64))
+    if key in ("ge.Scalar", "gt.Scalar", "le.Scalar", "lt.Scalar", "eq.Scalar", "ne.Scalar",
+               "ge.Tensor", "gt.Tensor", "le.Tensor", "lt.Tensor", "eq.Tensor", "ne.Tensor"):
+        left = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+        right = _eval_int_const(_arg(a, kw, 1, "other"), weights, depth - 1)
+        if left is None or right is None:
+            return None
+        op = key.split(".")[0]
+        table = {"ge": np.greater_equal, "gt": np.greater, "le": np.less_equal,
+                 "lt": np.less, "eq": np.equal, "ne": np.not_equal}
+        return table[op](left, right).astype(np.int64)
+    if key in ("logical_not.default", "logical_not"):
+        base = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+        return None if base is None else (~base.astype(bool)).astype(np.int64)
+    if key in ("slice.Tensor", "slice.default"):
+        base = _eval_int_const(_arg(a, kw, 0, "self"), weights, depth - 1)
+        if base is None:
+            return None
+        dim = int(_arg(a, kw, 1, "dim"))
+        start_v = _arg(a, kw, 2, "start", None)
+        end_v = _arg(a, kw, 3, "end", None)
+        step_v = _arg(a, kw, 4, "step", 1)
+        sl = [slice(None)] * base.ndim
+        sl[dim] = slice(None if start_v is None else int(start_v),
+                        None if end_v is None else int(end_v),
+                        None if step_v is None else int(step_v))
+        return base[tuple(sl)]
+    return None
+
+
+@register("index.Tensor")
+def _lower_index_tensor(node, weights):
+    """`x[i0, i1]`（x 为 2D、两个**常量**整数索引张量）→ 一次 Gather。
+
+    语义：``out[p, ...] = x[i0[p], i1[p]]``，索引形状按广播提前算好，
+    线性索引 ``lin = i0 * n1 + i1`` 在 lowering 期就算成常量 i32 权重。
+    只有索引能静态求值时才下沉——运行时整数索引需要 IR 侧保留 i32 中间张量，
+    当前整图精度统一会把它们写成 f16，编译器不接受。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    idx_list = _arg(args, node.kwargs, 1, "indices")
+    if not isinstance(idx_list, (list, tuple)) or len(idx_list) != 2:
+        raise LoweringUnsupported("index.Tensor 仅支持两个整数索引张量")
+    if any(v is None for v in idx_list):
+        raise LoweringUnsupported("index.Tensor 不支持 None / slice 混合索引")
+    xshape = _arg_shape(x_val, "index 输入")
+    if len(xshape) != 2:
+        raise LoweringUnsupported(f"index.Tensor 仅支持 2D 输入，收到 {xshape}")
+    n0, n1 = int(xshape[0]), int(xshape[1])
+    out_shape = tuple(int(v) for v in b.out_shape)
+    i0 = _eval_int_const(idx_list[0], weights)
+    i1 = _eval_int_const(idx_list[1], weights)
+    if i0 is None or i1 is None:
+        raise LoweringUnsupported("index.Tensor 的索引不是静态常量，暂不展开")
+    i0b = np.broadcast_to(i0, out_shape)
+    i1b = np.broadcast_to(i1, out_shape)
+    lin = (i0b.astype(np.int64) * n1 + i1b.astype(np.int64)).reshape(-1)
+    x = _operand(b, x_val, "x")
+    x_flat = b._tmp("xf")
+    b.op("Reshape", [x], x_flat, attrs={"shape": [n0 * n1]}, shape=(n0 * n1,))
+    idx_c = b.const(lin.astype(np.int32), "lin", dtype=np.int32)
+    gth = b._tmp("gth")
+    b.op("Gather", [x_flat, idx_c], gth, attrs={"axis": 0, "batch_dims": 0},
+         shape=(int(lin.size),))
+    b.op("Reshape", [gth], attrs={"shape": list(out_shape)})
+    return b.finish()

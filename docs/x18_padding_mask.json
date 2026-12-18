@@ -1,0 +1,60 @@
+{
+  "cases": 3,
+  "all_npu": 3,
+  "rows": [
+    {
+      "name": "bert_tiny_right_pad",
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          82
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998719363317,
+      "maxabs": 0.00020256638526916504,
+      "rel": 0.000961460662014538,
+      "mask_effect": 0.004542939364910126,
+      "compile_run_ms": 1939.9,
+      "ok": true
+    },
+    {
+      "name": "bert_tiny_left_pad",
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          82
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998730230268,
+      "maxabs": 0.0002660900354385376,
+      "rel": 0.0012100565955741758,
+      "mask_effect": 0.0015693306922912598,
+      "compile_run_ms": 1508.9,
+      "ok": true
+    },
+    {
+      "name": "masked_attention",
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          7
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998016974283,
+      "maxabs": 0.0020754337310791016,
+      "rel": 0.0009893337209597025,
+      "mask_effect": null,
+      "compile_run_ms": 237.5,
+      "ok": true
+    }
+  ]
+}

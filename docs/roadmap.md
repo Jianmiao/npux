@@ -2271,3 +2271,12 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 
 **遗留（X18 目标）**：BERT 传显式 padding `attention_mask` 时还有一段 bool 链
 （`to.device`/`to.dtype_layout`/`new_ones`/`ge`/`__and__.Tensor`/`index.Tensor`）未适配。
+
+
+## X18（2026-12-18）显式 padding `attention_mask` 下沉
+
+- `index.Tensor`：索引链在 lowering 期算成常量，`lin = i0*n1 + i1` 做 i32 权重 + 一次 Gather。
+- `and` 恒真消去：`ones & x` 直通 x，规避 vpux 常量折叠成 f32 与 f16 掩码撞型。
+- 精度链路修复：bool 归一浮点（不再写 BOOLEAN）、搬数据层继承输入精度、Parameter 跟随整图精度、`TensorSpec` 与 XML 端口一致、`to(bool)` 整数输入走 Cast。
+- `bench/x18_padding_mask.py` 3/3 单段全 NPU；`tests/test_xpu_x18_padding_mask.py` 5 项；全量 316 passed；注册表 318 键。报告 `docs/x18_padding_mask_2026-12-18.md`。
+- 已知限制：运行时整数索引不下沉；padding-mask 链需 f16 档编译（f32 档 VCL 标量常量不降精度）。

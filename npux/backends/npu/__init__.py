@@ -219,9 +219,11 @@ class NpuBackend(Backend):
             dt = str(t.dtype).lower()
             if dt in ("int32", "int64"):
                 return "i32"
-            if dt in ("uint8", "int8", "bool", "float16"):
-                return {"uint8": "u8", "int8": "i8", "bool": "boolean",
-                        "float16": "f16"}[dt]
+            if dt in ("uint8", "int8"):
+                return {"uint8": "u8", "int8": "i8"}[dt]
+            # 浮点（含内部记成 f16 的布尔掩码）一律跟整图精度走：IR 里的端口精度
+            # 已经被 export_ir 统一过，TensorSpec 再按图里原始 dtype 声明会跟 XML
+            # 对不上，VCL 在常量折叠后按混型报错（X18：Multiply f32 vs f16）。
             return prec
 
         ins = [vcl.TensorSpec(i, _io_prec(t), len(t.shape)) for i, t in enumerate(g.inputs)]

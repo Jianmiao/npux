@@ -1,6 +1,6 @@
 # NPUX — Intel NPU × XPU 自建推理后端
 
-[![tests](https://img.shields.io/badge/tests-311%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![tests](https://img.shields.io/badge/tests-316%20passed-brightgreen)](https://github.com/Jianmiao/npux)
 [![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
 
 NPUX 是一个面向 Intel Meteor Lake 平台的自研推理后端：核心路径绕开 OpenVINO runtime，
@@ -45,10 +45,10 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | SDXL + ComfyUI | SDXL 23 段整条 UNet 全 NPU；共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
 | 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关）；Swin-T shape 链折叠通过 |
 | KV cache | llama/qwen 构造器与 WeightPack 会话支持增量解码与显式 cache 张量 |
-| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 311 项为门禁 |
+| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 316 项为门禁 |
 | PyTorch 图接入 PoC | `torch.export` ATen 图自动切 NPU 子图 + PyTorch XPU/CPU 回退，TinyNet 实测 NPU→XPU→NPU cos=0.99999994（`docs/poc_torch_export_npu_2026-12-18.md`） |
 | XPU 生态接入 X1–X6 | ATen lowering 注册表 + `TorchExportRunner` 产品化（动态分桶/混合段/权重零副本）+ `torch.compile(backend="npux")` 自动接入 + ComfyUI 通用子模块节点；X6 矩阵 CPU/XPU × 四基准 × 静态/动态 **16/16** 全绿 |
-| 算子覆盖（X7–X17） | 最小集探针 82 用例 **100%** + 真实用法探针 64 用例 **100%** + 整块结构探针 12 block **100%**（ResNet/Transformer/SDXL/whisper/LLM/Swin 类 block 全 NPU） 整段落 NPU（partial/fallback/export_fail 全 0）；注册表 305 个 ATen 键；bool 掩码走数值 0/1（vpux 无布尔链）；SDPA 支持 causal 与 float/bool attn_mask；`gather` 走 IR `GatherElements`、int64 索引常量内联为 i32、`f32↔f16` 走 `Cast`；`mask[..., -1] = v` 的常量视图原地写折叠进常量（X15）；torchvision ResNet18 / MobileNetV3-Small、transformers BERT-tiny **整网 0 回退单段全 NPU**（X17） |
+| 算子覆盖（X7–X18） | 最小集探针 82 用例 **100%** + 真实用法探针 64 用例 **100%** + 整块结构探针 12 block **100%**（ResNet/Transformer/SDXL/whisper/LLM/Swin 类 block 全 NPU） 整段落 NPU（partial/fallback/export_fail 全 0）；注册表 318 个 ATen 键；bool 掩码走数值 0/1（vpux 无布尔链）；SDPA 支持 causal 与 float/bool attn_mask；`gather` 走 IR `GatherElements`、int64 索引常量内联为 i32、`f32↔f16` 走 `Cast`；`mask[..., -1] = v` 的常量视图原地写折叠进常量（X15）；torchvision ResNet18 / MobileNetV3-Small、transformers BERT-tiny **整网 0 回退单段全 NPU**（X17）；显式 padding `attention_mask` 的 bool 掩码链（`index` 常量索引 + 恒真 `and` 消去）**整网 0 回退单段全 NPU**（X18） |
 | blob 兼容预检 | `npux.compat.check_blob()`，编译前拦版本不匹配 |
 
 ### 实测结果（本机，非对外基准）
@@ -56,7 +56,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - 五模型 NPU 延迟（min of 7）：resnet18 3.40 ms、mobilenetv2 2.27 ms、bert 15.57 ms、
   whisper-tiny 33.73 ms、qwen2.5-0.5b prefill 39.24 ms，cos 全部 ≥0.99998。
 - G6 泛化矩阵（ONNX 清理前历史记录，`--reps 3`，62.47s）：**24/24 cells 全绿**；清理后 ONNX 入口、
-  相关资产与基准脚本已删除，当前回归以单测 311 项为准。
+  相关资产与基准脚本已删除，当前回归以单测 316 项为准。
 - SDXL 1080×1920，8 步（ComfyUI 0.19.3）：纯 GPU API wall 159.44 s、采样约 131 s；
   NPU+GPU 并行 API wall **134.95 s**、采样合计 **97.35 s**（稳态约 11.9 s/步），
   成图对纯 GPU PSNR 25.95 dB；10 步并行 API wall **155.56 s**、采样 117.41 s。
@@ -87,6 +87,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 ## 通用化收尾 G1–G7（2026-12-18 全部完成）
 
 | 项 | 内容 | 记录 |
+| X18 | 显式 padding `attention_mask` 下沉：`index.Tensor` 常量索引内联成 i32 Gather、恒真 `and` 链消去、bool 端口归一浮点、搬数据层继承输入精度；BERT-tiny 左右 padding 与 masked attention 单 block **3/3 单段全 NPU 0 回退**；全量 316 passed | `docs/x18_padding_mask_2026-12-18.md` |
 |---|---|---|
 | G1 | SDXL 23 段整条 UNet 全 NPU，thin vs 旧运行时 maxabs=0 / cos=1.0 | `docs/g1_whole_unet_npu_2026-12-18.md` |
 | G2 | CPU 算子 54→73（+19 长尾），4 模型 IR 算子 39/39 支持、节点覆盖 100% | `docs/g2_op_coverage_2026-12-18.md` |
@@ -316,3 +317,4 @@ tests/              148 项单测
   资产已删除；外部模型请走原生 IR（`GraphBuilder`）或 PyTorch `torch.export` 桥接。
 - 单个 `Model` 不是线程安全的：命令列表与 IO 槽位复用，多线程请各自 `nf.load` 一份。
 - 不重写 vpux 编译器、不改驱动/固件；blob 逆向结论见 `docs/blob_re.md`。
+- 显式 padding mask（X18）：X17 的 BERT 只喂 `input_ids`，真实推理会传 `attention_mask`，导出一条 `to(bool) → new_ones → ge(arange) → and → index → and → expand → sdpa` 的链。`index` 的索引全是 arange 常量，直接算成 i32 权重做一次 `Gather`，不下沉运行时整数索引；`ones & x` 这类恒真项在 lowering 期消失（vpux 会把常量折成 f32，留着就和 f16 掩码撞型）；另外修了四处精度问题：bool 端口写成 BOOLEAN 编译器直接找不到类型、搬数据层按 weight_dtype 绑输出把整数/掩码精度改掉、段边界 Parameter 还是 f16、`TensorSpec` 和图里端口精度不一致。结果 3/3 单段全 NPU（BERT 左右 padding cos≈0.9999998、maxabs 2.4e-4；masked attention 1.3e-3），全量 316 passed，注册表 305→318。

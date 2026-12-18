@@ -277,6 +277,32 @@ _MASK_USERS = {
     "aten.transpose.int",
     "aten.contiguous.default",
     "aten.clone.default",
+    # X18：transformers 传 padding attention_mask 时，掩码链上还有 to / new_ones /
+    # __and__ / index 这些 bool 节点；它们同样只是把 0/1 掩码搬位置或多路求交。
+    "aten.to.dtype_layout",
+    "aten.to.device",
+    "aten.to.dtype",
+    "aten._to_copy.default",
+    "aten.new_ones.default",
+    "aten.__and__.Tensor",
+    "aten.__or__.Tensor",
+    "aten.__xor__.Tensor",
+    "aten.logical_and.default",
+    "aten.logical_or.default",
+    "aten.logical_xor.default",
+    "aten.index.Tensor",
+    "aten.ge.Scalar",
+    "aten.ge.Tensor",
+    "aten.gt.Scalar",
+    "aten.gt.Tensor",
+    "aten.le.Scalar",
+    "aten.le.Tensor",
+    "aten.lt.Scalar",
+    "aten.lt.Tensor",
+    "aten.eq.Scalar",
+    "aten.eq.Tensor",
+    "aten.ne.Scalar",
+    "aten.ne.Tensor",
 }
 
 
@@ -418,7 +444,12 @@ def _annotate_mask_nodes(ep, consumers, graph_outputs, tensor_dtypes) -> list[st
         users = consumers.get(node.name, [])
         if not users or node.name in graph_outputs:
             continue
-        if not all(targets.get(u) in _MASK_USERS for u in users):
+        # 形状断言节点（`_assert_tensor_metadata`）运行期不产张量、随后会被吸收，
+        # 它不该影响「这个布尔值是否只喂掩码」的判断（X18：BERT 的 ge 后面就挂了一个）。
+        real_users = [u for u in users if targets.get(u) not in _ASSERT_OPS]
+        if not real_users:
+            continue
+        if not all(targets.get(u) in _MASK_USERS for u in real_users):
             continue
         dt = "float16"
         for ref in node.args:
@@ -465,7 +496,11 @@ def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
                 if inp in produced_so_far:
                     continue
                 if inp not in inputs:
-                    shp = tensor_shapes.get(inp) or low.shapes.get(inp)
+                    # 注意：标量张量的 shape 是空元组 `()`，它 falsy——这里必须显式判 None，
+                    # 否则 `new_ones()` 这类 0 维 bool 常量会被误判成「没有 shape」（X18 踩过）。
+                    shp = tensor_shapes.get(inp)
+                    if shp is None:
+                        shp = low.shapes.get(inp)
                     if shp is None:
                         raise TorchExportError(f"段 {seg_index} 的输入 {inp} 没有 shape")
                     dt = tensor_dtypes.get(inp) or low.dtypes.get(inp, "float32")
@@ -701,9 +736,12 @@ def partition_exported(
         # 数值掩码只有在「掩码节点和它的消费者都上了 NPU」时才自洽；
         # 任何一个掉回 PyTorch，bool 与 float16 的表示就对不上，必须撤销标记重切。
         kind = {node.name: k for node, k, _low, _why in decisions}
+        # 注意：被吸收的消费者（`_assert_tensor_metadata` 之类的形状断言）不在 decisions 里，
+        # 不能因此判定「掩码掉回 PyTorch」——否则掩码标记会被误撤（X18 的 ge 就踩这个）。
         bad = [
             m for m in mask_nodes
-            if kind.get(m) != "npu" or any(kind.get(u) != "npu" for u in consumers.get(m, []))
+            if kind.get(m) != "npu"
+            or any(kind.get(u) != "npu" and u not in absorbed for u in consumers.get(m, []))
         ]
         if bad:
             for m in bad:

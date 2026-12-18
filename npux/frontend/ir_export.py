@@ -182,12 +182,24 @@ class IrExporter:
         f16；不统一的话 OV 校验会直接报 elementwise 混型（实测 Add(f32, f16)）。
         """
         d = str(dtype)
-        is_float = d in ("float32", "float64", "float16", "bfloat16")
+        # bool 也并进整图浮点精度：数值掩码模式下布尔链就是 0/1 的浮点，真正的
+        # boolean 端口 vpux 建不出来（"Failed to find BOOLEAN"）。
+        is_float = d in ("float32", "float64", "float16", "bfloat16", "bool")
         if not is_float:
             return d
         return "float16" if self.weight_dtype == "float16" else "float32"
 
+    # 这些层只搬数据不改元素类型，输出精度必须跟着输入走。此前一律按 weight_dtype
+    # 绑定，构造函数里传错（或图里本来记的是整数）时会把 mask/索引链写成 f16 或 i32，
+    # 编译器随后报 element type 不匹配 / 索引不是整数（X18 连续踩了两次）。
+    _DTYPE_PRESERVING = frozenset({
+        "Expand", "Broadcast", "Reshape", "Squeeze", "Unsqueeze", "Transpose", "Slice",
+        "Concat", "Split", "Gather", "GatherElements", "Tile", "Identity", "StridedSlice",
+    })
+
     def _bind_out(self, lay: _Layer, tensor: str, shape, dtype: str, port_names=None):
+        if getattr(lay, "type", None) in self._DTYPE_PRESERVING and lay.inputs:
+            dtype = lay.inputs[0][2]
         dtype = self._norm_dtype(dtype)
         port = len(lay.inputs) + len(lay.outputs)
         lay.outputs.append((tensor, tuple(shape), dtype))
@@ -1164,7 +1176,8 @@ class IrExporter:
             gdt = self._graph.dtype_of(op.outputs[0]) if hasattr(self._graph, "dtype_of") else None
             if gdt in ("int32", "float32", "float16", "int8", "uint8", "bool"):
                 et = {"int32": "i32", "float32": "f32", "float16": "f16",
-                      "int8": "i8", "uint8": "u8", "bool": "boolean"}[gdt]
+                      "int8": "i8", "uint8": "u8",
+                      "bool": "f16" if self.weight_dtype == "float16" else "f32"}[gdt]
         # 权重存 f16 时，torch 导出的图里还散落着「整数形状 → Cast 到 f32」的
         # 标量链（var 的 1/N 就是这条链）。它们会和已经被存成 f16 的常量直接做
         # 减法/乘法，vpux 的元素类型合并直接拒（f32 vs f16）。所以除真实权重
@@ -1916,7 +1929,10 @@ class IrExporter:
 
         # Parameter：图内统一按 weight_dtype（默认 f16）算，input 也按同一精度声明
         for t in graph.inputs:
-            dt = self.weight_dtype if t.dtype in ("float32", "float64") else t.dtype
+            # 段间边界张量常被记成 f16（图内统一精度），f32 档编译时要一起抬回 f32，
+            # 否则 Parameter 端口 f16 与段内 f32 常量直接混型（X18 实测 sdpa 段）。
+            dt = self.weight_dtype if t.dtype in (
+                "float32", "float64", "float16", "bfloat16", "bool") else t.dtype
             lay = self._new_layer("Parameter", t.name, data={
                 "shape": t.shape, "element_type": PRECISION.get(dt, ("f32",))[0]})
             self._bind_out(lay, t.name, t.shape, dt, port_names=t.name)
