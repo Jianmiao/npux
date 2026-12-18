@@ -2395,3 +2395,14 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 **验收**：`bench/x25_decoder_sweep.py` **2/2**（`docs/x25_decoder_sweep.json`）；X24 基准复跑 **14/14** 无回归；`tests/test_xpu_x25_decoder_sweep.py` 2 项 + `tests/test_xpu_x25_ir_passes.py` 4 项；全量 **396 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表保持 **341**。报告 `docs/x25_gqa_trig_2026-12-19.md`。
 
 **遗留（X26 候选）**：`qwen2_moe` MoE 路由链（`topk` 静态 shape、`argsort`、`empty_like`、`index_put_`、`histc`、`transformers.grouped_mm_fallback`）；`deepseek_v3` 正确微型 config；`gptj`/`bloom`/`falcon_alibi` f16 cast overflow RuntimeWarning；`t5_encoder` vpux `TileActShaveKernelTask` 限制。
+
+
+## X26（2026-12-19）decoder 类架构第五轮（MoE/MLA dense 层 + 2025/2026 新 dense decoder）
+
+**动机**：验证 DeepSeek-V3 MLA 与 Qwen2-MoE 的 dense 层路径已可直接全 NPU，并把 2025/2026 新 dense decoder（Ministral/Ministral3/Gemma4Text/Lfm2-attn/XGLM）加入覆盖；本轮不新增 lowering。
+
+**结果**（`bench/x26_decoder_sweep.py`，1 层 4 头 hidden=64/128、seq=8、f16、权重 normal_(0,0.05)）：`deepseek_v3_dense`（MLA + `first_k_dense_replace=1`，143 节点，graph_ops 184，cos 0.9999999，maxabs 1.54e-4）、`qwen2_moe_dense`（`decoder_sparse_step=2` 使第 0 层 dense，117 节点，154，0.9999998，2.18e-4）、`ministral`（124，165，0.9999998，1.79e-4）、`ministral3`（127，165，0.9999999，1.61e-4）、`gemma4_text`（full_attention 单层，201，247，0.9999951，2.34e-3）、`lfm2_attn`（full_attention 单层，133，174，0.9999998，3.33e-4）、`xglm`（68，81，0.9999999，1.76e-4）——**7/7 单段全 NPU 0 回退**。配置备注：Qwen2Moe `decoder_sparse_step=0` 会 ZeroDivisionError 故用 2；Lfm2 需 kv=2 且 `full_attn_idxs=[0]`；Gemma4Text 需 `layer_types=["full_attention"]`、`global_head_dim=16`、`num_kv_shared_layers=0`；xglm 仍有既有 f16 cast overflow warning。
+
+**验收**：`bench/x26_decoder_sweep.py` **7/7**（`docs/x26_decoder_sweep.json`）；`tests/test_xpu_x26_decoder_sweep.py` 7 项；全量 **403 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表保持 **341**。报告 `docs/x26_decoder_sweep_2026-12-19.md`。
+
+**遗留（X27 候选）**：MoE 稀疏路由链（`topk` 静态 shape、`getitem` indices、`argsort`、`empty_like`、`index_put_`、`histc`、`transformers.grouped_mm_fallback`，影响 qwen2_moe sparse 层/flex_olmo/DeepSeek-V3 MoE 层）；混合 attention+conv/SSM 架构（gemma3n/olmo_hybrid/zamba2/jamba/Lfm2 混合层）；`gptj`/`bloom`/`falcon_alibi`/`xglm` f16 cast overflow warning；`t5_encoder` vpux `TileActShaveKernelTask` 限制。

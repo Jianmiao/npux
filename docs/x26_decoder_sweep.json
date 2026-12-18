@@ -1,0 +1,139 @@
+{
+  "cases": 7,
+  "all_npu": 7,
+  "rows": [
+    {
+      "name": "deepseek_v3_dense",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          143
+        ]
+      ],
+      "graph_ops": 184,
+      "compile_errors": {},
+      "cos": 0.999999876359318,
+      "maxabs": 0.00015416741371154785,
+      "rel": 0.000695149334484883,
+      "compile_run_ms": 5336.0
+    },
+    {
+      "name": "qwen2_moe_dense",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          117
+        ]
+      ],
+      "graph_ops": 154,
+      "compile_errors": {},
+      "cos": 0.9999997972417835,
+      "maxabs": 0.0002177208662033081,
+      "rel": 0.0009314639283883952,
+      "compile_run_ms": 1158.5
+    },
+    {
+      "name": "ministral",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          124
+        ]
+      ],
+      "graph_ops": 165,
+      "compile_errors": {},
+      "cos": 0.999999847282078,
+      "maxabs": 0.00017850100994110107,
+      "rel": 0.0006903844471408954,
+      "compile_run_ms": 1028.7
+    },
+    {
+      "name": "ministral3",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          127
+        ]
+      ],
+      "graph_ops": 165,
+      "compile_errors": {},
+      "cos": 0.9999998565993066,
+      "maxabs": 0.00016094744205474854,
+      "rel": 0.000623596964564843,
+      "compile_run_ms": 1024.0
+    },
+    {
+      "name": "gemma4_text",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          201
+        ]
+      ],
+      "graph_ops": 247,
+      "compile_errors": {},
+      "cos": 0.9999950783800728,
+      "maxabs": 0.0023347134701907635,
+      "rel": 0.006816808576946113,
+      "compile_run_ms": 6257.1
+    },
+    {
+      "name": "lfm2_attn",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          133
+        ]
+      ],
+      "graph_ops": 174,
+      "compile_errors": {},
+      "cos": 0.9999997541198724,
+      "maxabs": 0.00033336877822875977,
+      "rel": 0.0012511652077195976,
+      "compile_run_ms": 957.2
+    },
+    {
+      "name": "xglm",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          68
+        ]
+      ],
+      "graph_ops": 81,
+      "compile_errors": {},
+      "cos": 0.9999998585730303,
+      "maxabs": 0.00017645955085754395,
+      "rel": 0.0006959551617281785,
+      "compile_run_ms": 1030.1
+    }
+  ]
+}
