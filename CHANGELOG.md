@@ -1,5 +1,19 @@
 # CHANGELOG
 
+## Unreleased — S5 代价模型自动 RoutePlan
+
+- 新增 `npux/dynamic/auto_plan.py`：`build_auto_route_plan()` / `resolve_route_plan()`，
+  支持 `plan="auto"`（CLI `--plan auto`、HTTP `{"plan":"auto"}`）。按 S5 代价模型自动选
+  NPU/CPU/GPU，DP 计入段计算、额外段边界开销与跨设备 `transfer_us + boundary_us`；
+  已知五模型复用整图实测，未知模型用 S5 40 段线性粗估，支持 `profile` 覆盖。
+- 修复 `CostModel.load()` 查找 `bench/p4_boundary.json` 路径错误导致 boundary 静默
+  回退 2000 µs；现按 4696.5 µs 计。
+- `RoutePlan` 新增 `meta`，`to_dict()` 自动路由时带 `auto`（predicted_us/breakdown/
+  assignment 等）；`run_pack` 统计新增 `predicted_us`；自动路由遇 NPU 打开失败自动
+  去掉 NPU 重规划。
+- 回归：新增 `tests/test_auto_plan.py`；全量 `pytest tests -q` **75 passed**；
+  真实 `mobilenetv2_ir --plan auto` 选择 NPU（预测 1947.4 µs，CLI wall 13.0 ms 含冷启动）。
+
 ## Unreleased — 通用化 Phase 2（自研 IR、跨设备 DAG / CPU/GPU 自研执行回退 / 多段合并打包）
 
 - **运行路径彻底移除 OpenVINO runtime 与 ONNX Runtime**：`GpuBackend` 改为自研 OpenCL 后端，

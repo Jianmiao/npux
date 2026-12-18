@@ -30,6 +30,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import numpy as np
 
+from .auto_plan import resolve_route_plan
 from .runtime import DynamicModelRuntime
 from .segment_graph import NPUExecutor, RoutePlan, SegmentGraph
 from .weightpack import WeightPack
@@ -86,9 +87,9 @@ class PackService:
         self.info_dict = self.pack.validate()
         self.pack_info = self.pack.info()
         self.graph = SegmentGraph.from_manifest(self.pack.to_manifest())
-        self.plan = RoutePlan.from_obj(plan)
-        self.plan.validate(self.graph.seg_by_name.keys())
         self.log = log or (lambda _s: None)
+        self.plan = resolve_route_plan(plan, self.graph, self.pack, log=self.log)
+        self.plan.validate(self.graph.seg_by_name.keys())
         self.runtime = runtime
         self._owns_runtime = False
         self._runtime_kwargs = dict(runtime_kwargs or {})
@@ -143,7 +144,8 @@ class PackService:
         return ex_map, self._resolve_fallback(plan)
 
     def run(self, feeds: dict[str, np.ndarray], plan=None):
-        use_plan = RoutePlan.from_obj(plan) if plan is not None else self.plan
+        use_plan = (resolve_route_plan(plan, self.graph, self.pack, log=self.log)
+                    if plan is not None else self.plan)
         use_plan.validate(self.graph.seg_by_name.keys())
         rec: list[dict] = []
         ex_map, fb = self._ensure_executors(use_plan)

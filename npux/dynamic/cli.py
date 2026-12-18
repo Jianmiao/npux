@@ -188,13 +188,15 @@ def _load_plan(spec: str | None):
 
 
 def cmd_run(args) -> int:
-    from .segment_graph import RoutePlan, SegmentGraph, open_pack_executors
+    from .auto_plan import resolve_route_plan
+    from .segment_graph import SegmentGraph, open_pack_executors
     from .weightpack import WeightPack
 
     pack = WeightPack.load(args.pack)
     info = pack.validate()
     graph = SegmentGraph.from_manifest(pack.to_manifest())
-    plan = RoutePlan.from_obj(_load_plan(args.plan))
+    log_fn = _stderr_log if args.verbose else (lambda _s: None)
+    plan = resolve_route_plan(_load_plan(args.plan), graph, pack, log=log_fn)
     plan.validate(graph.seg_by_name.keys())
     feeds = _load_feeds(args.input)
     missing = [t for t in graph.inputs if t not in feeds]
@@ -204,7 +206,6 @@ def cmd_run(args) -> int:
     if extra:
         print(f"[warn] 输入里有多余张量，将被忽略：{extra}", file=sys.stderr)
 
-    log_fn = _stderr_log if args.verbose else (lambda _s: None)
     fallback = None if args.fallback == "none" else args.fallback
     rec: list[dict] = []
     outs = None
@@ -321,7 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("pack")
     p.add_argument("--input", action="append", default=[], help="name=path.npy，可重复")
     p.add_argument("--out", default=None, help="单输出 .npy 文件或输出目录")
-    p.add_argument("--plan", default=None, help="设备路由 JSON 文件/字符串/设备名（默认 npu）")
+    p.add_argument("--plan", default=None, help="设备路由 JSON 文件/字符串/设备名（默认 npu）；传 auto 用代价模型自动选路")
     p.add_argument("--fallback", default="cpu", choices=["cpu", "gpu", "none"],
                    help="主设备失败时的回退（默认 cpu；none 关闭）")
     p.add_argument("--repeat", type=int, default=1)

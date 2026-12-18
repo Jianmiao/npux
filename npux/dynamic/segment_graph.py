@@ -60,10 +60,11 @@ class CallableExecutor(SegmentExecutor):
 
 @dataclass
 class RoutePlan:
-    """段级设备路由：默认设备 + 逐段覆盖。"""
+    """段级设备路由：默认设备 + 逐段覆盖；meta 保存自动路由的预测依据。"""
 
     default: str = "npu"
     overrides: dict[str, str] = field(default_factory=dict)
+    meta: dict = field(default_factory=dict)
 
     @classmethod
     def from_obj(cls, obj) -> "RoutePlan":
@@ -92,7 +93,10 @@ class RoutePlan:
             raise SegmentGraphError(f"RoutePlan 引用了不存在的 segment：{unknown}")
 
     def to_dict(self) -> dict:
-        return {"default": self.default, "segments": dict(self.overrides)}
+        out = {"default": self.default, "segments": dict(self.overrides)}
+        if self.meta:
+            out["auto"] = dict(self.meta)
+        return out
 
 
 def _io_name(item) -> str:
@@ -354,9 +358,14 @@ def open_pack_executors(pack, plan=None, *, fallback="cpu", executors=None,
 
     pack_obj = pack if isinstance(pack, WeightPack) else WeightPack.load(pack)
     graph = SegmentGraph.from_manifest(pack_obj.to_manifest())
-    plan_obj = RoutePlan.from_obj(plan)
-    plan_obj.validate(graph.seg_by_name.keys())
     log_fn = log or (lambda _s: None)
+    if plan is None:
+        plan_obj = RoutePlan.from_obj(None)
+    else:
+        from .auto_plan import resolve_route_plan
+
+        plan_obj = resolve_route_plan(plan, graph, pack_obj, log=log_fn)
+    plan_obj.validate(graph.seg_by_name.keys())
 
     from .ir_executor import IRSegmentExecutor
 
@@ -403,8 +412,27 @@ def open_pack_executors(pack, plan=None, *, fallback="cpu", executors=None,
             needed = {plan_obj.device_for(nm) for nm in graph.seg_by_name}
             ex_map = {}
             if "npu" in needed:
-                rt = pack_obj.open_runtime(**(runtime_kwargs or {}))
-                ex_map["npu"] = NPUExecutor(rt)
+                try:
+                    rt = pack_obj.open_runtime(**(runtime_kwargs or {}))
+                except Exception as exc:  # noqa: BLE001
+                    # 自动路由在 NPU 不可用时自动退到其余候选设备，而不是整单失败。
+                    if plan_obj.meta.get("mode") == "auto":
+                        from .auto_plan import resolve_route_plan
+
+                        rest = [d for d in plan_obj.meta.get("devices_considered", [])
+                                if d != "npu"]
+                        if rest:
+                            log_fn(f"[auto-plan] NPU 打开失败（{exc}），改用候选设备 {rest}")
+                            plan_obj = resolve_route_plan(
+                                {"mode": "auto", "devices": rest}, graph, pack_obj, log=log_fn
+                            )
+                            needed = {plan_obj.device_for(nm) for nm in graph.seg_by_name}
+                        else:
+                            raise
+                    else:
+                        raise
+                else:
+                    ex_map["npu"] = NPUExecutor(rt)
             for dev in sorted(needed - {"npu"}):
                 if dev not in ("cpu", "gpu"):
                     _close()
@@ -454,6 +482,7 @@ def run_pack(pack_path: str, feeds: Mapping[str, np.ndarray], *,
         "graph_outputs": graph.outputs,
         "topo_order": graph.topo_order,
         "plan": plan_obj.to_dict(),
+        "predicted_us": plan_obj.meta.get("predicted_us"),
         "devices": devices,
         "record": rec,
     }

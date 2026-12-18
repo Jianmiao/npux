@@ -1,6 +1,6 @@
 # NPUX — Intel NPU × XPU 自建推理后端
 
-[![tests](https://img.shields.io/badge/tests-69%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![tests](https://img.shields.io/badge/tests-75%20passed-brightgreen)](https://github.com/Jianmiao/npux)
 [![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
 
 NPUX 是一个面向 Intel Meteor Lake 平台的自研推理后端：核心路径绕开 OpenVINO runtime，
@@ -45,7 +45,7 @@ ONNX / safetensors / pth / gguf
 - Phase 2 跨设备 DAG：真实 mobilenetv2 / bert-base 重打包为原生 IR 包后，新 pack NPU 输出与原 pack
   **bit-exact（maxabs=0.0）**；自研 CPU 后端与 NPU 对拍 cos 0.9999995 / 0.9999986
   （maxabs 4.1e-3 / 1.8e-2，来自 f16 权重与 CPU 浮点路径差异）。ONNX 仅作为可选外部模型导入器，不进入运行路径。
-- 测试：`.\.venv\Scripts\python.exe -m pytest tests -q` → **69 passed**。
+- 测试：`.\.venv\Scripts\python.exe -m pytest tests -q` → **75 passed**。
 
 ## 安装与跑通
 
@@ -57,7 +57,7 @@ cd npux
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,formats,hf]"
 .\.venv\Scripts\python.exe examples\mlp_e2e.py          # 最小端到端 + numpy 对拍
-.\.venv\Scripts\python.exe -m pytest tests -q            # 69 passed
+.\.venv\Scripts\python.exe -m pytest tests -q            # 75 passed
 ```
 
 运行时（`npux/`、`examples/`、`tests/`）不 import、不加载 OpenVINO runtime 或 ONNX Runtime。
@@ -124,6 +124,10 @@ print(m.summary())
     --plan '{"default":"npu","segments":{"seg_b":"cpu"}}' --fallback cpu `
     --input x=in\x.npy --out out\y.npy
 
+# 自动路由：按 S5 代价模型（拷贝/同步/段边界开销）自动选设备
+.\.venv\Scripts\python.exe -m npux.dynamic.cli run out\pack_dag\pack.json `
+    --plan auto --fallback cpu --input x=in\x.npy --out out\y.npy
+
 # 本机 HTTP 服务（GET /health、GET /info、POST /run；同样支持 --plan / --fallback）
 .\.venv\Scripts\python.exe -m npux.dynamic.cli serve out\pack_my\pack.json --port 8765 --plan cpu
 ```
@@ -132,7 +136,9 @@ Python 侧可直接用 `WeightPack`、`SegmentGraph`、`IRSegmentExecutor`、`bu
 `run_pack` 组合跨设备 DAG；打包格式、SegmentGraph / RoutePlan 与 Phase 1 边界见
 [docs/generic_weightpack_phase1_2026-12-18.md](docs/generic_weightpack_phase1_2026-12-18.md)，
 Phase 2 跨设备执行/回退/多段合并见
-[docs/generic_weightpack_phase2_2026-12-18.md](docs/generic_weightpack_phase2_2026-12-18.md)。
+[docs/generic_weightpack_phase2_2026-12-18.md](docs/generic_weightpack_phase2_2026-12-18.md)，
+代价模型自动 RoutePlan 见
+[docs/auto_route_plan_2026-12-18.md](docs/auto_route_plan_2026-12-18.md)。
 
 ### ComfyUI 插件（SDXL，NPU + GPU 并行）
 
@@ -173,7 +179,7 @@ Phase 2 跨设备执行/回退/多段合并见
 .\.venv\Scripts\python.exe bench\p7_duel.py --reps 50     # vs OpenVINO NPU，同轮打乱顺序
 .\.venv\Scripts\python.exe bench\selfcheck.py             # 快检 7 项
 .\.venv\Scripts\python.exe bench\selfcheck.py --full      # 全量 12 项（发布闸）
-.\.venv\Scripts\python.exe -m pytest tests -q             # 69 项
+.\.venv\Scripts\python.exe -m pytest tests -q             # 75 项
 ```
 
 每个基准脚本会落一份同名 `.json`，数字以文件为准；进度与取舍记录在
@@ -195,14 +201,15 @@ comfy_plugin/
   ComfyUI-NPUX/     ComfyUI 插件：prestartup、节点、配置模板
 bench/              可复现脚本与结果
 docs/               roadmap（进度权威）、goal、coverage_gap、blob_re、generic_weightpack_phase1/2
-tests/              69 项单测
+tests/              75 项单测
 ```
 
 ## 已知限制
 
-- 通用路径的跨设备执行/回退/多段合并已在 Phase 2 打通，但 **自动** 生成 RoutePlan 的代价模型尚未接入，
-  目前需显式指定设备或逐段 plan；CPU/GPU 段执行依赖 pack 内保留的自研 IR `ir/*.json`（旧 Phase 1 pack
-  没有 IR，只能走 NPU）。
+- 通用路径的自动 RoutePlan 已接入 S5 代价模型（`--plan auto`，含拷贝/同步/段边界开销），
+  但未知新模型目前用 S5 40 段样本的线性粗估（中位误差约 17–39%），精确路由需传 `profile`
+  或后续接在线标定；CPU/GPU 段执行依赖 pack 内保留的自研 IR `ir/*.json`（旧 Phase 1 pack
+  没有 IR，只能走 NPU）；当前 DP 按拓扑序串行决策，尚未建模并行分支并发。
 - SDXL ComfyUI 插件仍走专用路径，尚未切到通用 WeightPack + SegmentGraph 薄适配层。
 - SDXL ComfyUI 插件绑定单一 SDXL checkpoint、单一池与 240×135 latent（1080×1920 竖图）；
   换 checkpoint/LoRA 需要重新建池并重启 ComfyUI。

@@ -85,12 +85,15 @@ class CostModel:
         with open(os.path.abspath(p), encoding="utf-8") as f:
             data = json.load(f)
         boundary = 2000.0
-        bp = os.path.join(os.path.dirname(os.path.abspath(p)), "..", "p4_boundary.json")
-        if os.path.exists(bp):
-            try:
-                boundary = float(json.load(open(bp, encoding="utf-8"))["boundary_us"])
-            except Exception:  # noqa: BLE001
-                pass
+        bdir = os.path.dirname(os.path.abspath(p))
+        for cand in (os.path.join(bdir, "p4_boundary.json"),
+                     os.path.join(bdir, "..", "p4_boundary.json")):
+            if os.path.exists(cand):
+                try:
+                    boundary = float(json.load(open(cand, encoding="utf-8"))["boundary_us"])
+                except Exception:  # noqa: BLE001
+                    pass
+                break
         return cls(data, transfer_us, boundary_us=boundary)
 
     # ---------- 基本查询 ----------
