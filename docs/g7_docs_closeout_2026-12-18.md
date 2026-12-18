@@ -1,5 +1,8 @@
 # G7：文档与对外收口
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 > **后续清理说明（2026-12-18）**：本文保留 G7 当时的收口记录。随后按用户决定删除了自研 OpenCL GPU 后端
 > 与 QDQ 实验（含 `docs/qdq_int8_2026-12-18.md`），当前以 README / `docs/usage.md` 与
 > `docs/cleanup_gpu_qdq_2026-12-18.md` 为准：测试 **104 passed**，G6 **24/24 cells**。

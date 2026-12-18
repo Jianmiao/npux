@@ -352,7 +352,7 @@ def open_pack_executors(pack, plan=None, *, fallback="cpu", executors=None,
     """按 WeightPack + RoutePlan 构造执行器集合，返回可复用的一次会话资源。
 
     返回 ``(pack, graph, plan_obj, ex_map, fallback_obj, close_fn, devices)``；
-    ``close_fn()`` 负责关闭本次打开的 NPU runtime / ONNX executor。
+    ``close_fn()`` 负责关闭本次打开的 NPU runtime / IR 执行器。
     """
     from .weightpack import WeightPack
 

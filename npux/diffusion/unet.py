@@ -15,7 +15,7 @@
     up:   2560→1280, 2560→1280, 1920→1280+↑, 1920→640, 1280→640,
           960→640+↑, 960→320, 640→320, 640→320
 
-torch 的 GroupNorm 会被 ONNX 拆成 InstanceNorm + 动态 Reshape，静态图上必炸，
+torch 的 GroupNorm 会被图导出拆成 InstanceNorm + 动态 Reshape，静态图上必炸，
 所以这里统一用 StaticGN（Python 整数 reshape）。
 """
 

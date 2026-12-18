@@ -146,7 +146,7 @@ class OutSeg(nn.Module):
 def _make_getter(f, pre, lora, dtype=torch.float32):
     """返回 g(name)→ 权重张量；若挂了 LoRA，就地加增量（f32 计算，父进程不持权重）。
 
-    dtype 给 float16 时直接以 f16 造模块——内存峰值砍一半，ONNX 里的常量也只有一半大，
+    dtype 给 float16 时直接以 f16 造模块——内存峰值砍一半，IR 里的常量也只有一半大，
     这是能不能开 6~8 个 worker 的关键（f32 时 mid 段单 worker 峰值 ~4.6 GB）。
     """
     plen = len(PREFIX)
@@ -241,7 +241,7 @@ def _job(task):
     import gc
 
     from .lora import LoraSet
-    from .segments import compile_onnx_bytes, export_onnx
+    from .segments import compile_segment
 
     tdt = torch.float16 if dtype in ("float16", "f16") else torch.float32
 
@@ -260,11 +260,8 @@ def _job(task):
         mod, inames = build(f, seg, ls, tdt)
     mod.eval()
     samples = [s.to(tdt) for s in make_samples(inames, seg, latent)]
-    data = export_onnx(mod, inames, samples)
-    del mod, samples  # 编译前把 torch 模块和样本放掉，压低 worker 峰值内存
-    gc.collect()
-    blob, onnx_bytes = compile_onnx_bytes(data, dtype)
-    del data
+    blob, ir_bytes = compile_segment(mod, inames, samples, dtype)
+    del mod, samples
     gc.collect()
 
     if key:
@@ -273,7 +270,7 @@ def _job(task):
         tmp = d / f"{seg[0]}.blob.tmp"
         tmp.write_bytes(blob)
         os.replace(tmp, d / f"{seg[0]}.blob")
-    return seg[0], blob, onnx_bytes, "compile"
+    return seg[0], blob, ir_bytes, "compile"
 
 
 def _cost(seg):
@@ -314,10 +311,10 @@ def compile_parallel(ckpt, segs, latent, dtype="float16", workers=4, log=print, 
     tasks = [(ckpt, seg, latent, dtype, loras) for seg in order]
     ctx = mp.get_context("spawn")
     with ctx.Pool(processes=workers, maxtasksperchild=None if reuse else 1) as pool:
-        for n, blob, onnx_bytes, how in pool.imap_unordered(_job, tasks):
+        for n, blob, ir_bytes, how in pool.imap_unordered(_job, tasks):
             blobs[n] = blob
             dt = time.perf_counter() - t0
-            report.append({"name": n, "mb": round(cost.get(n, 0)), "onnx_mb": onnx_bytes / 2**20,
+            report.append({"name": n, "mb": round(cost.get(n, 0)), "ir_kb": ir_bytes / 1024,
                            "blob_mb": len(blob) / 2**20, "how": how, "at": round(dt, 1)})
             log(f"  {n:<10} {'缓存' if how == 'hit' else '编译'} "
                 f"{cost.get(n, 0):6.0f}MB 权重  blob {len(blob)/2**20:6.0f} MB  累计 {dt:5.1f}s")

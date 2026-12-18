@@ -33,7 +33,7 @@ PRECISION = {
 
 ALIGN = 64
 
-# 直通白名单：这些 ONNX 算子尚未写专用导出器，但层名与 vpux 方言同名，
+# 直通白名单：这些算子尚未写专用导出器，但层名与 vpux 方言同名，
 # 先按原名发出去，由 QueryNetwork + 数值对拍决定它到底算不算支持。
 _PASSTHROUGH_TYPES = frozenset({
     "LeakyRelu", "Elu", "Selu", "HardSigmoid", "HardSwish", "Softplus", "Softsign",
@@ -49,7 +49,7 @@ _PASSTHROUGH_TYPES = frozenset({
     "GridSample", "NonMaxSuppression",
 })
 
-# ONNX 算子名 -> IR 布局层名（词汇不同但语义相同，改名即可）。
+# 外部图算子名 -> IR 布局层名（词汇不同但语义相同，改名即可）。
 # 映射来自历史实测对照，不是猜的（记录见 docs/roadmap.md）。
 _LAYER_VERSION = {"LogSoftmax": 5, "GatherElements": 6, "ScatterNDUpdate": 11,
                   "CumSum": 3, "TopK": 11, "GroupNormalization": 12, "MVN": 6,
@@ -76,7 +76,7 @@ _IR_LAYER_RENAME = {
     "LeakyRelu": None,   # 需 PReLU + slope 常量
 }
 
-# ONNX 属性名 -> IR 属性名（vgpu/vpux 用的是 keep_dims 与负斜率这类叫法）
+# 外部图属性名 -> IR 属性名（vgpu/vpux 用的是 keep_dims 与负斜率这类叫法）
 _IR_ATTR_RENAME = {
     "kernel_shape": "kernel",
     "blocksize": "block_size",
@@ -90,7 +90,7 @@ class IrExportError(RuntimeError):
 
 
 def _ir_attrs(op) -> dict:
-    """把 ONNX attrs 转成 IR data 属性（只做名字映射，不发明语义）。"""
+    """把外部图 attrs 转成 IR data 属性（只做名字映射，不发明语义）。"""
     out = {}
     for k, v in (op.attrs or {}).items():
         if k == "alpha" and op.type in ("Elu", "Selu", "HardSigmoid"):
@@ -178,7 +178,7 @@ class IrExporter:
     def _norm_dtype(self, dtype: str) -> str:
         """整图精度统一：f16 档里所有浮点端口都写 f16，f32 档里都写 f32。
 
-        ONNX 的 value_info 会把中间张量记成 f32，而常量已按 weight_dtype 转成
+        外部图 value_info 常把中间张量记成 f32，而常量已按 weight_dtype 转成
         f16；不统一的话 OV 校验会直接报 elementwise 混型（实测 Add(f32, f16)）。
         """
         d = str(dtype)
@@ -240,7 +240,7 @@ class IrExporter:
         if force_dtype:
             arr = arr.astype(force_dtype)
         elif arr.dtype == np.int64:
-            # 图内已统一降位（见 onnx_frontend 的 int64_downcast）
+            # 图内已统一降位（由 export_ir 边界统一降位）
             arr = arr.astype(np.int32)
         offset, size = self._append_weight(arr)
         et, _ = PRECISION.get(str(arr.dtype), ("f32", "FP32"))
@@ -263,9 +263,9 @@ class IrExporter:
 
     # ------------------------------------------------------------- 算子
     def _emit_topk(self, op):
-        """ONNX TopK → vpux TopK。K 必须是 0 维 I64 标量（1-D [k] 会被拒绝）。
+        """TopK → vpux TopK。K 必须是 0 维 I64 标量（1-D [k] 会被拒绝）。
 
-        ONNX 的 K 通常是 Constant(shape=[1])，这里读出数值后重新造成标量；
+        K 通常是 Constant(shape=[1])，这里读出数值后重新造成标量；
         索引输出在图内是 i32，边界由 loader 转 int64。
         """
         in_shape = self._shape_of(op.inputs[0])
@@ -491,7 +491,7 @@ class IrExporter:
                np.tril(np.ones((h, w), dtype=np.float32), k)
         mask = np.broadcast_to(base, in_shape)
         if in_dtype == "bool":
-            # ONNX Trilu(bool) 仍是 bool；vpux 没有 bool Multiply，先转 f32 乘
+            # Trilu(bool) 仍是 bool；vpux 没有 bool Multiply，先转 f32 乘
             # 三角掩码，再转回 boolean。transformers 的 causal mask 正是这条链。
             mask = mask.astype(np.float32)
             mc = self._const(f"{op.name}/mask", mask, force_dtype="float32")
@@ -534,14 +534,14 @@ class IrExporter:
         self._alias_out(out, op.outputs[0])
 
     def _emit_roialign(self, op):
-        """RoiAlign → ROIAlign(opset9)。层名全大写，属性跟 ONNX 不同（照 OV 的 IR）。
+        """RoiAlign → ROIAlign(opset9)。层名全大写，属性跟外部图不同（照 OV 的 IR）。
 
-        ONNX: output_height/output_width/sampling_ratio/spatial_scale/mode/coordinate_transformation_mode
+        外部图: output_height/output_width/sampling_ratio/spatial_scale/mode/coordinate_transformation_mode
         IR:   pooled_h/pooled_w/sampling_ratio/spatial_scale/mode/aligned_mode
 
-        **sampling_ratio 必须传 0**：ONNX 与 OV 对“每个 bin 采几个点、点落在哪”的
+        **sampling_ratio 必须传 0**：外部图与 OV 对“每个 bin 采几个点、点落在哪”的
         约定不一致，传原值 cos 只有 0.987；传 0（自适应）实测 cos 0.990–0.991，
-        与 onnx.reference 对齐。语义上 sr>0 的采样点位置仍可能有极小偏差，
+        与参考实现对齐。语义上 sr>0 的采样点位置仍可能有极小偏差，
         标注为“自适应采样等价”，不声称逐点相同。
         """
         oh = int(op.attrs.get("output_height", 1))
@@ -703,8 +703,8 @@ class IrExporter:
             return self._emit_passthrough(op)
         raise IrExportError(f"IR 导出器还没实现算子 {t}（节点 {op.name}）")
 
-    # --- 直通层：把 ONNX 算子名当成 IR 层名直接发出去 ---------------------------------
-    # 这套 vpux 方言里大多数 elementwise / reduction 层名与 ONNX 同名（Relu/Erf/Softmax/
+    # --- 直通层：把算子名当成 IR 层名直接发出去 ---------------------------------
+    # 这套 vpux 方言里大多数 elementwise / reduction 层名与外部图同名（Relu/Erf/Softmax/
     # Transpose…已经这样跑通了）。对还没写过导出器的算子，先用直通试一把：
     #   · vclQueryNetwork 认这个层名 + 数值对拍过关 → 就是支持，补个映射表即可
     #   · 不认 → 记 npu_unsupported，转成拆解或回退，不硬凑
@@ -728,7 +728,7 @@ class IrExporter:
         axis = int(axis or 0) % len(in_shape)
         sizes = op.attrs.get("split")
         if sizes is None and len(op.inputs) > 1 and self._graph is not None:
-            # ONNX Split-13: 第二输入是各段长度；老版本可能是 axis。
+            # Split-13: 第二输入是各段长度；老版本可能是 axis。
             w1 = self._graph.weights.get(op.inputs[1])
             if w1 is not None:
                 arr = np.asarray(w1).ravel()
@@ -820,7 +820,7 @@ class IrExporter:
         sc = op.attrs.get("_scales")
         if sc is None:
             # IR 里 Resize 只剩两个输入（X 和 scales，空的 roi 被丢掉了），
-            # 不能再按 ONNX 的位置去取 inputs[2]，否则会退化成"用错误的 shape 表反推"
+            # 不能再按固定位置去取 inputs[2]，否则会退化成"用错误的 shape 表反推"
             for nm in reversed(op.inputs[1:]):
                 if not nm:
                     continue
@@ -979,7 +979,7 @@ class IrExporter:
         不会把「接近 0.5 但不是」误判成 tie。
 
         **已知边界（实测）**：f32 输入先被量化到 f16，若真实值距 .5 小于 f16 半格
-        （如 -27.4990，f16 下就是 -27.5），会按 tie 规则取偶，与 f32 的 ONNX 结果
+        （如 -27.4990，f16 下就是 -27.5），会按 tie 规则取偶，与 f32 参考结果
         差 1。这是 f16 表示粒度问题，不是本实现的逻辑错；随机 32×4 组对拍里
         只出现 1/128 这种样本。
         """
@@ -1067,12 +1067,12 @@ class IrExporter:
             self._ensure_const(op.inputs[1])
             pat = self._const_vals.get(op.inputs[1])
             pat = None if pat is None else np.asarray(pat).ravel()
-            # ONNX 的 0=沿用输入维度、-1=推算，OV 的 IR reader 在静态图上不认这种
+            # 0=沿用输入维度、-1=推算，OV 的 IR reader 在静态图上不认这种
             # 组合（实测 Reshape(0,-1,128) 报 "Cannot infer '-1' ... zero-size"）。
             # 图本来就是静态的，直接把目标形状算成具体数字。
             #
             # 优先按「常量目标 + 输入形状」自己解析，而不是信 shape 表里的 out_shape：
-            # ONNX 的 value_info 在多头拆分的 Reshape 上会给成转置后的形状
+            # value_info 在多头拆分的 Reshape 上会给成转置后的形状
             # （/tr/blocks.0/a1/v 那条实测记成 [1,640,10,64]，元素数都对不上），
             # 照它发常量，vpux 会报 "Requested output shape ... incompatible"。
             resolved = None
@@ -1115,7 +1115,7 @@ class IrExporter:
                 self._bind_inputs(lay, [op.inputs[0], concrete])
             else:
                 # 只剩 -1 或纯静态目标：原样交给 OV，它按 IR 端口上的静态维度能自己推。
-                # 千万别拿 shape 表里的 out_shape 来覆盖——多头拆分那几处 ONNX
+                # 千万别拿 shape 表里的 out_shape 来覆盖——多头拆分那几处
                 # value_info 是错的（元素数都对不上），覆盖了反而编译不过。
                 lay = self._new_layer("Reshape", op.name, data={"special_zero": False})
                 self._bind_inputs(lay, op.inputs[:2])
@@ -1237,9 +1237,9 @@ class IrExporter:
         return default
 
     def _emit_layernorm(self, op):
-        """ONNX LayerNormalization 展开成 primitive。
+        """LayerNormalization 展开成 primitive。
 
-        IR 的 LN 层在 v11 里语义和 ONNX 不完全对齐（axis/eps 传递方式不同），
+        IR 的 LN 层在 v11 里语义和外部图不完全对齐（axis/eps 传递方式不同），
         而 primitive 序列在任何 NPU 版本上行为都确定。
         """
         a = op.attrs
@@ -1407,7 +1407,7 @@ class IrExporter:
                 self._bind_inputs(add, [conv_out, bname])
                 self._bind_out(add, op.outputs[0], out_shape, self.weight_dtype)
             else:
-                # 动态 bias：ONNX Conv bias 是 [C]，IR Add 按 numpy 广播需要 [1,C,1,1]
+                # 动态 bias：Conv bias 是 [C]，IR Add 按 numpy 广播需要 [1,C,1,1]
                 bshape = (1, int(out_shape[1]), 1, 1)
                 pattern = self._const(f"{op.name}/bias_shape",
                                       np.array(bshape, dtype=np.int64))
@@ -1572,7 +1572,7 @@ class IrExporter:
         return None
 
     def _infer_shape(self, op):
-        """兜底 shape 推导：ONNX 的 value_info 并不保证覆盖所有中间张量。"""
+        """兜底 shape 推导：value_info 并不保证覆盖所有中间张量。"""
         T = op.type
         S = self._shape_any
 
@@ -1777,7 +1777,7 @@ class IrExporter:
         """BatchNorm → Mul(scale) + Add(offset)。OV 实测就是折成逐通道仿射。
 
         scale = gamma / sqrt(var + eps)，offset = beta - mean * scale。
-        输入约定：x, gamma, beta, mean, var（ONNX 顺序）。
+        输入约定：x, gamma, beta, mean, var。
         """
         vals = self._const_vals
         shp = self._shape_of(op.inputs[0])
@@ -1823,7 +1823,7 @@ class IrExporter:
         top_shape[axis] = 1
         self._bind_out(lay, vname, tuple(top_shape), self.weight_dtype)
         self._bind_out(lay, iname, tuple(top_shape), "int32")
-        # TopK 只给 1 个索引，ONNX 要的是丢掉这一维（keepdims=0）或保留 1（keepdims=1）
+        # TopK 只给 1 个索引，语义是丢掉这一维（keepdims=0）或保留 1（keepdims=1）
         out_shape = tuple(self._shape_of_op_out(op))
         if tuple(top_shape) != out_shape:
             # Squeeze(axes) —— OV 的 ArgMax 就是 TopK + Squeeze；
@@ -1917,7 +1917,7 @@ class IrExporter:
         for op in live_ops:
             self._emit_op(op)
 
-        # Result：port 的 precision 必须跟生产者一致，不能沿用 ONNX 原始的 f32
+        # Result：port 的 precision 必须跟生产者一致，不能沿用外部图原始的 f32
         for t in graph.outputs:
             self._ensure_const(t.name)
             lay = self._new_layer("Result", f"{t.name}/sink")
@@ -1994,9 +1994,37 @@ class IrExporter:
         return xml, bytes(self._bin)
 
 
+def _downcast_int64_io(graph):
+    """图输入/输出边界把 int64 统一降成 int32（NPU IO 端口只认 i32）。"""
+    from ..ir import Graph, Tensor
+
+    def _fix(tensors, dtypes):
+        changed = False
+        out = []
+        for t in tensors:
+            if str(getattr(t, "dtype", "")) == "int64":
+                out.append(Tensor(t.name, tuple(t.shape), "int32"))
+                dtypes[t.name] = "int32"
+                changed = True
+            else:
+                out.append(t)
+        return changed, out
+
+    dtypes = dict(getattr(graph, "dtypes", {}) or {})
+    ci, inputs = _fix(list(graph.inputs), dtypes)
+    co, outputs = _fix(list(graph.outputs), dtypes)
+    if not (ci or co):
+        return graph
+    return Graph(graph.name, inputs, outputs, graph.ops, graph.weights,
+                 graph.shapes, dtypes)
+
+
 def export_ir(graph, weight_dtype="float16"):
+    graph = _downcast_int64_io(graph)
     cf = (getattr(graph, "meta", None) or {}).get("control_flow")
     if cf and cf.get("ops"):
-        from .onnx_frontend import ControlFlowNotSupportedError
-        raise ControlFlowNotSupportedError(cf["ops"])
+        ops = [o.get("op_type", "?") if isinstance(o, dict) else str(o)
+               for o in cf["ops"]]
+        raise NotImplementedError(
+            f"静态 IR 导出不支持子图控制流：{', '.join(ops)}")
     return IrExporter(weight_dtype=weight_dtype).export(graph)

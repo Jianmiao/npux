@@ -82,7 +82,7 @@ def decompose_einsum(op: Op, shape_of) -> tuple[list[Op], dict]:
     out_shape = tuple(dim[l] for l in out_labels)
 
     # IR 侧张量不支持 0 维（标量），标量输出（如 `i,i->` 点积）明确报错，
-    # 不硬凑成 (1,) 去骗过导出器 —— 形状语义会跟 ONNX 声明不一致
+    # 不硬凑成 (1,) 去骗过导出器 —— 形状语义会跟 外部图声明不一致
     if not out_shape:
         raise RewriteError(
             f"Einsum {op.name}: 输出是 0 维标量（{eq}），NPU IR 不支持 0 维张量，"

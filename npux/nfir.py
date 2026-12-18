@@ -44,7 +44,7 @@ class Artifact:
     """一个段对应的落盘产物。path 相对 NFGraph.root，保证跨机 hash 稳定。"""
 
     path: str
-    kind: str = "onnx"  # onnx | ir | blob | npz | json
+    kind: str = "ir"  # ir | blob | npz | json
     tag: str = ""
     size: int = 0
 
@@ -53,7 +53,7 @@ class Artifact:
 
     @staticmethod
     def from_dict(d: dict) -> "Artifact":
-        return Artifact(d["path"], d.get("kind", "onnx"), d.get("tag", ""), int(d.get("size", 0)))
+        return Artifact(d["path"], d.get("kind", "ir"), d.get("tag", ""), int(d.get("size", 0)))
 
 
 @dataclass(frozen=True)
@@ -218,7 +218,7 @@ class NFGraph:
         return NFGraph.from_dict(d, root=os.path.dirname(os.path.abspath(path)))
 
 
-def artifact_of(root: str, path: str, kind: str = "onnx", tag: str = "") -> Artifact:
+def artifact_of(root: str, path: str, kind: str = "ir", tag: str = "") -> Artifact:
     """按真实文件生成 Artifact；不存在就记 size=0，让 pending() 能发现。"""
     full = path if os.path.isabs(path) else os.path.join(root, path)
     size = os.path.getsize(full) if os.path.exists(full) else 0

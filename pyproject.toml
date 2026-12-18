@@ -12,7 +12,7 @@ dependencies = ["numpy>=1.24"]
 [project.optional-dependencies]
 formats = ["safetensors", "torch", "gguf"]
 hf = ["transformers>=4.40", "torch", "safetensors"]
-dev = ["pytest>=7.4", "pefile", "pyelftools", "onnx"]
+dev = ["pytest>=7.4", "pefile", "pyelftools"]
 
 [tool.setuptools.packages.find]
 include = ["npux*"]

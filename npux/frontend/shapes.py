@@ -1,6 +1,6 @@
 """S7-18c：静态形状传播。
 
-ONNX 自带的 `infer_shapes` 对这份 bert 覆盖不全（PyTorch 导出时大量中间张量没有
+外部图自带的 shape inference 对这份 bert 覆盖不全（PyTorch 导出时大量中间张量没有
 value_info），下游 DevExec 按 shape 分配显存，缺一个就 KeyError。这里按算子语义补一遍，
 纯静态、只看 shape/权重常量，不碰数据。
 """
@@ -42,9 +42,9 @@ def propagate(ops, shapes, weights, dtypes=None):
         if not outs:
             continue
         name = outs[0]
-        # ONNX value_info 就是导出时的真实语义，优先信它；只有它没给（或给了空元组这种
+        # 外部图 value_info 就是导出时的真实语义，优先信它；只有它没给（或给了空元组这种
         # 明确无效的值）时才由这里兜底。折叠求值出来的常量不一定比它准——qkv 拆头那段
-        # Reshape 的目标，折叠给 [128,768]，ONNX 给 (128,1,12,64)，实测后者才对。
+        # Reshape 的目标，折叠给 [128,768]，外部图 给 (128,1,12,64)，实测后者才对。
         # Size 输出是 0 维标量；ConstantOfShape 的 shape 来自它的输入常量。
         # 不补这两条，图输出 shape 会留成 0，后面按 shape 分配缓冲直接崩。
         if op.type == "Size":
@@ -63,7 +63,7 @@ def propagate(ops, shapes, weights, dtypes=None):
 
         existing = S(name)
         # torch legacy exporter 的 opset11 Resize 只有两个输入 (X, sizes)，
-        # 但 ONNX 自带的 shape inference 会把 sizes 当 scales 推成 [1,256,1,1]。
+        # 但 外部图自带的 shape inference 会把 sizes 当 scales 推成 [1,256,1,1]。
         # DeepLab 的 ASPP 分支因此把 28x28 的 Concat 推炸，这里优先按 sizes 覆盖。
         if op.type == "Resize" and len(op.inputs) == 2 and op.inputs[1] in weights:
             s0 = S(op.inputs[0])
@@ -172,7 +172,7 @@ def propagate(ops, shapes, weights, dtypes=None):
                             o.append(v)
                     out = tuple(o)
             elif t == "Pad":
-                # Swin 的窗口 Pad 没有被 ONNX value_info 覆盖，pads 又是运行时常量。
+                # Swin 的窗口 Pad 没有被 外部图 value_info 覆盖，pads 又是运行时常量。
                 # 这里先按「pad 不改变秩、未知 pad 量时保持输入维度」兜底，避免
                 # shape_of 返回 0 后把下游 Shape→Div→Reshape 链折成非法形状。
                 s0 = si(0)
@@ -257,7 +257,7 @@ def propagate(ops, shapes, weights, dtypes=None):
                         st_i, en_i = int(st[i]), int(en[i])
                         if step == 0:
                             continue
-                        # ONNX/Python Slice 的负步长 + 极负 end（Swin 用
+                        # 外部图/Python Slice 的负步长 + 极负 end（Swin 用
                         # -9223372036854775807 表示“反向走到头”）必须先归一化再
                         # 夹到 [0, dim] / [-1, dim-1]，否则会算出 2^63 的假维度。
                         if st_i < 0:

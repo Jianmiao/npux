@@ -2,10 +2,7 @@
 
 把 ``npux.ir.Graph`` 里的大浮点权重抽成动态 graph input，编译无权重 blob，
 并把权重按 256B 对齐写入 weights.bin 权重池；同时用自研 IR JSON
-（``graph.json``）保存图结构供 CPU 回退直接执行，不依赖 ONNX。
-
-``build_dynamic_onnx`` 仅作为可选的外部模型导入适配器存在：外部模型本身是
-``.onnx`` 时，用仓库内 ``OnnxFrontend`` 解析成 IR 后走同一条导出路径。
+（``graph.json``）保存图结构供 CPU 回退直接执行。
 """
 
 from __future__ import annotations
@@ -321,7 +318,7 @@ def build_dynamic_graph(
                 "outputs": output_meta,
                 "weights": extracted,
                 "lazy": False,
-                # 自研 IR 图结构（JSON），CPU 回退执行器直接读取，不需要 ONNX。
+                # 自研 IR 图结构（JSON），CPU 回退执行器直接读取，。
                 "ir": "graph.json",
                 "ir_bytes": os.path.getsize(graph_path),
             }
@@ -336,65 +333,3 @@ def build_dynamic_graph(
         f"[dyn] {name}: 编译完成 {len(blob)/1e6:.2f} MB blob, {t_compile:.2f}s → {manifest_path}"
     )
     return manifest
-
-
-def build_dynamic_onnx(
-    onnx_path: str,
-    out_dir: str,
-    name: str | None = None,
-    weight_dtype: str = "float16",
-    min_weight_elems: int = 1,
-    keep_initializers=(),
-    save_dynamic_onnx: bool = False,
-    log=print,
-    mount_native: bool = False,
-) -> dict:
-    """可选 ONNX 导入适配器：ONNX → NPUX IR → 动态 segment（不是运行依赖）。
-
-    ``mount_native=True``（G4）：权重不从导出器重写 weights.bin，manifest 记
-    ``native_source`` 指向原始 ONNX 文件，运行时直接读 initializer 缓冲灌共享池。
-    """
-    from ..frontend.onnx_frontend import OnnxFrontend
-
-    onnx_path = os.path.abspath(onnx_path)
-    graph = OnnxFrontend().load(onnx_path)
-    meta = {
-        "source_onnx": os.path.basename(onnx_path),
-        "source_onnx_bytes": os.path.getsize(onnx_path),
-        "dynamic_onnx": None,
-    }
-    native_names = None
-    if mount_native:
-        from .native_weights import NativeWeightSource
-
-        src = NativeWeightSource(onnx_path)
-        try:
-            native_names = set(src.names)
-        finally:
-            src.close()
-    return build_dynamic_graph(
-        graph, out_dir, name=name or Path(onnx_path).stem,
-        weight_dtype=weight_dtype, min_weight_elems=min_weight_elems,
-        keep_initializers=keep_initializers, log=log,
-        kind="onnx-dynamic", extra_metadata=meta,
-        native_source=onnx_path if mount_native else None,
-        native_names=native_names,
-        native_format="onnx" if mount_native else None,
-    )
-
-
-if __name__ == "__main__":
-    import argparse
-
-    ap = argparse.ArgumentParser(description="ONNX → NPUX 动态 IR 权重 manifest/blob/pool")
-    ap.add_argument("onnx")
-    ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--name", default=None)
-    ap.add_argument("--weight-dtype", default="float16", choices=["float16", "float32"])
-    ap.add_argument("--min-weight-elems", type=int, default=1)
-    ap.add_argument("--keep", action="append", default=[], help="不抽取的权重名字/glob，可重复")
-    a = ap.parse_args()
-    build_dynamic_onnx(
-        a.onnx, a.out_dir, name=a.name, weight_dtype=a.weight_dtype,
-        min_weight_elems=a.min_weight_elems, keep_initializers=a.keep,
-    )

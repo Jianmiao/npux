@@ -120,31 +120,20 @@ def test_backends_reported():
     assert dict(rows)["cpu"] is True
 
 
-def test_onnx_int64_input_downcast_to_i32(tmp_path):
-    """int64 图输入必须在边界对象上也降成 i32。
-
-    只改 dtypes 表不够：IR 导出照 Tensor.dtype 写端口，i64 端口会被 VCL 降成
-    f16，Gather 索引直接坏掉（GPT-2 的 input_ids 踩过，cos 只有 0.54）。
-    """
+def test_int64_input_downcast_to_i32():
+    """int64 图输入必须在边界对象上也降成 i32，避免 IR 端口写成 i64。"""
     import numpy as np
-    import onnx
-    from onnx import TensorProto, helper, numpy_helper
 
     from npux.frontend.ir_export import export_ir
-    from npux.frontend.onnx_frontend import OnnxFrontend
+    from npux.ir import GraphBuilder
 
-    inp = helper.make_tensor_value_info("ids", TensorProto.INT64, [1, 4])
-    out = helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, 4, 3])
-    table = numpy_helper.from_array(np.arange(30, dtype=np.float32).reshape(10, 3), "table")
-    node = helper.make_node("Gather", ["ids", "table"], ["y"], axis=0)
-    graph = helper.make_graph([node], "g", [inp], [out], [table])
-    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
-    path = tmp_path / "gather_i64.onnx"
-    onnx.save(model, path)
-
-    g = OnnxFrontend().load(str(path))
-    assert g.inputs[0].dtype == "int32"
-    assert g.dtypes["ids"] == "int32"
+    gb = GraphBuilder("g")
+    gb.add_input("ids", (1, 4), "int64")
+    gb.add_weight("table", np.arange(30, dtype=np.float32).reshape(10, 3))
+    gb.set_shape("y", (1, 4, 3), "float32")
+    gb.add_op("Gather", ["ids", "table"], ["y"], name="gather", axis=0)
+    gb.add_output("y", (1, 4, 3), "float32")
+    g = gb.build()
     xml, _ = export_ir(g)
     text = xml.decode() if isinstance(xml, (bytes, bytearray)) else xml
     assert 'element_type="i32"' in text

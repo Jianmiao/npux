@@ -2,11 +2,11 @@
 
 用法示例::
 
-    # 自研 IR JSON / 可选 ONNX 导入 → 动态 blob/pool → WeightPack
-    python -m npux.dynamic.cli export-onnx model.onnx --out-dir out/pack_my \
+    # 自研 IR JSON → 动态 blob/pool → WeightPack
+    python -m npux.dynamic.cli export-graph seg.graph.json --out-dir out/pack_my \
         --name my_model --architecture my-arch --weight-dtype float16
 
-    # 多个 segment（自研 IR JSON，或可选 ONNX 导入）→ 单个 WeightPack
+    # 多个 segment（自研 IR JSON）→ 单个 WeightPack
     python -m npux.dynamic.cli export-segments --out-dir out/pack_dag \
         --segment seg_a=a.graph.json --segment seg_b=b.graph.json --architecture my-dag
 
@@ -58,19 +58,21 @@ def _stderr_log(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def cmd_export_onnx(args) -> int:
-    from .exporter import build_dynamic_onnx
+def cmd_export_graph(args) -> int:
+    import os as _os
+    from ..ir.serialize import load_graph
+    from .exporter import build_dynamic_graph
     from .weightpack import build_weightpack
 
     os.makedirs(args.out_dir, exist_ok=True)
-    m = build_dynamic_onnx(
-        args.onnx,
+    graph = load_graph(args.graph)
+    m = build_dynamic_graph(
+        graph,
         args.out_dir,
         name=args.name,
         weight_dtype=args.weight_dtype,
         min_weight_elems=args.min_weight_elems,
         keep_initializers=args.keep,
-        save_dynamic_onnx=args.save_dynamic_onnx,
         log=_stderr_log if args.verbose else (lambda _s: None),
     )
     transforms = _parse_transforms(args.transform)
@@ -101,12 +103,10 @@ def _parse_segments(specs: list[str]) -> list[dict]:
             name = name.strip()
             path = path.strip()
             if not name or not path:
-                raise SystemExit(f"--segment 需要 name=path.onnx，收到 {item!r}")
-            out.append({"name": name, "onnx": path} if path.lower().endswith(".onnx")
-                       else {"name": name, "graph_path": path})
+                raise SystemExit(f"--segment 需要 name=path.graph.json，收到 {item!r}")
+            out.append({"name": name, "graph_path": path})
         else:
-            out.append({"onnx": item} if item.lower().endswith(".onnx")
-                       else {"graph_path": item})
+            out.append({"graph_path": item})
     return out
 
 
@@ -328,24 +328,23 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="npux-pack", description="NPUX 通用权重包与独立分段执行器")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("export-onnx", help="ONNX → 动态 blob/池 → WeightPack")
-    p.add_argument("onnx")
+    p = sub.add_parser("export-graph", help="自研 IR JSON → 动态 blob/池 → WeightPack")
+    p.add_argument("graph", help="npux.ir.Graph JSON 文件")
     p.add_argument("--out-dir", required=True)
     p.add_argument("--name", default=None)
     p.add_argument("--architecture", default=None)
     p.add_argument("--weight-dtype", default="float16", choices=["float16", "float32"])
     p.add_argument("--min-weight-elems", type=int, default=1)
-    p.add_argument("--keep", action="append", default=[], help="不抽取的 initializer 名/glob")
-    p.add_argument("--save-dynamic-onnx", action="store_true")
+    p.add_argument("--keep", action="append", default=[], help="不抽取的权重名/glob")
     p.add_argument("--metadata", action="append", default=[], help="key=value，可重复")
     p.add_argument("--transform", action="append", default=[], help="JSON 对象，可重复")
     p.add_argument("--verbose", action="store_true")
-    p.set_defaults(func=cmd_export_onnx)
+    p.set_defaults(func=cmd_export_graph)
 
-    p = sub.add_parser("export-segments", help="多个自研 IR/可选 ONNX segment → 单个 WeightPack（跨设备 DAG）")
+    p = sub.add_parser("export-segments", help="多个自研 IR segment → 单个 WeightPack（跨设备 DAG）")
     p.add_argument("--out-dir", required=True)
     p.add_argument("--segment", action="append", required=True,
-                   help="name=path.graph.json 或 name=path.onnx，可重复（顺序即拓扑提示）")
+                   help="name=path.graph.json，可重复（顺序即拓扑提示）")
     p.add_argument("--name", default=None)
     p.add_argument("--architecture", default="generic-multi-segment")
     p.add_argument("--weight-dtype", default="float16", choices=["float16", "float32"])

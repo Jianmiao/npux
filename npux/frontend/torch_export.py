@@ -458,6 +458,85 @@ def partition_exported(ep, backend=None) -> TorchExportPlan:
     )
 
 
+def export_module_graph(module, example_inputs, name: str = "torch_export"):
+    """把整张 ``torch.export`` 图转成一个 NPUX IR Graph（不切分）。
+
+    只覆盖 ``_lower_aten`` 已实现的算子；遇到未适配算子抛 ``TorchExportError``。
+    供原先把整段 torch 模块导成单图的调用方（如 diffusion 段编译）使用，
+    不落盘、不经过外部图格式。
+    """
+    import torch
+
+    if not isinstance(example_inputs, (tuple, list)):
+        example_inputs = (example_inputs,)
+    ep = torch.export.export(module, tuple(example_inputs))
+    user_inputs, _params, weight_arrays = _collect_placeholders(ep)
+    gb = GraphBuilder(name)
+    added_weights: set[str] = set()
+    added_inputs: set[str] = set()
+    shapes: dict[str, tuple] = {}
+    dtypes: dict[str, str] = {}
+
+    for node in ep.graph.nodes:
+        if node.op == "placeholder":
+            val = node.meta.get("val")
+            shp = _shape_of_node(node) if val is not None else None
+            dt = _dtype_name(val) if val is not None else "float32"
+            if shp is not None:
+                shapes[node.name] = shp
+                dtypes[node.name] = dt
+            if node.name in user_inputs:
+                gb.add_input(node.name, shp or (1,), dt)
+                added_inputs.add(node.name)
+            continue
+        if node.op != "call_function":
+            continue
+        val = node.meta.get("val")
+        if val is None or not hasattr(val, "shape"):
+            raise TorchExportError(f"节点 {node.name} 缺少 meta['val']")
+        low = _lower_aten(node, weight_arrays)
+        for inp in low.inputs:
+            if inp in weight_arrays:
+                if inp not in added_weights:
+                    gb.add_weight(inp, weight_arrays[inp])
+                    added_weights.add(inp)
+            elif inp in shapes:
+                if inp not in added_inputs:
+                    gb.add_input(inp, shapes[inp], dtypes.get(inp, "float32"))
+                    added_inputs.add(inp)
+        shp = _shape_of_node(node)
+        dt = _dtype_name(val)
+        shapes[node.name] = shp
+        dtypes[node.name] = dt
+        gb.set_shape(node.name, shp, dt)
+        gb.add_op(low.ir_type, low.inputs, [node.name], name=node.name, **low.attrs)
+
+    out_node = next((n for n in ep.graph.nodes if n.op == "output"), None)
+    if out_node is None:
+        raise TorchExportError("exported graph 没有 output 节点")
+    out_names: list[str] = []
+
+    def _collect(v):
+        if hasattr(v, "name") and not isinstance(v, (list, tuple, dict)):
+            if v.name not in out_names:
+                out_names.append(v.name)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                _collect(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                _collect(x)
+
+    _collect(out_node.args[0])
+    if not out_names:
+        raise TorchExportError("exported graph 的输出为空")
+    for nm in out_names:
+        if nm not in shapes:
+            raise TorchExportError(f"输出 {nm} 没有 shape 信息")
+        gb.add_output(nm, shapes[nm], dtypes.get(nm, "float32"))
+    return gb.build()
+
+
 def resolve_fallback_device(spec: str = "auto"):
     """解析回退设备：auto 优先 XPU，没有 XPU 时用 CPU。"""
     import torch
@@ -678,6 +757,7 @@ class TorchExportRunner:
 __all__ = [
     "TorchExportError",
     "TorchExportPlan",
+    "export_module_graph",
     "TorchExportRunner",
     "TorchSegment",
     "LoweredNode",

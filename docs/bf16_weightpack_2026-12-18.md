@@ -1,5 +1,8 @@
 # BF16 精度边界（2^k 缩放）接入通用 WeightPack（2026-12-18）
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 ## 能力
 
 新增 `npux/dynamic/bf16_boundary.py`：

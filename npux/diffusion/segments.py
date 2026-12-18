@@ -1,7 +1,7 @@
 """把 SDXL UNet 切成段，逐段编成 NPU blob 并常驻内存。
 
 为什么按段而不是整图：
-  * 整图 ONNX 约 5 GB（f16 权重），一次编不出来，也超出单个 blob 的实用体积；
+  * 整图体积约 5 GB（f16 权重），一次编不出来，也超出单个 blob 的实用体积；
   * 段是并行的最小单位——NPU/GPU 切图、blob 复用、失败隔离都靠它。
 
 每段的输入形状不是猜的：通道从模块自己的 conv 读，空间尺寸靠一个随 in/out
@@ -14,7 +14,6 @@ up 段的通道是这里最容易错的一处，记清楚：
 
 from __future__ import annotations
 
-import io
 import time
 
 import torch
@@ -22,7 +21,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ..frontend.ir_export import export_ir
-from ..frontend.onnx_frontend import OnnxFrontend
+from ..frontend.torch_export import TorchExportError, export_module_graph
 
 
 class _ConvIn(nn.Module):
@@ -126,42 +125,16 @@ def build_segments(m):
     return segs
 
 
-def export_onnx(mod, inames, samples):
-    """只做 ONNX 导出，返回字节。调用方随后可以立刻把 torch 模块放掉。"""
-    buf = io.BytesIO()
-    torch.onnx.export(mod, tuple(samples), buf, input_names=list(inames), output_names=["y"],
-                      opset_version=17, do_constant_folding=True, dynamo=False)
-    return buf.getvalue()
-
-
-def compile_onnx_bytes(data, weight_dtype="float32"):
-    """字节 → IR → blob。每步都把上一步的大对象放掉，峰值只留一份权重。"""
-    import gc
-
-    import onnx
+def compile_segment(mod, inames, samples, weight_dtype="float32"):
+    """torch.export 抓图 → NPUX IR → blob。返回 (blob, IR XML 字节数)。"""
     from .. import vcl
 
-    n = len(data)
-    proto = onnx.load_from_string(data)
-    del data
-    gc.collect()
-    g = OnnxFrontend().load_proto(proto, name="seg")
-    del proto
-    gc.collect()
+    g = export_module_graph(mod, tuple(samples), name="seg")
     xml, wbin = export_ir(g, weight_dtype=weight_dtype)
     ins = [vcl.TensorSpec(i, "f32", len(t.shape)) for i, t in enumerate(g.inputs)]
     outs = [vcl.TensorSpec(i, "f32", len(t.shape)) for i, t in enumerate(g.outputs)]
-    del g
-    gc.collect()
     blob = vcl.Compiler().compile(xml, wbin, ins, outs)
-    del xml, wbin
-    gc.collect()
-    return blob, n
-
-
-def compile_segment(mod, inames, samples, weight_dtype="float32"):
-    """导出 ONNX（内存）→ IR → blob。返回 (blob, ONNX 字节数)。"""
-    return compile_onnx_bytes(export_onnx(mod, inames, samples), weight_dtype)
+    return blob, len(xml)
 
 
 def seg_samples(inames, ci, lvl, co, xch, latent):
@@ -201,22 +174,22 @@ class NpuPipeline:
         for name, mod, inames, _part, ci, lvl, co, _emit, xch in self.segs:
             mod.eval()
             t0 = time.perf_counter()
-            blob, onnx_bytes = compile_segment(mod, inames,
+            blob, ir_bytes = compile_segment(mod, inames,
                                                seg_samples(inames, ci, lvl, co, xch, self.latent),
                                                self.weight_dtype)
             t1 = time.perf_counter()
             self.nets[name] = self.rt.load(blob)
             t2 = time.perf_counter()
             self.report.append({"name": name, "compile": t1 - t0, "load": t2 - t1,
-                                "onnx_mb": onnx_bytes / 2**20, "blob_mb": len(blob) / 2**20})
-            log(f"  {name:<10} ONNX {onnx_bytes/2**20:7.1f} MB  编 {t1-t0:6.1f}s  "
+                                "ir_kb": ir_bytes / 1024, "blob_mb": len(blob) / 2**20})
+            log(f"  {name:<10} IR {ir_bytes/1024:7.1f} KB  编 {t1-t0:6.1f}s  "
                 f"载 {t2-t1:5.2f}s  blob {len(blob)/2**20:6.0f} MB")
         return time.perf_counter() - t_all
 
     def run(self, x, emb, ctx):
         def call(name, **kw):
             # 图只有一个输出，名字被 IR 改写过，不按名字取；没被用到的输入会被
-            # ONNX 剪掉（320 级没有 attention 就没有 ctx），所以先按图上的名字过滤
+            # IR 导出剪掉（320 级没有 attention 就没有 ctx），所以先按图上的名字过滤
             net = self.nets[name]
             names = {a.name for a in net.inputs}
             return next(iter(net.run({k: v for k, v in kw.items() if k in names}).values()))

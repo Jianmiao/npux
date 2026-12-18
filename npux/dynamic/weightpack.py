@@ -2,7 +2,7 @@
 
 设计目标
 --------
-* 与模型架构解耦：SDXL UNet、ONNX/NFIR 单段模型、后续 LLM/视频模型都使用同一
+* 与模型架构解耦：SDXL UNet、通用单段/多段 IR 模型、后续 LLM/视频模型都使用同一
   份 ``pack.json + weights.bin + blobs/*.blob`` 布局；架构差异只体现在 metadata、
   segment 划分和设备切分策略里。
 * 与前端解耦：ComfyUI、独立 CLI、HTTP 服务都只通过 WeightPack/DynamicModelRuntime
@@ -46,7 +46,7 @@ def _decode_entry_bytes(raw: bytes, w: dict, default_dtype: str, scale_raw: byte
         return decode_bf16(raw, shape)
     if dtype == "int8":
         if scale_raw is None:
-            # 原始 int8 权重（如外部 ONNX QDQ 模型的量化权重）：按 int8 语义返回，
+            # 原始 int8 权重（如量化权重）：按 int8 语义返回，
             # 由图中的 DequantizeLinear 节点完成反量化。
             return np.frombuffer(raw, dtype=np.int8).reshape(shape).copy()
         return decode_int8(raw, shape, scale_raw, w.get("scale_shape"))
@@ -213,7 +213,7 @@ def build_weightpack(
             )
 
     # 自研 IR 图结构：保留进 ir/<safe>.json，供 CPU IRSegmentExecutor
-    # 直接还原 Graph 执行；不需要 ONNX，也不重复保存权重（权重从 pool 还原）。
+    # 直接还原 Graph 执行；不重复保存权重（权重从 pool 还原）。
     used_ir: set[str] = set()
     for i, seg in enumerate(pack.get("segments", [])):
         ir_rel = seg.get("ir")
@@ -276,7 +276,7 @@ class WeightPack:
         self.data = data
         self.base_dir = os.path.abspath(base_dir)
         self.pack_path = os.path.abspath(pack_path) if pack_path else None
-        # 原生权重挂载覆盖（G4）：不必改 pack.json，即可指定 safetensors/onnx/gguf/pth 来源
+        # 原生权重挂载覆盖（G4）：不必改 pack.json，即可指定 safetensors/gguf/pth 来源
         self._native_override: str | None = None
         self._native_cache: dict[str, object] = {}
 
@@ -321,7 +321,7 @@ class WeightPack:
         return bool(self.data.get("runtime_filled", False))
 
     def mount_native(self, path: str) -> "WeightPack":
-        """G4：把原生权重文件（onnx/safetensors/pth/gguf）挂到本 pack 上。
+        """G4：把原生权重文件（safetensors/pth/gguf）挂到本 pack 上。
 
         不修改 pack.json，不重打包；运行时直接从该文件读取权重灌入共享 DRAM 池。
         """
@@ -505,7 +505,7 @@ class WeightPack:
         raise KeyError(f"WeightPack 里没有权重 {name!r}")
 
     def _native_source_obj(self):
-        """缓存的 NativeWeightSource（保持 mmap/ONNX 缓冲生命周期以提供零拷贝视图）。"""
+        """缓存的 NativeWeightSource（保持 mmap 缓冲生命周期以提供零拷贝视图）。"""
         from .native_weights import NativeWeightSource
 
         nsp = self.native_source_path()

@@ -1,7 +1,7 @@
 """numpy 参考执行器。
 
 存在的意义不是快，是「绝对正确」。所有 NPU/GPU 结果都要拿它对拍。
-S1 会补齐算子到 ONNX opset 的常用子集，覆盖率目标 ≥95%。
+S1 会补齐算子到常用子集，覆盖率目标 ≥95%。
 """
 
 import math
@@ -326,7 +326,7 @@ def _layernorm(node, v):
 
 @op("GroupNormalization")
 def _groupnorm(node, v):
-    """ONNX GroupNormalization：把 C 拆成 groups 组，组内按 (C/G, H, W) 归一化后仿射。
+    """GroupNormalization：把 C 拆成 groups 组，组内按 (C/G, H, W) 归一化后仿射。
 
     SDXL 的 UNet 全是 GroupNorm，校准跑不过它就没法做范围分析。
     """
@@ -903,7 +903,7 @@ def _resize_index(dst, in_len, out_len, scale, coord, nearest):
         return np.ceil(src).astype(np.int64)
     if nearest == "round_prefer_ceil":
         return np.floor(src + 0.5).astype(np.int64)
-    return np.ceil(src - 0.5).astype(np.int64)  # round_prefer_floor (ONNX 默认)
+    return np.ceil(src - 0.5).astype(np.int64)  # round_prefer_floor (默认)
 
 
 @op("Resize")
@@ -914,7 +914,7 @@ def _resize(node, v):
     nearest = str(node.attrs.get("nearest_mode", "round_prefer_floor"))
     sizes = None
     scales = None
-    # OnnxFrontend 会丢掉空输入名（roi 常为空），所以不能按 ONNX 固定下标取：
+    # 前端会丢掉空输入名（roi 常为空），所以不能按固定下标取：
     # 在所有非 x 输入里找长度等于 rank 的整型向量(sizes) / 浮点向量(scales)。
     for nm in reversed(node.inputs[1:]):
         if not nm or nm not in v:

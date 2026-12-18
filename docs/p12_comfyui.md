@@ -1,5 +1,8 @@
 # P12 图像垂直：让 NPU 通过 ComfyUI 生图
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 > 定位：P12 是 P11 兼容性工程的第一个“应用垂直”，不是另一条主线。
 > 目标不是“整条 ComfyUI 管线全 NPU”，而是 **UNet/DiT 的去噪主干跑 NPU，
 > 文本编码与 VAE 先留在 XPU/CPU**，由 ComfyUI 负责工作流、采样调度和出图。

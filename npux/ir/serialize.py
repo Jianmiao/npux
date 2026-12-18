@@ -1,4 +1,4 @@
-"""NPUX 自研 IR 图的 JSON 序列化（不依赖 ONNX）。
+"""NPUX 自研 IR 图的 JSON 序列化。
 
 WeightPack 用这套格式保存每个 segment 的图结构：
   * ``graph.json`` 只存输入/输出/算子/shape/dtype 和**未抽取的常量权重**；

@@ -1,5 +1,8 @@
 # 通用化 Phase 2：自研 IR、跨设备 DAG、CPU/GPU 自研执行与多段合并打包（2026-12-18）
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 > 修订：初版 Phase 2 曾用 `OnnxSegmentExecutor` + OpenVINO/onnxruntime 做 CPU/GPU 回退；随后明确移除
 > OpenVINO 与 ONNX Runtime 运行依赖，分段载体改为 NPUX 自研 IR，CPU/GPU 执行全部走自研后端。
 > ONNX 仅保留为可选的外部模型导入器，不再出现在运行路径。

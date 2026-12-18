@@ -43,7 +43,7 @@ def query_table() -> dict:
     这是能力的首选判据：`vcl.query_network()` 直接问编译器「这层能不能落在 NPU 上」，
     不编译、不出 blob。S2 的 26 个算子与真编译结论完全一致（0 冲突）。
 
-    S3 补测（bench/s3_op_probe.json）：S2 的 26 个是 5 个 ONNX 的算子并集，不是 NPU 的
+    S3 补测（bench/s3_op_probe.json）：S2 的 26 个是 5 个基准模型的算子并集，不是 NPU 的
     能力全集。架构构造器用到的 Neg(Sigmoid/ReduceMean/Tanh/Exp/Pow) 单独构最小图查过，
     全部 SUPPORTED —— 只补进没有被 S2 覆盖的项，S2 结论原样保留。
     """

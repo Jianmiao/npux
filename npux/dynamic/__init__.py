@@ -30,9 +30,6 @@ def __getattr__(name):
     if name == "build_dynamic_graph":
         from .exporter import build_dynamic_graph
         return build_dynamic_graph
-    if name == "build_dynamic_onnx":
-        from .exporter import build_dynamic_onnx
-        return build_dynamic_onnx
     if name == "build_segment_pack":
         from .multi_export import build_segment_pack
         return build_segment_pack
@@ -70,7 +67,6 @@ __all__ = [
     "load_manifest",
     "save_manifest",
     "build_dynamic_graph",
-    "build_dynamic_onnx",
     "build_segment_pack",
     "IRSegmentExecutor",
     "IRSegmentError",

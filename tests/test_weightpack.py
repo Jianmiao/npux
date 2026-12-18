@@ -6,9 +6,7 @@ import json
 import os
 
 import numpy as np
-import onnx
 import pytest
-from onnx import TensorProto, helper, numpy_helper
 
 from npux.dynamic import (
     CallableExecutor,
@@ -19,34 +17,38 @@ from npux.dynamic import (
     SegmentGraphError,
     WeightPack,
     WeightPackError,
-    build_dynamic_onnx,
+    build_dynamic_graph,
     build_weightpack,
     run_pack,
 )
 from npux.dynamic import cli as dyn_cli
+from npux.ir import GraphBuilder
+from npux.ir.serialize import save_graph
 
 
-def _tiny_onnx(path, seed=7):
+def _tiny_graph(seed=7):
     rng = np.random.default_rng(seed)
     w = rng.standard_normal((4, 3)).astype(np.float32)
     b = rng.standard_normal((3,)).astype(np.float32)
-    x = helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 4])
-    out = helper.make_tensor_value_info("out", TensorProto.FLOAT, [1, 3])
-    out2 = helper.make_tensor_value_info("out2", TensorProto.FLOAT, [1, 3])
-    nodes = [
-        helper.make_node("MatMul", ["x", "w"], ["h"], name="mm"),
-        helper.make_node("Add", ["h", "b"], ["out"], name="add"),
-        helper.make_node("Add", ["out", "b"], ["out2"], name="add2"),
-    ]
-    g = helper.make_graph(
-        nodes, "tiny", [x], [out, out2],
-        initializer=[numpy_helper.from_array(w, "w"), numpy_helper.from_array(b, "b")],
-    )
-    model = helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)])
-    model.ir_version = 8
-    onnx.checker.check_model(model)
-    onnx.save(model, path)
-    return w, b
+    gb = GraphBuilder("tiny")
+    gb.add_input("x", (1, 4), "float32")
+    gb.add_weight("w", w)
+    gb.add_weight("b", b)
+    gb.set_shape("h", (1, 3), "float32")
+    gb.add_op("MatMul", ["x", "w"], ["h"], name="mm")
+    gb.set_shape("out", (1, 3), "float32")
+    gb.add_op("Add", ["h", "b"], ["out"], name="add")
+    gb.set_shape("out2", (1, 3), "float32")
+    gb.add_op("Add", ["out", "b"], ["out2"], name="add2")
+    gb.add_output("out", (1, 3), "float32")
+    gb.add_output("out2", (1, 3), "float32")
+    return gb.build(), w, b
+
+
+def _write_tiny_graph(path, seed=7):
+    g, w, b = _tiny_graph(seed)
+    save_graph(g, str(path))
+    return g, w, b
 
 
 def _tiny_ref(x, w, b):
@@ -57,11 +59,10 @@ def _tiny_ref(x, w, b):
 
 
 def test_weightpack_roundtrip_and_runtime(tmp_path):
-    model_path = str(tmp_path / "tiny.onnx")
     dyn_dir = tmp_path / "dyn"
     pack_dir = tmp_path / "pack_tiny"
-    w, b = _tiny_onnx(model_path)
-    manifest = build_dynamic_onnx(model_path, str(dyn_dir), log=lambda _s: None)
+    graph, w, b = _tiny_graph()
+    manifest = build_dynamic_graph(graph, str(dyn_dir), log=lambda _s: None)
 
     pack = build_weightpack(
         os.path.join(str(dyn_dir), "manifest.json"),
@@ -125,10 +126,9 @@ def test_weightpack_roundtrip_and_runtime(tmp_path):
 
 
 def test_weightpack_inplace_missing_pool_and_corruption(tmp_path):
-    model_path = str(tmp_path / "tiny.onnx")
     dyn_dir = tmp_path / "dyn"
-    _tiny_onnx(model_path)
-    build_dynamic_onnx(model_path, str(dyn_dir), log=lambda _s: None)
+    graph, _w, _b = _tiny_graph()
+    build_dynamic_graph(graph, str(dyn_dir), log=lambda _s: None)
 
     # 就地打包：不复制文件，只写 pack.json
     pack = build_weightpack(os.path.join(str(dyn_dir), "manifest.json"), None, log=lambda _s: None)
@@ -265,11 +265,10 @@ def test_http_service_with_pluggable_executor(tmp_path):
         encode_arrays,
     )
 
-    model_path = str(tmp_path / "tiny.onnx")
     dyn_dir = tmp_path / "dyn"
     pack_dir = tmp_path / "pack_http"
-    w, b = _tiny_onnx(model_path, seed=3)
-    build_dynamic_onnx(model_path, str(dyn_dir), name="tiny-seg", log=lambda _s: None)
+    graph, w, b = _tiny_graph(seed=3)
+    build_dynamic_graph(graph, str(dyn_dir), name="tiny-seg", log=lambda _s: None)
     pack = build_weightpack(os.path.join(str(dyn_dir), "manifest.json"), str(pack_dir),
                             log=lambda _s: None)
 
@@ -291,7 +290,7 @@ def test_http_service_with_pluggable_executor(tmp_path):
             assert json.loads(r.read())["status"] == "ok"
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/info", timeout=5) as r:
             inf = json.loads(r.read())
-            assert inf["pack"]["architecture"] == "onnx-dynamic"
+            assert inf["pack"]["architecture"] == "npux-dynamic"
             assert inf["graph"]["inputs"] == ["x"]
             assert inf["graph"]["outputs"] == ["out", "out2"]
 
@@ -325,11 +324,11 @@ def test_http_service_with_pluggable_executor(tmp_path):
 
 
 def test_cli_export_info_and_run(tmp_path, capsys):
-    model_path = str(tmp_path / "tiny.onnx")
+    graph_path = str(tmp_path / "tiny.graph.json")
     pack_dir = str(tmp_path / "cli_pack")
-    w, b = _tiny_onnx(model_path, seed=11)
+    _g, w, b = _write_tiny_graph(graph_path, seed=11)
     rc = dyn_cli.main([
-        "export-onnx", model_path, "--out-dir", pack_dir,
+        "export-graph", graph_path, "--out-dir", pack_dir,
         "--name", "cli-tiny", "--architecture", "cli-mlp",
         "--weight-dtype", "float16", "--metadata", "suite=cli",
     ])

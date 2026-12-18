@@ -1,9 +1,8 @@
 """多段原生 IR → 单个 WeightPack 的批量导出。
 
-支持三种 segment 规格：
+支持两种 segment 规格：
   * ``{"graph": npux.ir.Graph, "name": "seg_a"}``：直接吃自研 IR；
-  * ``{"graph_path": "seg_a.graph.json", "name": "seg_a"}``：读自研 IR JSON；
-  * ``{"onnx": "seg_a.onnx", "name": "seg_a"}``：可选外部 ONNX 导入适配器。
+  * ``{"graph_path": "seg_a.graph.json", "name": "seg_a"}``：读自研 IR JSON。
 
 每段导出 ``blob + 权重 + graph.json``；多段权重按 256B 对齐合并到同一块池，权重名
 自动加 ``<segment>::`` 前缀避免跨段重名，blob 端口仍用原权重名（由 ``input`` 记录）。
@@ -63,21 +62,9 @@ def _resolve_segment_graph(spec: Mapping, i: int):
         p = os.path.abspath(str(graph_path))
         if not os.path.isfile(p):
             raise FileNotFoundError(f"segment IR 图不存在：{p}")
-        if p.lower().endswith(".onnx"):
-            from ..frontend.onnx_frontend import OnnxFrontend
-            g = OnnxFrontend().load(p)
-            return g, {"source_kind": "onnx-import", "source_name": os.path.basename(p)}, os.path.splitext(os.path.basename(p))[0]
         g = load_graph(p)
         return g, {"source_kind": "npux-ir", "source_name": os.path.basename(p)}, os.path.splitext(os.path.basename(p))[0]
-    onnx_path = spec.get("onnx")
-    if onnx_path:
-        p = os.path.abspath(str(onnx_path))
-        if not os.path.isfile(p):
-            raise FileNotFoundError(f"segment ONNX 不存在：{p}")
-        from ..frontend.onnx_frontend import OnnxFrontend
-        g = OnnxFrontend().load(p)
-        return g, {"source_kind": "onnx-import", "source_name": os.path.basename(p)}, os.path.splitext(os.path.basename(p))[0]
-    raise ValueError(f"第 {i} 个 segment 缺少 graph / graph_path / onnx")
+    raise ValueError(f"第 {i} 个 segment 缺少 graph / graph_path")
 
 
 def build_segment_pack(
@@ -110,10 +97,7 @@ def build_segment_pack(
     seen_names: set[str] = set()
     for i, raw in enumerate(specs):
         if isinstance(raw, str):
-            if raw.lower().endswith(".onnx"):
-                spec = {"onnx": raw}
-            else:
-                spec = {"graph_path": raw}
+            spec = {"graph_path": raw}
         elif isinstance(raw, Mapping):
             spec = dict(raw)
         else:

@@ -31,7 +31,7 @@ def load(path: str, dtype: str = "float32") -> dict:
     if isinstance(obj, torch.jit.ScriptModule) or isinstance(obj, torch.jit.RecursiveScriptModule):
         raise ValueError(
             f"{path} 是 TorchScript（自带计算图），不是 state_dict。"
-            "本前端不做 TorchScript 图翻译，请先 torch.jit.freeze 后导出 ONNX，或用 pth state_dict + config.json。")
+            "本前端不做 TorchScript 图翻译，请用 torch.export 前端（npux.torch）接入，或用 pth state_dict + config.json。")
 
     sd = _unwrap(obj)
     if not isinstance(sd, dict) or not sd:

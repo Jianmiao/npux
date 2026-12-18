@@ -1,5 +1,8 @@
 # B 路线进展（2026-12-17）
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 ## 任意权重硬判据（136×240，ConstIO 逐字节）
 
 **24/24 段 PASS**（`original_diff=0 B, perturbed_vs_ref_diff=0 B`）：

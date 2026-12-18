@@ -1,8 +1,8 @@
 """自研 IR segment 执行器：用 NPUX CPU 执行器执行 WeightPack 分段。
 
 WeightPack 每个 segment 保存自研 IR 图（``ir/<safe>.json``），权重直接从 pack 的
-``weights.bin`` 池按 manifest 的 offset/nbytes/shape/dtype 还原；不依赖 ONNX，
-也不依赖 OpenVINO / ONNX Runtime。
+``weights.bin`` 池按 manifest 的 offset/nbytes/shape/dtype 还原；
+也不依赖 OpenVINO 等外部推理 runtime。
 """
 
 from __future__ import annotations
@@ -77,7 +77,7 @@ class IRSegmentExecutor(SegmentExecutor):
         if pref not in ("auto", "npux", "cpu"):
             raise ValueError(
                 f"backend 只支持 auto/npux/cpu（收到 {backend!r}）；"
-                "OpenVINO / ONNX Runtime 已从执行路径移除"
+                "OpenVINO 运行时已从执行路径移除"
             )
         self.backend_name: str | None = None
         self._compiled: dict[str, dict] = {}

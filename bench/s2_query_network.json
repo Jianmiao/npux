@@ -4,7 +4,7 @@
   "mismatch_vs_compile": [],
   "ops": {
     "Add": {
-      "model": "resnet18.onnx",
+      "model": "resnet18",
       "node": 6,
       "query_ok": true,
       "layers": [
@@ -23,13 +23,13 @@
         "maxpool/MaxPool",
         "relu/Relu",
         "input",
-        "onnx::Conv_193",
-        "onnx::Conv_196",
-        "onnx::Conv_199"
+        "graph::Conv_193",
+        "graph::Conv_196",
+        "graph::Conv_199"
       ]
     },
     "Cast": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 186,
       "query_ok": true,
       "layers": [
@@ -39,7 +39,7 @@
       ]
     },
     "Clip": {
-      "model": "mobilenetv2.onnx",
+      "model": "mobilenetv2",
       "node": 3,
       "query_ok": true,
       "layers": [
@@ -49,11 +49,11 @@
         "features/features.0/features.0.2/Clip",
         "features/features.0/features.0.2/Clip_output_0/sink",
         "input",
-        "onnx::Conv_538"
+        "graph::Conv_538"
       ]
     },
     "Concat": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 157,
       "query_ok": true,
       "layers": [
@@ -63,7 +63,7 @@
       ]
     },
     "Conv": {
-      "model": "resnet18.onnx",
+      "model": "resnet18",
       "node": 0,
       "query_ok": true,
       "layers": [
@@ -72,11 +72,11 @@
         "conv1/Conv/bias",
         "conv1/Conv_output_0/sink",
         "input",
-        "onnx::Conv_193"
+        "graph::Conv_193"
       ]
     },
     "Div": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 189,
       "query_ok": true,
       "layers": [
@@ -86,7 +86,7 @@
       ]
     },
     "Erf": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 212,
       "query_ok": true,
       "layers": [
@@ -186,12 +186,12 @@
         "layers.0.self_attn.in_proj_bias",
         "layers.0.self_attn.out_proj.bias",
         "layers.0.self_attn.out_proj.weight",
-        "onnx::MatMul_2010",
-        "onnx::MatMul_2049"
+        "graph::MatMul_2010",
+        "graph::MatMul_2049"
       ]
     },
     "Flatten": {
-      "model": "resnet18.onnx",
+      "model": "resnet18",
       "node": 47,
       "query_ok": true,
       "layers": [
@@ -287,26 +287,26 @@
         "maxpool/MaxPool",
         "relu/Relu",
         "input",
-        "onnx::Conv_193",
-        "onnx::Conv_196",
-        "onnx::Conv_199",
-        "onnx::Conv_202",
-        "onnx::Conv_205",
-        "onnx::Conv_208",
-        "onnx::Conv_211",
-        "onnx::Conv_214",
-        "onnx::Conv_217",
-        "onnx::Conv_220",
-        "onnx::Conv_223",
-        "onnx::Conv_226",
-        "onnx::Conv_229",
-        "onnx::Conv_232",
-        "onnx::Conv_235",
-        "onnx::Conv_238",
-        "onnx::Conv_241",
-        "onnx::Conv_244",
-        "onnx::Conv_247",
-        "onnx::Conv_250"
+        "graph::Conv_193",
+        "graph::Conv_196",
+        "graph::Conv_199",
+        "graph::Conv_202",
+        "graph::Conv_205",
+        "graph::Conv_208",
+        "graph::Conv_211",
+        "graph::Conv_214",
+        "graph::Conv_217",
+        "graph::Conv_220",
+        "graph::Conv_223",
+        "graph::Conv_226",
+        "graph::Conv_229",
+        "graph::Conv_232",
+        "graph::Conv_235",
+        "graph::Conv_238",
+        "graph::Conv_241",
+        "graph::Conv_244",
+        "graph::Conv_247",
+        "graph::Conv_250"
       ]
     },
     "Gather": {
@@ -322,7 +322,7 @@
       ]
     },
     "Gemm": {
-      "model": "resnet18.onnx",
+      "model": "resnet18",
       "node": 48,
       "query_ok": true,
       "layers": [
@@ -421,31 +421,31 @@
         "fc.bias",
         "fc.weight",
         "input",
-        "onnx::Conv_193",
-        "onnx::Conv_196",
-        "onnx::Conv_199",
-        "onnx::Conv_202",
-        "onnx::Conv_205",
-        "onnx::Conv_208",
-        "onnx::Conv_211",
-        "onnx::Conv_214",
-        "onnx::Conv_217",
-        "onnx::Conv_220",
-        "onnx::Conv_223",
-        "onnx::Conv_226",
-        "onnx::Conv_229",
-        "onnx::Conv_232",
-        "onnx::Conv_235",
-        "onnx::Conv_238",
-        "onnx::Conv_241",
-        "onnx::Conv_244",
-        "onnx::Conv_247",
-        "onnx::Conv_250",
+        "graph::Conv_193",
+        "graph::Conv_196",
+        "graph::Conv_199",
+        "graph::Conv_202",
+        "graph::Conv_205",
+        "graph::Conv_208",
+        "graph::Conv_211",
+        "graph::Conv_214",
+        "graph::Conv_217",
+        "graph::Conv_220",
+        "graph::Conv_223",
+        "graph::Conv_226",
+        "graph::Conv_229",
+        "graph::Conv_232",
+        "graph::Conv_235",
+        "graph::Conv_238",
+        "graph::Conv_241",
+        "graph::Conv_244",
+        "graph::Conv_247",
+        "graph::Conv_250",
         "output/sink"
       ]
     },
     "GlobalAveragePool": {
-      "model": "resnet18.onnx",
+      "model": "resnet18",
       "node": 46,
       "query_ok": true,
       "layers": [
@@ -539,40 +539,40 @@
         "maxpool/MaxPool",
         "relu/Relu",
         "input",
-        "onnx::Conv_193",
-        "onnx::Conv_196",
-        "onnx::Conv_199",
-        "onnx::Conv_202",
-        "onnx::Conv_205",
-        "onnx::Conv_208",
-        "onnx::Conv_211",
-        "onnx::Conv_214",
-        "onnx::Conv_217",
-        "onnx::Conv_220",
-        "onnx::Conv_223",
-        "onnx::Conv_226",
-        "onnx::Conv_229",
-        "onnx::Conv_232",
-        "onnx::Conv_235",
-        "onnx::Conv_238",
-        "onnx::Conv_241",
-        "onnx::Conv_244",
-        "onnx::Conv_247",
-        "onnx::Conv_250"
+        "graph::Conv_193",
+        "graph::Conv_196",
+        "graph::Conv_199",
+        "graph::Conv_202",
+        "graph::Conv_205",
+        "graph::Conv_208",
+        "graph::Conv_211",
+        "graph::Conv_214",
+        "graph::Conv_217",
+        "graph::Conv_220",
+        "graph::Conv_223",
+        "graph::Conv_226",
+        "graph::Conv_229",
+        "graph::Conv_232",
+        "graph::Conv_235",
+        "graph::Conv_238",
+        "graph::Conv_241",
+        "graph::Conv_244",
+        "graph::Conv_247",
+        "graph::Conv_250"
       ]
     },
     "Identity": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 0,
       "query_ok": true,
       "layers": [
         "hidden",
-        "onnx::MatMul_2501",
-        "onnx::MatMul_2501/sink"
+        "graph::MatMul_2501",
+        "graph::MatMul_2501/sink"
       ]
     },
     "LayerNormalization": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 135,
       "query_ok": true,
       "layers": [
@@ -594,7 +594,7 @@
       ]
     },
     "MatMul": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 140,
       "query_ok": true,
       "layers": [
@@ -616,11 +616,11 @@
         "hidden",
         "layers.0.norm1.bias",
         "layers.0.norm1.weight",
-        "onnx::MatMul_2010"
+        "graph::MatMul_2010"
       ]
     },
     "MaxPool": {
-      "model": "resnet18.onnx",
+      "model": "resnet18",
       "node": 2,
       "query_ok": true,
       "layers": [
@@ -631,11 +631,11 @@
         "maxpool/MaxPool_output_0/sink",
         "relu/Relu",
         "input",
-        "onnx::Conv_193"
+        "graph::Conv_193"
       ]
     },
     "Mod": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 145,
       "query_ok": true,
       "layers": [
@@ -645,7 +645,7 @@
       ]
     },
     "Mul": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 193,
       "query_ok": true,
       "layers": [
@@ -688,11 +688,11 @@
         "layers.0.norm1.bias",
         "layers.0.norm1.weight",
         "layers.0.self_attn.in_proj_bias",
-        "onnx::MatMul_2010"
+        "graph::MatMul_2010"
       ]
     },
     "Relu": {
-      "model": "resnet18.onnx",
+      "model": "resnet18",
       "node": 1,
       "query_ok": true,
       "layers": [
@@ -702,11 +702,11 @@
         "relu/Relu",
         "relu/Relu_output_0/sink",
         "input",
-        "onnx::Conv_193"
+        "graph::Conv_193"
       ]
     },
     "Reshape": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 149,
       "query_ok": true,
       "layers": [
@@ -716,7 +716,7 @@
       ]
     },
     "Shape": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 146,
       "query_ok": true,
       "layers": [
@@ -726,7 +726,7 @@
       ]
     },
     "Slice": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 150,
       "query_ok": true,
       "layers": [
@@ -736,7 +736,7 @@
       ]
     },
     "Softmax": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 197,
       "query_ok": true,
       "layers": [
@@ -794,11 +794,11 @@
         "layers.0.norm1.bias",
         "layers.0.norm1.weight",
         "layers.0.self_attn.in_proj_bias",
-        "onnx::MatMul_2010"
+        "graph::MatMul_2010"
       ]
     },
     "Sqrt": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 187,
       "query_ok": true,
       "layers": [
@@ -819,7 +819,7 @@
       ]
     },
     "Transpose": {
-      "model": "bert-base.onnx",
+      "model": "bert-base",
       "node": 138,
       "query_ok": true,
       "layers": [

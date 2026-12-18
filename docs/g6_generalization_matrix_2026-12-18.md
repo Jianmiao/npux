@@ -1,5 +1,8 @@
 # G6：泛化回归矩阵
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 > **后续清理说明（2026-12-18）**：本文保留 G6 当时的验收记录（含当时仍存在的自研 OpenCL GPU 列）。
 > 随后按用户决定删除了自研 OpenCL GPU 后端与 QDQ 实验，当前 `bench/g6_matrix.py` 为 CPU/NPU 两设备矩阵
 > **24/24 cells ALL GREEN**（0 expected_gap、1 expected_fallback）；当前状态见 `docs/cleanup_gpu_qdq_2026-12-18.md`。

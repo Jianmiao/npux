@@ -1,14 +1,13 @@
-"""G4：原生权重文件直接挂载（ONNX / safetensors / pth / gguf）。
+"""G4：原生权重文件直接挂载（safetensors / pth / gguf）。
 
 设计目标
 --------
 * **不重打包**：原生权重文件本身就可以作为权重来源，不再强制先把权重写进
   ``weights.bin``。挂载型 manifest 只记录权重布局（offset/nbytes/shape）和
   原生来源，磁盘上不生成第二份权重副本。
-* **零复制读取**：safetensors / gguf 用只读 ``mmap`` 直接切片，ONNX initializer
-  用 protobuf 里的 raw_data 缓冲视图，pth 用 CPU tensor 的 numpy 视图；
-  只有需要 dtype 转换（f32→f16、bf16、量化块反量化）或布局变换（SDXL 3×3
-  空间转置）时才按张量逐个转换，峰值额外内存只有一个张量。
+* **零复制读取**：safetensors / gguf 用只读 ``mmap`` 直接切片，pth 用 CPU
+  tensor 的 numpy 视图；只有需要 dtype 转换（f32→f16、bf16、量化块反量化）
+  或布局变换（SDXL 3×3 空间转置）时才按张量逐个转换，峰值额外内存只有一个张量。
 * **一份 DRAM 池**：运行时把原生张量一次性灌入 ``zeMemAllocHost`` 共享池
   （同 dtype 走 memcpy 直拷；转换型按张量转换后写入），NPU 图零拷贝绑定池内
   偏移，CPU/XPU staging 侧通过 ``weight_view()`` 读同一块池内存，不再有第二份全量副本。
@@ -34,22 +33,6 @@ _ST_DTYPES = {
     "I8": ("int8", np.int8),
     "U8": ("uint8", np.uint8),
     "BOOL": ("bool", np.bool_),
-}
-
-_ONNX_DTYPES = {
-    1: ("float32", np.float32),      # FLOAT
-    2: ("uint8", np.uint8),          # UINT8
-    3: ("int8", np.int8),            # INT8
-    4: ("uint16", np.uint16),        # UINT16
-    5: ("int16", np.int16),          # INT16
-    6: ("int32", np.int32),          # INT32
-    7: ("int64", np.int64),          # INT64
-    9: ("bool", np.bool_),           # BOOL
-    10: ("float16", np.float16),     # FLOAT16
-    11: ("float64", np.float64),     # DOUBLE
-    12: ("uint32", np.uint32),       # UINT32
-    13: ("uint64", np.uint64),       # UINT64
-    16: ("bfloat16", None),          # BFLOAT16
 }
 
 _GGUF_DTYPE = {0: "float32", 1: "float16", 30: "bfloat16"}
@@ -83,7 +66,7 @@ class NativeWeightError(ValueError):
 class NativeWeightSource:
     """原生权重文件的只读张量索引 + 视图/灌池接口。
 
-    支持 ``.onnx``、``.safetensors``、``.gguf``、``.pth/.pt/.ckpt``。
+    支持 ``.safetensors``、``.gguf``、``.pth/.pt/.ckpt``。
     构造后只解析索引/header，不整份复制权重；``view()`` 返回零拷贝视图
     （量化/bf16 等需要转换的张量在调用时才解码）。
     """
@@ -101,21 +84,17 @@ class NativeWeightSource:
         if self.fmt in ("safetensors", "sft"):
             self._load_safetensors()
             self.fmt = "safetensors"
-        elif self.fmt == "onnx":
-            self._load_onnx()
         elif self.fmt == "gguf":
             self._load_gguf()
         elif self.fmt in ("pth", "pt", "ckpt", "torch"):
             self._load_torch()
             self.fmt = "pth"
         else:
-            raise NativeWeightError(f"不支持的原生权重格式：{self.fmt!r}（支持 onnx/safetensors/pth/gguf）")
+            raise NativeWeightError(f"不支持的原生权重格式：{self.fmt!r}（支持 safetensors/pth/gguf）")
 
     @staticmethod
     def _detect_format(path: str) -> str:
         ext = os.path.splitext(path)[1].lower()
-        if ext == ".onnx":
-            return "onnx"
         if ext in (".safetensors", ".sft"):
             return "safetensors"
         if ext == ".gguf":
@@ -129,7 +108,7 @@ class NativeWeightSource:
             return "gguf"
         if ext == ".json":
             raise NativeWeightError(f"{path}: 不是权重文件")
-        raise NativeWeightError(f"无法识别 {path} 的权重格式（支持 onnx/safetensors/pth/gguf）")
+        raise NativeWeightError(f"无法识别 {path} 的权重格式（支持 safetensors/pth/gguf）")
 
     # ------------------------------------------------------------------ 索引
     def _load_safetensors(self):
@@ -166,41 +145,6 @@ class NativeWeightSource:
                 "source_dtype": dt_name, "nbytes": nbytes, "raw_nbytes": nbytes,
                 "offset": data_start + begin, "quantized": False,
             }
-
-    def _load_onnx(self):
-        import onnx
-        from onnx import numpy_helper
-
-        model = onnx.load(self.path, load_external_data=True)
-        graph = model.graph
-        for init in graph.initializer:
-            name = init.name
-            elem_type = int(init.data_type)
-            if elem_type not in _ONNX_DTYPES:
-                raise NativeWeightError(f"ONNX initializer {name} 的 data_type {elem_type} 不支持")
-            dt_name, _ = _ONNX_DTYPES[elem_type]
-            shape = tuple(int(x) for x in init.dims)
-            try:
-                arr = numpy_helper.to_array(init)
-            except Exception:
-                # bf16 initializer 可能走 uint16 raw_data
-                if elem_type == 16 and init.raw_data:
-                    u16 = np.frombuffer(init.raw_data, dtype=np.uint16)
-                    arr = (u16.astype(np.uint32) << 16).view(np.float32).reshape(shape)
-                    dt_name = "float32"
-                else:
-                    raise
-            arr = np.asarray(arr)
-            self._cache[name] = arr
-            self._tensors[name] = {
-                "name": name, "shape": shape, "dtype": dt_name,
-                "source_dtype": dt_name,
-                "nbytes": int(arr.nbytes), "raw_nbytes": int(arr.nbytes),
-                "offset": None, "quantized": False,
-            }
-        if not self._tensors:
-            raise NativeWeightError(f"ONNX 文件 {self.path} 里没有 initializer 权重")
-        self._onnx_model = model  # 保持 raw_data 视图生命周期
 
     def _load_gguf(self):
         from ..formats.gguf_fmt import GGUFFile, TENSOR_TYPES
@@ -430,7 +374,6 @@ class NativeWeightSource:
 
     def close(self):
         self._cache.clear()
-        self._onnx_model = None
         self._torch_obj = None
         gf = getattr(self, "_gguf", None)
         self._gguf = None

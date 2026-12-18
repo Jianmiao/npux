@@ -1,5 +1,8 @@
 # G3 动态 shape 与控制流收口（2026-12-18）
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 ## 结论
 
 G3 三项验收全部通过：Swin-T 真实 ONNX 整图折叠后输出 `(1,1000)` 且与 `onnx.reference.ReferenceEvaluator` 对拍一致；

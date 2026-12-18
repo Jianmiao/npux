@@ -1,5 +1,8 @@
 # G4：权重入口直接化（原生权重原地挂载，不重打包、不额外复制）
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 日期：2026-12-18 ｜ 环境：REDMIBOOKPRO14（Windows，Meteor Lake NPU + Arc XPU）
 
 ## 目标

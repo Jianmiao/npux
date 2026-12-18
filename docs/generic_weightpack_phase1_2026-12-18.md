@@ -1,5 +1,8 @@
 # 通用化 Phase 1：WeightPack + SegmentGraph + 独立运行入口（2026-12-18）
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 ## 本轮落地内容
 
 1. **通用权重包 WeightPack**（`npux/dynamic/weightpack.py`）

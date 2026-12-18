@@ -1,5 +1,8 @@
 # P9：未主动适配模型的 NPU 接入
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 **问题**：P7 收口的五个基准模型（resnet18 / mobilenetv2 / bert / whisper / qwen）
 都是专门为 NPU 调过的。用户指出的真正痛点是：NPU 只能跑少数适配过的模型，
 通用模型（ViT、ConvNeXt、EfficientNet、DeepLab、Swin…）没人替它们做转换就上不了 NPU。

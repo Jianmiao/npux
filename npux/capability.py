@@ -78,10 +78,10 @@ OPS = {
     "Identity": (FOLD, "任意", "-", "E2E", "空操作，优化期消除"),
     "Flatten": (DMA, "任意", "等价 reshape 成 2-D", "E2E", "ResNet18 分类头"),
 
-    # ---- 控制流：显式拒绝静态整图编译，切段回退 CPU 参考执行 ----
-    "If": ("REJECT", "-", "NFIR 静态图不含子图控制流", "DOC", "显式拒绝；回退 ControlFlowFallbackRuntime"),
-    "Loop": ("REJECT", "-", "NFIR 静态图不含子图控制流", "DOC", "显式拒绝；回退 ControlFlowFallbackRuntime"),
-    "Scan": ("REJECT", "-", "NFIR 静态图不含子图控制流", "DOC", "显式拒绝；回退 ControlFlowFallbackRuntime"),
+    # ---- 控制流：显式拒绝静态整图编译 ----
+    "If": ("REJECT", "-", "NFIR 静态图不含子图控制流", "DOC", "显式拒绝"),
+    "Loop": ("REJECT", "-", "NFIR 静态图不含子图控制流", "DOC", "显式拒绝"),
+    "Scan": ("REJECT", "-", "NFIR 静态图不含子图控制流", "DOC", "显式拒绝"),
 }
 
 CPU_ONLY_HINT = (
@@ -96,13 +96,13 @@ def resolve(op_type):
 
 
 def classify(path):
-    """读一张 ONNX（不加载权重），返回 [(op_type, count, entry|None), ...]，按出现次数降序。"""
-    import onnx
+    """读一张 NPUX IR 图，返回 [(op_type, count, entry|None), ...]，按出现次数降序。"""
+    from .ir.serialize import load_graph
 
-    m = onnx.load(path, load_external_data=False)
+    g = load_graph(path)
     cnt = {}
-    for n in m.graph.node:
-        cnt[n.op_type] = cnt.get(n.op_type, 0) + 1
+    for op in g.ops:
+        cnt[op.type] = cnt.get(op.type, 0) + 1
     return sorted(((k, v, OPS.get(k)) for k, v in cnt.items()), key=lambda x: -x[1])
 
 
@@ -123,9 +123,9 @@ def check(paths, verbose=True):
 
 
 def gather_paths(graphs_dir):
-    """收集一个目录（含 i8/ 子目录）下的全部 .onnx。"""
-    out = sorted(glob.glob(os.path.join(graphs_dir, "*.onnx")))
-    out += sorted(glob.glob(os.path.join(graphs_dir, "i8", "*.onnx")))
+    """收集一个目录（含 ir/ 子目录）下的全部 NPUX IR JSON 图。"""
+    out = sorted(glob.glob(os.path.join(graphs_dir, "*.json")))
+    out += sorted(glob.glob(os.path.join(graphs_dir, "ir", "*.json")))
     return out
 
 
@@ -173,7 +173,7 @@ def _main():
     import argparse
 
     ap = argparse.ArgumentParser(description="NFIR 算子能力表 / 无未知算子判决")
-    ap.add_argument("--graphs", nargs="*", default=[], help="含 .onnx 的目录（自动带 i8/）或单个 .onnx")
+    ap.add_argument("--graphs", nargs="*", default=[], help="含 IR JSON 的目录（自动带 ir/）或单个 IR JSON")
     ap.add_argument("--table", action="store_true", help="打印整张能力表")
     ap.add_argument("--op", default=None, help="查单个算子")
     a = ap.parse_args()

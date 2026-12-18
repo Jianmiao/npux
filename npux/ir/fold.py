@@ -92,8 +92,8 @@ def _eval(op, ins, w, graph):
         try:
             return np.concatenate(v, axis=int(a.get("axis", 0)))
         except ValueError:
-            # torch 的 legacy ONNX 导出偶尔把 1D/2D shape 向量混着喂给 Concat
-            # （Swin 的窗口 pad 链就是这样，ONNX checker 也放过）。这些只是
+            # torch 的旧版图导出偶尔把 1D/2D shape 向量混着喂给 Concat
+            # （Swin 的窗口 pad 链就是这样，前端校验也放过）。这些只是
             # 几个整数的形状向量，按元素摊平后沿 0 轴拼即可。
             axis = int(a.get("axis", 0))
             if axis == 0 and all(np.asarray(x).size <= 64 and np.issubdtype(np.asarray(x).dtype, np.integer) for x in v):
@@ -175,7 +175,7 @@ def _eval(op, ins, w, graph):
                     out[pos] = flat_upd[n]
         return out
     if t == "Expand":
-        # ONNX Expand 的 target shape 允许用 1 表示「保留输入维度」，输出维度取
+        # Expand 的 target shape 允许用 1 表示「保留输入维度」，输出维度取
         # max(input_dim, target_dim)；直接 np.broadcast_to(target) 会把 ViT 的
         # class_token[1,1,768] 缩成 [1,1,1]（target 里的 -1 被导出成 1）。
         target = [int(x) for x in np.asarray(v[1]).ravel()]

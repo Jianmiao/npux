@@ -24,7 +24,7 @@ def _to_numpy(x):
 class DynamicModelRuntime:
     """加载通用动态 manifest，并把权重常驻到一块 host DRAM 池。
 
-    典型用法（单段 ONNX 模型）::
+    典型用法（单段 IR 模型）::
 
         rt = DynamicModelRuntime("out/manifest.json")
         y = rt.run(x)

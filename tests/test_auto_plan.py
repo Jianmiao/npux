@@ -1,4 +1,4 @@
-"""S5 代价模型自动 RoutePlan 测试（不依赖 NPU/GPU/ONNX）。"""
+"""S5 代价模型自动 RoutePlan 测试（不依赖 NPU/GPU）。"""
 
 from __future__ import annotations
 

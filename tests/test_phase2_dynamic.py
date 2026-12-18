@@ -1,6 +1,6 @@
 """Phase 2 通用化：跨设备 DAG、自研 IR CPU 执行、回退与多段合并打包。
 
-全程使用 npux.ir.Graph 与原生 IR JSON，不依赖 ONNX / OpenVINO / ONNX Runtime。
+全程使用 npux.ir.Graph 与原生 IR JSON，不依赖外部图格式或推理 runtime。
 """
 
 from __future__ import annotations
@@ -83,11 +83,11 @@ def test_build_segment_pack_keeps_ir_and_merges_pool(tmp_path):
     for (_, e1), (s2, _e2) in zip(spans, spans[1:]):
         assert s2 >= e1
     assert all(s % 256 == 0 for s, _ in spans)
-    # 源 IR JSON 与 blob 都在 pack 目录内，可移植；不再保存 ONNX
+    # 源 IR JSON 与 blob 都在 pack 目录内，可移植
     for s in segs:
         assert os.path.isfile(os.path.join(out_dir, s["ir"]))
         assert os.path.isfile(os.path.join(out_dir, s["blob"]))
-        assert "onnx" not in s
+        assert s["ir"].endswith(".json")
     graph = SegmentGraph.from_manifest(pack.to_manifest())
     assert graph.inputs == ["x"]
     assert graph.outputs == ["y"]
@@ -211,5 +211,4 @@ def test_export_ir_pack_copies_native_graph(tmp_path):
     seg = pack.segments[0]
     assert seg["ir"].replace("\\", "/") == "ir/seg_a.json"
     assert os.path.isfile(os.path.join(pack.base_dir, seg["ir"]))
-    assert "onnx" not in seg
     pack.validate()

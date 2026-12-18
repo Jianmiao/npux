@@ -15,7 +15,7 @@
              "decode": {"8": "decode_8"}}}
 
 这样同一份 WeightPack 可直接给 CLI/HTTP/NPU/CPU 执行器使用，也可以在 CPU 上用
-``IRSegmentExecutor`` 做数值对拍（不依赖 ONNX/OpenVINO）。
+``IRSegmentExecutor`` 做数值对拍（不依赖外部推理运行时）。
 """
 
 from __future__ import annotations

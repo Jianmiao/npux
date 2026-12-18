@@ -1,15 +1,14 @@
-"""统一入口 `nf.load()`：ONNX / safetensors / pth / gguf 四种格式 -> 可执行对象。
+"""统一入口 `nf.load()`：原生权重（safetensors / pth / gguf）→ 可执行对象。
 
 分工：
 - **格式层**（`npux.formats`）只负责把文件读成 `{张量名: ndarray}`，不知道连接关系。
 - **构造器**（`npux.frontend.builders`）按 config 给出连接关系。
 - **本模块**负责：识别格式、取 config、调构造器、shape bucketing、切分编译、pad/裁回。
 
-四种格式的真实差别（不是包装差异，是信息量差异）：
+三种格式的真实差别（不是包装差异，是信息量差异）：
 
 | 格式 | 图 | 超参 | 走法 |
 |---|---|---|---|
-| onnx | 文件里自带 | 不需要 | OnnxFrontend 直通 |
 | safetensors | 无 | config.json | 构造器重建 |
 | pth | 无 | config.json | 构造器重建（state_dict 剥壳后同 safetensors） |
 | gguf | 无（硬编码在 llama.cpp） | 文件头 `<arch>.*` | 反量化 + 构造器重建 |
@@ -28,7 +27,7 @@ import os
 
 import numpy as np
 
-FORMATS = ("onnx", "safetensors", "pth", "gguf")
+FORMATS = ("safetensors", "pth", "gguf")
 
 _DEFAULT_BUCKETS = {
     "bert": [16, 32, 64, 128, 256, 512],
@@ -45,8 +44,6 @@ class LoadError(RuntimeError):
 def detect_format(path: str) -> str:
     """扩展名与文件头双校验，避免把 .bin 误当 safetensors 读。"""
     ext = os.path.splitext(path)[1].lower().lstrip(".")
-    if ext in ("onnx",):
-        return "onnx"
     if ext == "gguf":
         head = open(path, "rb").read(4)
         if head != b"GGUF":
@@ -102,12 +99,6 @@ def _arch_of(cfg: dict) -> str:
 def load_graph(path: str, config=None, batch=1, seq=None, name=None):
     """一次性读出静态图（不做 bucketing）。seq 缺省时用各架构的默认值。"""
     fmt = detect_format(path)
-    if fmt == "onnx":
-        from .frontend.onnx_frontend import OnnxFrontend
-
-        # ONNX 的图是文件自带的静态图，batch/seq 由文件决定，函数参数不参与
-        return OnnxFrontend().load(path)
-
     from .frontend.builders import ARCH_BUILDERS
 
     if fmt == "gguf":
@@ -141,27 +132,6 @@ def make_builder(path: str, config=None, buckets=None, name=None):
     一次性开销留在闭包里，每次只重建算子表。权重是同一个 ndarray 引用，不复制。
     """
     fmt = detect_format(path)
-    if fmt == "onnx":
-        from .frontend.onnx_frontend import OnnxFrontend
-
-        g = OnnxFrontend().load(path)
-
-        def build(batch, seq):
-            if not g.inputs:
-                # 全常量图（Range/ConstantOfShape）：没有输入就没有 batch/seq 可校验
-                return g
-            shp = tuple(g.inputs[0].shape)
-            # rank<2 的输入没有 seq 维，不去比对（1-D einsum 探针踩到过）
-            want = (shp[0], shp[1]) if len(shp) >= 2 else ((shp[0],) if shp else ())
-            got = (batch, seq) if len(shp) >= 2 else (batch,)
-            if got != want:
-                raise LoadError(
-                    f"ONNX 静态图的输入是 {shp}，收到 batch={batch} seq={seq}；"
-                    f"要变长请换 safetensors/pth/gguf 走构造器")
-            return g
-
-        return build, "onnx", None
-
     from .frontend.builders import ARCH_BUILDERS
 
     if fmt == "gguf":

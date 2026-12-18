@@ -1,55 +1,55 @@
 {
   "Add": {
-    "model": "resnet18.onnx",
+    "model": "resnet18",
     "node": 6,
     "ok": true,
     "blob_bytes": 433248,
     "layers": 7
   },
   "Cast": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 186,
     "ok": true,
     "blob_bytes": 23704,
     "layers": 24
   },
   "Clip": {
-    "model": "mobilenetv2.onnx",
+    "model": "mobilenetv2",
     "node": 3,
     "ok": true,
     "blob_bytes": 76640,
     "layers": 2
   },
   "Concat": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 157,
     "ok": true,
     "blob_bytes": 23728,
     "layers": 13
   },
   "Conv": {
-    "model": "resnet18.onnx",
+    "model": "resnet18",
     "node": 0,
     "ok": true,
     "blob_bytes": 122984,
     "layers": 1
   },
   "Div": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 189,
     "ok": true,
     "blob_bytes": 23704,
     "layers": 26
   },
   "Erf": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 212,
     "ok": true,
     "blob_bytes": 9774760,
     "layers": 56
   },
   "Flatten": {
-    "model": "resnet18.onnx",
+    "model": "resnet18",
     "node": 47,
     "ok": true,
     "blob_bytes": 22751368,
@@ -63,98 +63,98 @@
     "layers": 1
   },
   "Gemm": {
-    "model": "resnet18.onnx",
+    "model": "resnet18",
     "node": 48,
     "ok": true,
     "blob_bytes": 23805840,
     "layers": 49
   },
   "GlobalAveragePool": {
-    "model": "resnet18.onnx",
+    "model": "resnet18",
     "node": 46,
     "ok": true,
     "blob_bytes": 22750312,
     "layers": 47
   },
   "Identity": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 0,
     "ok": true,
     "blob_bytes": 9460880,
     "layers": 1
   },
   "LayerNormalization": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 135,
     "ok": true,
     "blob_bytes": 75992,
     "layers": 2
   },
   "MatMul": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 140,
     "ok": true,
     "blob_bytes": 3641120,
     "layers": 4
   },
   "MaxPool": {
-    "model": "resnet18.onnx",
+    "model": "resnet18",
     "node": 2,
     "ok": true,
     "blob_bytes": 284256,
     "layers": 3
   },
   "Mod": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 145,
     "ok": true,
     "blob_bytes": 23704,
     "layers": 1
   },
   "Mul": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 193,
     "ok": true,
     "blob_bytes": 3647536,
     "layers": 29
   },
   "Relu": {
-    "model": "resnet18.onnx",
+    "model": "resnet18",
     "node": 1,
     "ok": true,
     "blob_bytes": 122984,
     "layers": 2
   },
   "Reshape": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 149,
     "ok": true,
     "blob_bytes": 23704,
     "layers": 2
   },
   "Shape": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 146,
     "ok": true,
     "blob_bytes": 23720,
     "layers": 6
   },
   "Slice": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 150,
     "ok": true,
     "blob_bytes": 23712,
     "layers": 9
   },
   "Softmax": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 197,
     "ok": true,
     "blob_bytes": 3748640,
     "layers": 38
   },
   "Sqrt": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 187,
     "ok": true,
     "blob_bytes": 23704,
@@ -168,7 +168,7 @@
     "layers": 1
   },
   "Transpose": {
-    "model": "bert-base.onnx",
+    "model": "bert-base",
     "node": 138,
     "ok": true,
     "blob_bytes": 75992,

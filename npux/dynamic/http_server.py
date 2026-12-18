@@ -1,6 +1,6 @@
 """独立 HTTP 服务适配器：把 WeightPack 暴露为 /info、/health、/run。
 
-不依赖 ComfyUI / ONNX / torch，只用标准库 + numpy；输入输出使用 JSON +
+不依赖 ComfyUI / torch，只用标准库 + numpy；输入输出使用 JSON +
 base64 编码的 ndarray（dtype/shape/原始字节，或 base64 的 .npy 字节）：
 
 POST /run

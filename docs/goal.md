@@ -1,5 +1,8 @@
 # 长线目标与推进协议
 
+> **ONNX 清理历史记录**：本文含清理前的实验记录；ONNX 前端、`.onnx` 资产与相关 bench 已于 2026-12-18 全部移除，当前口径见 `README.md` 与 `docs/usage.md`。
+
+
 > **主线锁定（不可变更）**：NPU 是唯一主线，CPU 为保底路径。原实验性自研 OpenCL GPU 后端与离线 QDQ
 > 实验已按用户要求删除；SDXL 并行的 GPU 分支继续使用 PyTorch XPU。任何新任务若不能回答
 > 「这对 NPU 主线有什么用」，不进队列。用户侧痛点与定位见 `docs/npu_user_painpoints.md`。

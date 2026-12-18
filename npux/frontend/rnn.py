@@ -6,7 +6,7 @@
   · 无 sequence_lens、无 peepholes
 不支持的一律显式报错，绝不给错值。
 
-ONNX 门顺序：LSTM 是 i,o,f,c；GRU 是 z,r,h —— 顺序抄错会静默给错值。
+外部图门顺序：LSTM 是 i,o,f,c；GRU 是 z,r,h —— 顺序抄错会静默给错值。
 """
 from __future__ import annotations
 
