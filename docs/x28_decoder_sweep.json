@@ -1,0 +1,25 @@
+{
+  "cases": 1,
+  "all_npu": 1,
+  "rows": [
+    {
+      "name": "deepseek_v2_dense",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          147
+        ]
+      ],
+      "graph_ops": 196,
+      "compile_errors": {},
+      "cos": 0.999999876359318,
+      "maxabs": 0.00015416741371154785,
+      "rel": 0.000695149334484883,
+      "compile_run_ms": 5562.1
+    }
+  ]
+}

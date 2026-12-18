@@ -2417,3 +2417,16 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 **验收**：`bench/x27_decoder_sweep.py` **3/3**（`docs/x27_decoder_sweep.json`）；`tests/test_xpu_x27_decoder_sweep.py` 3 项；全量 **406 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表保持 **341**。报告 `docs/x27_decoder_sweep_2026-12-19.md`。
 
 **遗留（X28 候选）**：MoE 稀疏路由链仍未下沉；`deepseek_v2` 复数 RoPE 重写；混合 attention+conv/SSM 架构（gemma3n/olmo_hybrid/zamba2/jamba/Lfm2 混合层）；`gptj`/`bloom`/`falcon_alibi`/`xglm` f16 cast overflow warning；`t5_encoder` vpux `TileActShaveKernelTask` 限制。
+
+
+## X28（2026-12-19）复数 RoPE 实数化改写 + DeepSeek-V2 MLA dense 层
+
+**动机**：X27 留档 `deepseek_v2_dense` 的 MLA RoPE 走 `torch.polar`/`view_as_complex`/复数 `mul`/`view_as_real`，NPU IR 无复数 dtype，约 8+ 节点回退。
+
+**前端改动**：新增 `npux/frontend/complex_rope.py::apply_complex_rope_rewrite(ep)`，在 `from_module` 的 `_inline_grad_enabled_hops` 之后、分区之前把 complex64 值改写为 `(real, imag)` 实节点对：polar→`mag*cos(angle), mag*sin(angle)`（节点名保留 cos_/sin_ 前缀供 trig_fold），view_as_complex→末维两次 select，复数 mul→四则公式，复数 add/sub/实数标量乘、complex→complex cast、形状操作逐分量套用，view_as_real→stack(-1)；无法识别节点保留原样。
+
+**结果**（`bench/x28_decoder_sweep.py`）：`deepseek_v2_dense`（MLA + first_k_dense_replace=1，147 节点，graph_ops 196，cos 0.9999999，maxabs 1.54e-4，rel 6.95e-4）——**1/1 单段全 NPU 0 回退**；微图 `_ComplexRoPEMicro` 改写后复数 meta 节点清零、NPU 0 回退 cos ≥ 0.9999。
+
+**验收**：`bench/x28_decoder_sweep.py` **1/1**（`docs/x28_decoder_sweep.json`）；`tests/test_xpu_x28_complex_rope.py` 3 项；全量 **409 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表保持 **341**。报告 `docs/x28_complex_rope_2026-12-19.md`。
+
+**遗留（X29 候选）**：MoE 稀疏路由链仍未下沉；混合 attention+conv/SSM 架构（gemma3n/olmo_hybrid/zamba2/jamba/Lfm2 混合层）；`gptj`/`bloom`/`falcon_alibi`/`xglm` f16 cast overflow warning；`t5_encoder` vpux `TileActShaveKernelTask` 限制。

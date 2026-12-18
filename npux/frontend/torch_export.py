@@ -1622,6 +1622,13 @@ class TorchExportRunner:
             _inline_grad_enabled_hops(ep)
         except Exception:
             pass
+        # X28：DeepSeek-V2 等模型的复数 RoPE（polar/view_as_complex/复数 mul/
+        # view_as_real）在 NPU IR 上无复数 dtype，导出后立刻改写成实数 sin/cos 对。
+        try:
+            from .complex_rope import apply_complex_rope_rewrite
+            apply_complex_rope_rewrite(ep)
+        except Exception:
+            pass
         cf_target = _find_control_flow_target(ep)
         if cf_target is not None:
             msg = f"exported 图含控制流/higher-order 节点 {cf_target}，整体走 PyTorch fallback"
