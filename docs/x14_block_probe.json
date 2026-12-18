@@ -1,0 +1,263 @@
+{
+  "cases": 12,
+  "all_npu": 12,
+  "partial": 0,
+  "fallback": 0,
+  "export_fail": 0,
+  "coverage": 100.0,
+  "rows": [
+    {
+      "group": "resnet",
+      "name": "basic_block",
+      "export_ok": true,
+      "nodes": 7,
+      "npu_nodes": 7,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "conv2d": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "batch_norm": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "relu": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "conv2d_1": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "batch_norm_1": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "add": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "relu_1": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "resnet",
+      "name": "bottleneck",
+      "export_ok": true,
+      "nodes": 10,
+      "npu_nodes": 10,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "conv2d": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "batch_norm": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "relu": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "conv2d_1": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "batch_norm_1": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "relu_1": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "conv2d_2": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "batch_norm_2": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "add": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu",
+        "relu_2": "Conv,BatchNormalization,Relu,Conv,BatchNormalization,Relu,Conv,BatchNormalization,Add,Relu"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "transformer",
+      "name": "encoder_layer",
+      "export_ok": true,
+      "nodes": 21,
+      "npu_nodes": 21,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "layer_norm": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "linear": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "view": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "permute": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "select": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "select_1": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "select_2": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "transpose": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "matmul": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "div": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "softmax": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "matmul_1": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "transpose_1": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "reshape": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "linear_1": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "add": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "layer_norm_1": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "linear_2": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "gelu": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "linear_3": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add",
+        "add_1": "LayerNormalization,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Transpose,MatMul,Div,Softmax,MatMul,Transpose,Reshape,Gemm,Add,LayerNormalization,Gemm,Mul,Erf,Add,Mul,Mul,Gemm,Add"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "transformer",
+      "name": "bert_attention_masked",
+      "export_ok": true,
+      "nodes": 9,
+      "npu_nodes": 9,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "linear": "Gemm,Gemm,Gemm,Transpose,MatMul,Div,Expand,Expand,Add,Softmax,MatMul",
+        "linear_1": "Gemm,Gemm,Gemm,Transpose,MatMul,Div,Expand,Expand,Add,Softmax,MatMul",
+        "linear_2": "Gemm,Gemm,Gemm,Transpose,MatMul,Div,Expand,Expand,Add,Softmax,MatMul",
+        "transpose": "Gemm,Gemm,Gemm,Transpose,MatMul,Div,Expand,Expand,Add,Softmax,MatMul",
+        "matmul": "Gemm,Gemm,Gemm,Transpose,MatMul,Div,Expand,Expand,Add,Softmax,MatMul",
+        "div": "Gemm,Gemm,Gemm,Transpose,MatMul,Div,Expand,Expand,Add,Softmax,MatMul",
+        "add": "Gemm,Gemm,Gemm,Transpose,MatMul,Div,Expand,Expand,Add,Softmax,MatMul",
+        "softmax": "Gemm,Gemm,Gemm,Transpose,MatMul,Div,Expand,Expand,Add,Softmax,MatMul",
+        "matmul_1": "Gemm,Gemm,Gemm,Transpose,MatMul,Div,Expand,Expand,Add,Softmax,MatMul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "sdxl",
+      "name": "resnet_block",
+      "export_ok": true,
+      "nodes": 9,
+      "npu_nodes": 9,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "silu": "Sigmoid,Mul,Conv,Gemm,Unsqueeze,Unsqueeze,Expand,Add,Sigmoid,Mul,Conv,Add",
+        "conv2d": "Sigmoid,Mul,Conv,Gemm,Unsqueeze,Unsqueeze,Expand,Add,Sigmoid,Mul,Conv,Add",
+        "linear": "Sigmoid,Mul,Conv,Gemm,Unsqueeze,Unsqueeze,Expand,Add,Sigmoid,Mul,Conv,Add",
+        "unsqueeze": "Sigmoid,Mul,Conv,Gemm,Unsqueeze,Unsqueeze,Expand,Add,Sigmoid,Mul,Conv,Add",
+        "unsqueeze_1": "Sigmoid,Mul,Conv,Gemm,Unsqueeze,Unsqueeze,Expand,Add,Sigmoid,Mul,Conv,Add",
+        "add": "Sigmoid,Mul,Conv,Gemm,Unsqueeze,Unsqueeze,Expand,Add,Sigmoid,Mul,Conv,Add",
+        "silu_1": "Sigmoid,Mul,Conv,Gemm,Unsqueeze,Unsqueeze,Expand,Add,Sigmoid,Mul,Conv,Add",
+        "conv2d_1": "Sigmoid,Mul,Conv,Gemm,Unsqueeze,Unsqueeze,Expand,Add,Sigmoid,Mul,Conv,Add",
+        "add_1": "Sigmoid,Mul,Conv,Gemm,Unsqueeze,Unsqueeze,Expand,Add,Sigmoid,Mul,Conv,Add"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "sdxl",
+      "name": "attention_block_gn",
+      "export_ok": true,
+      "nodes": 14,
+      "npu_nodes": 14,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "group_norm": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "view": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "transpose": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "linear": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "view_1": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "permute": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "select": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "select_1": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "select_2": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "scaled_dot_product_attention": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "linear_1": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "transpose_1": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "view_2": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add",
+        "add": "GroupNormalization,Reshape,Transpose,Gemm,Reshape,Transpose,Slice,Squeeze,Slice,Squeeze,Slice,Squeeze,Unsqueeze,Unsqueeze,Unsqueeze,Transpose,MatMul,Mul,Softmax,MatMul,Squeeze,Gemm,Transpose,Reshape,Add"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "whisper",
+      "name": "encoder_conv_stack",
+      "export_ok": true,
+      "nodes": 4,
+      "npu_nodes": 4,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "conv1d": "Pad,Slice,Unsqueeze,Slice,Unsqueeze,Slice,Unsqueeze,Concat,Transpose,Reshape,MatMul,Add,Identity,Mul,Erf,Add,Mul,Mul,Pad,Slice,Unsqueeze,Slice,Unsqueeze,Slice,Unsqueeze,Concat,Transpose,Reshape,MatMul,Add,Identity,Mul,Erf,Add,Mul,Mul",
+        "gelu": "Pad,Slice,Unsqueeze,Slice,Unsqueeze,Slice,Unsqueeze,Concat,Transpose,Reshape,MatMul,Add,Identity,Mul,Erf,Add,Mul,Mul,Pad,Slice,Unsqueeze,Slice,Unsqueeze,Slice,Unsqueeze,Concat,Transpose,Reshape,MatMul,Add,Identity,Mul,Erf,Add,Mul,Mul",
+        "conv1d_1": "Pad,Slice,Unsqueeze,Slice,Unsqueeze,Slice,Unsqueeze,Concat,Transpose,Reshape,MatMul,Add,Identity,Mul,Erf,Add,Mul,Mul,Pad,Slice,Unsqueeze,Slice,Unsqueeze,Slice,Unsqueeze,Concat,Transpose,Reshape,MatMul,Add,Identity,Mul,Erf,Add,Mul,Mul",
+        "gelu_1": "Pad,Slice,Unsqueeze,Slice,Unsqueeze,Slice,Unsqueeze,Concat,Transpose,Reshape,MatMul,Add,Identity,Mul,Erf,Add,Mul,Mul,Pad,Slice,Unsqueeze,Slice,Unsqueeze,Slice,Unsqueeze,Concat,Transpose,Reshape,MatMul,Add,Identity,Mul,Erf,Add,Mul,Mul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "llm",
+      "name": "swiglu_mlp",
+      "export_ok": true,
+      "nodes": 5,
+      "npu_nodes": 5,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "linear": "Gemm,Sigmoid,Mul,Gemm,Mul,Gemm",
+        "silu": "Gemm,Sigmoid,Mul,Gemm,Mul,Gemm",
+        "linear_1": "Gemm,Sigmoid,Mul,Gemm,Mul,Gemm",
+        "mul": "Gemm,Sigmoid,Mul,Gemm,Mul,Gemm",
+        "linear_2": "Gemm,Sigmoid,Mul,Gemm,Mul,Gemm"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "mobilenet",
+      "name": "depthwise_separable",
+      "export_ok": true,
+      "nodes": 5,
+      "npu_nodes": 5,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "conv2d": "Conv,BatchNormalization,HardSwish,Conv,BatchNormalization",
+        "batch_norm": "Conv,BatchNormalization,HardSwish,Conv,BatchNormalization",
+        "hardswish": "Conv,BatchNormalization,HardSwish,Conv,BatchNormalization",
+        "conv2d_1": "Conv,BatchNormalization,HardSwish,Conv,BatchNormalization",
+        "batch_norm_1": "Conv,BatchNormalization,HardSwish,Conv,BatchNormalization"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "se",
+      "name": "se_block",
+      "export_ok": true,
+      "nodes": 8,
+      "npu_nodes": 8,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "mean": "ReduceMean,Gemm,Relu,Gemm,Sigmoid,Unsqueeze,Unsqueeze,Expand,Mul",
+        "linear": "ReduceMean,Gemm,Relu,Gemm,Sigmoid,Unsqueeze,Unsqueeze,Expand,Mul",
+        "relu": "ReduceMean,Gemm,Relu,Gemm,Sigmoid,Unsqueeze,Unsqueeze,Expand,Mul",
+        "linear_1": "ReduceMean,Gemm,Relu,Gemm,Sigmoid,Unsqueeze,Unsqueeze,Expand,Mul",
+        "sigmoid": "ReduceMean,Gemm,Relu,Gemm,Sigmoid,Unsqueeze,Unsqueeze,Expand,Mul",
+        "unsqueeze": "ReduceMean,Gemm,Relu,Gemm,Sigmoid,Unsqueeze,Unsqueeze,Expand,Mul",
+        "unsqueeze_1": "ReduceMean,Gemm,Relu,Gemm,Sigmoid,Unsqueeze,Unsqueeze,Expand,Mul",
+        "mul": "ReduceMean,Gemm,Relu,Gemm,Sigmoid,Unsqueeze,Unsqueeze,Expand,Mul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "norm",
+      "name": "groupnorm_conv",
+      "export_ok": true,
+      "nodes": 3,
+      "npu_nodes": 3,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "group_norm": "GroupNormalization,Sigmoid,Mul,Conv",
+        "silu": "GroupNormalization,Sigmoid,Mul,Conv",
+        "conv2d": "GroupNormalization,Sigmoid,Mul,Conv"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "sdxl",
+      "name": "up_block_nearest_conv",
+      "export_ok": true,
+      "nodes": 2,
+      "npu_nodes": 2,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "upsample_nearest2d": "Resize,Conv",
+        "conv2d": "Resize,Conv"
+      },
+      "all_npu": true
+    }
+  ]
+}

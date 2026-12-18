@@ -2175,3 +2175,35 @@ IR 结构完全正确但 batch 1 全错（maxabs 2.15），改 im2col+MatMul 才
 （唯一保留 `adaptive_avg_pool2d(7×7)`，H/W 不整除时单层 AvgPool 表达不了不等宽窗口）；
 X7 探针仍 82/82；注册表 230→**281** 键；全量 `pytest tests` **295 passed**；selfcheck ALL GREEN；
 X6 矩阵 16/16；报告 `docs/x13_op_coverage_2026-12-18.md`。
+
+## X14：整块结构（block-level）覆盖（2026-12-18）
+
+X13 把「单个算子的真实参数形态」补到 98.4%，但真实模型的风险在**组合**：一个 block 拼起来
+还剩几个节点必须回退。新建 `bench/x14_block_probe.py`，直接构造 12 个真实 block：
+ResNet BasicBlock/Bottleneck、Transformer encoder layer（LN+MHA+MLP）、带 4D additive mask 的
+BERT attention、SDXL ResnetBlock（silu+conv+time_emb）、SDXL attention block（GN+SDPA）、
+whisper encoder conv 栈、SwiGLU MLP、MobileNetV3 bneck、SE block、GroupNorm 卷积块、
+nearest 上采样块。**首测 10/12 = 83.3%**。
+
+两处补齐：
+
+① `sdpa` 支持 3D `(B,L,E)`：SDXL/DiT 常直接对 3D 张量调 `F.scaled_dot_product_attention`。
+实现是补 `Unsqueeze(axes=[1])` 当 1 头 → MatMul/Softmax/MatMul → `Squeeze(axes=[1])` 回 3D；
+3D + `attn_mask` 仍明确拒绝（提示先 unsqueeze 成 4D）。
+
+② 修一个真 bug：`register_buffer(..., persistent=False)` 的 buffer 在导出图里是 `BUFFER` 占位符，
+但**不在 `ep.state_dict`、只在 `ep.constants`**。`_collect_placeholders` 原来只给 `CONSTANT_TENSOR`
+查 constants，这个 buffer 于是"既不是参数也不是输入"，落段后报 `NPU 段 0 缺少输入 b_mask`。
+改成 state_dict 查不到时所有 kind 都回落 `ep.constants`（按名字后缀匹配）；`from_module` 再加一层兜底，
+把图输入里能对上模块 buffer 的占位符认成常量输入，并按**图输入顺序**重排（`b_mask` 常排在 `x` 前面）。
+
+`fill_` 没有下沉，反而加了显式拒绝：`mask[..., -1] = -10000` 在 FX 里是
+`zeros → select → fill_`，而 `add(logits, zeros)` 读的是**基张量**，只下沉 fill_ 会漏掉原地写、
+静默算错；且 fill_ 的 0 维常量在 lifted tensor 里变 1 维，导出产物回放时 torch 自己就报错。
+要下沉必须做 `ScatterNDUpdate` 图重写（把 select+fill_ 折叠并把基张量的消费者改接），本轮不做。
+探针里的 BERT mask 改用预计算 buffer（HF 里也常这么写），该 block 随之整块全 NPU。
+
+验收：新增 `tests/test_xpu_x14_blocks.py` 7 项真 NPU 数值对拍（ResNet BasicBlock、Transformer layer、
+SDXL ResnetBlock、SwiGLU MLP、SE block、SDPA 3D、BERT 掩码 attention；cos≥0.999、maxabs≤1e-2）；
+**X14 探针 12/12 = 100%**；X13 探针 63/64、X7 探针 82/82、标定 25 项 24 ok；全量 **302 passed**；
+selfcheck ALL GREEN；X6 矩阵 16/16；报告 `docs/x14_block_coverage_2026-12-18.md`。

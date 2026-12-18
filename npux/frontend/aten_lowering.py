@@ -1153,6 +1153,29 @@ def _lower_full(node, weights):
     return _lower_const_fill(node, weights, float(fill))
 
 
+@register("fill_.Scalar", "fill_.Tensor")
+def _lower_fill_inplace(node, weights):
+    """fill_(v)：整张量填常量。**只允许 self 不是「某个常量基张量的视图」**。
+
+    `mask[..., -1] = -10000.` 在 torch.export 里是 `zeros → select → fill_`，而真正的
+    消费者（`add(x, zeros)`）读的是**基张量 zeros**、不是 select 的视图。此时把 fill_ 单独
+    下沉会漏掉那次原地写，结果静默算错。这种别名链必须做图重写才能下沉，当前一律回退。
+    """
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    if _is_node(self_val) and _op_key(self_val) in ("select.int", "select", "slice.Tensor",
+                                                   "slice.default", "as_strided.default"):
+        raise LoweringUnsupported("fill_ 作用在常量张量的视图上（原地写别名），需图重写后下沉")
+    fill = _arg(args, node.kwargs, 1, "value")
+    if _is_node(fill):
+        arr = _const_index_array(fill, weights)
+        if arr is not None and int(np.asarray(arr).size) == 1:
+            fill = float(np.asarray(arr).reshape(-1)[0])
+    if isinstance(fill, (int, float, bool, np.number)):
+        return _lower_const_fill(node, weights, float(fill))
+    raise LoweringUnsupported("fill_ 的 value 不是标量")
+
+
 @register("arange.start_step", "arange.start", "arange.default", "arange")
 def _lower_arange(node, weights):
     b = _Builder(node, weights)
@@ -2054,8 +2077,16 @@ def _lower_sdpa(node, weights):
     qs = _arg_shape(q_val, "sdpa query")
     ks = _arg_shape(k_val, "sdpa key")
     vs = _arg_shape(v_val, "sdpa value")
-    if len(qs) != 4 or len(ks) != 4 or len(vs) != 4:
-        raise LoweringUnsupported(f"sdpa 仅支持 4D (B,H,L,E)，收到 {qs},{ks},{vs}")
+    # SDXL/DiT 里常见 3D 形式 (B,L,E)：补一个 head 维当 1 头处理，算完再 Squeeze 回去。
+    rank3 = len(qs) == 3 and len(ks) == 3 and len(vs) == 3
+    if rank3:
+        if mask is not None:
+            raise LoweringUnsupported("sdpa 3D 形式暂不接 attn_mask（请先 unsqueeze 成 4D）")
+        qs = (qs[0], 1, qs[1], qs[2])
+        ks = (ks[0], 1, ks[1], ks[2])
+        vs = (vs[0], 1, vs[1], vs[2])
+    elif len(qs) != 4 or len(ks) != 4 or len(vs) != 4:
+        raise LoweringUnsupported(f"sdpa 仅支持 3D/4D，收到 {qs},{ks},{vs}")
     if qs[3] != ks[3] or ks[2] != vs[2]:
         raise LoweringUnsupported(f"sdpa 维度不自洽: q{qs} k{ks} v{vs}")
     sc = float(scale) if scale is not None else 1.0 / float(qs[3]) ** 0.5
@@ -2063,6 +2094,14 @@ def _lower_sdpa(node, weights):
     q = _operand(b, q_val, "q")
     k = _operand(b, k_val, "k")
     v = _operand(b, v_val, "v")
+    if rank3:
+        def _unsq(x, shape, tag):
+            o = b._tmp(tag)
+            b.op("Unsqueeze", [x], o, attrs={"axes": [1]}, shape=tuple(shape))
+            return o
+        q = _unsq(q, qs, "q4")
+        k = _unsq(k, ks, "k4")
+        v = _unsq(v, vs, "v4")
     kt = b._tmp("kT")
     b.op("Transpose", [k], kt, attrs={"perm": [0, 1, 3, 2]},
          shape=(ks[0], ks[1], ks[3], ks[2]))
@@ -2077,10 +2116,17 @@ def _lower_sdpa(node, weights):
     b.op("Softmax", [biased], probs, attrs={"axis": 3},
          shape=(qs[0], qs[1], qs[2], ks[2]))
     out_shape = (qs[0], qs[1], qs[2], vs[3])
-    if tuple(out_shape) != tuple(b.out_shape):
-        raise LoweringUnsupported(f"sdpa 输出 shape 不自洽: {out_shape} vs {b.out_shape}")
-    b.op("MatMul", [probs, v], node.name, attrs={"transpose_a": False, "transpose_b": False},
-         shape=out_shape)
+    expect = out_shape if not rank3 else (out_shape[0], out_shape[2], out_shape[3])
+    if tuple(expect) != tuple(b.out_shape):
+        raise LoweringUnsupported(f"sdpa 输出 shape 不自洽: {expect} vs {b.out_shape}")
+    if rank3:
+        raw = b._tmp("sdpa4")
+        b.op("MatMul", [probs, v], raw, attrs={"transpose_a": False, "transpose_b": False},
+             shape=out_shape)
+        b.op("Squeeze", [raw], output=node.name, attrs={"axes": [1]}, shape=expect)
+    else:
+        b.op("MatMul", [probs, v], node.name, attrs={"transpose_a": False, "transpose_b": False},
+             shape=out_shape)
     return b.finish()
 
 

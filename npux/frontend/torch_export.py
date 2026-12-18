@@ -206,15 +206,17 @@ def _collect_placeholders(ep, with_stats: bool = False):
                 if k in state:
                     t = state[k]
                     break
-        if t is None and kind == "CONSTANT_TENSOR":
-            # torch.export 把字面量常量放在 ep.constants（key 不带 c_ 前缀）
+        if t is None:
+            # torch.export 把字面量常量放在 ep.constants（key 不带 c_ 前缀）；
+            # non-persistent buffer（register_buffer(persistent=False)）也走这里——
+            # 它不在 ep.state_dict 里，但 ep.constants 有同名条目。
             consts = getattr(ep, "constants", {}) or {}
             key = str(target)
             if key in consts:
                 t = consts[key]
             else:
                 for k, v in consts.items():
-                    if name.endswith(k) or k.endswith(key):
+                    if name.endswith(k) or (key and k.endswith(key)):
                         t = v
                         break
         if t is None:
@@ -1086,8 +1088,34 @@ class TorchExportRunner:
         self.last_trace: list[dict] = []
         self.last_total_ms: float | None = None
         self.last_boundary_ms: float | None = None
+        # torch.export(strict=False) 会把模型的 non-persistent buffer 提升成 USER_INPUT
+        # （图里是 `b_xxx` 占位符），而 forward 并不接收它。这里按名字把 buffer 认回来，
+        # 当成"常量输入"喂进去，否则段会报「缺少输入 b_xxx」。
+        self._buffer_inputs: dict[str, Any] = {}
+        if self._module is not None:
+            try:
+                provided = len(_flatten_user_inputs(self._module_inputs or (), len(self.plan.user_inputs)))
+            except Exception:
+                provided = 0
+            named = {}
+            for bn, bt in self._module.named_buffers():
+                named[bn] = bt
+                named["b_" + bn] = bt
+            # buffer 占位符和图输入不一定同序（常见是 b_mask 排在 x 前面），所以按名字认，
+            # 认完之后用「用户实参个数 + buffer 个数 == 图输入个数」校验一次。
+            cand = {n: named[n] for n in self.plan.user_inputs
+                    if n in named or (n.startswith("b_") and n[2:] in named)}
+            if len(self.plan.user_inputs) - len(cand) == provided:
+                self._buffer_inputs = cand
+
         if self._module_inputs is not None:
-            flat0 = _flatten_user_inputs(self._module_inputs, len(self.plan.user_inputs))
+            flat0 = list(_flatten_user_inputs(self._module_inputs, len(self.plan.user_inputs)))
+            if self._buffer_inputs:
+                it = iter(flat0)
+                rebuilt0 = [self._buffer_inputs[n] if n in self._buffer_inputs else next(it, None)
+                            for n in self.plan.user_inputs]
+                if all(v is not None for v in rebuilt0):
+                    flat0 = rebuilt0
             self._base_signature = _input_signature(flat0)
         else:
             sig0 = []
@@ -1558,6 +1586,13 @@ class TorchExportRunner:
             return out
 
         flat = _flatten_user_inputs(inputs, len(self.plan.user_inputs))
+        if self._buffer_inputs:
+            # buffer 占位符可能排在实参前面，按图输入顺序重排一次
+            it = iter(flat)
+            rebuilt = [self._buffer_inputs[n] if n in self._buffer_inputs else next(it, None)
+                       for n in self.plan.user_inputs]
+            if all(v is not None for v in rebuilt):
+                flat = rebuilt
         if len(flat) != len(self.plan.user_inputs) and self._module is None:
             raise TorchExportError(
                 f"模型需要 {len(self.plan.user_inputs)} 个输入 "
@@ -1611,6 +1646,12 @@ class TorchExportRunner:
                 flat_inputs = list(leaves)
         except Exception:
             pass
+        if self._buffer_inputs:
+            it = iter(flat_inputs)
+            rebuilt = [self._buffer_inputs[n] if n in self._buffer_inputs else next(it, None)
+                       for n in self.plan.user_inputs]
+            if all(v is not None for v in rebuilt):
+                flat_inputs = rebuilt
         if len(flat_inputs) != len(self.plan.user_inputs):
             raise TorchExportError(
                 f"模型需要 {len(self.plan.user_inputs)} 个输入 "

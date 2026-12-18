@@ -1,13 +1,13 @@
 {
   "green": true,
-  "total_seconds": 78.0,
+  "total_seconds": 76.7,
   "full": true,
   "steps": [
     {
       "name": "单测",
       "ok": true,
       "exit": 0,
-      "seconds": 69.4,
+      "seconds": 68.1,
       "tail": ""
     },
     {
