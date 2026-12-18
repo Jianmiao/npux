@@ -2093,6 +2093,18 @@ def _mask_operand(b: _Builder, v, what: str) -> str:
     raise LoweringUnsupported(f"{what} 既不是掩码节点也不是常量: {type(v).__name__}")
 
 
+@register("logical_not.default", "bitwise_not.default", "logical_not", "bitwise_not")
+def _lower_mask_not(node, weights):
+    """掩码取反：1 - m（只在掩码位置可用）。"""
+    b = _Builder(node, weights)
+    if not b.mask_mode:
+        raise LoweringUnsupported("logical_not 的布尔结果只支持喂给 where/masked_fill")
+    m = _mask_operand(b, _arg(node.args, node.kwargs, 0, "self"), "logical_not 输入")
+    one = b.const(np.float32(1.0), "one", dtype=np.float32)
+    b.op("Sub", [one, m], output=b.node_name, dtype=b.mask_dtype)
+    return b.finish()
+
+
 @register("where.self", "where")
 def _lower_where(node, weights):
     b = _Builder(node, weights)

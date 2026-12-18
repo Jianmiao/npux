@@ -199,12 +199,12 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
 |---|---|
 | 运行路径 | 自研 NPU 执行（VCL 编译 + Level Zero `ZE_extension_graph`）；CPU 自研执行器；SDXL 并行 GPU 分支走 PyTorch XPU；全程不 import/不加载 OpenVINO runtime 或外部图推理 runtime |
 | 权重格式 | `.safetensors` / `.pth` / `.gguf` 统一 `nf.load()`；原生 IR（`GraphBuilder` / `graph.json`）；`torch.export` 桥接；WeightPack 自包含包（`pack.json + weights.bin + blobs + ir`）；`NativeWeightSource` 原生挂载（无 `weights.bin`） |
-| 已验证模型 | 历史五模型回归与 G6 24/24 为 ONNX 清理前记录；清理后保留 SDXL 23 段整条 UNet 全 NPU、LLM WeightPack + KV cache、XPU 生态接入 X1–X6 矩阵 16/16 与原生 IR 单测 247 项全绿 |
+| 已验证模型 | 历史五模型回归与 G6 24/24 为 ONNX 清理前记录；清理后保留 SDXL 23 段整条 UNet 全 NPU、LLM WeightPack + KV cache、XPU 生态接入 X1–X6 矩阵 16/16 与原生 IR 单测 252 项全绿 |
 | 路由 | 手选 `cpu`/`npu`/混合 plan；`--plan auto` 走 S5 代价模型；未知模型自动 profile + `model_fingerprint` 指纹校验缓存；失败自动回退（默认 cpu，`--fallback none` 关闭） |
 | 算子与异常 | CPU 执行器 73 个算子（含 19 个长尾：Reduce*/激活*/InstanceNorm/LRN/ConstantOfShape/Trilu/ArgMax/ArgMin/TopK/Resize 等）；IR 导出 39 类；显式回退/拒绝记录；`abs_relu` 探针实测自动切成 cpu(Abs)→npu(Relu)→cpu(Abs)→npu(Add) |
 | 动态 shape / 控制流 | 动态 batch/seq 按桶编译复用；shape 链静态折叠；控制流静态 IR 导出显式拒绝 |
 | SDXL / ComfyUI | `SDXLThinRuntime` + WeightPack + SegmentGraph 薄适配；插件 prestartup、共享 5.12GB 池、纯 GPU / NPU / NPU+GPU 并行切换；1080×1920 240×135 latent |
-| 回归与自检 | `bench/selfcheck.py`（单测 + torch.export PoC，`--full` 加 mlp_e2e）；`pytest tests` 247 项；`bench/torch_xpu_matrix.py` X6 矩阵 16/16；`bench/x7_op_probe.py` 算子覆盖探针 95.0% |
+| 回归与自检 | `bench/selfcheck.py`（单测 + torch.export PoC，`--full` 加 mlp_e2e）；`pytest tests` 252 项；`bench/torch_xpu_matrix.py` X6 矩阵 16/16；`bench/x7_op_probe.py` 算子覆盖探针 95.0% |
 
 ## 6. 已知不支持 / 严格边界
 
@@ -247,7 +247,7 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
 ## 8. 自检与排障
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests                  # 247 passed
+.\.venv\Scripts\python.exe -m pytest tests                  # 252 passed
 .\.venv\Scripts\python.exe bench\selfcheck.py --full        # 单测 + torch.export PoC + mlp_e2e
 ```
 

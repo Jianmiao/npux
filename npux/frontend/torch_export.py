@@ -254,7 +254,14 @@ def _collect_tensor_args(value, out: list) -> None:
 
 
 
-_MASK_USERS = {"aten.where.self", "aten.masked_fill.Scalar", "aten.masked_fill.Tensor"}
+_MASK_USERS = {
+    "aten.where.self",
+    "aten.masked_fill.Scalar",
+    "aten.masked_fill.Tensor",
+    # 掩码取反：链式布尔（lt → logical_not → masked_fill）也要能标成数值掩码
+    "aten.logical_not.default",
+    "aten.bitwise_not.default",
+}
 
 
 _SPLIT_TARGETS = {
