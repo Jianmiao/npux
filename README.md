@@ -1,6 +1,6 @@
 # NPUX — Intel NPU × XPU 自建推理后端
 
-[![tests](https://img.shields.io/badge/tests-104%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![tests](https://img.shields.io/badge/tests-107%20passed-brightgreen)](https://github.com/Jianmiao/npux)
 [![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
 
 NPUX 是一个面向 Intel Meteor Lake 平台的自研推理后端：核心路径绕开 OpenVINO runtime，
@@ -46,6 +46,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关）；Swin-T shape 链折叠通过 |
 | KV cache | llama/qwen 构造器与 WeightPack 会话支持增量解码与显式 cache 张量 |
 | 泛化回归矩阵 | `bench/g6_matrix.py`：五模型×CPU/NPU、2 种混合路由、四格式原生挂载×三设备组合 12/12，**24/24 cells ALL GREEN** |
+| PyTorch 图接入 PoC | `torch.export` ATen 图自动切 NPU 子图 + PyTorch XPU/CPU 回退，TinyNet 实测 NPU→XPU→NPU cos=0.99999994（`docs/poc_torch_export_npu_2026-12-18.md`） |
 | blob 兼容预检 | `npux.compat.check_blob()`，编译前拦版本不匹配 |
 
 ### 实测结果（本机，非对外基准）
@@ -63,7 +64,8 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - G4 原生挂载：mobilenetv2 导出 2.63s、无 6.98MB `weights.bin`、cos=0.99999153；
   SDXL 1672 权重/5.12GB 挂载 init 4.55s（1632 权重直拷 4.48GB、40 权重转置、峰值临时 56.3MB）；
   Qwen3.5-4B GGUF（q4_k+f32）挂载子图 cos=0.99999992，NPU/XPU 共用池 maxabs=6.1e-5。
-- 测试：`.\.venv\Scripts\python.exe -m pytest tests` → **104 passed**。
+- 测试：`.\.venv\Scripts\python.exe -m pytest tests` → **107 passed**。
+- PyTorch 图接入 PoC：`torch.export` 抓 ATen 图，`Gemm/Relu/ReduceMean/Add` 下沉 NPU，`aten.sin` 自动回退到 PyTorch XPU（ComfyUI torch 2.13.0+xpu）或 CPU；实测 trace 为 NPU→XPU→NPU，cos=0.99999994，权重只在内存编译、不写 `weights.bin`。记录见 `docs/poc_torch_export_npu_2026-12-18.md`。
 - 清理：自研 OpenCL GPU 后端（`npux/backends/gpu`、`npux/cl`、S7 内核 bench）与离线 QDQ 实验
   （`npux/dynamic/qdq.py`、QDQ 文档/bench/测试）已移除；设备收敛为 CPU/NPU，SDXL 并行的 GPU 分支保留为 PyTorch XPU。
   记录见 `docs/cleanup_gpu_qdq_2026-12-18.md`。

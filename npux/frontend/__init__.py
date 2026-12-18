@@ -14,6 +14,14 @@ class Frontend:
         raise NotImplementedError
 
 
-from .onnx_frontend import OnnxFrontend, summarize  # noqa: E402
-
 __all__ = ["Frontend", "OnnxFrontend", "summarize"]
+
+
+def __getattr__(name):
+    # ONNX 前端依赖 onnx 包；torch.export 前端等新入口不该被它拖累，
+    # 只有真正访问 OnnxFrontend / summarize 时才导入。
+    if name in ("OnnxFrontend", "summarize"):
+        from . import onnx_frontend
+
+        return getattr(onnx_frontend, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
