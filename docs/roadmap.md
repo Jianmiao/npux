@@ -2207,3 +2207,27 @@ nearest 上采样块。**首测 10/12 = 83.3%**。
 SDXL ResnetBlock、SwiGLU MLP、SE block、SDPA 3D、BERT 掩码 attention；cos≥0.999、maxabs≤1e-2）；
 **X14 探针 12/12 = 100%**；X13 探针 63/64、X7 探针 82/82、标定 25 项 24 ok；全量 **302 passed**；
 selfcheck ALL GREEN；X6 矩阵 16/16；报告 `docs/x14_block_coverage_2026-12-18.md`。
+
+## X15：常量视图上的原地写下沉（2026-12-18，已完成）
+
+**动机**：X14 把整块结构覆盖推到 12/12，但其中 BERT 掩码 attention 是靠「预计算 buffer」绕过去的。
+真实代码普遍写 `mask[:, :, :, -1] = -10000.0`，torch.export 导成 `zeros→select→fill_` 的别名链，
+消费者读的是**基张量**——X14 只能明确拒绝，否则会静默算错。
+
+**做法**：不重写图，也不下沉写，而是把写**烘进常量**。
+
+1. `torch_export._annotate_inplace_mask(ep)`：切分前识别 `zeros/ones/full → select(dim, idx) → fill_(const)`，
+   把 `(dim, idx, value)` 记到 base 节点 `meta["npux_inplace_updates"]`，fill_ 打 `meta["npux_inplace_folded"]`；
+   value 从 `ep.constants` 解析（lifted 常量是 1 维，`FakeTensor.item()` 取不到）。
+2. `aten_lowering._lower_const_fill`：生成常量数组后按记录改对应位置，落盘常量即掩码后的值，
+   读基张量的消费者天然正确（别名语义在常量折叠里成立）。
+3. `aten_lowering._lower_fill_inplace`：folded 分支降成 `Slice(idx, idx+1) + Squeeze(dim)`，只为可能的下游产出视图；
+   未折叠的非常量 / `slice` / `as_strided` 视图写仍 `LoweringUnsupported`。
+
+**结果**：X14 探针 BERT 块恢复成真实原地写形态，仍 **12/12 = 100%**；新增
+`tests/test_xpu_x14_blocks.py::test_inplace_mask_attention_all_npu`（fallback 0、cos 1.000000、maxabs 5.7e-4）；
+全量 **303 passed**、X13 63/64、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩阵 16/16。
+报告 `docs/x15_inplace_mask_2026-12-18.md`。
+
+**遗留**：`slice` / `as_strided` 视图上的原地写、非标量填充值仍需真正的 ScatterND 图重写；这是「写别名」类
+算子的下一步，不再阻塞主流 transformer 结构。

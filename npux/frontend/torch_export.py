@@ -476,6 +476,78 @@ def _fallback_segment_io(group_nodes, graph_outputs: set[str],
     return inputs, outputs
 
 
+
+_CONST_FILL_TARGETS = ("aten.zeros.default", "aten.ones.default", "aten.full.default")
+
+
+def _resolve_lifted_const(value_node, ep):
+    """从 ``lift_fresh_copy(c_lifted_tensor_0)`` 之类的常量链里取出真实张量。"""
+    consts = getattr(ep, "constants", {}) or {}
+    if not consts:
+        return None
+    stack = [value_node]
+    seen = set()
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        name = getattr(cur, "name", None)
+        if name:
+            key = name[2:] if name.startswith("c_") else name
+            if key in consts:
+                return consts[key]
+            for k, v in consts.items():
+                if name.endswith(k) or k.endswith(key):
+                    return v
+        for a in getattr(cur, "args", ()) or ():
+            if hasattr(a, "name"):
+                stack.append(a)
+    return None
+
+
+def _annotate_inplace_mask(ep) -> None:
+    """把 ``base → select(dim, idx) → fill_(v)`` 的原地写折叠信息挂到 base 的 meta 上。
+
+    torch 里 ``mask[..., -1] = -10000`` 导出成这条链，而真正的消费者（``add(x, mask)``）
+    读的是**基张量 base**（FX 别名），不是 select 的视图。只下沉 fill_ 会漏掉那次写。
+    这里把「哪一维、哪个索引、填什么值」记到 base 节点上，由 ``_lower_const_fill``
+    在生成常量时把这次写**烘进常量值**，消费者自然读到正确结果。
+
+    只处理 base 是 ``zeros/ones/full`` 常量生产的场景（值可静态求出），其余不动。
+    """
+    nodes = list(ep.graph.nodes)
+    for n in nodes:
+        target = str(getattr(n, "target", ""))
+        if target not in ("aten.fill_.Tensor", "aten.fill_.Scalar"):
+            continue
+        args = getattr(n, "args", ()) or ()
+        if not args:
+            continue
+        view = args[0]
+        if str(getattr(view, "target", "")) not in ("aten.select.int", "aten.select"):
+            continue
+        vargs = getattr(view, "args", ()) or ()
+        if len(vargs) < 3:
+            continue
+        base = vargs[0]
+        if str(getattr(base, "target", "")) not in _CONST_FILL_TARGETS:
+            continue
+        try:
+            dim = int(vargs[1])
+            idx = int(vargs[2])
+        except Exception:
+            continue
+        val_t = _resolve_lifted_const(args[1], ep) if len(args) > 1 else None
+        if val_t is None:
+            continue
+        arr = np.asarray(val_t)
+        if arr.size != 1:
+            continue
+        updates = base.meta.setdefault("npux_inplace_updates", [])
+        updates.append((dim, idx, float(arr.reshape(-1)[0])))
+        n.meta["npux_inplace_folded"] = True
+
 def partition_exported(
     ep,
     backend=None,
@@ -494,6 +566,7 @@ def partition_exported(
         from ..backends.npu import NpuBackend
         backend = NpuBackend()
 
+    _annotate_inplace_mask(ep)
     user_inputs, params, weight_arrays, weight_stats = _collect_placeholders(ep, with_stats=True)
     tensor_shapes: dict[str, tuple] = {}
     tensor_dtypes: dict[str, str] = {}

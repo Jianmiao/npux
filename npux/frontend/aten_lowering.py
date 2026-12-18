@@ -1129,6 +1129,17 @@ def _lower_const_fill(node, weights, fill) -> LoweredNode:
     b = _Builder(node, weights)
     dt = np.int32 if b.int_mode else np.float32
     arr = np.full(b.out_shape, fill, dtype=dt)
+    # X15：把「常量基张量的视图原地写」（zeros→select→fill_）烘进常量值。
+    # 消费者读的是基张量本身（FX 别名），不这样折叠就会漏掉那次写、静默算错。
+    updates = None
+    if hasattr(node, "meta"):
+        updates = node.meta.get("npux_inplace_updates")
+    if updates:
+        arr = arr.copy()
+        for dim, idx, val in updates:
+            slicer = [slice(None)] * arr.ndim
+            slicer[int(dim) % arr.ndim] = int(idx)
+            arr[tuple(slicer)] = np.asarray(val, dtype=dt)
     c = b.const(arr, "fill", dtype=dt)
     b.op("Identity", [c], dtype=b.out_dtype)
     return b.finish()
@@ -1165,7 +1176,25 @@ def _lower_fill_inplace(node, weights):
     self_val = _arg(args, node.kwargs, 0, "self")
     if _is_node(self_val) and _op_key(self_val) in ("select.int", "select", "slice.Tensor",
                                                    "slice.default", "as_strided.default"):
-        raise LoweringUnsupported("fill_ 作用在常量张量的视图上（原地写别名），需图重写后下沉")
+        folded = bool(getattr(node, "meta", {}).get("npux_inplace_folded"))
+        if not folded:
+            raise LoweringUnsupported("fill_ 作用在非常量张量的视图上（原地写别名），暂不展开")
+        # 这次写已经在基张量的常量里烘好了（见 _annotate_inplace_mask）；这里只需产出
+        # 「更新后的视图」给（可能的）下游用：Slice 出该索引再 Squeeze 掉那一维。
+        b = _Builder(node, weights)
+        va = self_val.args
+        base_val = va[0]
+        dim = int(va[1]) % len(_arg_shape(base_val, "fill_ 视图基张量"))
+        idx = int(va[2])
+        x = _operand(b, base_val, "x")
+        in_shape = _arg_shape(base_val, "fill_ 视图基张量")
+        keep_shape = list(in_shape)
+        keep_shape[dim] = 1
+        sl = b._tmp("sl")
+        _add_slice_op(b, x, [idx], [idx + 1], [dim], [1], output=sl,
+                      shape=tuple(int(v) for v in keep_shape))
+        b.op("Squeeze", [sl], output=b.node_name, attrs={"axes": [dim]})
+        return b.finish()
     fill = _arg(args, node.kwargs, 1, "value")
     if _is_node(fill):
         arr = _const_index_array(fill, weights)

@@ -93,27 +93,29 @@ def _cases():
             return x + h
 
     class BertSelfAttentionMasked(nn.Module):
-        """带 4D additive mask 的 self-attention。
+        """带 4D additive mask 的 self-attention（真实写法：`mask[..., -1] = -10000.`）。
 
-        mask 用 **buffer**（预计算常量）而不是 `mask[..., -1] = -10000` 的原地写：
-        后者在 torch.export 里是 `zeros→select→fill_` 的别名链，消费者读基张量，
-        且 fill_ 的 0 维常量在 lifted tensor 里变 1 维、回放时 torch 自己就报错
-        （见 docs/x14_block_coverage_2026-12-18.md 的「已知限制」）。
+        torch.export 把它导成 `zeros→select→fill_` 的别名链，消费者读的是基张量。
+        X15 起把这次原地写烘进常量、fill_ 降成 Slice+Squeeze，整块可全 NPU。
         """
 
-        def __init__(self, d=16):
+        def __init__(self, d=16, heads=4):
             super().__init__()
+            self.heads = heads
             self.q = nn.Linear(d, d)
             self.k = nn.Linear(d, d)
             self.v = nn.Linear(d, d)
-            m = torch.zeros(1, 1, 1, 6)
-            m[..., -1] = -10000.0
-            self.register_buffer("mask", m, persistent=False)
 
         def forward(self, x):
-            q, k, v = self.q(x), self.k(x), self.v(x)
-            att = torch.softmax(q @ k.transpose(-1, -2) / 4.0 + self.mask, dim=-1)
-            return att @ v
+            bsz, length, width = x.shape
+            head_dim = width // self.heads
+            mask = torch.zeros(1, 1, 1, length)
+            mask[:, :, :, -1] = -10000.0
+            q = self.q(x).view(bsz, length, self.heads, head_dim).transpose(1, 2)
+            k = self.k(x).view(bsz, length, self.heads, head_dim).transpose(1, 2)
+            v = self.v(x).view(bsz, length, self.heads, head_dim).transpose(1, 2)
+            att = torch.softmax(q @ k.transpose(-1, -2) / (head_dim ** 0.5) + mask, dim=-1)
+            return (att @ v).transpose(1, 2).reshape(bsz, length, width)
 
     class SdxlResnetBlock(nn.Module):
         """SDXL/Stable Diffusion 的 ResnetBlock2D：silu → conv → (+time_emb) → silu → conv + 残差。"""

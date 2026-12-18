@@ -194,3 +194,34 @@ class _BertMaskedAttention(nn.Module):
 
 def test_bert_masked_attention_all_npu():
     _run(_BertMaskedAttention().eval(), (torch.randn(2, 6, 16),))
+
+class _InplaceMaskAttention(nn.Module):
+    """`mask[..., -1] = -10000.` 的原地写形态（X15 覆盖点）。"""
+
+    def __init__(self, d: int = 32, heads: int = 4):
+        super().__init__()
+        self.heads = heads
+        self.q = nn.Linear(d, d)
+        self.k = nn.Linear(d, d)
+        self.v = nn.Linear(d, d)
+        self.proj = nn.Linear(d, d)
+
+    def forward(self, x):
+        bsz, length, width = x.shape
+        head_dim = width // self.heads
+        mask = torch.zeros(1, 1, 1, length)
+        mask[:, :, :, -1] = -10000.0
+        q = self.q(x).view(bsz, length, self.heads, head_dim).transpose(1, 2)
+        k = self.k(x).view(bsz, length, self.heads, head_dim).transpose(1, 2)
+        v = self.v(x).view(bsz, length, self.heads, head_dim).transpose(1, 2)
+        attn = torch.softmax(q @ k.transpose(-1, -2) / (head_dim ** 0.5) + mask, dim=-1)
+        out = (attn @ v).transpose(1, 2).reshape(bsz, length, width)
+        return self.proj(out)
+
+
+def test_inplace_mask_attention_all_npu():
+    """X15：常量视图原地写（zeros→select→fill_）折叠进常量，整块全 NPU 且数值正确。"""
+    torch.manual_seed(0)
+    module = _InplaceMaskAttention().eval()
+    x = torch.randn(2, 6, 32)
+    _run(module, (x,), cos_min=0.9999, maxabs_max=5e-3)

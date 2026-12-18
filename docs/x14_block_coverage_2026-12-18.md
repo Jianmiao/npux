@@ -93,3 +93,5 @@ SDXL ResnetBlock（含 time_emb 广播）、SwiGLU MLP、SE block、SDPA 3D、BE
 .\.venv\Scripts\python.exe -m pytest tests -o addopts="" -q                            # 302 passed
 .\.venv\Scripts\python.exe bench\selfcheck.py --full                                   # ALL GREEN
 ```
+
+> **更新（X15，2026-12-18）**：本条限制已解除。`mask[..., -1] = -10000.` 的 `zeros→select→fill_` 别名链现在在切分前被标注，写被**烘进常量基张量**，`fill_` 降成 `Slice + Squeeze`；探针的 `bert_attention_masked` 已恢复成真实原地写形态，仍 12/12 全 NPU。详见 `docs/x15_inplace_mask_2026-12-18.md`。
