@@ -435,7 +435,7 @@ def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
             # topk：values(0) 与 indices(1) 都已支持，两者都吸收；其余多输出算子
             # 仍只吸收 values(0)，取 indices 的留给回退。
             ok = True
-            allow_indices = tgt == "aten.topk.default"
+            allow_indices = tgt in ("aten.topk.default", "aten.max.dim", "aten.min.dim")
             for u in users:
                 if targets.get(u) != "<built-in function getitem>":
                     ok = False

@@ -1888,9 +1888,8 @@ class IrExporter:
             self._bind_inputs(rs, [iname, ax])
             self._bind_out(rs, op.outputs[0], out_shape, "int32")
         else:
-            idn = self._new_layer("Identity", f"{op.name}/id")
-            self._bind_inputs(idn, [iname])
-            self._bind_out(idn, op.outputs[0], out_shape, "int32")
+            # keepdims=1 时 TopK 的 [.., 1, ..] 形状就是输出形状，直接改名，不能发 Identity 层
+            self._alias_out(iname, op.outputs[0])
 
     def _shape_of_op_out(self, op, idx: int = 0) -> tuple:
         name = op.outputs[idx]

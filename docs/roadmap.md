@@ -2472,3 +2472,55 @@ clamp max-only）；全量 **420 passed**；`bench/selfcheck.py --full` ALL GREE
 同样卡 `scatter_.value`；Phimoe sparse 还缺 `max.dim` indices 输出；
 ③ 混合 attention+conv/SSM 架构未扫；④ `gptj`/`bloom`/`falcon_alibi`/`xglm` f16 cast overflow
 warning、`glm4_moe_lite` 微型配置退化图、`t5_encoder` vpux `TileActShaveKernelTask` 限制留档。
+
+
+## X30（2026-12-19）分组路由 MoE / sparsemixer / MLA-MoE 稀疏层全 NPU
+
+**动机**：X29 打通 8 个 MoE 稀疏层后，剩余 7 个架构各卡 1–9 个回退点：GLM4-MoE /
+EXAONE-MoE / Solar-Open / Mistral4 的 router 显式 `to(f32)` 权重 cast 与分组路由
+`zeros_like(...).scatter_(1, idx[:, None], 1.0)` mask；Phimoe 的 sparsemixer
+（`max.dim` values+indices、`scatter(..., -inf)`、`torch.concat`）；DeepSeek-V2 sparse
+（MLA + MoE）；Ernie4.5-MoE router 权重 cast。
+
+**前端 / 导出改动**：
+- `npux/frontend/aten_lowering.py`：
+  - 新增 `_lifted_weight_name(node, weights, depth=4)`：沿 `aten.to.dtype` /
+    `_to_copy.default` / `detach` / `detach_` / `clone` / `alias` / `lift_fresh_copy` /
+    `lift_fresh` 向下剥到 lifted parameter/buffer 名；`_lower_linear` 的 weight/bias 均改用。
+  - 新增 `scatter_.value` / `scatter.value` lowering：支持 `self` 与 `index` 同秩、非
+    scatter 维同形、index 在 scatter 维长度为 1 的单索引切片；用数值 one-hot 公式
+    `eq = 1 - clip(|idx - arange| * 4096, 0, 1)`、`out = base + (value - base) * eq`；
+    标量 `value` 经 `_safe_f16_scalar` 钳位（`-inf` → `-30000`，避免 `(-inf)*0=NaN`）。
+  - `getitem(max.dim/min.dim, 1)` 支持 indices 输出：max 走 `ArgMax`，min 用
+    `Neg + ArgMax`（能力表只标定了 ArgMax）；`max.dim`/`min.dim` 双输出均可吸收。
+  - `cat.default` 注册补 `concat.default` / `concat` 别名（`torch.concat`）。
+- `npux/frontend/torch_export.py`：`_MULTI_OUT_ABSORB` 吸收 getitem 时允许
+  `aten.max.dim` / `aten.min.dim` 的 indices(1)。
+- `npux/frontend/ir_export.py`：`_emit_argmax` 的 keepdims=1 路径（TopK 输出形状已等于
+  目标形状）改用 `_alias_out(iname, op.outputs[0])`，不再发 vpux opset1 不存在的 `Identity` 层。
+
+**结果**（`bench/x30_decoder_sweep.py`，同 X29 口径：1 层 4 头 hidden=64、seq=8、f16、
+权重 normal_(0,0.05)、`experts_implementation="batched_mm"`）：
+- `glm4_moe_sparse`：179 节点，graph_ops 241，cos 0.9999998，maxabs 1.74e-4，rel 6.08e-4
+- `exaone_moe_sparse`：195，265，0.9999998，1.80e-4，6.56e-4
+- `solar_open_sparse`：172，234，0.9999998，1.73e-4，6.05e-4
+- `deepseek_v2_sparse`：186，245，0.9999998，1.76e-4，7.58e-4
+- `mistral4_sparse`：205，272，0.9999998，1.91e-4，7.30e-4
+- `ernie45_moe_sparse`：171，225，0.9999998，1.64e-4，6.25e-4
+- `phimoe_sparse`：151，312，0.9999999，1.93e-4，7.60e-4
+
+**7/7 单段全 NPU 0 回退、compile_errors 空**；累计 X29（8）+ X30（7）= 15 个 MoE 架构稀疏层。
+
+**验收**：`bench/x30_decoder_sweep.py` **7/7**（`docs/x30_decoder_sweep.json`）；
+`tests/test_xpu_x30_moe_sparse.py` 12 项（7 整网 + scatter mask + scatter -inf softmax +
+max/min.dim 双输出 keepdim True/False + concat 别名 + linear 权重 cast 透传）；更新
+`tests/test_xpu_x8_shape.py::test_max_dim_indices_now_on_npu`；全量 **432 passed**（75 warnings，
+181.09s）；`bench/selfcheck.py --full` ALL GREEN（3 项 196.7s）；注册表 341→**345**（新增
+`scatter_.value`/`scatter.value`、`concat.default`/`concat` 别名）。
+报告 `docs/x30_moe_sparse_routing_2026-12-19.md`。
+
+**遗留（X31 候选）**：① topk values/indices 仍各发独立 TopK 层（待 IR pass 合并双输出）；
+② `_lower_scatter_value` 仅支持单索引切片（`topk_group>1` 等多索引 scatter 未支持）；
+③ 混合 attention+conv/SSM 架构（gemma3n/olmo_hybrid/zamba2/jamba/Lfm2 混合层）未扫；
+④ `gptj`/`bloom`/`falcon_alibi`/`xglm` f16 cast overflow warning、`glm4_moe_lite` 微型配置退化图、
+`t5_encoder` vpux `TileActShaveKernelTask` 限制留档。

@@ -128,8 +128,8 @@ def test_adaptive_max_pool2d_numeric():
     _run(_AdaptiveMaxPool().eval(), (torch.randn(1, 4, 8, 8),))
 
 
-def test_max_dim_indices_still_fall_back():
-    """取 indices 的那一半必须回退——NPU 侧没有索引张量产物。"""
+def test_max_dim_indices_now_on_npu():
+    """X30：max.dim 的 indices 走 ArgMax 下沉，不再回退（NPU 已有 i32 激活通道）。"""
     backend = _require_npu()
 
     class _Both(nn.Module):
@@ -140,8 +140,11 @@ def test_max_dim_indices_still_fall_back():
     ep = torch.export.export(_Both().eval(), (torch.randn(2, 8),), strict=False)
     plan = partition_exported(ep, backend=backend, cost_aware=False)
     npu, fb = set(plan.npu_nodes), set(plan.fallback_nodes)
-    assert "getitem" in npu, plan.segments      # values 走 ReduceMax 上 NPU
-    assert "getitem_1" in fb, plan.segments     # indices 必须回退
+    assert "getitem" in npu, plan.segments      # values 走 ReduceMax
+    assert "getitem_1" in npu, plan.segments    # indices 走 ArgMax
+    assert not fb, plan.segments
+    ops = [t for s in plan.segments if s.kind == "npu" for t in s.ir_ops]
+    assert "ArgMax" in ops and "ReduceMax" in ops, ops
 
 
 def test_split_graph_has_no_split_node():

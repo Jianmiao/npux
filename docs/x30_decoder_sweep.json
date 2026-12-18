@@ -1,0 +1,139 @@
+{
+  "cases": 7,
+  "all_npu": 7,
+  "rows": [
+    {
+      "name": "glm4_moe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          179
+        ]
+      ],
+      "graph_ops": 241,
+      "compile_errors": {},
+      "cos": 0.9999998257223799,
+      "maxabs": 0.00017395615577697754,
+      "rel": 0.0006076860363077051,
+      "compile_run_ms": 5742.5
+    },
+    {
+      "name": "exaone_moe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          195
+        ]
+      ],
+      "graph_ops": 265,
+      "compile_errors": {},
+      "cos": 0.9999998257867387,
+      "maxabs": 0.00018039345741271973,
+      "rel": 0.0006564635906183295,
+      "compile_run_ms": 1666.5
+    },
+    {
+      "name": "solar_open_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          172
+        ]
+      ],
+      "graph_ops": 234,
+      "compile_errors": {},
+      "cos": 0.9999998294493363,
+      "maxabs": 0.00017311424016952515,
+      "rel": 0.0006047449483300295,
+      "compile_run_ms": 1362.4
+    },
+    {
+      "name": "deepseek_v2_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          186
+        ]
+      ],
+      "graph_ops": 245,
+      "compile_errors": {},
+      "cos": 0.99999982676449,
+      "maxabs": 0.00017601251602172852,
+      "rel": 0.0007583584428818443,
+      "compile_run_ms": 1596.3
+    },
+    {
+      "name": "mistral4_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          205
+        ]
+      ],
+      "graph_ops": 272,
+      "compile_errors": {},
+      "cos": 0.9999998302534632,
+      "maxabs": 0.00019097328186035156,
+      "rel": 0.0007298372216983066,
+      "compile_run_ms": 1567.1
+    },
+    {
+      "name": "ernie45_moe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          171
+        ]
+      ],
+      "graph_ops": 225,
+      "compile_errors": {},
+      "cos": 0.9999998417588528,
+      "maxabs": 0.00016401708126068115,
+      "rel": 0.0006247462163605068,
+      "compile_run_ms": 1366.0
+    },
+    {
+      "name": "phimoe_sparse",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          151
+        ]
+      ],
+      "graph_ops": 312,
+      "compile_errors": {},
+      "cos": 0.9999998855655947,
+      "maxabs": 0.00019276142120361328,
+      "rel": 0.0007596445971981,
+      "compile_run_ms": 1583.8
+    }
+  ]
+}

@@ -299,21 +299,47 @@ def register(*names: str):
 # 线性层 / 矩阵乘
 # ---------------------------------------------------------------------------
 
+def _lifted_weight_name(node, weights: dict, depth: int = 4) -> str | None:
+    """把包在参数/缓冲外面的透传/转换节点剥掉，返回 lifted 权重名字。
+
+    GLM4-MoE 等路由器显式把 f32 gate 权重 `.to(torch.float32)` 导成
+    `aten.to.dtype(get_attr_weight)` 节点；f16 档该 cast 实为同精度透传，
+    线性层直接引用底层权重即可。
+    """
+    cur = node
+    for _ in range(depth + 1):
+        if not _is_node(cur):
+            return None
+        if cur.name in weights:
+            return cur.name
+        if _op_key(cur) not in ("to.dtype", "_to_copy.default", "detach.default",
+                                "detach_.default", "clone.default", "alias.default",
+                                "lift_fresh_copy.default", "lift_fresh.default"):
+            return None
+        nxt = cur.args[0] if cur.args else None
+        if not _is_node(nxt):
+            return None
+        cur = nxt
+    return None
+
+
 @register("linear.default", "linear")
 def _lower_linear(node, weights):
     b = _Builder(node, weights)
     args = node.args
     x = _operand(b, _arg(args, node.kwargs, 0, "input"), "x")
     w = _tensor_node(_arg(args, node.kwargs, 1, "weight"), "linear weight")
-    if w.name not in weights:
+    wname = _lifted_weight_name(w, weights)
+    if wname is None:
         raise LoweringUnsupported("linear 权重不是 lifted parameter/buffer")
-    inputs = [x, w.name]
+    inputs = [x, wname]
     bias = _arg(args, node.kwargs, 2, "bias")
     if bias is not None:
         bn = _tensor_node(bias, "linear bias")
-        if bn.name not in weights:
+        bname = _lifted_weight_name(bn, weights)
+        if bname is None:
             raise LoweringUnsupported("linear bias 不是 lifted parameter/buffer")
-        inputs.append(bn.name)
+        inputs.append(bname)
     b.op("Gemm", inputs, attrs={"transB": 1, "alpha": 1.0, "beta": 1.0})
     return b.finish()
 
@@ -658,7 +684,7 @@ def _lower_squeeze_dim(node, weights):
     return _lower_squeeze(node, weights)
 
 
-@register("cat.default", "cat")
+@register("cat.default", "cat", "concat.default", "concat")
 def _lower_cat(node, weights):
     b = _Builder(node, weights)
     args = node.args
@@ -1362,24 +1388,37 @@ def _lower_getitem_split(node, weights):
         if chunk <= 0 or start >= dim_size:
             raise LoweringUnsupported(f"chunk 第 {idx} 段不存在")
     elif pkey in ("max.dim", "min.dim", "max.default", "min.default"):
-        # 多输出算子的「只取 values」用法：直接做一次 ReduceMax/ReduceMin。
-        # 取 indices（getitem 1）不支持——NPU 侧产不出索引张量。
-        if idx != 0:
-            raise LoweringUnsupported(f"{pkey} 的 indices 输出暂不支持")
+        # max/min 的 values(0) / indices(1) 两个输出；带 dim 的 indices 走 ArgMax/ArgMin，
+        # 全局 max/min（无 dim）的 indices 是摊平 argmax/argmin，仍不支持。
         if pkey in ("max.default", "min.default"):
+            if idx != 0:
+                raise LoweringUnsupported(f"{pkey} 的 indices 输出暂不支持")
             dim = None
             keep = False
         else:
+            if idx not in (0, 1):
+                raise LoweringUnsupported(f"{pkey} 输出下标 {idx} 非法")
             dim = int(pa[1]) if len(pa) > 1 and pa[1] is not None else None
             keep = bool(pa[2]) if len(pa) > 2 else False
         base = pa[0]
         b = _Builder(node, weights)
         x = _operand(b, base, "x")
+        in_shape = _arg_shape(base, "max/min 输入") if dim is not None else None
         attrs: dict = {"keepdims": int(keep)}
         if dim is not None:
-            in_shape = _arg_shape(base, "max/min 输入")
             attrs["axes"] = [dim % len(in_shape)]
-        b.op("ReduceMax" if pkey.startswith("max") else "ReduceMin", [x], attrs=attrs)
+        if idx == 0:
+            b.op("ReduceMax" if pkey.startswith("max") else "ReduceMin", [x], attrs=attrs)
+        elif pkey.startswith("max"):
+            b.op("ArgMax", [x], attrs={"axis": attrs["axes"][0], "keepdims": int(keep)})
+        else:
+            # min.dim 的 indices = ArgMax(-x)；NPU 能力表只标定了 ArgMax，没有 ArgMin
+            xdt = _dtype_name(getattr(base, "meta", {}).get("val"))
+            if xdt not in ("float32", "float16"):
+                xdt = "float32"
+            neg = b._tmp("negx")
+            b.op("Neg", [x], output=neg, shape=tuple(in_shape), dtype=xdt)
+            b.op("ArgMax", [neg], attrs={"axis": attrs["axes"][0], "keepdims": int(keep)})
         return b.finish()
     elif pkey in ("unbind.int", "unbind"):
         # unbind(dim) 的第 idx 项 = 沿该维切 [idx, idx+1) 的一段
@@ -2780,6 +2819,67 @@ def _lower_where(node, weights):
     p = b._tmp("prod")
     b.op("Mul", [d, m], output=p)
     b.op("Add", [c, p], output=b.node_name)
+    return b.finish()
+
+
+@register("scatter_.value", "scatter.value")
+def _lower_scatter_value(node, weights):
+    """scatter_(self, dim, index, value) 的单索引切片形态（MoE 分组路由掩码）。
+
+    典型：`zeros_like(scores).scatter_(1, topk_group_idx[:, None], 1.0)`，
+    输出与 self 同形；沿 dim 每个切片只有一个 index 位置被写成 value。
+    用数值 one-hot 掩码实现：eq = 1 - clip(|idx - arange| * BIG, 0, 1)，
+    out = self + (value - self) * eq。标量 value 经 _safe_f16_scalar 钳位，
+    避免 -inf 在 mask=0 处产生 inf*0=NaN（Phimoe sparsemixer 的 -inf 掩码）。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    base_val = _arg(args, node.kwargs, 0, "self")
+    dim = int(_arg(args, node.kwargs, 1, "dim"))
+    idx_val = _arg(args, node.kwargs, 2, "index")
+    val = _arg(args, node.kwargs, 3, "value")
+    if _is_node(val) or not isinstance(val, (int, float, bool, np.number)):
+        raise LoweringUnsupported("scatter value 不是标量")
+    base = _operand(b, base_val, "x")
+    idx = _operand(b, idx_val, "idx")
+    base_shape = _arg_shape(base_val, "scatter self")
+    idx_shape = _arg_shape(idx_val, "scatter index")
+    rank = len(base_shape)
+    if rank == 0 or len(idx_shape) != rank:
+        raise LoweringUnsupported("scatter index 与 self 秩不一致")
+    dim %= rank
+    if any(int(idx_shape[i]) != int(base_shape[i]) for i in range(rank) if i != dim):
+        raise LoweringUnsupported("scatter 仅支持非 scatter 维与 self 同形的 index")
+    if int(idx_shape[dim]) != 1:
+        raise LoweringUnsupported("scatter 每个切片仅支持单索引（index 在 scatter 维长度为 1）")
+    dtype = b.out_dtype
+    # index 是整数端口，先 Cast 到浮点再做数值比较（输出形状仍是 index 形状）
+    idx_f = b._tmp("idxf")
+    b.op("Cast", [idx], output=idx_f, attrs={"to": 10 if dtype == "float16" else 1},
+         dtype=dtype, shape=tuple(idx_shape))
+    rng_shape = [1] * rank
+    rng_shape[dim] = int(base_shape[dim])
+    rng_arr = np.arange(int(base_shape[dim]), dtype=np.float32).reshape(rng_shape)
+    rng = b.const(rng_arr, "rng", dtype=np.float32)
+    a, r = _broadcast_pair(b, idx_f, idx_shape, rng, tuple(rng_shape), dtype=dtype)
+    d = b._tmp("d")
+    b.op("Sub", [a, r], output=d, shape=b.out_shape, dtype=dtype)
+    ad = b._tmp("absd")
+    b.op("Abs", [d], output=ad, shape=b.out_shape, dtype=dtype)
+    big = b.const(np.float32(4096.0), "big", dtype=np.float32)
+    sc = b._tmp("sc")
+    b.op("Mul", [ad, big], output=sc, shape=b.out_shape, dtype=dtype)
+    cl = b._tmp("cl")
+    b.op("Clip", [sc], output=cl, attrs={"min": 0.0, "max": 1.0}, shape=b.out_shape, dtype=dtype)
+    one = b.const(np.float32(1.0), "one", dtype=np.float32)
+    mask = b._tmp("mask")
+    b.op("Sub", [one, cl], output=mask, shape=b.out_shape, dtype=dtype)
+    v = b.const(np.float32(_safe_f16_scalar(val)), "val", dtype=np.float32)
+    diff = b._tmp("vdiff")
+    b.op("Sub", [v, base], output=diff, shape=b.out_shape, dtype=dtype)
+    prod = b._tmp("prod")
+    b.op("Mul", [diff, mask], output=prod, shape=b.out_shape, dtype=dtype)
+    b.op("Add", [base, prod], output=b.node_name, shape=b.out_shape, dtype=dtype)
     return b.finish()
 
 
