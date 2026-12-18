@@ -785,6 +785,57 @@ class _BoundaryStager:
         self._pools.clear()
 
 
+def _flatten_user_inputs(inputs, expected_n: int) -> list:
+    """按 torch.export 的 USER_INPUT 顺序展开位置参数（支持 tuple/list/dict pytree）。"""
+    flat = list(inputs)
+    try:
+        from torch.utils._pytree import tree_flatten
+
+        leaves, _spec = tree_flatten(tuple(inputs))
+        if len(leaves) == expected_n:
+            flat = list(leaves)
+    except Exception:
+        pass
+    return flat
+
+
+def _input_signature(flat_inputs) -> tuple | None:
+    import torch
+
+    sig = []
+    for val in flat_inputs:
+        try:
+            t = val if isinstance(val, torch.Tensor) else torch.as_tensor(val)
+        except Exception:
+            return None
+        sig.append((tuple(int(d) for d in t.shape), str(t.dtype).split(".")[-1]))
+    return tuple(sig)
+
+
+def _find_control_flow_target(ep) -> str | None:
+    """检测 torch.export 产出的 higher-order/控制流节点。"""
+    for node in ep.graph.nodes:
+        if node.op != "call_function":
+            continue
+        target = str(getattr(node, "target", ""))
+        low = target.lower()
+        target_type = type(getattr(node, "target", None))
+        target_module = getattr(target_type, "__module__", "") or ""
+        target_name = str(getattr(node.target, "_name", "") or "")
+        if (
+            "higher_order" in low
+            or "while_loop" in low
+            or "torch.cond" in low
+            or low == "cond"
+            or low.endswith(".cond")
+            or "scan_impl" in low
+            or "higher_order_ops" in target_module
+            or target_name in ("cond", "while_loop", "scan", "map")
+        ):
+            return target_name or target
+    return None
+
+
 class TorchExportRunner:
     """编译并执行一张 ``torch.export`` 图：NPU 段走 NPUX，其余走 PyTorch。
 
@@ -810,6 +861,11 @@ class TorchExportRunner:
         boundary_cost_ms: float = 0.5,
         allow_training: bool = False,
         compile_cache: bool = True,
+        module=None,
+        module_inputs=None,
+        bucketing: bool = True,
+        max_bucket_elems: int = 1_000_000,
+        max_buckets: int = 8,
     ):
         import torch  # noqa: F401  （确保有 torch 才允许构造）
         from ..backends.npu import NpuBackend
@@ -820,6 +876,21 @@ class TorchExportRunner:
         self.dtype = dtype
         self.compile_cache = bool(compile_cache)
         self.allow_training = bool(allow_training)
+        self._cost_aware = bool(cost_aware)
+        self._npu_saving_ms_per_node = float(npu_saving_ms_per_node)
+        self._boundary_cost_ms = float(boundary_cost_ms)
+        self._module = module
+        self._bucketing = bool(bucketing) and module is not None
+        self.max_bucket_elems = int(max_bucket_elems)
+        self.max_buckets = int(max_buckets)
+        self._buckets: "OrderedDict[tuple, dict]" = OrderedDict()
+        self.bucket_hits = 0
+        self.bucket_misses = 0
+        self.bucket_eager_fallbacks = 0
+        self.active_bucket = None
+        self._active_runner = None
+        self._eager_module = None
+        self._module_inputs = tuple(module_inputs) if module_inputs is not None else None
         # 必须在 torch.xpu 初始化之前先把 Level Zero 的 NPU runtime 建起来：
         # torch.xpu 可能以 GPU-only 方式初始化 ze_loader，之后再调 zeInit 不会再
         # 枚举 NPU driver。先 zeInit(0) 建好 NPU runtime 后，XPU 可正常共存。
@@ -848,6 +919,18 @@ class TorchExportRunner:
         self.last_trace: list[dict] = []
         self.last_total_ms: float | None = None
         self.last_boundary_ms: float | None = None
+        if self._module_inputs is not None:
+            flat0 = _flatten_user_inputs(self._module_inputs, len(self.plan.user_inputs))
+            self._base_signature = _input_signature(flat0)
+        else:
+            sig0 = []
+            for name in self.plan.user_inputs:
+                shp = self.plan.tensor_shapes.get(name)
+                if shp is None:
+                    sig0 = None
+                    break
+                sig0.append((tuple(shp), self.plan.tensor_dtypes.get(name, "float32")))
+            self._base_signature = tuple(sig0) if sig0 is not None else None
 
         self._nodes_by_name = {n.name: n for n in ep.graph.nodes}
         self._fallback_gms: dict[int, tuple[Any, list[str]] | None] = {}
@@ -898,6 +981,7 @@ class TorchExportRunner:
             )
         if not isinstance(example_inputs, (tuple, list)):
             example_inputs = (example_inputs,)
+        example_inputs = tuple(example_inputs)
         backend = kwargs.get("backend")
         if backend is None:
             backend = NpuBackend()
@@ -908,8 +992,212 @@ class TorchExportRunner:
             backend.available()
         except Exception:
             pass
-        ep = torch.export.export(module, tuple(example_inputs))
+        strict = bool(kwargs.get("strict", False))
+        ep = None
+        export_err = None
+        for export_strict in (True, False):
+            try:
+                ep = torch.export.export(module, example_inputs, strict=export_strict)
+                break
+            except Exception as exc:
+                export_err = exc
+                if strict:
+                    break
+        if ep is None:
+            msg = f"torch.export 失败: {type(export_err).__name__}: {export_err}"
+            if strict:
+                raise TorchExportError(msg) from export_err
+            return cls._make_eager_runner(
+                module, example_inputs, kwargs, reason=f"export_failed: {msg}"
+            )
+        cf_target = _find_control_flow_target(ep)
+        if cf_target is not None:
+            msg = f"exported 图含控制流/higher-order 节点 {cf_target}，整体走 PyTorch fallback"
+            if strict:
+                raise TorchExportError(msg)
+            return cls._make_eager_runner(
+                module, example_inputs, kwargs, reason=f"control_flow: {cf_target}"
+            )
+        kwargs = dict(kwargs)
+        kwargs["module"] = module
+        kwargs["module_inputs"] = example_inputs
         return cls(ep, **kwargs)
+
+    @classmethod
+    def _make_eager_runner(cls, module, example_inputs, kwargs, reason: str):
+        """torch.export 失败或图含控制流时，返回稳定的纯 PyTorch fallback 包装器。"""
+        import torch
+        from ..backends.npu import NpuBackend
+
+        self = cls.__new__(cls)
+        self.ep = None
+        self.backend = kwargs.get("backend") or NpuBackend()
+        self.strict = bool(kwargs.get("strict", False))
+        self.dtype = kwargs.get("dtype", "float32")
+        self.compile_cache = bool(kwargs.get("compile_cache", True))
+        self.allow_training = bool(kwargs.get("allow_training", False))
+        self._cost_aware = bool(kwargs.get("cost_aware", True))
+        self._npu_saving_ms_per_node = 0.5
+        self._boundary_cost_ms = 0.5
+        self._module = module
+        self._module_inputs = tuple(example_inputs)
+        self._bucketing = False
+        self.max_bucket_elems = 0
+        self.max_buckets = 0
+        self._buckets = OrderedDict()
+        self.bucket_hits = 0
+        self.bucket_misses = 0
+        self.bucket_eager_fallbacks = 0
+        self.active_bucket = None
+        self._active_runner = None
+        self._eager_module = module
+        try:
+            self._npu_ready = bool(self.backend.available())
+        except Exception:
+            self._npu_ready = False
+        self.plan = TorchExportPlan(
+            segments=[], user_inputs=[], parameter_names=[],
+            tensor_shapes={}, tensor_dtypes={}, weight_stats={},
+        )
+        self.device = resolve_fallback_device(kwargs.get("fallback_device", "auto"))
+        self.compiled = {}
+        self.compile_ms = {}
+        self.blob_bytes = {}
+        self.compile_errors = {}
+        self.compile_cache_keys = {}
+        self.compile_cache_hits = 0
+        self.compile_cache_misses = 0
+        self.degraded = True
+        self.degrade_reason = reason
+        self._fallback_all = True
+        self.last_trace = []
+        self.last_total_ms = None
+        self.last_boundary_ms = None
+        self._base_signature = None
+        self._nodes_by_name = {}
+        self._fallback_gms = {}
+        self._stager = _BoundaryStager(self.device)
+        self._params = {}
+        self._params_on_device = {}
+        self.param_copy_ms = 0.0
+        self.param_bytes_on_device = 0
+        self.param_moves_per_run = 0
+        self.weight_stats = {
+            "weight_total_bytes": 0, "weight_view_bytes": 0,
+            "weight_copy_bytes": 0, "view_weight_names": [],
+            "copied_weight_names": [], "unsupported_weight_dtypes": {},
+        }
+        self.weight_copy_bytes_released = 0
+        self._weights_released = True
+        self.last_grad_enabled_at_entry = None
+        return self
+
+    def _run_eager_fallback(self, inputs, reason: str):
+        """纯 PyTorch 执行（控制流/export 失败/超桶 shape）。"""
+        import torch
+
+        mod = self._eager_module if self._eager_module is not None else self._module
+        t0 = perf_counter()
+        with torch.no_grad():
+            out = mod(*inputs)
+        out = _move_tensors(out, self.device)
+        ms = (perf_counter() - t0) * 1000.0
+        self.last_trace = [{
+            "kind": "fallback",
+            "segment": 0,
+            "nodes": [],
+            "device": str(self.device),
+            "ms": ms,
+            "reason": reason,
+        }]
+        self.last_total_ms = ms
+        self.last_boundary_ms = 0.0
+        return out
+
+    def _run_bucket_eager_fallback(self, inputs, reason: str):
+        self.bucket_eager_fallbacks += 1
+        self._active_runner = None
+        return self._run_eager_fallback(inputs, reason)
+
+    def _within_bucket(self, flat, sig) -> bool:
+        if sig is None:
+            return False
+        total = 0
+        for shape, _dt in sig:
+            n = 1
+            for d in shape:
+                n *= int(d)
+            total += n
+        return total <= self.max_bucket_elems
+
+    def _run_bucket(self, inputs, flat, sig):
+        """按输入 shape/dtype 分桶：首次 export+compile，之后直接命中缓存。"""
+        import torch
+
+        entry = self._buckets.get(sig)
+        if entry is not None:
+            self._buckets.move_to_end(sig)
+            self.bucket_hits += 1
+        else:
+            self.bucket_misses += 1
+            ep2 = None
+            err = None
+            for export_strict in (True, False):
+                try:
+                    ep2 = torch.export.export(self._module, tuple(inputs), strict=export_strict)
+                    break
+                except Exception as exc:
+                    err = exc
+            if ep2 is None:
+                entry = {
+                    "kind": "eager",
+                    "reason": f"bucket_export_failed: {type(err).__name__}: {err}",
+                }
+            else:
+                cf_target = _find_control_flow_target(ep2)
+                if cf_target is not None:
+                    entry = {"kind": "eager", "reason": f"control_flow: {cf_target}"}
+                else:
+                    try:
+                        child = TorchExportRunner(
+                            ep2,
+                            backend=self.backend,
+                            fallback_device=str(self.device),
+                            dtype=self.dtype,
+                            strict=False,
+                            cost_aware=self._cost_aware,
+                            npu_saving_ms_per_node=self._npu_saving_ms_per_node,
+                            boundary_cost_ms=self._boundary_cost_ms,
+                            allow_training=self.allow_training,
+                            compile_cache=self.compile_cache,
+                            bucketing=False,
+                        )
+                        child.compile()
+                        entry = {"kind": "runner", "runner": child}
+                    except Exception as exc:
+                        entry = {
+                            "kind": "eager",
+                            "reason": f"bucket_build_failed: {type(exc).__name__}: {exc}",
+                        }
+            if len(self._buckets) >= max(1, self.max_buckets):
+                _old_sig, old = next(iter(self._buckets.items()))
+                if old.get("runner") is not None:
+                    try:
+                        old["runner"].close()
+                    except Exception:
+                        pass
+                self._buckets.pop(_old_sig, None)
+            self._buckets[sig] = entry
+        self.active_bucket = sig
+        if entry["kind"] == "runner":
+            child = entry["runner"]
+            out = child.run(*inputs)
+            self._active_runner = child
+            self.last_trace = list(child.last_trace)
+            self.last_total_ms = child.last_total_ms
+            self.last_boundary_ms = child.last_boundary_ms
+            return out
+        return self._run_bucket_eager_fallback(inputs, entry["reason"])
 
     def _close_compiled(self):
         for cg in self.compiled.values():
@@ -945,6 +1233,8 @@ class TorchExportRunner:
         self._weights_released = True
 
     def compile(self):
+        if self._eager_module is not None:
+            return self
         if self._fallback_all:
             self._release_weight_copies()
             return self
@@ -1006,6 +1296,15 @@ class TorchExportRunner:
 
     def close(self):
         self._close_compiled()
+        for entry in getattr(self, "_buckets", {}).values():
+            child = entry.get("runner")
+            if child is not None:
+                try:
+                    child.close()
+                except Exception:
+                    pass
+        if getattr(self, "_buckets", None) is not None:
+            self._buckets.clear()
         self._fallback_gms.clear()
         self._stager.clear()
 
@@ -1083,8 +1382,52 @@ class TorchExportRunner:
         """执行一次；inputs 按 ``torch.export`` 的 USER_INPUT 顺序传入。"""
         import torch
 
-        self.compile()
         grad_enabled = bool(torch.is_grad_enabled())
+        if self._eager_module is not None:
+            out = self._run_eager_fallback(
+                inputs, self.degrade_reason or "eager_fallback"
+            )
+            self.last_grad_enabled_at_entry = grad_enabled
+            return out
+
+        flat = _flatten_user_inputs(inputs, len(self.plan.user_inputs))
+        if len(flat) != len(self.plan.user_inputs) and self._module is None:
+            raise TorchExportError(
+                f"模型需要 {len(self.plan.user_inputs)} 个输入 "
+                f"({self.plan.user_inputs})，实际给了 {len(flat)} 个"
+            )
+        sig = _input_signature(flat) if len(flat) == len(self.plan.user_inputs) else None
+        if self._module is None and sig is None:
+            raise TorchExportError(
+                f"输入无法转换为张量（{len(flat)} 个输入，期望 {len(self.plan.user_inputs)} 个张量）"
+            )
+        if self._module is not None and sig != self._base_signature:
+            if len(flat) != len(self.plan.user_inputs):
+                # 非标量/可选参数等无法安全重导出：明确回退 PyTorch 而不是静默算错
+                out = self._run_eager_fallback(
+                    inputs,
+                    "non_tensor_or_optional_args: "
+                    f"需要 {len(self.plan.user_inputs)} 个张量输入，收到 {len(flat)} 个",
+                )
+                self.last_grad_enabled_at_entry = grad_enabled
+                return out
+            if not self._bucketing:
+                out = self._run_eager_fallback(inputs, "bucketing_disabled")
+                self.last_grad_enabled_at_entry = grad_enabled
+                return out
+            if not self._within_bucket(flat, sig):
+                out = self._run_bucket_eager_fallback(inputs, "shape_out_of_bucket")
+                self.last_grad_enabled_at_entry = grad_enabled
+                return out
+            out = self._run_bucket(inputs, flat, sig)
+            self.last_grad_enabled_at_entry = grad_enabled
+            return out
+        if self._base_signature is not None and sig != self._base_signature:
+            raise TorchExportError(
+                f"输入 shape/dtype 与导出时不一致: 期望 {self._base_signature}，"
+                f"实际 {sig}；动态 shape 请用 TorchExportRunner.from_module 启用 bucket 缓存"
+            )
+        self.compile()
         with torch.no_grad():
             out = self._run_impl(inputs)
         self.last_grad_enabled_at_entry = grad_enabled
@@ -1216,7 +1559,7 @@ class TorchExportRunner:
             return vals[0] if len(vals) == 1 else tuple(vals)
         return raw
 
-    def summary(self) -> dict:
+    def _own_summary(self) -> dict:
         """返回切分、编译、边界耗时与 blob 大小等结构化摘要。"""
         npu_nodes = len(self.plan.npu_nodes)
         fb_nodes = len(self.plan.fallback_nodes)
@@ -1277,6 +1620,27 @@ class TorchExportRunner:
             "weight_files_written": 0,
             "last_trace": list(self.last_trace),
         }
+
+    def summary(self) -> dict:
+        active = getattr(self, "_active_runner", None)
+        if active is not None:
+            base = active.summary()
+            base["last_trace"] = list(self.last_trace)
+            base["boundary_ms"] = self.last_boundary_ms
+            base["last_total_ms"] = self.last_total_ms
+        else:
+            base = self._own_summary()
+        base.update({
+            "buckets_compiled": len(getattr(self, "_buckets", {})),
+            "bucket_hits": getattr(self, "bucket_hits", 0),
+            "bucket_misses": getattr(self, "bucket_misses", 0),
+            "bucket_eager_fallbacks": getattr(self, "bucket_eager_fallbacks", 0),
+            "bucket_shapes": [str(k) for k in getattr(self, "_buckets", {}).keys()],
+            "active_bucket": str(self.active_bucket) if getattr(self, "active_bucket", None) is not None else None,
+            "max_bucket_elems": getattr(self, "max_bucket_elems", 0),
+            "eager_fallback": getattr(self, "_eager_module", None) is not None,
+        })
+        return base
 
 
 __all__ = [

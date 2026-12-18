@@ -141,7 +141,7 @@ ATen FX 图（torch.export / Dynamo）
 - `weights.bin`/QDQ/int8 权重副本相关代码路径为零；
 - 峰值额外 host 内存有实测数字并写入报告；不再出现无上限的隐藏拷贝。
 
-### X4 — 动态 shape、控制流与鲁棒性
+### X4 — 动态 shape、控制流与鲁棒性（已完成；报告 `docs/x4_dynamic_report_2026-12-18.md`）
 
 目标：覆盖真实推理里常见的动态 batch/seq 与不规范图，不让运行时崩。
 
