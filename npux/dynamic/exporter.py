@@ -100,6 +100,7 @@ def build_dynamic_graph(
     *,
     kind: str = "npux-dynamic",
     extra_metadata: dict | None = None,
+    extract_int8: bool = False,
 ) -> dict:
     """导出一个原生 IR segment：``<name>.blob + weights.bin + graph.json + manifest.json``。"""
     if weight_dtype not in ("float16", "float32"):
@@ -122,9 +123,29 @@ def build_dynamic_graph(
     kept_weights = {}
     skipped = []
     const_names = _compile_time_constant_names(graph)
+    int8_count = 0
     for wname, raw in graph.weights.items():
         arr = np.asarray(raw)
         if not np.issubdtype(arr.dtype, np.floating):
+            if (extract_int8 and arr.dtype == np.int8 and wname not in const_names
+                    and arr.size >= int(min_weight_elems)):
+                w8 = np.ascontiguousarray(arr, dtype=np.int8)
+                off = align_up(len(pool), ALIGN)
+                if off > len(pool):
+                    pool.extend(b"\x00" * (off - len(pool)))
+                data = w8.tobytes()
+                pool.extend(data)
+                extracted.append({
+                    "name": wname,
+                    "shape": [int(x) for x in arr.shape],
+                    "offset": int(off),
+                    "nbytes": int(len(data)),
+                    "dtype": "int8",
+                    "source_dtype": str(arr.dtype).replace("torch.", ""),
+                    "source_shape": [int(x) for x in arr.shape],
+                })
+                int8_count += 1
+                continue
             kept_weights[wname] = arr
             continue
         if wname in const_names:
@@ -152,20 +173,20 @@ def build_dynamic_graph(
             "source_shape": [int(x) for x in arr.shape],
         })
     if not extracted:
-        raise ValueError(f"{name}: 没有可抽取的浮点权重")
+        raise ValueError(f"{name}: 没有可抽取的浮点或 int8 权重")
     if len(pool) < ALIGN:
         pool.extend(b"\x00" * (ALIGN - len(pool)))
 
     extracted_names = {w["name"] for w in extracted}
     # 抽出的权重要变成 blob 的动态输入；未被抽取的常量保留在 IR 常量表里。
     dyn_inputs = list(graph.inputs) + [
-        Tensor(w["name"], tuple(w["shape"]), weight_dtype) for w in extracted
+        Tensor(w["name"], tuple(w["shape"]), w["dtype"]) for w in extracted
     ]
     dyn_shapes = dict(graph.shapes)
     dyn_dtypes = dict(graph.dtypes)
     for w in extracted:
         dyn_shapes[w["name"]] = tuple(w["shape"])
-        dyn_dtypes[w["name"]] = weight_dtype
+        dyn_dtypes[w["name"]] = w["dtype"]
     fg = Graph(
         graph.name, dyn_inputs, list(graph.outputs), list(graph.ops),
         dict(kept_weights), dyn_shapes, dyn_dtypes,
@@ -182,7 +203,7 @@ def build_dynamic_graph(
     )
     t_extract = time.perf_counter() - t0
     log(
-        f"[dyn] {name}: 抽取 {len(extracted)} 个浮点权重 "
+        f"[dyn] {name}: 抽取 {len(extracted)} 个权重（int8 {int8_count} 个） "
         f"({sum(w['nbytes'] for w in extracted)/1e6:.2f} MB, 池 {len(pool)/1e6:.2f} MB, "
         f"保留常量 {len(kept_weights)} 个), {t_extract:.2f}s"
     )
@@ -227,6 +248,8 @@ def build_dynamic_graph(
         "ir_graph_file": "graph.json",
         "ir_graph_bytes": os.path.getsize(graph_path),
     }
+    if int8_count:
+        metadata["num_int8_weights"] = int8_count
     if extra_metadata:
         metadata.update(extra_metadata)
 

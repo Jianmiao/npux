@@ -1,5 +1,12 @@
 # CHANGELOG
 
+
+## Unreleased — NPU 端 int8 QDQ 权重图
+
+- 新增 `npux/dynamic/qdq.py`：`quantize_graph_qdq` 对 MatMul/Gemm/Conv 权重做 per-tensor 对称 int8 量化并插入 `DequantizeLinear` 节点；`export_qdq_pack` 走 `build_dynamic_graph(..., extract_int8=True)` 导出 WeightPack，int8 权重进动态池（条目 dtype=int8、无 scale_offset），scale/zp 留图常量。
+- `build_dynamic_graph` 支持抽取 int8 动态权重（blob 端口 i8 零拷贝绑池）；`WeightPack._decode_entry_bytes` 对无 scale 的 int8 原样返回；CPU IR 执行器新增 `DequantizeLinear` / `QuantizeLinear`。
+- 验证：`tests/test_qdq.py` 2 项（tiny MatMul NPU QDQ vs f32 参考 cos=0.999972，NPU vs CPU QDQ cos>0.99999）；真实 `mobilenetv2_ir` 53 个权重 int8 化，pool **6.98→3.52MB（0.504×）**，NPU QDQ vs CPU QDQ cos=0.999985/maxabs=0.0137，vs float f16 参考 cos=0.9467（per-tensor 量化损失）；5 次中位 wall float 27.11ms → QDQ 24.70ms。全量 `pytest tests -q` **97 passed**。详录 `docs/qdq_int8_2026-12-18.md`。
+
 ## Unreleased — 多段混合路由实测与图切分工具
 
 - 新增 `npux/dynamic/graph_split.py::split_graph(graph, op_index)`：按拓扑序号把自研 IR

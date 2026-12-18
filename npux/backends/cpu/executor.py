@@ -68,6 +68,24 @@ def _gemm(node, v):
     return {node.outputs[0]: y}
 
 
+@op("DequantizeLinear")
+def _dequantize_linear(node, v):
+    xq = v[node.inputs[0]]
+    scale = v[node.inputs[1]] if len(node.inputs) > 1 and node.inputs[1] in v else np.asarray(1.0, np.float32)
+    zp = v[node.inputs[2]] if len(node.inputs) > 2 and node.inputs[2] in v else np.asarray(0, np.float32)
+    y = (xq.astype(np.float32) - np.asarray(zp, np.float32)) * np.asarray(scale, np.float32)
+    return {node.outputs[0]: y.astype(np.float32)}
+
+
+@op("QuantizeLinear")
+def _quantize_linear(node, v):
+    x = v[node.inputs[0]].astype(np.float32)
+    scale = v[node.inputs[1]] if len(node.inputs) > 1 and node.inputs[1] in v else np.asarray(1.0, np.float32)
+    zp = v[node.inputs[2]] if len(node.inputs) > 2 and node.inputs[2] in v else np.asarray(0, np.float32)
+    q = np.clip(np.round(x / np.asarray(scale, np.float32)) + np.asarray(zp, np.float32), -128, 127)
+    return {node.outputs[0]: q.astype(np.int8)}
+
+
 @op("Add")
 def _add(node, v):
     a, b = _bcast(v[node.inputs[0]], v[node.inputs[1]])

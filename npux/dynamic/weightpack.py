@@ -46,9 +46,9 @@ def _decode_entry_bytes(raw: bytes, w: dict, default_dtype: str, scale_raw: byte
         return decode_bf16(raw, shape)
     if dtype == "int8":
         if scale_raw is None:
-            raise WeightPackError(
-                f"int8 权重 {w.get('name')!r} 缺少 per-channel scale（scale_offset/scale_nbytes）"
-            )
+            # 原始 int8 权重（QDQ 图里的量化权重）：按 int8 语义返回，
+            # 由图中的 DequantizeLinear 节点完成反量化。
+            return np.frombuffer(raw, dtype=np.int8).reshape(shape).copy()
         return decode_int8(raw, shape, scale_raw, w.get("scale_shape"))
     raise WeightPackError(f"权重 {w.get('name')!r} 的存储 dtype {dtype!r} 暂不支持读取")
 
