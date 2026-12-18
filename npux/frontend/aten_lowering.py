@@ -3217,3 +3217,45 @@ def supported_keys() -> tuple[str, ...]:
 
 
 __all__ = ["LoweredNode", "LoweredOp", "LoweringUnsupported", "lower_aten", "supported_keys"]
+
+# ---- X17：原地变体（`add_` / `relu_` 等）按 out-of-place 语义下沉 ----
+#
+# 真实模型（torchvision ResNet / MobileNetV3、transformers BERT …）大量用 `out += identity`
+# 和 `relu(inplace=True)`，torch.export 原样保留成 `aten.add_.Tensor` / `aten.relu_.default`。
+# FX 图是**有序 DAG**：原地节点自身就是「写完之后的值」，更晚的读者引用的也是这个节点，
+# 所以把原地改写当成「产出一个新张量、基张量不再变」在按序执行时数值等价
+# （更早的读者排在原地节点之前，本来就该读到写前的值）。
+# 唯一不成立的情形是「基张量本身是图输出又被原地改写」，那种图在导出阶段就已被
+# `partition_exported` 的别名检查挡掉，这里不重复实现。
+_INPLACE_ALIASES = {
+    "add_.Tensor": "add.Tensor",
+    "add_.Scalar": "add.Scalar",
+    "sub_.Tensor": "sub.Tensor",
+    "sub_.Scalar": "sub.Scalar",
+    "mul_.Tensor": "mul.Tensor",
+    "mul_.Scalar": "mul.Scalar",
+    "div_.Tensor": "div.Tensor",
+    "div_.Scalar": "div.Scalar",
+    "relu_.default": "relu.default",
+    "relu_": "relu.default",
+    "sigmoid_.default": "sigmoid.default",
+    "tanh_.default": "tanh.default",
+    "neg_.default": "neg.default",
+    "abs_.default": "abs.default",
+    "sqrt_.default": "sqrt.default",
+    "rsqrt_.default": "rsqrt.default",
+    "clamp_.default": "clamp.default",
+    "clamp_.Tensor": "clamp.Tensor",
+    "hardtanh_.default": "hardtanh.default",
+    "leaky_relu_.default": "leaky_relu.default",
+    "pow_.Tensor_Scalar": "pow.Tensor_Scalar",
+    "pow_.Tensor_Tensor": "pow.Tensor_Tensor",
+    "hardswish_.default": "hardswish.default",
+    "hardsigmoid_.default": "hardsigmoid.default",
+    "dropout_.default": "dropout.default",
+    "feature_dropout_.default": "dropout.default",
+}
+
+for _alias, _base in _INPLACE_ALIASES.items():
+    if _base in _REGISTRY and _alias not in _REGISTRY:
+        _REGISTRY[_alias] = _REGISTRY[_base]

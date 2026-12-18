@@ -2248,3 +2248,26 @@ selfcheck ALL GREEN；X6 矩阵 16/16；报告 `docs/x14_block_coverage_2026-12-
 
 **意义**：X13 的「真实模型用法」口径到此刻没有任何已知回退点了——剩下的边界不再是「没写 lowering」，
 而是 vpux 的能力约束（布尔链、`ReduceL2` 查询异常、非标量隐式广播等），已在 X11–X13 里逐条绕过。
+
+## X17：真实第三方模型整网全 NPU（2026-12-18，已完成）
+
+**动机**：X13/X14 的探针都是自造模块。X17 直接拿线上模型：torchvision ResNet18 / MobileNetV3-Small、
+transformers BERT-tiny，度量「整张图几个节点回退」。
+
+**四个真问题与修法**：
+1. **原地变体没 lowering**：`out += identity` + `relu(inplace=True)` → `add_.Tensor` / `relu_.default`，
+   ResNet18 上 17+8 个回退。FX 是有序 DAG、原地节点自身即写后值 → 按 out-of-place 下沉等价，
+   加 `_INPLACE_ALIASES`（22 个别名，含 hardswish_/hardsigmoid_/dropout_）。
+2. **bool 掩码链被白名单挡住**：`ge → expand → sdpa` 里 `expand` 不在 `_MASK_USERS`，上游比较节点不被标成数值掩码。
+   把 expand/unsqueeze/squeeze/view/reshape/t/transpose/contiguous/clone 加进白名单。
+3. **索引常量链吸收过宽**：`embedding` 是运行时 Gather 不内联索引，吸收器却吞掉 buffer 扩出来的 `expand`。
+   `_INDEX_CONSUMERS` 去掉 embedding，并加 `_literal_int_root()`——只有能追到 `lift_fresh_copy` 才吸收。
+4. **未训练模型输出塌到 1e-9**：探针统一重填 BN running stats 与权重。
+
+**结果**：三个模型 **3/3 全部 0 回退、单段全 NPU**（cos 0.9999997 / 0.9999998 / 0.9999999）；
+新增 `bench/x17_real_models.py` + `tests/test_xpu_x17_real_models.py`（5 项）；全量 **311 passed**、
+X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩阵 16/16；注册表 283→**305** 键；
+报告 `docs/x17_real_models_2026-12-18.md`。
+
+**遗留（X18 目标）**：BERT 传显式 padding `attention_mask` 时还有一段 bool 链
+（`to.device`/`to.dtype_layout`/`new_ones`/`ge`/`__and__.Tensor`/`index.Tensor`）未适配。

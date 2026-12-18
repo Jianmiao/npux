@@ -1082,13 +1082,14 @@
       "group": "shape",
       "case": "gather",
       "export_ok": true,
-      "nodes": 1,
-      "npu_nodes": 1,
+      "nodes": 2,
+      "npu_nodes": 2,
       "fallback_nodes": 0,
       "pruned": [],
       "fallback_reasons": {},
       "npu_ir_ops": {
-        "gather": "GatherElements"
+        "zeros": "Identity,GatherElements",
+        "gather": "Identity,GatherElements"
       },
       "all_npu": true
     },

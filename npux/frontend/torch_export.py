@@ -265,6 +265,18 @@ _MASK_USERS = {
     "aten.bitwise_not.default",
     # X11：sdpa 的 bool attn_mask 也吃数值掩码（True=保留）
     "aten.scaled_dot_product_attention.default",
+    # X17：real transformers 的 bool 掩码链里，比较结果先 expand/reshape 再喂 sdpa，
+    # 这类「纯形状算子」必须留在掩码白名单里，否则上游比较节点不会被标成数值掩码。
+    "aten.expand.default",
+    "aten.unsqueeze.default",
+    "aten.squeeze.default",
+    "aten.squeeze.dim",
+    "aten.view.default",
+    "aten.reshape.default",
+    "aten.t.default",
+    "aten.transpose.int",
+    "aten.contiguous.default",
+    "aten.clone.default",
 }
 
 
@@ -281,7 +293,9 @@ _ASSERT_OPS = {
     "aten._assert_tensor_metadata",
     "aten.sym_constrain_range_for_size.default",
 }
-_INDEX_CONSUMERS = {"aten.index_select.default", "aten.embedding.default", "aten.gather.default"}
+# X17：embedding 的 lowering 是「运行时 Gather」，不会把索引内联成权重，所以索引常量链
+# 不能吸收（否则 Gather 会引用一个不存在的节点名）。index_select/gather 才走内联。
+_INDEX_CONSUMERS = {"aten.index_select.default", "aten.gather.default"}
 # 多输出算子：只取 values（getitem 0）时可以吸收，取 indices 不行
 _MULTI_OUT_ABSORB = {"aten.max.dim", "aten.min.dim", "aten.adaptive_max_pool2d.default",
                      "aten.topk.default"}
@@ -294,6 +308,34 @@ _INDEX_PASSTHROUGH = {
     "aten.clone.default",
     "aten.t.default",
 }
+
+
+_LITERAL_INT_OPS = {
+    "aten.lift_fresh_copy.default",
+    "aten.lift_fresh.default",
+    "aten._to_copy.default",
+    "aten.detach.default",
+    "aten.detach_.default",
+    "aten.clone.default",
+    "aten.t.default",
+    "aten.contiguous.default",
+}
+
+
+def _literal_int_root(node, by_name: dict, depth: int = 4) -> bool:
+    """索引链是否能追到字面量常量（``lift_fresh_copy``），而不是 placeholder。"""
+    if depth < 0 or node is None:
+        return False
+    if str(getattr(node, "target", "")) in ("aten.lift_fresh_copy.default", "aten.lift_fresh.default"):
+        return True
+    if str(getattr(node, "target", "")) not in _LITERAL_INT_OPS:
+        return False
+    for arg in getattr(node, "args", ()) or ():
+        nxt = getattr(arg, "name", None)
+        if nxt and nxt in by_name and _literal_int_root(by_name[nxt], by_name, depth - 1):
+            return True
+    return False
+
 
 
 def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
@@ -347,9 +389,15 @@ def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
                 absorbed.add(node.name)
             continue
         val = node.meta.get("val")
-        if _dtype_name(val) == "int64" and all(
-            targets.get(u) in _INDEX_CONSUMERS or targets.get(u) in _INDEX_PASSTHROUGH for u in users
+        if (
+            _dtype_name(val) == "int64"
+            and all(targets.get(u) in _INDEX_CONSUMERS or targets.get(u) in _INDEX_PASSTHROUGH
+                    for u in users)
+            and _literal_int_root(node, _by_name)
         ):
+            # X17：只有「字面量索引常量链」能吸收——它的值会被 lowering 直接内联成 i32 权重。
+            # 从 placeholder（buffer / 图输入）扩出来的 int64 索引是**运行时**张量，
+            # 吸收掉会让下游 Gather 引用一个不存在的节点名（BERT 的 token_type_ids 就是这样）。
             absorbed.add(node.name)
     return absorbed
 

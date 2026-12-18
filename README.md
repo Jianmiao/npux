@@ -1,6 +1,6 @@
 # NPUX — Intel NPU × XPU 自建推理后端
 
-[![tests](https://img.shields.io/badge/tests-306%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![tests](https://img.shields.io/badge/tests-311%20passed-brightgreen)](https://github.com/Jianmiao/npux)
 [![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
 
 NPUX 是一个面向 Intel Meteor Lake 平台的自研推理后端：核心路径绕开 OpenVINO runtime，
@@ -45,10 +45,10 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | SDXL + ComfyUI | SDXL 23 段整条 UNet 全 NPU；共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
 | 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关）；Swin-T shape 链折叠通过 |
 | KV cache | llama/qwen 构造器与 WeightPack 会话支持增量解码与显式 cache 张量 |
-| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 306 项为门禁 |
+| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 311 项为门禁 |
 | PyTorch 图接入 PoC | `torch.export` ATen 图自动切 NPU 子图 + PyTorch XPU/CPU 回退，TinyNet 实测 NPU→XPU→NPU cos=0.99999994（`docs/poc_torch_export_npu_2026-12-18.md`） |
 | XPU 生态接入 X1–X6 | ATen lowering 注册表 + `TorchExportRunner` 产品化（动态分桶/混合段/权重零副本）+ `torch.compile(backend="npux")` 自动接入 + ComfyUI 通用子模块节点；X6 矩阵 CPU/XPU × 四基准 × 静态/动态 **16/16** 全绿 |
-| 算子覆盖（X7–X16） | 最小集探针 82 用例 **100%** + 真实用法探针 64 用例 **100%** + 整块结构探针 12 block **100%**（ResNet/Transformer/SDXL/whisper/LLM/Swin 类 block 全 NPU） 整段落 NPU（partial/fallback/export_fail 全 0）；注册表 283 个 ATen 键；bool 掩码走数值 0/1（vpux 无布尔链）；SDPA 支持 causal 与 float/bool attn_mask；`gather` 走 IR `GatherElements`、int64 索引常量内联为 i32、`f32↔f16` 走 `Cast`；`mask[..., -1] = v` 的常量视图原地写折叠进常量（X15） |
+| 算子覆盖（X7–X17） | 最小集探针 82 用例 **100%** + 真实用法探针 64 用例 **100%** + 整块结构探针 12 block **100%**（ResNet/Transformer/SDXL/whisper/LLM/Swin 类 block 全 NPU） 整段落 NPU（partial/fallback/export_fail 全 0）；注册表 305 个 ATen 键；bool 掩码走数值 0/1（vpux 无布尔链）；SDPA 支持 causal 与 float/bool attn_mask；`gather` 走 IR `GatherElements`、int64 索引常量内联为 i32、`f32↔f16` 走 `Cast`；`mask[..., -1] = v` 的常量视图原地写折叠进常量（X15）；torchvision ResNet18 / MobileNetV3-Small、transformers BERT-tiny **整网 0 回退单段全 NPU**（X17） |
 | blob 兼容预检 | `npux.compat.check_blob()`，编译前拦版本不匹配 |
 
 ### 实测结果（本机，非对外基准）
@@ -56,7 +56,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - 五模型 NPU 延迟（min of 7）：resnet18 3.40 ms、mobilenetv2 2.27 ms、bert 15.57 ms、
   whisper-tiny 33.73 ms、qwen2.5-0.5b prefill 39.24 ms，cos 全部 ≥0.99998。
 - G6 泛化矩阵（ONNX 清理前历史记录，`--reps 3`，62.47s）：**24/24 cells 全绿**；清理后 ONNX 入口、
-  相关资产与基准脚本已删除，当前回归以单测 306 项为准。
+  相关资产与基准脚本已删除，当前回归以单测 311 项为准。
 - SDXL 1080×1920，8 步（ComfyUI 0.19.3）：纯 GPU API wall 159.44 s、采样约 131 s；
   NPU+GPU 并行 API wall **134.95 s**、采样合计 **97.35 s**（稳态约 11.9 s/步），
   成图对纯 GPU PSNR 25.95 dB；10 步并行 API wall **155.56 s**、采样 117.41 s。
@@ -79,6 +79,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - 整块结构覆盖（X14）：新建 `bench/x14_block_probe.py`（12 个真实 block：ResNet BasicBlock/Bottleneck、Transformer encoder layer、带 4D mask 的 BERT attention、SDXL ResnetBlock/attention block、whisper conv 栈、SwiGLU MLP、MobileNetV3 bneck、SE block、GroupNorm 卷积块、nearest 上采样块），首测 10/12；补 `sdpa` 3D（`(B,L,E)` 自动补 1 头再 Squeeze）、修 non-persistent buffer 常量解析（`ep.constants` 回落，否则段报「缺少输入 b_mask」）后 **12/12 = 100%**；`fill_` 在常量视图上的原地写**明确拒绝**（别名语义 + 导出产物不可重放，需 ScatterND 图重写）；新增 `tests/test_xpu_x14_blocks.py` 7 项真 NPU 数值对拍；全量 **302 passed**；报告 `docs/x14_block_coverage_2026-12-18.md`。
 - 常量视图原地写（X15）：`mask[..., -1] = -10000.` 在 torch.export 里是 `zeros→select→fill_` 的别名链，而消费者（`add(x, mask)`）读的是**基张量**——只下沉 fill_ 会漏掉那次写、静默算错。X15 在切分前加一遍图标注（`_annotate_inplace_mask`），把 `(dim, idx, value)` 记到 base 节点的 meta 上，`_lower_const_fill` 生成常量时把写**烘进常量值**，`fill_` 本身降成 `Slice + Squeeze`（只为可能的下游产出视图）。消费者天然读到更新后的基张量，无需重写图；只处理 `zeros/ones/full` 基张量 + 标量常量值，其余视图写仍明确拒绝。X14 探针的 BERT attention 恢复成真实原地写形态，仍 **12/12 = 100%**；新增 1 项真 NPU 数值对拍（cos=1.000000、maxabs 5.7e-4）；全量 **303 passed**。报告 `docs/x15_inplace_mask_2026-12-18.md`。
 - 自适应池化（X16）：`adaptive_avg_pool2d` 原来只支持输出 1×1，ResNet 的 224→7 只能回退。现在三条路径：1×1 走 `GlobalAveragePool`；`H/oh`、`W/ow` 整除走 `AveragePool(kernel=H/oh)`（与 adaptive 完全等价）；其余按 torch 的分箱规则 `start=floor(i*H/oh)`、`end=ceil((i+1)*H/oh)` 逐箱 `Slice + ReduceMean` 再 `Concat`。X13 探针 63/64 → **64/64 = 100%**；新增 3 项真 NPU 对拍（整除 32→4、非整除 14×26→3×5、1×1）；全量 **306 passed**；报告 `docs/x16_adaptive_pool_2026-12-18.md`。
+- 真实第三方模型整网（X17）：前几阶段都是「自造小模块」，X17 换成别人写好的线上模型——torchvision **ResNet18**、**MobileNetV3-Small**、transformers **BERT-tiny**。首次接入挖出四个真问题：① 真实模型的残差写 `out += identity` + `relu(inplace=True)`，导出是 `add_.Tensor`/`relu_.default`，原来没有 lowering（ResNet18 上 17 个 relu_ + 8 个 add_ 全回退）；FX 是**有序 DAG**、原地节点自己就是写后的值，所以把原地变体按 out-of-place 下沉数值等价，一次性补了 22 个原地别名（含 hardswish_/hardsigmoid_/dropout_）。② BERT 的 attention_mask 走 `ge → expand → sdpa` 的 **bool 链**，`expand` 不在掩码白名单里，导致上游比较节点没被标成数值掩码而拒绝——把 expand/unsqueeze/view/transpose 这类纯形状算子加进 `_MASK_USERS` 即可。③ 索引常量链的吸收规则太宽：`embedding` 的 lowering 是**运行时** Gather，不会内联索引，但吸收器把它当 `index_select` 一样处理，把 buffer 扩出来的 `expand` 节点吞掉，段里就缺输入 `expand`——改成「只有能追到 `lift_fresh_copy` 字面量才吸收」。④ 未训练 torchvision 模型输出会塌到 1e-9（cos 无意义），探针里统一重填 BN running stats 与权重到正常量级。结果：三个模型 **3/3 全部 0 回退、单段全 NPU**（ResNet18 cos=0.9999997、MobileNetV3 cos=0.9999998、BERT cos=0.9999999）；新增 `bench/x17_real_models.py` 与 `tests/test_xpu_x17_real_models.py` 5 项；全量 **311 passed**；注册表 283→**305** 键；报告 `docs/x17_real_models_2026-12-18.md`。
 - 清理：自研 OpenCL GPU 后端与离线 QDQ 实验已移除（`docs/cleanup_gpu_qdq_2026-12-18.md`）；
   ONNX 前端 / `.onnx` 加载分支 / Qwen3.5 ONNX 图生成链路 / 相关测试、文档与资产已移除
   （`docs/cleanup_onnx_2026-12-18.md`）；设备收敛为 CPU/NPU，SDXL 并行保留 PyTorch XPU。
@@ -116,6 +117,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | X14 | 整块结构覆盖：12 个真实 block 探针 **100%**（首测 83.3%），补 SDPA 3D、修 non-persistent buffer 常量解析；`fill_` 视图原地写明确拒绝；全量 302 passed | `docs/x14_block_coverage_2026-12-18.md` |
 | X15 | 常量视图原地写下沉：`zeros→select→fill_` 的写折叠进常量基张量、`fill_` 降成 Slice+Squeeze，BERT 掩码 attention 真实写法整块全 NPU；探针 12/12、全量 303 passed | `docs/x15_inplace_mask_2026-12-18.md` |
 | X16 | `adaptive_avg_pool2d` 任意输出尺寸：整除走 AveragePool、非整除逐箱 Slice+ReduceMean+Concat；真实用法探针 64/64 = 100%，全量 306 passed | `docs/x16_adaptive_pool_2026-12-18.md` |
+| X17 | 真实第三方模型整网：ResNet18 / MobileNetV3-Small / BERT-tiny **3/3 单段全 NPU 0 回退**；补 22 个原地变体别名、扩 bool 掩码白名单、收紧索引吸收规则；全量 311 passed | `docs/x17_real_models_2026-12-18.md` |
 
 ## 安装与跑通
 
