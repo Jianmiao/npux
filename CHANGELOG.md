@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## Unreleased — LLM WeightPack 会话与显式 KV cache 张量接口
+
+- 新增 `npux/llm/pack_session.py`：`build_llm_pack()` 把 prefill 序列桶与 decode cache
+  桶导出成同一 WeightPack 的互斥备选段（`metadata.llm` 记录桶→段映射与规格）；
+  `PackLLMSession` 按桶执行 prefill/decode，支持 `export_cache()` /
+  `import_cache(tensors, pos=...)` 显式 KV cache 张量接口（`past_k.L`/`past_v.L`）。
+- `KVCache` 新增 `tensor_dict()` / `from_tensor_dict()`；`build_segment_pack` 新增
+  `validate_dag=False` 支持备选段包（`pack_layout="alternatives"`）。
+- 回归：新增 `tests/test_llm_pack.py` 4 项；真实 NPU 对 CPU：prefill cos=0.9999999，
+  decode 3 步 cos=1.0；全量 `pytest tests -q` **88 passed**。
+
 ## Unreleased — 自动路由缺 profile 时自动采集（auto-profile）
 
 - `auto_plan.py` 新增 `is_auto_plan()` / `auto_plan_devices()` /

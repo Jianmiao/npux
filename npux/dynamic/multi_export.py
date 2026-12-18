@@ -90,9 +90,14 @@ def build_segment_pack(
     metadata: dict | None = None,
     include_ir: bool = True,
     transforms=None,
+    validate_dag: bool = True,
     log=None,
 ) -> WeightPack:
-    """把多个 segment 批量导出为一个自包含 WeightPack。"""
+    """把多个 segment 批量导出为一个自包含 WeightPack。
+
+    ``validate_dag=False`` 用于「互斥备选段」包（如 LLM 各 prefill 序列长度桶 /
+    decode cache 桶）：各段输入输出张量同名是正常的，它们按需单独调用，不组成 DAG。
+    """
     specs = list(segments or [])
     if not specs:
         raise ValueError("build_segment_pack 需要至少一个 segment")
@@ -227,23 +232,32 @@ def build_segment_pack(
     manifest_path = os.path.join(out_abs, "manifest.json")
     save_manifest(manifest, manifest_path)
 
+    pack_meta = dict(metadata or {})
+    if not validate_dag:
+        pack_meta.setdefault("pack_layout", "alternatives")
     pack = build_weightpack(
         manifest_path,
         out_abs,
         name=name,
         architecture=architecture,
         weight_dtype=weight_dtype,
-        metadata=metadata,
+        metadata=pack_meta or None,
         transforms=transforms,
         log=log,
     )
-    # 段间张量必须能组成合法 DAG；不连通/重名输出/有环在这里尽早拦住。
-    from .segment_graph import SegmentGraph
+    if validate_dag:
+        # 段间张量必须能组成合法 DAG；不连通/重名输出/有环在这里尽早拦住。
+        from .segment_graph import SegmentGraph
 
-    graph = SegmentGraph.from_manifest(pack.to_manifest())
-    log(
-        f"[seg-pack] {pack.name}: {len(combined_segments)} segments, "
-        f"pool={len(combined_pool)/1e6:.2f}MB, topo={graph.topo_order} "
-        f"inputs={graph.inputs} outputs={graph.outputs}"
-    )
+        graph = SegmentGraph.from_manifest(pack.to_manifest())
+        log(
+            f"[seg-pack] {pack.name}: {len(combined_segments)} segments, "
+            f"pool={len(combined_pool)/1e6:.2f}MB, topo={graph.topo_order} "
+            f"inputs={graph.inputs} outputs={graph.outputs}"
+        )
+    else:
+        log(
+            f"[seg-pack] {pack.name}: {len(combined_segments)} alternative segments, "
+            f"pool={len(combined_pool)/1e6:.2f}MB (no DAG validation)"
+        )
     return pack

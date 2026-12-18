@@ -48,6 +48,47 @@ class KVCache:
                 arr[i] = b
         self.cap = new_cap
 
+    def tensor_dict(self) -> dict:
+        """显式张量接口：``past_k.<L>`` / ``past_v.<L>`` → (B,kv,cap,hd) 数组视图。"""
+        out = {}
+        for i in range(len(self.k)):
+            out[f"past_k.{i}"] = self.k[i]
+            out[f"past_v.{i}"] = self.v[i]
+        return out
+
+    @classmethod
+    def from_tensor_dict(cls, tensors: dict, *, layers: int, batch: int, kv_heads: int,
+                         head_dim: int, pos: int, dtype=np.float32) -> "KVCache":
+        """从显式张量恢复 cache；缺失层报错，超过 pos 的位置留空。"""
+        if pos < 0:
+            raise ValueError(f"pos 不能为负：{pos}")
+        first = None
+        for i in range(layers):
+            for p in ("past_k.", "past_v."):
+                key = f"{p}{i}"
+                if key not in tensors:
+                    raise KeyError(f"KV cache 张量缺少 {key!r}")
+            first = np.asarray(tensors[f"past_k.{i}"])
+        if first is None:
+            raise ValueError("layers 必须大于 0")
+        if first.ndim != 4 or tuple(first.shape[:2]) != (batch, kv_heads) or int(first.shape[3]) != head_dim:
+            raise ValueError(
+                f"past_k.0 形状应为 ({batch}, {kv_heads}, cap, {head_dim})，收到 {first.shape}"
+            )
+        cap = int(first.shape[2])
+        if pos > cap:
+            raise ValueError(f"pos={pos} 大于 cache 容量 {cap}")
+        cache = cls(layers, batch, kv_heads, cap, head_dim, dtype=dtype)
+        for i in range(layers):
+            k = np.asarray(tensors[f"past_k.{i}"])
+            v = np.asarray(tensors[f"past_v.{i}"])
+            if tuple(k.shape) != (batch, kv_heads, cap, head_dim) or tuple(v.shape) != tuple(k.shape):
+                raise ValueError(f"第 {i} 层 KV 张量形状不一致：{k.shape}/{v.shape}")
+            cache.k[i] = np.ascontiguousarray(k, dtype=dtype).copy()
+            cache.v[i] = np.ascontiguousarray(v, dtype=dtype).copy()
+        cache.pos = int(pos)
+        return cache
+
 
 class LLMEngine:
     """prefill 一次吃完整 prompt，之后每步 decode 一个 token。"""
@@ -153,3 +194,9 @@ class LLMEngine:
                     pass
         self._prefill.clear()
         self._decode.clear()
+
+def __getattr__(name):
+    if name in ("PackLLMSession", "build_llm_pack", "LLM_PACK_FORMAT", "LLM_PACK_VERSION"):
+        from . import pack_session
+        return getattr(pack_session, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
