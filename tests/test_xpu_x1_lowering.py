@@ -111,19 +111,29 @@ def test_unknown_operator_records_unsupported_lowering_and_falls_back():
 
 
 def test_capability_rejection_records_unsupported_capability():
-    class SinNet(nn.Module):
-        def forward(self, x):
-            return torch.sin(x)
+    """能力表拒收的节点必须带 ``unsupported_capability:`` 原因回退。
 
-    model = SinNet().eval()
+    X21：sin/cos 已有多项式 lowering，不再是「能力表不收」的现成样本；这里用
+    只认空能力表的桩后端把 ReLU 判成不支持，直接验证 capability 分支本身。
+    """
+
+    class _NoCapBackend:
+        def supports(self, op):
+            return False
+
+    class ReluNet(nn.Module):
+        def forward(self, x):
+            return torch.relu(x)
+
+    model = ReluNet().eval()
     x = torch.randn(2, 4)
     ep = torch.export.export(model, (x,))
-    plan = partition_exported(ep)
+    plan = partition_exported(ep, backend=_NoCapBackend())
     reasons = {k: v for s in plan.segments if s.kind == "fallback"
                for k, v in s.fallback_reasons.items()}
     assert reasons
     assert all(v.startswith("unsupported_capability:") for v in reasons.values())
-    assert "Sin" in next(iter(reasons.values()))
+    assert "Relu" in next(iter(reasons.values()))
 
 
 # ---------------------------------------------------------------------------

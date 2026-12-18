@@ -2304,3 +2304,23 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 **验收**：`bench/x20_arch_sweep.py` **5/6 单段全 NPU 0 回退**（t5 前端 0 回退、vpux pass 失败，微图等价结构全通过）；`tests/test_xpu_x20_arch_sweep.py` 4 项；全量 **326 passed**；注册表 318→**330**。报告 `docs/x20_arch_sweep_2026-12-18.md`。
 
 **遗留（X21）**：T5 的 vpux 融合限制继续按层二分；扩 decoder 类架构（bart_decoder / llama 单层 + KV cache 形态）；运行时整数索引不下沉做成显式诊断。
+
+
+## X21（2026-12-18）decoder 类架构扫 + 运行时整数索引显式诊断
+
+**动机**：X19/X20 扫的是 encoder / patch 类结构；LLM 解码器有四类 encoder 没有的形态——GQA+RoPE、packed-sequence 位置链、KV cache 解码步输入、cross-attention decoder。同时把 X18/X19 遗留的「运行时整数索引不下沉」从静默回退做成显式诊断。
+
+**用例（8/8 单段全 NPU 0 回退）**：`llama_l1`（118 节点）、`llama_l2`（176）、`llama_kv_decode`（2 层 + `DynamicCache` past 8 + 1 token，176）、`bart_decoder`（2 层 cross-attn，127）、`qwen2_l1`（118）、`qwen3_l1`（134）、`mistral_l1`（118）、`opt_l1`（62）。
+
+**修/补**：
+- `_inline_grad_enabled_hops(ep)`：把 `wrap_with_set_grad_enabled` HOP 内联回主图，Llama 不再 `degraded: control_flow`；
+- `aten.diff.default` lowering（prepend/append Concat + 逐阶 `Slice(1..) − Slice(0..len−1)`）；`_MASK_USERS` 加 `aten.cumsum` 让 `ne` 走 0/1 数值掩码通道；
+- `sin`/`cos` 象限归约 + 偶次多项式近似（`_lower_trig`，`k=Floor(x·2/π+0.5)`，`|r|≤π/4`，奇 9 次 / 偶 10 次），微图 sin 1.92e-3 / cos 2.40e-3；
+- GQA 单段编译失败定位：按输出切断 + 剪死节点把 265 op 缩到 20 op 最小失败子图（K 分支 `cat(-x2, x1)`）；微图确认触发条件「Transpose 后接 Slice→Multiply(-1 标量)→Concat 且 H=2」；`_emit_neg` 对 Slice 输入改落 `Subtract(0, x)` 绕开 vpux `UnrollPermuteDMA`（重复 Unsqueeze / Concat 换 Expand 等均无效）；
+- 显式诊断：`_runtime_index_unsupported()` 统一原因（`运行时整数索引不下沉：…`），`TorchExportPlan.runtime_index_fallbacks`，`summary()` 增 `fallback_reasons`（每段）与 `runtime_index_fallbacks`（顶层）。
+
+**回归**：4 个老测试文件原来拿 `sin`/`cos` 当「必须回退」样本，改用 `atan`/`sinh`（未适配 lowering）；capability 拒绝测试改用空能力表桩后端。
+
+**验收**：`bench/x21_decoder_sweep.py` **8/8 单段全 NPU 0 回退**（cos ≥ 0.9999997、maxabs ≤ 3.2e-4，`docs/x21_decoder_sweep.json`）；`tests/test_xpu_x21_decoder_sweep.py` 12 项；全量 **338 passed**；`bench/selfcheck.py --full` ALL GREEN；注册表 330→**334**。报告 `docs/x21_decoder_sweep_2026-12-18.md`。
+
+**遗留（X22 候选）**：`t5_encoder` 的 vpux `TileActShaveKernelTask` / vertical-fusion 限制继续留档；运行时整数索引真要下沉需后端支持 i32 激活通道（不让 `_norm_dtype` 拍成 f16）；decoder 扫用 2 层以内微型随机权重，长上下文/多层形状桶化与性能对标未做。

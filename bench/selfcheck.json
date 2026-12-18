@@ -1,27 +1,27 @@
 {
   "green": true,
-  "total_seconds": 100.6,
+  "total_seconds": 108.6,
   "full": true,
   "steps": [
     {
       "name": "单测",
       "ok": true,
       "exit": 0,
-      "seconds": 92.0,
+      "seconds": 101.0,
       "tail": ""
     },
     {
       "name": "torch.export 桥接 PoC",
       "ok": true,
       "exit": 0,
-      "seconds": 5.8,
+      "seconds": 5.1,
       "tail": ""
     },
     {
       "name": "IR→VCL→NPU 最小闭环",
       "ok": true,
       "exit": 0,
-      "seconds": 2.8,
+      "seconds": 2.5,
       "tail": ""
     }
   ]

@@ -21,6 +21,21 @@ class LoweringUnsupported(RuntimeError):
     """当前 ATen 节点不能下沉，调用方应回退到 PyTorch。"""
 
 
+def _runtime_index_unsupported(op_desc: str) -> LoweringUnsupported:
+    """「运行时整数索引不下沉」的统一显式诊断（X21）。
+
+    索引张量若不能静态求值，下沉后会在 IR 里成为 i32 中间张量；整图精度统一
+    （``_norm_dtype``）会把中间端口写成 f16，而 vpux 的 Gather 索引端口只收
+    整数，编译必失败。所以这类节点只能回退 PyTorch——这里给出明确、可检索
+    的原因（以前只是一句「暂不展开」的静默回退）。
+    """
+    return LoweringUnsupported(
+        f"运行时整数索引不下沉：{op_desc} 的索引是运行期张量（静态求值失败）；"
+        "IR 侧 i32 中间张量会被整图精度统一成 f16，vpux Gather 索引端口只收整数，"
+        "该节点回退 PyTorch"
+    )
+
+
 def _expand_to(b, name: str, shape, target, dtype=None, tag: str = "bcs") -> str:
     """把张量显式 Expand 到目标形状（IR 的隐式广播只对标量可靠）。"""
     if tuple(shape) == tuple(target):
@@ -361,8 +376,7 @@ for _nm, _ir in {
     "sqrt.default": "Sqrt", "sqrt": "Sqrt",
     "abs.default": "Abs", "abs": "Abs",
     "neg.default": "Neg", "neg": "Neg",
-    # 故意保留 Sin：能力表没有 Sin，切分时会给出明确的能力表拒绝原因并回退。
-    "sin.default": "Sin", "sin": "Sin",
+    # Sin/Cos 不在能力表里（vpux 能力表无 Cos/Sin），改走多项式近似，见文末 _lower_trig。
 }.items():
     _REGISTRY[_nm] = _lower_unary(_ir)
 
@@ -2403,8 +2417,7 @@ def _lower_index_select(node, weights):
     idx_val = _arg(args, node.kwargs, 2, "index")
     arr = _const_index_array(idx_val, weights)
     if arr is None:
-        # 动态索引在 NPU 上需要 int64 激活，当前不支持
-        raise LoweringUnsupported("index_select 的索引不是常量，暂不展开")
+        raise _runtime_index_unsupported("index_select")
     idx = b.const(np.ascontiguousarray(np.asarray(arr).astype(np.int64)), "index", dtype=np.int64)
     b.op("Gather", [x, idx], attrs={"axis": dim, "batch_dims": 0})
     return b.finish()
@@ -3817,7 +3830,7 @@ def _lower_index_tensor(node, weights):
     i0 = _eval_int_const(idx_list[0], weights)
     i1 = _eval_int_const(idx_list[1], weights)
     if i0 is None or i1 is None:
-        raise LoweringUnsupported("index.Tensor 的索引不是静态常量，暂不展开")
+        raise _runtime_index_unsupported("index.Tensor")
     i0b = np.broadcast_to(i0, out_shape)
     i1b = np.broadcast_to(i1, out_shape)
     lin = (i0b.astype(np.int64) * n1 + i1b.astype(np.int64)).reshape(-1)
@@ -3830,3 +3843,162 @@ def _lower_index_tensor(node, weights):
          shape=(int(lin.size),))
     b.op("Reshape", [gth], attrs={"shape": list(out_shape)})
     return b.finish()
+
+
+# ---- X21：decoder 架构补链（diff / cumsum 掩码链） ----
+# transformers 5.x 的 `find_packed_sequence_indices`（masking_utils）在导出态会留下：
+#   diff(position_ids, prepend=position_ids[:, :1]-1) → ne(1) → cumsum(-1) → index/eq
+# 这条链最终是 SDPA 的 attn_mask（bool），属于 X18 数值掩码通道的延伸：
+# diff 展开成 Slice+Sub 差分；ne 的比较结果按 0/1 数值掩码喂给 cumsum（x @ triu(ones)）。
+
+
+@register("diff.default", "diff")
+def _lower_diff(node, weights):
+    """``torch.diff(x, n=1, dim=-1, prepend=None, append=None)`` → Slice + Sub 差分链。
+
+    语义：有 prepend/append 先沿 dim Concat，再逐阶 ``slice(1..) - slice(..-1)``。
+    只支持静态 shape、正向 dim；n 阶差分就是 n 次一阶差分。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    n = int(_arg(args, node.kwargs, 1, "n", 1) or 1)
+    dim_raw = _arg(args, node.kwargs, 2, "dim", -1)
+    prepend = _arg(args, node.kwargs, 3, "prepend", None)
+    append = _arg(args, node.kwargs, 4, "append", None)
+    if n < 1:
+        raise LoweringUnsupported(f"diff n={n} 不支持")
+    x_shape = _arg_shape(x_val, "diff 输入")
+    nd = len(x_shape)
+    if nd == 0:
+        raise LoweringUnsupported("diff 不支持 0 维输入")
+    dim = (0 if dim_raw is None else int(dim_raw)) % nd
+    cur = _operand(b, x_val, "x")
+    cur_shape = list(x_shape)
+    parts = []
+    if prepend is not None:
+        parts.append(_operand(b, prepend, "prepend"))
+        cur_shape[dim] += int(_arg_shape(prepend, "diff prepend")[dim])
+    parts.append(cur)
+    if append is not None:
+        parts.append(_operand(b, append, "append"))
+        cur_shape[dim] += int(_arg_shape(append, "diff append")[dim])
+    if len(parts) > 1:
+        cat = b._tmp("cat")
+        b.op("Concat", parts, output=cat, attrs={"axis": dim}, shape=tuple(cur_shape))
+        cur = cat
+    cur_len = int(cur_shape[dim])
+    for step in range(n):
+        if cur_len < 2:
+            raise LoweringUnsupported(f"diff 输入在 dim={dim} 上长度不够: {cur_len}")
+        out_shape = list(cur_shape)
+        out_shape[dim] = cur_len - 1
+        hi = b._tmp("hi")
+        _add_slice_op(b, cur, [1], [cur_len], [dim], [1], output=hi, shape=tuple(out_shape))
+        lo = b._tmp("lo")
+        _add_slice_op(b, cur, [0], [cur_len - 1], [dim], [1], output=lo, shape=tuple(out_shape))
+        d = b._tmp("d") if step < n - 1 else b.node_name
+        b.op("Sub", [hi, lo], output=d, shape=tuple(out_shape))
+        cur = d
+        cur_shape = list(out_shape)
+        cur_len -= 1
+    return b.finish()
+
+
+# ---- X21：Cos / Sin（vpux 能力表没有 Cos/Sin）→ 象限归约 + 偶次多项式 ----
+# RoPE 要算 cos/sin(θ)。能力表里 Cos/Sin 都不在，用 Mul/Add/Sub/Abs/Floor/Clip 拼：
+#   k = floor(x·2/π + 0.5)        象限号（|x| 在合理范围内时 f16 里是精确整数）
+#   r = x − k·π/2                 |r| ≤ π/2
+#   S(r) = r·(1 + r²(−1/6 + r²(1/120 + r²(−1/5040 + r²/362880))))      截断 < 4e-6
+#   C(r) = 1 + r²(−1/2 + r²(1/24 + r²(−1/720 + r²(1/40320 − r²/3628800))))   截断 < 5e-7
+#   象限符号：a = [q=0]−[q=2]，b = [q=1]−[q=3]
+#   sin(x) = a·S + b·C    cos(x) = a·C − b·S
+# 掩码 [q=c] 用 clamp(1−|q−c|, 0, 1)：q 是精确整数，不在该象限时差 ≥1 → 恰好 0。
+
+_TRIG_SIN_COEF = (1.0, -1.0 / 6.0, 1.0 / 120.0, -1.0 / 5040.0, 1.0 / 362880.0)
+_TRIG_COS_COEF = (1.0, -0.5, 1.0 / 24.0, -1.0 / 720.0, 1.0 / 40320.0, -1.0 / 3628800.0)
+
+
+def _trig_poly(b: _Builder, r2: str, coeffs, tag: str) -> str:
+    """偶次多项式 Σ c_i·r2^i 的 Horner 求值。"""
+    cur = b.const(np.float32(coeffs[-1]), f"{tag}{len(coeffs) - 1}")
+    for i in range(len(coeffs) - 2, -1, -1):
+        m = b._tmp(f"{tag}m{i}")
+        b.op("Mul", [cur, r2], output=m)
+        c = b.const(np.float32(coeffs[i]), f"{tag}c{i}")
+        a = b._tmp(f"{tag}a{i}")
+        b.op("Add", [m, c], output=a)
+        cur = a
+    return cur
+
+
+def _quad_mask(b: _Builder, q: str, c: int, tag: str) -> str:
+    """[q == c] 的 0/1 数值掩码。"""
+    cc = b.const(np.float32(float(c)), f"{tag}c")
+    d = b._tmp(f"{tag}d")
+    b.op("Sub", [q, cc], output=d)
+    ab = b._tmp(f"{tag}abs")
+    b.op("Abs", [d], output=ab)
+    one = b.const(np.float32(1.0), f"{tag}one")
+    t = b._tmp(f"{tag}t")
+    b.op("Sub", [one, ab], output=t)
+    m = b._tmp(f"{tag}m")
+    b.op("Clip", [t], output=m, attrs={"min": 0.0, "max": 1.0})
+    return m
+
+
+def _lower_trig(which: str):
+    def fn(node, weights):
+        b = _Builder(node, weights)
+        x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+        kp = b._tmp("kp")
+        b.op("Mul", [x, b.const(np.float32(2.0 / np.pi), "inv_halfpi")], output=kp)
+        ks = b._tmp("ks")
+        b.op("Add", [kp, b.const(np.float32(0.5), "half")], output=ks)
+        k = b._tmp("k")
+        b.op("Floor", [ks], output=k)
+        kh = b._tmp("kh")
+        b.op("Mul", [k, b.const(np.float32(np.pi / 2.0), "halfpi")], output=kh)
+        r = b._tmp("r")
+        b.op("Sub", [x, kh], output=r)
+        r2 = b._tmp("r2")
+        b.op("Mul", [r, r], output=r2)
+        # q = k - 4*floor(k/4)
+        kq = b._tmp("kq")
+        b.op("Mul", [k, b.const(np.float32(0.25), "qtr")], output=kq)
+        kf = b._tmp("kf")
+        b.op("Floor", [kq], output=kf)
+        k4 = b._tmp("k4")
+        b.op("Mul", [kf, b.const(np.float32(4.0), "four")], output=k4)
+        q = b._tmp("q")
+        b.op("Sub", [k, k4], output=q)
+        m0 = _quad_mask(b, q, 0, "m0")
+        m1 = _quad_mask(b, q, 1, "m1")
+        m2 = _quad_mask(b, q, 2, "m2")
+        m3 = _quad_mask(b, q, 3, "m3")
+        qa = b._tmp("qa")
+        b.op("Sub", [m0, m2], output=qa)
+        qb = b._tmp("qb")
+        b.op("Sub", [m1, m3], output=qb)
+        s_even = _trig_poly(b, r2, _TRIG_SIN_COEF, "s")
+        s_val = b._tmp("sv")
+        b.op("Mul", [s_even, r], output=s_val)
+        c_val = _trig_poly(b, r2, _TRIG_COS_COEF, "c")
+        t1 = b._tmp("t1")
+        t2 = b._tmp("t2")
+        if which == "sin":
+            b.op("Mul", [qa, s_val], output=t1)
+            b.op("Mul", [qb, c_val], output=t2)
+            b.op("Add", [t1, t2], output=b.node_name)
+        else:
+            b.op("Mul", [qa, c_val], output=t1)
+            b.op("Mul", [qb, s_val], output=t2)
+            b.op("Sub", [t1, t2], output=b.node_name)
+        return b.finish()
+    return fn
+
+
+_REGISTRY["sin.default"] = _lower_trig("sin")
+_REGISTRY["sin"] = _REGISTRY["sin.default"]
+_REGISTRY["cos.default"] = _lower_trig("cos")
+_REGISTRY["cos"] = _REGISTRY["cos.default"]

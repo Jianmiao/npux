@@ -69,6 +69,23 @@ class TorchExportPlan:
         return [n for s in self.segments if s.kind == "fallback" for n in s.node_names]
 
     @property
+    def runtime_index_fallbacks(self) -> dict[str, str]:
+        """X21 显式诊断：因「运行时整数索引不下沉」而回退的节点 → 原因。
+
+        这类回退以前是静默的（只有一句含糊的「暂不展开」）；统一前缀之后，调用方
+        可以直接从 plan/summary 里挑出这类节点并打印出原因。
+        """
+        out: dict[str, str] = {}
+        for seg in self.segments:
+            if seg.kind != "fallback":
+                continue
+            for n in seg.node_names:
+                why = seg.fallback_reasons.get(n, "")
+                if "运行时整数索引不下沉" in why:
+                    out[n] = why
+        return out
+
+    @property
     def npu_nodes(self) -> list[str]:
         return [n for s in self.segments if s.kind == "npu" for n in s.node_names]
 
@@ -305,6 +322,11 @@ _MASK_USERS = {
     "aten.eq.Tensor",
     "aten.ne.Scalar",
     "aten.ne.Tensor",
+    # X21：Llama 系（transformers 5.x）的 packed-sequence 掩码链 `(diff != 1).cumsum(-1)`
+    # 把 bool 比较结果喂给 cumsum，再经 index/eq 拼进 SDPA 掩码——cumsum 也要留在
+    # 数值掩码白名单里，上游 ne 才会被标成 0/1 数值掩码。
+    "aten.cumsum.default",
+    "aten.cumsum",
 }
 
 
@@ -1190,6 +1212,111 @@ def _find_control_flow_target(ep) -> str | None:
     return None
 
 
+def _inline_grad_enabled_hops(ep) -> int:
+    """把 `wrap_with_set_grad_enabled` higher-order 节点内联回主图（X21）。
+
+    transformers 5.x 给 Llama / Qwen2 等模型的 `forward` 加了 `@torch.no_grad()`，
+    torch.export 会把它捕成 `wrap_with_set_grad_enabled(enable, submod, *operands)` 的
+    higher-order 节点，`_find_control_flow_target` 随后判成控制流，整图退回 PyTorch。
+    NPUX 只做推理，grad 开关本来就无关：子图语义就是「用同样输入算同样输出」，
+    直接把子图节点拷进主图、把 getitem 用户接到对应输出即可。
+
+    返回内联掉的 HOP 节点数；形状不符合预期时跳过该节点（留给控制流检测走老的回退路径）。
+    """
+    import operator
+
+    import torch.fx as fx
+
+    graph = ep.graph
+    gm = graph.owning_module
+    mapping: dict = {}
+    inlined = 0
+    for node in list(graph.nodes):
+        if node.op != "call_function":
+            continue
+        if getattr(node.target, "__name__", "") != "wrap_with_set_grad_enabled":
+            continue
+        try:
+            sub_node = node.args[1]
+            if not (isinstance(sub_node, fx.Node) and sub_node.op == "get_attr"):
+                continue
+            sub_gm = getattr(gm, str(sub_node.target), None)
+            if not isinstance(sub_gm, fx.GraphModule):
+                continue
+            operands = list(node.args[2:])
+            placeholders = [n for n in sub_gm.graph.nodes if n.op == "placeholder"]
+            if len(placeholders) != len(operands):
+                continue
+            env: dict = dict(zip(placeholders, operands))
+            outs = None
+            for sn in list(sub_gm.graph.nodes):
+                if sn.op == "placeholder":
+                    continue
+                if sn.op == "output":
+                    oa = sn.args[0]
+                    if isinstance(oa, tuple):
+                        outs = tuple(env[x] if isinstance(x, fx.Node) and x in env else x for x in oa)
+                    else:
+                        outs = (env.get(oa, oa),)
+                    continue
+                if sn.op == "get_attr":
+                    # 子图引用常量属性：把值挂到主模块上，再拿新名字
+                    if not hasattr(gm, str(sn.target)):
+                        setattr(gm, str(sn.target), getattr(sub_gm, str(sn.target)))
+                    with graph.inserting_before(node):
+                        nn = graph.create_node("get_attr", sn.target, name=sn.name)
+                    nn.meta = dict(sn.meta)
+                    env[sn] = nn
+                    continue
+                args, kwargs = fx.node.map_arg(
+                    (sn.args, sn.kwargs),
+                    lambda a: env[a] if isinstance(a, fx.Node) and a in env else a,
+                )
+                with graph.inserting_before(node):
+                    nn = graph.create_node(sn.op, sn.target, args, kwargs, name=sn.name)
+                nn.meta = dict(sn.meta)
+                env[sn] = nn
+            if outs is None:
+                continue
+            for u in list(node.users):
+                if (
+                    u.op == "call_function"
+                    and u.target is operator.getitem
+                    and isinstance(u.args[1], int)
+                ):
+                    new = outs[u.args[1]]
+                    mapping[u] = new
+                    u.replace_all_uses_with(new)
+                    graph.erase_node(u)
+                elif len(outs) == 1:
+                    mapping[u] = outs[0]
+                    u.replace_all_uses_with(outs[0])
+                    graph.erase_node(u)
+            if node.users:
+                continue  # 有接不上的用户（例如整 tuple 被当参数传），保留原节点
+            graph.erase_node(node)
+            if not sub_node.users:
+                graph.erase_node(sub_node)
+            if hasattr(gm, str(sub_node.target)):
+                try:
+                    gm.delete_submodule(str(sub_node.target))
+                except Exception:
+                    pass
+            inlined += 1
+        except Exception:
+            continue
+    if mapping:
+        try:
+            sig = ep.graph_signature
+            for spec in getattr(sig, "output_specs", []) or []:
+                arg = getattr(spec, "arg", None)
+                if isinstance(arg, fx.Node) and arg in mapping:
+                    spec.arg = mapping[arg]
+        except Exception:
+            pass
+    return inlined
+
+
 class TorchExportRunner:
     """编译并执行一张 ``torch.export`` 图：NPU 段走 NPUX，其余走 PyTorch。
 
@@ -1390,6 +1517,12 @@ class TorchExportRunner:
             return cls._make_eager_runner(
                 module, example_inputs, kwargs, reason=f"export_failed: {msg}"
             )
+        # @torch.no_grad() / with torch.no_grad() 会被导出成 wrap_with_set_grad_enabled
+        # higher-order 节点；推理场景 grad 开关无意义，先内联回普通 ATen 图，再做控制流检测。
+        try:
+            _inline_grad_enabled_hops(ep)
+        except Exception:
+            pass
         cf_target = _find_control_flow_target(ep)
         if cf_target is not None:
             msg = f"exported 图含控制流/higher-order 节点 {cf_target}，整体走 PyTorch fallback"
@@ -2005,9 +2138,11 @@ class TorchExportRunner:
                     "ir_ops": list(s.ir_ops),
                     "inputs": list(s.inputs),
                     "outputs": list(s.outputs),
+                    "fallback_reasons": dict(s.fallback_reasons),
                 }
                 for s in self.plan.segments
             ],
+            "runtime_index_fallbacks": dict(self.plan.runtime_index_fallbacks),
             "compile_ms": dict(self.compile_ms),
             "compile_total_ms": round(sum(self.compile_ms.values()), 3),
             "compile_cache_hits": self.compile_cache_hits,

@@ -1,0 +1,150 @@
+{
+  "cases": 8,
+  "all_npu": 8,
+  "rows": [
+    {
+      "name": "llama_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          118
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998211081802,
+      "maxabs": 0.00017850100994110107,
+      "rel": 0.0006903844471408954,
+      "compile_run_ms": 5373.8
+    },
+    {
+      "name": "llama_l2",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          176
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997353324173,
+      "maxabs": 0.0003108382225036621,
+      "rel": 0.0009534459667178797,
+      "compile_run_ms": 1620.3
+    },
+    {
+      "name": "llama_kv_decode",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          176
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.999999842121638,
+      "maxabs": 0.00017529726028442383,
+      "rel": 0.0005730484276581892,
+      "compile_run_ms": 1314.7
+    },
+    {
+      "name": "bart_decoder",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          127
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998822800339,
+      "maxabs": 0.0001913607120513916,
+      "rel": 0.0008910068669001426,
+      "compile_run_ms": 1529.6
+    },
+    {
+      "name": "qwen2_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          118
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997324863654,
+      "maxabs": 0.00020025670528411865,
+      "rel": 0.0008567479114100091,
+      "compile_run_ms": 1254.6
+    },
+    {
+      "name": "qwen3_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          134
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997258799231,
+      "maxabs": 0.0003153085708618164,
+      "rel": 0.001081925705041283,
+      "compile_run_ms": 1160.3
+    },
+    {
+      "name": "mistral_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          118
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998211081802,
+      "maxabs": 0.00017850100994110107,
+      "rel": 0.0006903844471408954,
+      "compile_run_ms": 1015.5
+    },
+    {
+      "name": "opt_l1",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          62
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998741756435,
+      "maxabs": 0.00023239850997924805,
+      "rel": 0.0005830073760376642,
+      "compile_run_ms": 1033.2
+    }
+  ]
+}

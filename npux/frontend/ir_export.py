@@ -1496,10 +1496,24 @@ class IrExporter:
         self._bind_out(lay, op.outputs[0], self._shape_of_op_out(op), self.weight_dtype)
 
     def _emit_neg(self, op):
-        """Neg 落成 Multiply(-1)：vpux opset1 没有 Neg 层。"""
-        c = self._const(f"{op.name}/neg_one", np.array([-1.0], np.float32))
-        lay = self._new_layer("Multiply", op.name, data={"auto_broadcast": "numpy"})
-        self._bind_inputs(lay, [op.inputs[0], c])
+        """Neg 落成 0 − x 或 Multiply(-1)：vpux opset1 没有 Neg 层。
+
+        X21：输入直接来自 Slice 时改落 Subtract(0, x)。用 Multiply(-1) 时 vpux 的
+        UnrollPermuteDMA pass 会把 "Transpose→Slice→Multiply(-1 标量)→Concat" 整条
+        RoPE rotate_half 链（GQA num_key_value_heads=2，张量 (1,2,8,16)）当成子输出
+        融合，随后报 `merged sub output shape [8, 16] is not equal to 3` 编译失败
+        （VCL INVALID_ARGUMENT）。换成 Subtract(0, x) 数值等价，且不触发这条融合。
+        """
+        src = op.inputs[0]
+        prod = self._producer.get(src)
+        if prod is not None and self._layers[prod[0]].type == "Slice":
+            c = self._const(f"{op.name}/zero", np.array([0.0], np.float32))
+            lay = self._new_layer("Subtract", op.name, data={"auto_broadcast": "numpy"})
+            self._bind_inputs(lay, [c, src])
+        else:
+            c = self._const(f"{op.name}/neg_one", np.array([-1.0], np.float32))
+            lay = self._new_layer("Multiply", op.name, data={"auto_broadcast": "numpy"})
+            self._bind_inputs(lay, [src, c])
         self._bind_out(lay, op.outputs[0], self._shape_of_op_out(op), self.weight_dtype)
 
     def _emit_reduce_generic(self, op, ltype):

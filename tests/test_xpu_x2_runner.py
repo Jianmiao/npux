@@ -25,7 +25,7 @@ class _TinyNet(nn.Module):
     def forward(self, x):
         h = torch.relu(self.fc1(x))
         y = self.fc2(h)
-        s = torch.sin(x).mean(dim=-1, keepdim=True)
+        s = torch.atan(x).mean(dim=-1, keepdim=True)
         return y + s
 
 
@@ -86,7 +86,7 @@ def test_runner_summary_and_fallback_graphmodule():
         assert len(npu_tr) == 2
         assert all("boundary_ms" in t and "compute_ms" in t for t in npu_tr)
         assert all("stage_in_ms" in t and "stage_out_ms" in t for t in npu_tr)
-        assert runner.last_trace[1]["nodes"] == ["sin"]
+        assert runner.last_trace[1]["nodes"] == ["atan"]
         assert runner.last_trace[1]["device"] == "cpu"
     finally:
         runner.close()
@@ -95,7 +95,7 @@ def test_runner_summary_and_fallback_graphmodule():
 def test_cost_aware_pruning_merges_single_node_island():
     class Island(nn.Module):
         def forward(self, x):
-            return torch.cos(torch.relu(torch.sin(x)))
+            return torch.atan(torch.relu(torch.sinh(x)))
 
     torch.manual_seed(1)
     model = Island().eval()

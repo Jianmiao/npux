@@ -4,7 +4,8 @@
 1. 图层（快，不需要 NPU）：一批算子族导出后必须**整段落在 NPU**，不允许回退；
 2. 数值层（需要 NPU）：真的编译、真的跑，和 PyTorch 逐值对拍。
 
-负向样本同样要守住：Sin、f32→f16 cast、aten.gather 这类「明知不该下沉」的，
+负向样本同样要守住：atan（X21 起 sin/cos 已有多项式 lowering）、f32→f16 cast、
+aten.gather 这类「明知不该下沉」的，
 必须继续回退并给出可读原因——扩覆盖不等于放松准确性。
 """
 
@@ -293,13 +294,14 @@ def test_x7_conv_transpose_numeric():
 # 3. 负向：该回退的还得回退
 # ---------------------------------------------------------------------------
 
-def test_x7_sin_still_falls_back():
-    plan = _partition(_wrap(torch.sin), (_x2(),))
+def test_x7_atan_still_falls_back():
+    """X21 把 sin/cos 换成了多项式 lowering；负向样本改用仍无 lowering 的 atan。"""
+    plan = _partition(_wrap(torch.atan), (_x2(),))
     assert plan.npu_nodes == []
     reasons = " ".join(
         r for seg in plan.segments if seg.kind == "fallback" for r in seg.fallback_reasons.values()
     )
-    assert "unsupported_capability" in reasons and "Sin" in reasons
+    assert "unsupported_lowering" in reasons and "atan" in reasons
 
 
 def test_x7_float_cast_to_bf16_still_falls_back():
