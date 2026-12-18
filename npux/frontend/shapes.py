@@ -91,6 +91,39 @@ def propagate(ops, shapes, weights, dtypes=None):
                 out = tuple(s0[p] for p in perm)
             elif t in _UNARY_SAME:
                 out = si(0)
+            elif t in ("Equal", "Greater", "Less"):
+                sa, sb = si(0), si(1)
+                if sa is not None and sb is not None:
+                    r = max(len(sa), len(sb))
+                    o = []
+                    for d in range(r):
+                        da = sa[len(sa) - 1 - d] if d < len(sa) else 1
+                        db = sb[len(sb) - 1 - d] if d < len(sb) else 1
+                        o.append(da if db == 1 else db)
+                    out = tuple(reversed(o))
+            elif t == "Not":
+                out = si(0)
+            elif t == "Where":
+                ss = [si(i) for i in range(3) if i < len(ins) and si(i) is not None]
+                if ss:
+                    r = max(len(x) for x in ss)
+                    o = []
+                    for d in range(r):
+                        dims = [x[len(x) - 1 - d] if d < len(x) else 1 for x in ss]
+                        o.append(max(dims))
+                    out = tuple(reversed(o))
+            elif t in ("GlobalAveragePool", "GlobalMaxPool"):
+                s0 = si(0)
+                if s0 and len(s0) >= 2:
+                    out = tuple(s0[:2]) + (1,) * (len(s0) - 2)
+            elif t == "Flatten":
+                s0 = si(0)
+                if s0:
+                    ax = int(a.get("axis", 1))
+                    if ax < 0:
+                        ax += len(s0)
+                    out = (int(np.prod(s0[:ax])) if ax > 0 else 1,
+                           int(np.prod(s0[ax:])) if ax < len(s0) else 1)
             elif t in ("Add", "Mul", "Div", "Sub", "Pow", "Max", "Min"):
                 sa, sb = si(0), si(1)
                 if sa is not None and sb is not None:

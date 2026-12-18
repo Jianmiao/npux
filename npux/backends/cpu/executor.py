@@ -212,7 +212,8 @@ def _reshape(node, v):
     x = v[node.inputs[0]]
     target = node.attrs.get("shape")
     if target is None:
-        target = np.asarray(v[node.inputs[1]]).astype(np.int64).tolist()
+        # Swin 导出的 shape 向量有时是 (N,1)/(1,N)，Reshape 语义按一维读
+        target = np.asarray(v[node.inputs[1]]).astype(np.int64).ravel().tolist()
     target = [int(d) for d in target]
     if -1 in target:
         target[target.index(-1)] = x.size // int(np.prod([d for d in target if d > 0]))
@@ -724,6 +725,11 @@ def _greater(node, v):
 @op("Less")
 def _less(node, v):
     return {node.outputs[0]: np.less(v[node.inputs[0]], v[node.inputs[1]])}
+
+
+@op("Not")
+def _not(node, v):
+    return {node.outputs[0]: np.logical_not(v[node.inputs[0]])}
 
 
 @op("LeakyRelu")

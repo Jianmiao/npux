@@ -18,7 +18,22 @@ _FOLDABLE = {
     "Sqrt", "Erf", "Cast", "Concat", "Unsqueeze", "Squeeze", "Reshape",
     "Slice", "Gather", "Transpose", "Abs", "Exp", "Cos", "Sin", "Where",
     "Equal", "Greater", "Less", "Not", "ConstantOfShape", "Expand",
+    "Range", "ScatterND",
 }
+
+
+def _record_const(graph, name, val):
+    """折出来的常量写回 weights，同时把 shape/dtype 记进图表。
+
+    否则下游 Shape/Reshape 再引用这个常量时，shape_of 查不到、dtypes 退化，
+    Swin 的窗口形状链（Shape→Gather→Concat→Reshape）就会断在这里。
+    """
+    val = np.ascontiguousarray(val)
+    graph.weights[name] = val
+    if getattr(graph, "shapes", None) is not None:
+        graph.shapes[name] = tuple(val.shape)
+    if getattr(graph, "dtypes", None) is not None:
+        graph.dtypes[name] = val.dtype.name
 
 
 def _axes(op, idx, w):
@@ -129,6 +144,36 @@ def _eval(op, ins, w, graph):
             return np.zeros(shape, np.float32)
         arr = np.asarray(val).ravel()
         return np.full(shape, arr[0], dtype=arr.dtype)
+    if t == "Range":
+        start = np.asarray(v[0]).item()
+        limit = np.asarray(v[1]).item()
+        delta = np.asarray(v[2]).item()
+        dt = np.asarray(v[0]).dtype
+        return np.arange(start, limit, delta, dtype=dt)
+    if t == "ScatterND":
+        out = np.array(v[0], copy=True)
+        idx = np.asarray(v[1], dtype=np.int64)
+        upd = np.asarray(v[2])
+        reduction = a.get("reduction", b"none")
+        if isinstance(reduction, bytes):
+            reduction = reduction.decode()
+        k = idx.shape[-1] if idx.ndim else 0
+        if idx.size:
+            flat_idx = idx.reshape(-1, k)
+            flat_upd = upd.reshape(-1, *out.shape[k:])
+            for n, row in enumerate(flat_idx):
+                pos = tuple(int(x) % out.shape[j] for j, x in enumerate(row))
+                if reduction == "add":
+                    out[pos] = out[pos] + flat_upd[n]
+                elif reduction == "mul":
+                    out[pos] = out[pos] * flat_upd[n]
+                elif reduction == "max":
+                    out[pos] = np.maximum(out[pos], flat_upd[n])
+                elif reduction == "min":
+                    out[pos] = np.minimum(out[pos], flat_upd[n])
+                else:
+                    out[pos] = flat_upd[n]
+        return out
     if t == "Expand":
         # ONNX Expand 的 target shape 允许用 1 表示「保留输入维度」，输出维度取
         # max(input_dim, target_dim)；直接 np.broadcast_to(target) 会把 ViT 的
@@ -184,7 +229,11 @@ def fold_static(graph, max_rounds=32, verbose=False):
             # Slice/Gather/Concat/Reshape 全部跟着变成常量。
             if op.type == "Shape":
                 try:
-                    dims = tuple(int(d) for d in graph.shape_of(op.inputs[0]))
+                    src = op.inputs[0]
+                    if src in w:
+                        dims = tuple(int(d) for d in np.asarray(w[src]).shape)
+                    else:
+                        dims = tuple(int(d) for d in graph.shape_of(src))
                     if not dims or any(d <= 0 for d in dims):
                         # 有未知维（0）时折出来的 shape 是错的，Swin 的
                         # Pad→Shape→Div→Reshape 会因此变成非法 0 维，宁可留着。
@@ -192,7 +241,7 @@ def fold_static(graph, max_rounds=32, verbose=False):
                     val = np.asarray(dims, np.int64)
                 except Exception:
                     continue
-                w[op.outputs[0]] = val
+                _record_const(graph, op.outputs[0], val)
                 drop.append(id(op))
                 continue
             if not all(i in w for i in op.inputs):
@@ -210,7 +259,7 @@ def fold_static(graph, max_rounds=32, verbose=False):
             val = np.ascontiguousarray(val)
             if np.asarray(val).size > _MAX_FOLD_ELEMS:
                 continue
-            w[op.outputs[0]] = val
+            _record_const(graph, op.outputs[0], val)
             drop.append(id(op))
         if not drop:
             break

@@ -19,6 +19,10 @@ class CpuCompiled(CompiledGraph):
     """
 
     def __init__(self, graph, shapes, meta=None):
+        cf = (getattr(graph, "meta", None) or {}).get("control_flow")
+        if cf and cf.get("ops"):
+            from ...frontend.onnx_frontend import ControlFlowNotSupportedError
+            raise ControlFlowNotSupportedError(cf["ops"])
         # 端口名要如实带上：整图 CPU 执行时没人看，但多段混合执行要靠它
         # 判断这一段的出入边界（engine.MultiSegCompiled 按 inputs/outputs 传值）。
         super().__init__("cpu", None,

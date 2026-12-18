@@ -29,8 +29,9 @@
 - 内容：建立算子支持矩阵（已支持 / 可降级 fallback / 明确拒绝），用基准模型集（SDXL、bert、mobilenetv2、whisper、resnet18、Swin-T 等）跑整图扫描，按实际缺口补算子（重点补齐真实模型中出现的 Norm/激活/索引/Gather/Slice/Pad/Resize 等长尾）。
 - 验收：基准模型集上 IR 导出整图可执行算子占比 ≥95%（其余显式走切段/回退而不是报错），扫描结果落盘为矩阵文档。
 
-## G3 动态 shape 与控制流
+## G3 动态 shape 与控制流 ✅ 2026-12-18 完成
 
+- 状态：Swin-T（`bench/artifacts/wild/swin_t.onnx`）折叠 3608→682 节点、bad shapes=0、输出 `(1,1000)`、float16 IR 导出通过；CPU 执行 vs ReferenceEvaluator maxabs=3.129e-7 / cos=0.99999988；动态 batch/seq 通过 `OnnxBucketRuntime` 分桶（maxabs=0.0，桶复用 compiles=1/runs=2，超上限报错）；If/Loop/Scan 前端识别并写 meta，`export_ir`/`CpuCompiled` 显式抛 `ControlFlowNotSupportedError`，`ControlFlowFallbackRuntime` 走 CPU 参考执行并记录回退策略；`pytest tests` **111 passed**。详录 `docs/g3_dynamic_shape_control_flow_2026-12-18.md`。
 - 内容：修复 shape 链常量折叠残留（Swin-T 的 `Concat_5`/`Reshape_4` 未折成常量、输出残留 `-1`、stage2 推成 0×0）；支持常见动态维（batch、序列长度）；为 If/Loop/Scan 等控制流提供显式拒绝 + 切段回退路径。
 - 验收：Swin-T 整图导出并执行不报 shape 错；动态 batch/seq 用例通过；带控制流模型不崩溃且明确记录回退策略。
 

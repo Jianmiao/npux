@@ -77,6 +77,11 @@ OPS = {
     "Shape": (FOLD, "i64", "输入 shape 全静态时可求值", "E2E", "BERT 里算 reshape 目标"),
     "Identity": (FOLD, "任意", "-", "E2E", "空操作，优化期消除"),
     "Flatten": (DMA, "任意", "等价 reshape 成 2-D", "E2E", "ResNet18 分类头"),
+
+    # ---- 控制流：显式拒绝静态整图编译，切段回退 CPU 参考执行 ----
+    "If": ("REJECT", "-", "NFIR 静态图不含子图控制流", "DOC", "显式拒绝；回退 ControlFlowFallbackRuntime"),
+    "Loop": ("REJECT", "-", "NFIR 静态图不含子图控制流", "DOC", "显式拒绝；回退 ControlFlowFallbackRuntime"),
+    "Scan": ("REJECT", "-", "NFIR 静态图不含子图控制流", "DOC", "显式拒绝；回退 ControlFlowFallbackRuntime"),
 }
 
 CPU_ONLY_HINT = (
@@ -149,7 +154,7 @@ def table_text():
     buckets = {}
     for op, e in OPS.items():
         buckets.setdefault(e[0], []).append((op, e))
-    order = [DPU, SHAVE, DMA, MIXED, FOLD]
+    order = [DPU, SHAVE, DMA, MIXED, FOLD, "REJECT"]
     lines = [f"NFIR 算子能力表：{len(OPS)} 个算子"]
     for eng in order:
         rows = buckets.get(eng, [])

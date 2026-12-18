@@ -1995,4 +1995,8 @@ class IrExporter:
 
 
 def export_ir(graph, weight_dtype="float16"):
+    cf = (getattr(graph, "meta", None) or {}).get("control_flow")
+    if cf and cf.get("ops"):
+        from .onnx_frontend import ControlFlowNotSupportedError
+        raise ControlFlowNotSupportedError(cf["ops"])
     return IrExporter(weight_dtype=weight_dtype).export(graph)

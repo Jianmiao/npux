@@ -23,6 +23,21 @@ ONNX_DTYPE = {
 }
 
 
+CONTROL_FLOW_OPS = ("If", "Loop", "Scan")
+
+
+class ControlFlowNotSupportedError(ValueError):
+    """控制流算子（If/Loop/Scan）无法做静态整图编译时的显式拒绝。"""
+
+    def __init__(self, ops, message=None):
+        self.ops = list(ops)
+        names = ", ".join(f"{o['op_type']}@{o['name']}" for o in self.ops)
+        super().__init__(message or (
+            f"模型包含控制流算子（{names}）：NFIR 静态图不支持控制流，已显式拒绝整图编译；"
+            "请将控制流前后切为静态段走 NPU/自研执行器，控制流段回退 CPU 参考执行器"
+            "（npux.frontend.control_flow.ControlFlowFallbackRuntime）。"))
+
+
 def _dtype_name(tp) -> str:
     return ONNX_DTYPE.get(int(tp), "float32")
 
@@ -56,12 +71,14 @@ class OnnxFrontend:
         return path.lower().endswith(".onnx")
 
     # ------------------------------------------------------------------
-    def load(self, path: str, fold=True) -> Graph:
+    def load(self, path: str, fold=True, input_shapes=None, symbols=None) -> Graph:
         if not os.path.exists(path):
             raise FileNotFoundError(path)
-        return self.load_proto(onnx.load(path), name=os.path.basename(path), fold=fold)
+        return self.load_proto(onnx.load(path), name=os.path.basename(path), fold=fold,
+                               input_shapes=input_shapes, symbols=symbols)
 
-    def load_proto(self, model, name: str = "<memory>", fold=True) -> Graph:
+    def load_proto(self, model, name: str = "<memory>", fold=True,
+                   input_shapes=None, symbols=None) -> Graph:
         """直接吃 ONNX ModelProto。
 
         骨架 + 内存里现填权重之后不必落盘：图结构只有几 KB，权重本来就要进
@@ -77,6 +94,58 @@ class OnnxFrontend:
             pass
 
         g = model.graph
+        input_shapes = dict(input_shapes or {})
+        symbols = {str(k): int(v) for k, v in (symbols or {}).items()}
+
+        def _resolve_input_shape(vi, cur):
+            """把 input_shapes（完整 tuple、按轴 dict 或按符号名 dict）落到当前输入形状。"""
+            ov = input_shapes.get(vi.name)
+            if ov is None:
+                return list(cur)
+            dims = list(cur)
+            if isinstance(ov, dict):
+                tt = vi.type.tensor_type
+                params = [d.dim_param if d.HasField("dim_param") else ""
+                          for d in tt.shape.dim] if tt.HasField("shape") else []
+                for k, val in ov.items():
+                    v = int(val)
+                    if isinstance(k, str):
+                        if k in params:
+                            dims[params.index(k)] = v
+                        elif k.isdigit():
+                            dims[int(k)] = v
+                        else:
+                            raise ValueError(f"input_shapes[{vi.name!r}] 的维名 {k!r} 不在输入 dim_param {params}")
+                    else:
+                        ax = int(k) % len(dims)
+                        dims[ax] = v
+                return dims
+            vals = [int(x) for x in ov]
+            if len(vals) != len(dims):
+                raise ValueError(f"input_shapes[{vi.name!r}]={vals} 与输入 rank {len(dims)} 不一致")
+            return vals
+
+        # 输入上按符号名/轴覆盖的动态维也要同步进 symbols，图内 value_info 的
+        # 同名 dim_param 才能一起固化（否则下游还是 -1）。
+        for vi in g.input:
+            if vi.name not in input_shapes or not vi.type.HasField("tensor_type"):
+                continue
+            ov = input_shapes[vi.name]
+            if isinstance(ov, dict):
+                tt = vi.type.tensor_type
+                params = [d.dim_param if d.HasField("dim_param") else ""
+                          for d in tt.shape.dim] if tt.HasField("shape") else []
+                for k, val in ov.items():
+                    if isinstance(k, str) and k in params:
+                        symbols[k] = int(val)
+                    elif isinstance(k, str) and k.isdigit() and int(k) < len(params) and params[int(k)]:
+                        symbols[params[int(k)]] = int(val)
+            else:
+                tt = vi.type.tensor_type
+                dims_pb = list(tt.shape.dim) if tt.HasField("shape") else []
+                for ax, (d, val) in enumerate(zip(dims_pb, ov)):
+                    if d.HasField("dim_param") and d.dim_param and int(val) > 0:
+                        symbols[d.dim_param] = int(val)
 
         # ---- 权重 ----
         weights = {}
@@ -110,7 +179,14 @@ class OnnxFrontend:
             tt = vi.type.tensor_type
             dims = []
             for d in tt.shape.dim:
-                dims.append(d.dim_value if d.HasField("dim_value") else -1)
+                if d.HasField("dim_value") and d.dim_value > 0:
+                    dims.append(int(d.dim_value))
+                elif d.HasField("dim_param") and d.dim_param in symbols:
+                    dims.append(int(symbols[d.dim_param]))
+                else:
+                    dims.append(-1)
+            if vi.name in input_shapes:
+                dims = _resolve_input_shape(vi, dims)
             shapes[vi.name] = tuple(dims)
             dtypes[vi.name] = _dtype_name(tt.elem_type)
 
@@ -122,10 +198,12 @@ class OnnxFrontend:
                 continue
             shape = shapes.get(vi.name)
             dt = dtypes.get(vi.name, "float32")
-            if not shape or any(d <= 0 for d in shape):
+            if shape is None or any(d <= 0 for d in shape):
                 raise ValueError(
                     f"输入 {vi.name} 的 shape 不是完全静态: {shape}；"
                     "Meteor Lake NPU 不支持动态 shape，请先用 bucketing 固化"
+                    "（OnnxFrontend.load(input_shapes={'" + vi.name + "': (...)} 或 "
+                    "symbols={'seq': 16}），或使用 OnnxBucketRuntime 自动分桶）"
                 )
             builder.add_input(vi.name, shape, dt)
             input_names.append(vi.name)
@@ -141,9 +219,17 @@ class OnnxFrontend:
                 return new_shapes[t]
             return shapes.get(t, ())
 
+        control_flow_ops = []
         for node in g.node:
             if node.op_type in ("Constant",):
                 continue
+            if node.op_type in CONTROL_FLOW_OPS:
+                control_flow_ops.append({
+                    "name": node.name or f"{node.op_type}_{len(builder.ops)}",
+                    "op_type": node.op_type,
+                    "inputs": [n for n in node.input if n],
+                    "outputs": [n for n in node.output if n],
+                })
             attrs = {a.name: _attr_to_py(a) for a in node.attribute}
             ins = [n for n in node.input if n]
             outs = [n for n in node.output if n]
@@ -239,17 +325,58 @@ class OnnxFrontend:
             "int64_downcast": i64_tensors,
             "shape_filled": n_fill,
         }
+        if control_flow_ops:
+            graph.meta["control_flow"] = {
+                "ops": control_flow_ops,
+                "compile": "rejected",
+                "strategy": "split_static_segments_around_control_flow",
+                "fallback": {
+                    "device": "cpu",
+                    "executor": "onnx.reference.ReferenceEvaluator",
+                    "scope": "control_flow_segment",
+                    "reason": "control_flow_ops_not_statically_compilable",
+                },
+            }
         # S7-17：静态折叠。位置编码那套常量算术（Shape/Gather/Concat/Mod/Cast…）
         # 每个 transformer 模型约 200 个节点，全部在这一步算成常量。
         if fold:
             from ..ir.fold import fold_static
-            folded, left = fold_static(graph)
-            # 折叠会把「动态 shape 输入」变成常量（例如 Reshape 的目标来自一条
-            # Shape/Concat 链），折叠前推不出来的形状，折叠后就能算。所以这里必须再推一遍。
             from .shapes import propagate as _prop
-            for _ in range(3):
-                if not _prop(graph.ops, graph.shapes, graph.weights, graph.dtypes):
+            # 折叠与形状传播必须交替迭代：Shape 节点依赖 shape 表，而 shape 表要靠
+            # 上一轮折叠把常量形状输入（Reshape/Concat 的 shape 链）落成权重后才能推出来。
+            # Swin 的窗口形状/roll 索引链跨 12 个 block，单轮折叠只能吃到第一层。
+            folded = 0
+            left = len(graph.ops)
+            for _ in range(64):
+                f, left = fold_static(graph)
+                folded += f
+                got = 0
+                for _ in range(3):
+                    k = _prop(graph.ops, graph.shapes, graph.weights, graph.dtypes)
+                    got += k
+                    if not k:
+                        break
+                if f == 0 and got == 0:
                     break
+            # 图输出 Tensor 在折叠前就建好了，shape 可能还带着 ONNX value_info 的 -1；
+            # 折叠/传播后以最终 shape 表为准同步（Swin 输出 (-1,1000) -> (1,1000)）。
+            outs = []
+            for t in graph.outputs:
+                shp = graph.shapes.get(t.name)
+                if shp and all(int(d) > 0 for d in shp):
+                    shp = tuple(int(d) for d in shp)
+                else:
+                    shp = t.shape
+                outs.append(type(t)(t.name, shp, graph.dtypes.get(t.name, t.dtype)))
+            graph.outputs = outs
+            # 折叠后不再被任何节点引用的死常量（Swin 的窗口 mask 链折叠产生的空 Slice 等）
+            # 不留在 weights 里，避免无意义权重进池、也避免 0 维项干扰诊断。
+            used = {i for op in graph.ops for i in op.inputs}
+            used |= {t.name for t in graph.outputs}
+            for k in [k for k in graph.weights if k not in used]:
+                graph.weights.pop(k, None)
+                graph.shapes.pop(k, None)
+                graph.dtypes.pop(k, None)
             graph.meta["folded_ops"] = folded
             graph.meta["ops_after_fold"] = left
         else:
