@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## Unreleased — 多段混合路由实测与图切分工具
+
+- 新增 `npux/dynamic/graph_split.py::split_graph(graph, op_index)`：按拓扑序号把自研 IR
+  图切成两段（跨段张量自动接线、权重按引用分配）。
+- 真实 `mobilenetv2_ir` 切成 2 段 `mnet_a/mnet_b` 打包并实测：拆分输出 vs 原单段 NPU
+  **bit-exact（maxabs=0.0, cos=1.0）**；profile 实测 NPU 4575/2003µs、CPU 16208.5/14729.5µs；
+  `--plan auto` 选全 NPU（predicted 7679.4us，3 次均值 wall 9.169ms）；手动 NPU→CPU
+  混合 30.315ms（cos 0.99999958），纯 CPU 48.413ms。自动路由因 CPU 段远慢于 5.4ms
+  跨设备代价正确收敛到全 NPU。
+- 回归：新增 `tests/test_graph_split.py` 3 项；全量 `pytest tests -q` **95 passed**。
+
 ## Unreleased — WeightPack 存储精度 bfloat16 / int8
 
 - 新增 `npux/dynamic/weight_codec.py`（bf16 位模式编解码、int8 per-channel 量化/反量化）；
