@@ -2204,13 +2204,71 @@ def _lower_conv_transpose2d(node, weights):
 
 @register("adaptive_avg_pool2d.default")
 def _lower_adaptive_avg_pool2d(node, weights):
+    """adaptive_avg_pool2d：任意输出尺寸。
+
+    torch 的分箱规则是 ``start=floor(i*H/oh)``、``end=ceil((i+1)*H/oh)``，箱宽可能不等，
+    所以不能一律用 AveragePool。三条路径：
+    1) 1×1 → ``GlobalAveragePool``（最省）；
+    2) H/oh、W/ow 整除 → ``AveragePool(kernel=H/oh, stride=H/oh)``，与 adaptive 完全等价；
+    3) 其余 → 逐箱 ``Slice + ReduceMean`` 再 ``Concat``（箱数个 Slice，图会大一点，但精确）。
+    """
     b = _Builder(node, weights)
     args = node.args
-    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
     size = _pair(_arg(args, node.kwargs, 1, "output_size"), "adaptive_avg_pool2d output_size")
-    if size != [1, 1]:
-        raise LoweringUnsupported(f"adaptive_avg_pool2d 仅支持输出 1×1，收到 {size}")
-    b.op("GlobalAveragePool", [x], attrs={"keep_dims": 1})
+    in_shape = _arg_shape(x_val, "adaptive_avg_pool2d 输入")
+    if len(in_shape) != 4:
+        raise LoweringUnsupported(f"adaptive_avg_pool2d 输入不是 4D: {in_shape}")
+    n, c, h, w = (int(v) for v in in_shape)
+    oh, ow = int(size[0]), int(size[1])
+    if oh <= 0 or ow <= 0:
+        raise LoweringUnsupported(f"adaptive_avg_pool2d 输出尺寸非法: {size}")
+    if oh > h or ow > w:
+        raise LoweringUnsupported(f"adaptive_avg_pool2d 输出 {size} 大于输入 {(h, w)}")
+    if oh == 1 and ow == 1:
+        b.op("GlobalAveragePool", [x], attrs={"keep_dims": 1})
+        return b.finish()
+    if h % oh == 0 and w % ow == 0:
+        kh, kw = h // oh, w // ow
+        b.op("AveragePool", [x], attrs={
+            "kernel_shape": [kh, kw],
+            "strides": [kh, kw],
+            "pads": [0, 0, 0, 0],
+            "count_include_pad": 1,
+            "auto_pad": "NOTSET",
+        }, shape=(n, c, oh, ow))
+        return b.finish()
+    rows = []
+    for i in range(oh):
+        h0 = (i * h) // oh
+        h1 = -(-((i + 1) * h) // oh)
+        cells = []
+        for j in range(ow):
+            w0 = (j * w) // ow
+            w1 = -(-((j + 1) * w) // ow)
+            sl = b._tmp("sl")
+            _add_slice_op(b, x, [h0, w0], [h1, w1], [2, 3], [1, 1], output=sl,
+                          shape=(n, c, h1 - h0, w1 - w0))
+            cell = b._tmp("cell")
+            b.op("ReduceMean", [sl], output=cell, attrs={"axes": [2, 3], "keepdims": 1},
+                 shape=(n, c, 1, 1))
+            cells.append(cell)
+        if len(cells) == 1:
+            rows.append(cells[0])
+        else:
+            row = b._tmp("row")
+            b.op("Concat", cells, output=row, attrs={"axis": 3}, shape=(n, c, 1, ow))
+            rows.append(row)
+    if len(rows) == 1:
+        grid = rows[0]
+    else:
+        grid = b._tmp("grid")
+        b.op("Concat", rows, output=grid, attrs={"axis": 2}, shape=(n, c, oh, ow))
+    if grid != b.node_name:
+        # 单行/单列时拼出来的已经是对的形状，只是名字不是本节点名：乘 1 收口。
+        one = b.const(np.float32(1.0), "one")
+        b.op("Mul", [grid, one], attrs={}, shape=(n, c, oh, ow))
     return b.finish()
 
 

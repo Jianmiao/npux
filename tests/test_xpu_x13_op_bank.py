@@ -229,3 +229,19 @@ def test_x13_layer_cost_lowering_does_not_widen():
         ep = torch.export.export(mod, (x,), strict=False)
         plan = partition_exported(ep, backend=backend, cost_aware=False)
         assert len(plan.npu_segments) == 1 and not plan.fallback_nodes, plan.segments
+
+def test_adaptive_avg_pool2d_divisible_numeric():
+    """整除路径：AveragePool(kernel=H/oh) 与 adaptive 完全等价（ResNet 224→7 的主流形态）。"""
+    x = torch.randn(1, 8, 32, 32)
+    _run(_m(lambda t: F.adaptive_avg_pool2d(t, (4, 4))).eval(), (x,), maxabs_max=2e-3)
+
+
+def test_adaptive_avg_pool2d_uneven_numeric():
+    """非整除路径：箱宽不等，走逐箱 Slice + ReduceMean + Concat。"""
+    x = torch.randn(2, 4, 14, 26)
+    _run(_m(lambda t: F.adaptive_avg_pool2d(t, (3, 5))).eval(), (x,), maxabs_max=3e-3)
+
+
+def test_adaptive_avg_pool2d_1x1_still_global():
+    x = torch.randn(2, 6, 9, 11)
+    _run(_m(lambda t: F.adaptive_avg_pool2d(t, 1)).eval(), (x,), maxabs_max=2e-3)

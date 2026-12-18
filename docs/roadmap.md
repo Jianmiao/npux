@@ -2231,3 +2231,20 @@ selfcheck ALL GREEN；X6 矩阵 16/16；报告 `docs/x14_block_coverage_2026-12-
 
 **遗留**：`slice` / `as_strided` 视图上的原地写、非标量填充值仍需真正的 ScatterND 图重写；这是「写别名」类
 算子的下一步，不再阻塞主流 transformer 结构。
+
+## X16：`adaptive_avg_pool2d` 任意输出尺寸（2026-12-18，已完成）
+
+**动机**：X13 探针最后剩下的唯一回退是 `adaptive_avg_pool2d(7×7)`——ResNet 224→7 分类头的标准写法。
+原来只支持 1×1，等于「ResNet 整段上 NPU」缺了最后一环。
+
+**做法**：按 torch 的分箱规则（`floor(i*H/oh)` ~ `ceil((i+1)*H/oh)`，箱宽可不等）分三条路径：
+1×1 走 `GlobalAveragePool`；`H%oh==0 && W%ow==0` 走 `AveragePool(kernel=H/oh)`（精确等价）；
+其余逐箱 `Slice + ReduceMean` 再 `Concat`（行内 axis=3、行间 axis=2），单行/单列用乘 1 收口。
+输出大于输入明确拒绝。
+
+**结果**：X13 真实用法探针 **64/64 = 100%**（46.9% → 98.4% → 100%，fallback/partial/export_fail 全 0）；
+新增 3 项真 NPU 对拍；全量 **306 passed**、X7 82/82、X14 12/12、标定 24/25、selfcheck ALL GREEN、X6 矩阵 16/16；
+注册表 **283** 键。报告 `docs/x16_adaptive_pool_2026-12-18.md`。
+
+**意义**：X13 的「真实模型用法」口径到此刻没有任何已知回退点了——剩下的边界不再是「没写 lowering」，
+而是 vpux 的能力约束（布尔链、`ReduceL2` 查询异常、非标量隐式广播等），已在 X11–X13 里逐条绕过。

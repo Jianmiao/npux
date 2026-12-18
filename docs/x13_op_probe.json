@@ -1,11 +1,11 @@
 {
   "torch": "2.14.1+cpu",
   "cases": 64,
-  "all_npu": 63,
+  "all_npu": 64,
   "partial": 0,
-  "fallback": 1,
+  "fallback": 0,
   "export_fail": 0,
-  "all_npu_coverage": 98.44,
+  "all_npu_coverage": 100.0,
   "rows": [
     {
       "group": "upsample",
@@ -110,14 +110,14 @@
       "case": "adaptive_avg_pool2d_7",
       "export_ok": true,
       "nodes": 1,
-      "npu_nodes": 0,
-      "fallback_nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
       "pruned": [],
-      "fallback_reasons": {
-        "adaptive_avg_pool2d": "unsupported_lowering: adaptive_avg_pool2d 仅支持输出 1×1，收到 [7, 7]"
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "adaptive_avg_pool2d": "Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Concat,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Concat,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Concat,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Concat,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Concat,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Concat,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Slice,ReduceMean,Concat,Concat,Mul"
       },
-      "npu_ir_ops": {},
-      "all_npu": false
+      "all_npu": true
     },
     {
       "group": "conv",
