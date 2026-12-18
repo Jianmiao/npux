@@ -47,6 +47,7 @@ class DynamicModelRuntime:
         weight_values: dict | None = None,
         pool_file: str | None = None,
         allow_missing_weights: bool = False,
+        native_weights: str | None = None,
     ):
         from .manifest import load_manifest
 
@@ -97,13 +98,36 @@ class DynamicModelRuntime:
         t0 = time.perf_counter()
         self.rt = zero.Runtime()
         self.pool = zero.Tensor(self.rt, (self.pool_bytes,), np.uint8)
+        from .native_weights import mount_stats_init, resolve_native_path
 
-        # 权重池来源：优先 manifest/显式指定的池快照，再用 weight_values 覆盖。
+        self.native_stats = mount_stats_init()
+        # G4 原生权重挂载：显式 native_weights 参数 > pack.native_source / manifest.native_source。
+        native_desc = None
+        if self.pack is not None and self.pack.native_mounted:
+            native_desc = self.pack.native_source
+        if native_weights:
+            native_desc = {"path": os.path.abspath(native_weights), "format": None, "override": True}
+        elif native_desc is None and self.manifest.get("native_source"):
+            ns = self.manifest["native_source"]
+            if isinstance(ns, str):
+                ns = {"path": ns}
+            native_desc = dict(ns)
+
+        # 权重池来源：原生权重挂载 > manifest/显式池快照 > weight_values。
         pool_path = pool_file
         if pool_path is None and self.manifest.get("pool"):
             pool_path = os.path.join(self.base_dir, self.manifest["pool"])
         filled = False
-        if pool_path and os.path.exists(pool_path) and self.pool_bytes > 0:
+        use_native = bool(native_desc) and self.pool_bytes > 0 and (
+            native_weights is not None
+            or (self.pack is not None and self.pack.native_mounted)
+            or not (pool_path and os.path.exists(pool_path))
+        )
+        if use_native:
+            npath = resolve_native_path(native_desc["path"], self.base_dir)
+            self._fill_pool_from_native(npath, native_desc)
+            filled = True
+        elif pool_path and os.path.exists(pool_path) and self.pool_bytes > 0:
             expected = os.path.getsize(pool_path)
             if expected != self.pool_bytes:
                 raise ValueError(
@@ -118,6 +142,8 @@ class DynamicModelRuntime:
                         raise IOError(f"权重池读取不足 {got}/{self.pool_bytes}")
                     got += r
             mv.release()
+            self.native_stats["pool_source"] = "file"
+            self.native_stats["native_path"] = os.path.abspath(pool_path)
             filled = True
         if weight_values:
             self._apply_weight_values(weight_values)
@@ -128,11 +154,13 @@ class DynamicModelRuntime:
                     raise ValueError(
                         f"没有权重池文件，且 weight_values 缺少 {len(missing)} 个权重，例如 {missing[:3]}"
                     )
+            if self.native_stats["pool_source"] is None:
+                self.native_stats["pool_source"] = "weight_values"
             filled = True
         if self.pool_bytes > 0 and not filled:
             if not allow_missing_weights:
                 raise FileNotFoundError(
-                    f"缺少权重池文件 {pool_path}，也没有提供 weight_values"
+                    f"缺少权重池文件 {pool_path}，也没有提供 weight_values 或可挂载的原生权重"
                 )
         self.pool_load_s = time.perf_counter() - t0
 
@@ -152,6 +180,83 @@ class DynamicModelRuntime:
     @property
     def weight_names(self) -> list[str]:
         return list(self._weight_refs)
+
+    def _fill_pool_from_native(self, native_path: str, native_desc: dict | None = None) -> dict:
+        """G4：从原生权重文件直接灌入共享 DRAM 池（不落 weights.bin / 不整份复制）。
+
+        同 dtype 权重走 memcpy 直拷（源只读 mmap/raw_data 视图 -> 池）；需要
+        f32→f16、bf16 解码、GGUF 量化反量化或 3×3 空间转置的权重按张量逐个
+        处理，峰值额外内存只有一个张量。
+        """
+        from .native_weights import NativeWeightSource, mount_stats_init, source_name_for_weight
+
+        st = mount_stats_init()
+        t0 = time.perf_counter()
+        src = NativeWeightSource(native_path)
+        st["pool_source"] = "native"
+        st["native_path"] = src.path
+        st["native_format"] = src.fmt
+        desc = native_desc or {}
+        ns = self.manifest.get("native_source") if isinstance(self.manifest.get("native_source"), dict) else {}
+        src_meta = self.manifest.get("source") or {}
+        default_transform = desc.get("transform") or ns.get("transform")
+        if default_transform is None and (desc.get("spatial_transpose_3x3") or ns.get("spatial_transpose_3x3")
+                                          or src_meta.get("spatial_transpose_3x3")):
+            default_transform = "spatial_transpose_3x3"
+        seen: set[tuple] = set()
+        try:
+            for seg in self.manifest["segments"]:
+                for w in seg.get("weights", []):
+                    key = (w.get("name"), int(w.get("offset", 0)), int(w.get("nbytes", 0)))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    sname = source_name_for_weight(w)
+                    if sname not in src:
+                        raise KeyError(
+                            f"挂载权重 {w.get('name')!r} 在原生文件 {src.path} 中找不到张量 {sname!r}"
+                        )
+                    off, nb = int(w.get("offset", 0)), int(w.get("nbytes", 0))
+                    shape = tuple(int(x) for x in (w.get("shape") or []))
+                    dtype_name = str(w.get("dtype") or self.weight_dtype)
+                    transform = w.get("native_transform") or default_transform
+                    if dtype_name == "bfloat16":
+                        from .weight_codec import f32_to_bf16_u16
+
+                        tmp = np.empty(shape, dtype=np.float32)
+                        stat = src.write_into(sname, tmp, transform=transform)
+                        dst = self.pool.array[off:off + nb].view(np.uint16).reshape(shape)
+                        dst[...] = f32_to_bf16_u16(tmp)
+                        stat["direct"] = False
+                    elif dtype_name == "int8" and "scale_offset" not in w:
+                        dst = self.pool.array[off:off + nb].view(np.int8).reshape(shape)
+                        stat = src.write_into(sname, dst, transform=transform)
+                    elif dtype_name in ("float16", "float32"):
+                        np_dt = np.float16 if dtype_name == "float16" else np.float32
+                        n_elem = int(np.prod(shape)) if shape else 1
+                        if nb != n_elem * np.dtype(np_dt).itemsize:
+                            raise ValueError(
+                                f"挂载权重 {w.get('name')!r} 池条目字节数 {nb} 与 {dtype_name} 布局不符"
+                            )
+                        dst = self.pool.array[off:off + nb].view(np_dt).reshape(shape)
+                        stat = src.write_into(sname, dst, transform=transform)
+                    else:
+                        raise ValueError(
+                            f"挂载权重 {w.get('name')!r} 的 dtype {dtype_name!r} 暂不支持直接灌池"
+                        )
+                    st["native_weights"] += 1
+                    if stat.get("direct"):
+                        st["native_direct_weights"] += 1
+                        st["native_direct_bytes"] += int(stat["bytes"])
+                    else:
+                        st["native_converted_weights"] += 1
+                        st["native_converted_bytes"] += int(stat["bytes"])
+                        st["native_peak_temp_bytes"] = max(st["native_peak_temp_bytes"], nb)
+        finally:
+            src.close()
+        st["native_fill_s"] = time.perf_counter() - t0
+        self.native_stats.update(st)
+        return st
 
     def _apply_weight_values(self, values: dict) -> int:
         written = 0
@@ -392,6 +497,11 @@ class DynamicModelRuntime:
     def close(self) -> None:
         if self._closed:
             return
+        if self.pack is not None and hasattr(self.pack, "close_native"):
+            try:
+                self.pack.close_native()
+            except Exception:  # noqa: BLE001
+                pass
         for g in list(self._graphs.values()):
             try:
                 g.close()

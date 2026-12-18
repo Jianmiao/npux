@@ -126,6 +126,21 @@ class IRSegmentExecutor(SegmentExecutor):
         weights = seg.get("weights") or []
         if not weights:
             return
+        if self.pack.native_mounted:
+            # G4：挂载型 pack 没有 weights.bin，直接从原生权重文件读取（与 NPU 同一份来源）
+            for w in weights:
+                orig = w.get("input", w.get("name"))
+                if not orig:
+                    continue
+                try:
+                    graph.weights[orig] = np.ascontiguousarray(
+                        self.pack.read_weight_entry(w)
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    raise IRSegmentError(
+                        f"segment {seg.get('name')!r} 原生权重 {orig!r} 加载失败：{exc}"
+                    ) from exc
+            return
         pool_path = self.pack.pool_path
         if not pool_path or not os.path.isfile(pool_path):
             if self.pack.runtime_filled:

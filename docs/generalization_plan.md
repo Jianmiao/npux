@@ -35,8 +35,9 @@
 - 内容：修复 shape 链常量折叠残留（Swin-T 的 `Concat_5`/`Reshape_4` 未折成常量、输出残留 `-1`、stage2 推成 0×0）；支持常见动态维（batch、序列长度）；为 If/Loop/Scan 等控制流提供显式拒绝 + 切段回退路径。
 - 验收：Swin-T 整图导出并执行不报 shape 错；动态 batch/seq 用例通过；带控制流模型不崩溃且明确记录回退策略。
 
-## G4 权重入口直接化（不重打包、不额外复制）
+## G4 权重入口直接化（不重打包、不额外复制）✅ 2026-12-18 完成
 
+- 状态：`NativeWeightSource` 支持 ONNX / safetensors / pth / gguf 原地挂载；挂载型导出无 `weights.bin`；`DynamicModelRuntime(native_weights=...)` / `WeightPack.mount_native()` / `IRSegmentExecutor` 均可直接读原生文件；`native_stats` 记录直拷/转换字节与峰值临时内存。实测 mobilenetv2（ONNX）挂载导出 2.63s、init 0.09s、无 6.98MB weights.bin、vs ReferenceEvaluator cos=0.99999153；SDXL（safetensors）1672 权重/5.12GB、init 4.55s、直拷 1632 个/4.48GB、抽查 3 个权重 exact；Qwen3.5-4B GGUF（q4_k+f32 真实张量）挂载子图 init 0.83s、cos=0.99999992，NPU vs GPU(XPU) 共用池 maxabs=6.1e-5/cos=0.99999999965。新增 `tests/test_g4_native_mount.py` 4 项，全量 `pytest tests` **115 passed**；详录 `docs/g4_native_weights_2026-12-18.md`。
 - 内容：原生权重文件（ONNX / safetensors / pth / gguf）直接挂载进 WeightPack/运行时，支持直接引用原始权重缓冲，不再强制由导出器重写成 pack；NPU 与 GPU 读到的是同一份内存里的原始权重，零复制。
 - 验收：mobilenetv2、SDXL、LLM 三类真实权重可原地加载；NPU+GPU 共用同一权重缓冲（峰值内存增量≈0，无整份副本）；记录加载耗时与内存对比。
 

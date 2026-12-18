@@ -102,8 +102,17 @@ def build_dynamic_graph(
     extra_metadata: dict | None = None,
     extract_int8: bool = False,
     softmax_div_min_key: int | None = None,
+    native_source: str | None = None,
+    native_names: set[str] | None = None,
+    native_transform: str | None = None,
+    native_format: str | None = None,
 ) -> dict:
-    """导出一个原生 IR segment：``<name>.blob + weights.bin + graph.json + manifest.json``。"""
+    """导出一个原生 IR segment。
+
+    默认写 ``<name>.blob + weights.bin + graph.json + manifest.json``（自包含 pack）。
+    传 ``native_source``（G4）时只导出 blob + graph.json + 挂载型 manifest：
+    权重不写 ``weights.bin``，运行时直接从该原生文件灌入共享 DRAM 池。
+    """
     if weight_dtype not in ("float16", "float32"):
         raise ValueError(f"weight_dtype 只支持 float16/float32，收到 {weight_dtype!r}")
     t0 = time.perf_counter()
@@ -126,28 +135,39 @@ def build_dynamic_graph(
     input_meta = [_tensor_meta(t, weight_dtype) for t in graph.inputs]
     output_meta = [_tensor_meta(t, weight_dtype) for t in graph.outputs]
 
+    write_pool = native_source is None
     extracted = []
-    pool = bytearray()
+    pool = bytearray() if write_pool else None
+    pool_cursor = 0
     kept_weights = {}
     skipped = []
     const_names = _compile_time_constant_names(graph)
     int8_count = 0
     for wname, raw in graph.weights.items():
         arr = np.asarray(raw)
+        # G4 挂载型：原文件里不存在的常量（如折叠产生的常量）留在图谱常量里
+        if (not write_pool and native_names is not None
+                and wname not in native_names):
+            kept_weights[wname] = arr
+            skipped.append(wname)
+            continue
         if not np.issubdtype(arr.dtype, np.floating):
             if (extract_int8 and arr.dtype == np.int8 and wname not in const_names
                     and arr.size >= int(min_weight_elems)):
                 w8 = np.ascontiguousarray(arr, dtype=np.int8)
-                off = align_up(len(pool), ALIGN)
-                if off > len(pool):
-                    pool.extend(b"\x00" * (off - len(pool)))
-                data = w8.tobytes()
-                pool.extend(data)
+                off = align_up(pool_cursor, ALIGN)
+                nbytes8 = int(w8.nbytes)
+                pool_cursor = off + nbytes8
+                if pool is not None:
+                    if off > len(pool):
+                        pool.extend(b"\x00" * (off - len(pool)))
+                    pool.extend(w8.tobytes())
+                data_len = nbytes8
                 extracted.append({
                     "name": wname,
                     "shape": [int(x) for x in arr.shape],
                     "offset": int(off),
-                    "nbytes": int(len(data)),
+                    "nbytes": int(data_len),
                     "dtype": "int8",
                     "source_dtype": str(arr.dtype).replace("torch.", ""),
                     "source_shape": [int(x) for x in arr.shape],
@@ -166,24 +186,30 @@ def build_dynamic_graph(
         w = np.ascontiguousarray(arr, dtype=np_dtype)
         if w.dtype == np.float16 and not np.all(np.isfinite(w)):
             log(f"[dyn] 警告：权重 {wname} 转 {weight_dtype} 后含非有限值")
-        off = align_up(len(pool), ALIGN)
-        if off > len(pool):
-            pool.extend(b"\x00" * (off - len(pool)))
-        data = w.tobytes()
-        pool.extend(data)
+        off = align_up(pool_cursor, ALIGN)
+        nbytes_w = int(w.nbytes)
+        pool_cursor = off + nbytes_w
+        if pool is not None:
+            if off > len(pool):
+                pool.extend(b"\x00" * (off - len(pool)))
+            pool.extend(w.tobytes())
         extracted.append({
             "name": wname,
             "shape": [int(x) for x in arr.shape],
             "offset": int(off),
-            "nbytes": int(len(data)),
+            "nbytes": int(nbytes_w),
             "dtype": weight_dtype,
             "source_dtype": str(arr.dtype).replace("torch.", ""),
             "source_shape": [int(x) for x in arr.shape],
         })
     if not extracted:
         raise ValueError(f"{name}: 没有可抽取的浮点或 int8 权重")
-    if len(pool) < ALIGN:
-        pool.extend(b"\x00" * (ALIGN - len(pool)))
+    if write_pool:
+        if len(pool) < ALIGN:
+            pool.extend(b"\x00" * (ALIGN - len(pool)))
+        pool_size = len(pool)
+    else:
+        pool_size = pool_cursor if pool_cursor >= ALIGN else ALIGN
 
     extracted_names = {w["name"] for w in extracted}
     # 抽出的权重要变成 blob 的动态输入；未被抽取的常量保留在 IR 常量表里。
@@ -212,8 +238,9 @@ def build_dynamic_graph(
     t_extract = time.perf_counter() - t0
     log(
         f"[dyn] {name}: 抽取 {len(extracted)} 个权重（int8 {int8_count} 个） "
-        f"({sum(w['nbytes'] for w in extracted)/1e6:.2f} MB, 池 {len(pool)/1e6:.2f} MB, "
-        f"保留常量 {len(kept_weights)} 个), {t_extract:.2f}s"
+        f"({sum(w['nbytes'] for w in extracted)/1e6:.2f} MB, 池 {pool_size/1e6:.2f} MB"
+        + ("" if write_pool else " [native 挂载，不写 weights.bin]")
+        + f", 保留常量 {len(kept_weights)} 个), {t_extract:.2f}s"
     )
 
     # 编译无权重动态 blob（VCL 直编，不经 OpenVINO runtime）。
@@ -238,11 +265,12 @@ def build_dynamic_graph(
     os.replace(tmp, blob_path)
     t_compile = time.perf_counter() - t1
 
-    pool_path = os.path.join(out_dir, "weights.bin")
-    tmp = pool_path + ".tmp"
-    with open(tmp, "wb") as f:
-        f.write(pool)
-    os.replace(tmp, pool_path)
+    if write_pool:
+        pool_path = os.path.join(out_dir, "weights.bin")
+        tmp = pool_path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(pool)
+        os.replace(tmp, pool_path)
 
     metadata = {
         "source_format": "npux-ir",
@@ -260,8 +288,20 @@ def build_dynamic_graph(
         metadata["num_int8_weights"] = int8_count
     if softmax_div_stats is not None:
         metadata["softmax_div"] = softmax_div_stats
+    if not write_pool:
+        metadata["native_mount"] = True
+        metadata["pool_written"] = False
     if extra_metadata:
         metadata.update(extra_metadata)
+
+    native_desc = None
+    if not write_pool:
+        native_desc = {
+            "path": os.path.abspath(native_source),
+            "format": native_format or os.path.splitext(native_source)[1].lower().lstrip("."),
+            "tensor_count": len(native_names) if native_names is not None else None,
+            "transform": native_transform,
+        }
 
     manifest = {
         "manifest_version": MANIFEST_VERSION,
@@ -269,8 +309,8 @@ def build_dynamic_graph(
         "kind": kind,
         "align": ALIGN,
         "weight_dtype": weight_dtype,
-        "pool": "weights.bin",
-        "pool_bytes": len(pool),
+        "pool": "weights.bin" if write_pool else None,
+        "pool_bytes": int(pool_size),
         "total_weight_bytes": int(sum(w["nbytes"] for w in extracted)),
         "segments": [
             {
@@ -288,6 +328,8 @@ def build_dynamic_graph(
         ],
         "metadata": metadata,
     }
+    if native_desc is not None:
+        manifest["native_source"] = native_desc
     manifest_path = os.path.join(out_dir, "manifest.json")
     save_manifest(manifest, manifest_path)
     log(
@@ -305,8 +347,13 @@ def build_dynamic_onnx(
     keep_initializers=(),
     save_dynamic_onnx: bool = False,
     log=print,
+    mount_native: bool = False,
 ) -> dict:
-    """可选 ONNX 导入适配器：ONNX → NPUX IR → 动态 segment（不是运行依赖）。"""
+    """可选 ONNX 导入适配器：ONNX → NPUX IR → 动态 segment（不是运行依赖）。
+
+    ``mount_native=True``（G4）：权重不从导出器重写 weights.bin，manifest 记
+    ``native_source`` 指向原始 ONNX 文件，运行时直接读 initializer 缓冲灌共享池。
+    """
     from ..frontend.onnx_frontend import OnnxFrontend
 
     onnx_path = os.path.abspath(onnx_path)
@@ -316,11 +363,23 @@ def build_dynamic_onnx(
         "source_onnx_bytes": os.path.getsize(onnx_path),
         "dynamic_onnx": None,
     }
+    native_names = None
+    if mount_native:
+        from .native_weights import NativeWeightSource
+
+        src = NativeWeightSource(onnx_path)
+        try:
+            native_names = set(src.names)
+        finally:
+            src.close()
     return build_dynamic_graph(
         graph, out_dir, name=name or Path(onnx_path).stem,
         weight_dtype=weight_dtype, min_weight_elems=min_weight_elems,
         keep_initializers=keep_initializers, log=log,
         kind="onnx-dynamic", extra_metadata=meta,
+        native_source=onnx_path if mount_native else None,
+        native_names=native_names,
+        native_format="onnx" if mount_native else None,
     )
 
 

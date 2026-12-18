@@ -101,6 +101,9 @@ def _fingerprint(manifest: dict) -> str:
     h = hashlib.sha256()
     h.update(str(manifest.get("weight_dtype", "")).encode())
     h.update(str(manifest.get("pool_bytes", 0)).encode())
+    ns = manifest.get("native_source")
+    if isinstance(ns, dict):
+        h.update(("native:" + str(ns.get("path", "")) + ":" + str(ns.get("format", ""))).encode())
     for seg in manifest.get("segments", []):
         h.update(str(seg.get("name", "")).encode())
         h.update(str(seg.get("blob_bytes", 0)).encode())
@@ -166,11 +169,19 @@ def build_weightpack(
                 f"权重池大小不匹配：manifest pool_bytes={pool_bytes}，文件 {actual}（{pool_src_abs}）"
             )
         pack["runtime_filled"] = False
+    elif pool_bytes > 0 and m.get("native_source"):
+        # G4 挂载型：权重不重打包，pool 为 None，native_source 指向原始权重文件
+        pack["pool"] = None
+        pack["runtime_filled"] = False
+        ns = dict(m["native_source"]) if isinstance(m["native_source"], dict) else {"path": str(m["native_source"])}
+        if ns.get("path") and not os.path.isabs(str(ns["path"])):
+            ns["path"] = os.path.abspath(os.path.join(base_dir, str(ns["path"])))
+        pack["native_source"] = ns
     elif pool_bytes > 0:
         if not allow_missing_pool:
             raise FileNotFoundError(
                 f"manifest 声明 pool_bytes={pool_bytes} 但没有权重池文件（pool={pool_field!r}）；"
-                "运行时灌池模型请传 allow_missing_pool=True"
+                "运行时灌池模型请传 allow_missing_pool=True 或改用 native_source 挂载"
             )
         pack["pool"] = None
         pack["runtime_filled"] = True
@@ -265,6 +276,9 @@ class WeightPack:
         self.data = data
         self.base_dir = os.path.abspath(base_dir)
         self.pack_path = os.path.abspath(pack_path) if pack_path else None
+        # 原生权重挂载覆盖（G4）：不必改 pack.json，即可指定 safetensors/onnx/gguf/pth 来源
+        self._native_override: str | None = None
+        self._native_cache: dict[str, object] = {}
 
     # ------------------------------------------------------------------ 读取
     @classmethod
@@ -306,6 +320,58 @@ class WeightPack:
     def runtime_filled(self) -> bool:
         return bool(self.data.get("runtime_filled", False))
 
+    def mount_native(self, path: str) -> "WeightPack":
+        """G4：把原生权重文件（onnx/safetensors/pth/gguf）挂到本 pack 上。
+
+        不修改 pack.json，不重打包；运行时直接从该文件读取权重灌入共享 DRAM 池。
+        """
+        p = os.path.abspath(path)
+        if not os.path.isfile(p):
+            raise FileNotFoundError(f"原生权重文件不存在：{p}")
+        self._native_override = p
+        return self
+
+    @property
+    def native_source(self) -> dict | None:
+        """原生权重来源描述；未挂载返回 None。"""
+        if self._native_override:
+            fmt = os.path.splitext(self._native_override)[1].lower().lstrip(".")
+            fmt = {"sft": "safetensors", "pt": "pth", "ckpt": "pth"}.get(fmt, fmt)
+            return {
+                "format": fmt,
+                "path": self._native_override,
+                "mounted_runtime_override": True,
+            }
+        ns = self.data.get("native_source")
+        if not ns:
+            return None
+        if isinstance(ns, str):
+            ns = {"format": os.path.splitext(ns)[1].lower().lstrip("."), "path": ns}
+        return dict(ns)
+
+    @property
+    def native_mounted(self) -> bool:
+        return self.native_source is not None
+
+    def native_source_path(self) -> str | None:
+        ns = self.native_source
+        if not ns or not ns.get("path"):
+            return None
+        p = str(ns["path"])
+        return p if os.path.isabs(p) else os.path.abspath(os.path.join(self.base_dir, p))
+
+    def native_transform_for(self, w: dict):
+        """单个权重条目是否需要挂载期布局变换（如 SDXL 3x3 空间转置）。"""
+        if w.get("native_transform"):
+            return w["native_transform"]
+        ns = self.native_source or {}
+        if ns.get("transform"):
+            return ns["transform"]
+        src = self.data.get("source") or {}
+        if ns.get("spatial_transpose_3x3") or src.get("spatial_transpose_3x3"):
+            return "spatial_transpose_3x3"
+        return None
+
     @property
     def segments(self) -> list[dict]:
         return list(self.data.get("segments") or [])
@@ -334,8 +400,12 @@ class WeightPack:
             sz = os.path.getsize(pp)
             if sz != pool_bytes:
                 raise WeightPackError(f"权重池大小不匹配：pack pool_bytes={pool_bytes}，文件={sz}")
-        if pool_bytes > 0 and not pool_rel and not self.runtime_filled:
-            raise WeightPackError("pool_bytes>0 但没有 pool 文件，也未标记 runtime_filled")
+        if pool_bytes > 0 and not pool_rel and not self.runtime_filled and not self.native_mounted:
+            raise WeightPackError("pool_bytes>0 但没有 pool 文件，也未标记 runtime_filled 或 native_source")
+        if self.native_mounted and check_files:
+            nsp = self.native_source_path()
+            if not nsp or not os.path.isfile(nsp):
+                raise WeightPackError(f"native_source 权重文件缺失：{nsp}")
 
         n_tensors = 0
         seg_names = set()
@@ -413,6 +483,8 @@ class WeightPack:
             "pool_bytes": self.pool_bytes,
             "total_weight_bytes": int(d.get("total_weight_bytes", 0) or 0),
             "runtime_filled": self.runtime_filled,
+            "native_mounted": self.native_mounted,
+            "native_source": (self.native_source or {}).get("path") if self.native_mounted else None,
             "fingerprint": d.get("fingerprint"),
             "segments": [s.get("name") for s in self.segments],
             "num_segments": len(self.segments),
@@ -432,8 +504,58 @@ class WeightPack:
                     return w
         raise KeyError(f"WeightPack 里没有权重 {name!r}")
 
+    def _native_source_obj(self):
+        """缓存的 NativeWeightSource（保持 mmap/ONNX 缓冲生命周期以提供零拷贝视图）。"""
+        from .native_weights import NativeWeightSource
+
+        nsp = self.native_source_path()
+        if not nsp:
+            raise WeightPackError("该 WeightPack 未挂载原生权重来源")
+        obj = self._native_cache.get(nsp)
+        if obj is None:
+            obj = NativeWeightSource(nsp)
+            self._native_cache[nsp] = obj
+        return obj
+
+    def close_native(self) -> None:
+        for obj in list(self._native_cache.values()):
+            try:
+                obj.close()
+            except Exception:
+                pass
+        self._native_cache.clear()
+
+    def view_weight_entry(self, w: dict) -> np.ndarray:
+        """G4：从原生权重文件零拷贝读取单个条目（布局变换/dtype 转换时按张量转换）。"""
+        from .native_weights import source_name_for_weight
+
+        src = self._native_source_obj()
+        name = source_name_for_weight(w)
+        info = src.info(name)
+        shape = tuple(int(x) for x in (w.get("shape") or info["shape"]))
+        transform = self.native_transform_for(w)
+        expected = src.transformed_shape(info["shape"], transform)
+        if shape != expected:
+            raise WeightPackError(
+                f"挂载权重 {w.get('name')!r} 目标 shape {shape} 与原生 {name!r} "
+                f"shape {info['shape']}（变换后 {expected}）不一致"
+            )
+        target = str(w.get("dtype") or self.weight_dtype)
+        # int8 / bf16 语义与 _decode_entry_bytes 保持一致
+        if target in ("bfloat16", "bf16"):
+            arr = src.view(name, dtype="float32")
+        elif target == "int8" and "scale_offset" not in w:
+            arr = src.view(name, dtype="int8")
+        elif target == "int8":
+            arr = src.view(name, dtype="int8").astype(np.float32)
+        else:
+            arr = src.view(name, dtype=target)
+        return src._apply_transform(arr, transform)
+
     def read_weight_entry(self, w: dict, fp=None) -> np.ndarray:
         """读取并解码单个权重条目（f16/f32 原生，bf16/int8 还原为 f32）。"""
+        if self.native_mounted and (self._native_override or not self.pool_path):
+            return self.view_weight_entry(w)
         if self.runtime_filled or not self.pool_path:
             raise WeightPackError("runtime_filled 权重包的权重池在运行时才填充，无法静态读取")
         own = fp is None
