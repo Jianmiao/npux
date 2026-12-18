@@ -1,10 +1,10 @@
 """段级代价模型（S5）。
 
-标定数据来自 `bench/s5_cost_model.json`：每个模型按拓扑序等分 8 段，每段在三端各测
-30 次取中位数，另有整图三端实测做锚点。
+标定数据来自 `bench/s5_cost_model.json`：每个模型按拓扑序等分 8 段，每段在 NPU/CPU 各测
+30 次取中位数，另有整图实测做锚点。
 
 为什么必须用锚点缩放：段级测量天然高估。把图切成 8 段，每段都要单独编译、单独提交、
-算子融合全没了，所以段和远大于整图（resnet18 GPU 段和 7.08 ms，整图只有 1.26 ms）。
+算子融合全没了，所以段和远大于整图（resnet18 NPU 段和 7.08 ms，整图只有 1.26 ms）。
 直接拿段和做切分决策，会得出「切得越碎越慢」的结论，而那只是测量方式造成的。
 
 缩放方式：每台设备的段代价等比缩到整图实测
@@ -13,7 +13,7 @@
 缩放后 sum_i(cost_i,d) == full_us_d，于是「全选同一台设备」的预测值正好等于实测值，
 混合方案才有可比性。
 
-跨设备代价：S0-2 已经证明 NPU 侧 zeMemAllocHost 分配的内存 GPU/CPU 能直接读写（单向
+跨设备代价：S0-2 已经证明 NPU 侧 zeMemAllocHost 分配的内存 CPU/XPU 能直接读写（单向
 零拷贝），所以这里只算一次设备切换的固定开销，不含数据搬运。
 """
 
@@ -21,7 +21,7 @@ import json
 import os
 
 _DEFAULT_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "bench", "s5_cost_model.json")
-DEVICES = ("gpu", "npu", "cpu")
+DEVICES = ("npu", "cpu")
 
 
 class CostModel:

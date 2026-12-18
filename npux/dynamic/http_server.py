@@ -72,7 +72,7 @@ class PackService:
     """把 WeightPack + SegmentGraph + 后端 executor 封成线程内可调用的服务对象。
 
     HTTP handler 之外也可直接被其他 Python 服务/测试复用。
-    - 不传 executors 时按 plan 按需创建 NPU runtime 与 CPU/GPU IRSegmentExecutor；
+    - 不传 executors 时按 plan 按需创建 NPU runtime 与 CPU IRSegmentExecutor；
       只有 plan 真的用到 NPU 才打开 NPU runtime；
     - 默认 ``fallback="cpu"``：NPU 段执行失败时自动回退 CPU 自研 IR 执行（需 pack 含 IR 图）；
       传 ``fallback=None`` 可关闭。
@@ -104,8 +104,8 @@ class PackService:
         from .ir_executor import IRSegmentExecutor
 
         dev = str(dev).lower()
-        if dev not in ("cpu", "gpu"):
-            raise ValueError(f"PackService fallback/plan 只支持 cpu/gpu，收到 {dev!r}")
+        if dev != "cpu":
+            raise ValueError(f"PackService fallback/plan 只支持 cpu，收到 {dev!r}")
         if dev not in self._ir_execs:
             self._ir_execs[dev] = IRSegmentExecutor(self.pack, device=dev, log=self.log)
         return self._ir_execs[dev]
@@ -116,8 +116,8 @@ class PackService:
             return None
         if isinstance(fb, str):
             fdev = fb.lower()
-            if fdev not in ("cpu", "gpu"):
-                raise ValueError(f"fallback 只支持 cpu/gpu 或 executor，收到 {fb!r}")
+            if fdev != "cpu":
+                raise ValueError(f"fallback 只支持 cpu 或 executor，收到 {fb!r}")
             try:
                 return self._get_ir_exec(fdev)
             except Exception as exc:  # noqa: BLE001
@@ -138,8 +138,8 @@ class PackService:
                 self._owns_runtime = True
             ex_map["npu"] = NPUExecutor(self.runtime)
         for dev in sorted(needed - {"npu"}):
-            if dev not in ("cpu", "gpu"):
-                raise ValueError(f"RoutePlan 使用了未知设备 {dev!r}；可用：npu / cpu / gpu")
+            if dev != "cpu":
+                raise ValueError(f"RoutePlan 使用了未知设备 {dev!r}；可用：npu / cpu")
             ex_map[dev] = self._get_ir_exec(dev)
         return ex_map, self._resolve_fallback(plan)
 

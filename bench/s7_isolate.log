@@ -1,6 +1,0 @@
-[PASS] gemm 64x128x32  1.6s  RESULT max_abs=4.470e-08 shape=(64, 128) ok=True
-[PASS] gemv 1x1000x512  0.6s  RESULT max_abs=1.788e-07 shape=(1, 1000) ok=True
-[PASS] conv s2p1 1x8x16x16->16  0.3s  RESULT max_abs=1.341e-07 shape=(1, 16, 8, 8) ok=True
-[PASS] conv k7p3 1x3x28x28->8  0.4s  RESULT max_abs=3.576e-07 shape=(1, 8, 14, 14) ok=True
-[PASS] conv depthwise 1x8x12x12  0.3s  RESULT max_abs=2.980e-08 shape=(1, 8, 12, 12) ok=True
-[PASS] softmax 37x150  0.7s  RESULT max_abs=1.490e-08 shape=(37, 150) ok=True

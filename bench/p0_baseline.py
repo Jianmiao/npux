@@ -1,4 +1,4 @@
-"""P0-4：冻结回归基线（五模型 × 三端）。
+"""P0-4：冻结回归基线（五模型 × CPU/NPU）。
 
 做的事：
   1. CPU 结果当参考（与 numpy 实现同源，cos=1）
@@ -24,7 +24,7 @@ from npux.frontend.onnx_frontend import OnnxFrontend
 
 MODELS = ["resnet18", "mobilenetv2", "bert-base", "whisper-tiny-encoder",
           "qwen2.5-0.5b-prefill"]
-DEVS = ["cpu", "npu", "gpu"]
+DEVS = ["cpu", "npu"]
 
 
 def _feeds(g):

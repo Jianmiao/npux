@@ -3,7 +3,7 @@
 与 SDXL 专用 ``DynamicUNetRuntime`` 的区别：
 * 不假设段名（in4_tr/out1/mid 等）或固定 UNet 拓扑；
 * 段间连线由输出/输入张量名自动推导（也支持显式 graph inputs/outputs）；
-* 通过 ``SegmentExecutor`` 接口把 NPU / GPU / CPU / 测试 fake 后端解耦；
+* 通过 ``SegmentExecutor`` 接口把 NPU / CPU / 测试 fake 后端解耦；
 * ``RoutePlan`` 记录每段设备分配，后续接入代价模型即可自动生成切分方案。
 """
 
@@ -46,7 +46,7 @@ class NPUExecutor(SegmentExecutor):
 class CallableExecutor(SegmentExecutor):
     """函数式后端适配器：fn(segment_name, feeds) -> {out: ndarray}。
 
-    用于测试、CPU 参考实现，或把 GPU 侧自定义执行逻辑接进同一张 SegmentGraph。
+    用于测试、CPU 参考实现，或把自定义执行逻辑接进同一张 SegmentGraph。
     """
 
     def __init__(self, fn: Callable[[str, dict[str, np.ndarray]], dict[str, np.ndarray]],
@@ -75,7 +75,7 @@ class RoutePlan:
         if isinstance(obj, str):
             return cls(default=obj)
         if isinstance(obj, dict):
-            # 两种写法：{"default": "npu", "segments": {"a": "gpu"}} 或 {"segments": {...}}；
+            # 两种写法：{"default": "npu", "segments": {"a": "cpu"}} 或 {"segments": {...}}；
             # 也允许直接 {段名: 设备}（但含 default/segments 键时按完整格式解析）。
             if "default" in obj or "segments" in obj or "overrides" in obj:
                 ov = obj.get("overrides", obj.get("segments", {})) or {}
@@ -382,8 +382,8 @@ def open_pack_executors(pack, plan=None, *, fallback="cpu", executors=None,
             return None
         if isinstance(fallback, str):
             fdev = fallback.lower()
-            if fdev not in ("cpu", "gpu"):
-                raise ValueError(f"fallback 只支持 cpu/gpu 或 executor/mapping，收到 {fallback!r}")
+            if fdev != "cpu":
+                raise ValueError(f"fallback 只支持 cpu 或 executor/mapping，收到 {fallback!r}")
             try:
                 return _get_ir(fdev)
             except Exception as exc:  # noqa: BLE001
@@ -434,10 +434,10 @@ def open_pack_executors(pack, plan=None, *, fallback="cpu", executors=None,
                 else:
                     ex_map["npu"] = NPUExecutor(rt)
             for dev in sorted(needed - {"npu"}):
-                if dev not in ("cpu", "gpu"):
+                if dev != "cpu":
                     _close()
                     raise SegmentGraphError(
-                        f"RoutePlan 使用了未知设备 {dev!r}；可用：npu / cpu / gpu"
+                        f"RoutePlan 使用了未知设备 {dev!r}；可用：npu / cpu"
                     )
                 ex_map[dev] = _get_ir(dev)
             fb_obj = _resolve_fallback()
@@ -460,11 +460,11 @@ def run_pack(pack_path: str, feeds: Mapping[str, np.ndarray], *,
              log=print) -> tuple[dict[str, np.ndarray], dict]:
     """独立 CLI/脚本入口：加载 WeightPack → 按 RoutePlan 调度设备 → 执行全图。
 
-    - plan 默认 ``npu``；路由到 ``cpu``/``gpu`` 的段用 ``IRSegmentExecutor``
+    - plan 默认 ``npu``；路由到 ``cpu`` 的段用 ``IRSegmentExecutor``
       （从 pack 内保留的自研 IR 图执行，权重从权重池还原）；
     - ``fallback`` 默认 ``"cpu"``：NPU 段失败时自动回退到 CPU 自研 IR 执行；
       传 ``None``/``False`` 可关闭；
-    - 只有 plan 确实用到 ``npu`` 时才打开 NPU runtime，纯 CPU/GPU 计划不需要 NPU；
+    - 只有 plan 确实用到 ``npu`` 时才打开 NPU runtime，纯 CPU 计划不需要 NPU；
     - ``auto_profile=None``（默认）且 plan 为 auto 时，未知新模型若缺有效
       ``profile.json`` 会自动采集段耗时并缓存（指纹校验），无需用户手写配置；
       传 ``auto_profile=False`` 可关闭，传 ``True`` 强制尝试采集。

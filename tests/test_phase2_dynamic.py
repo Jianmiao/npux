@@ -1,4 +1,4 @@
-"""Phase 2 通用化：跨设备 DAG、自研 IR CPU/GPU 执行、回退与多段合并打包。
+"""Phase 2 通用化：跨设备 DAG、自研 IR CPU 执行、回退与多段合并打包。
 
 全程使用 npux.ir.Graph 与原生 IR JSON，不依赖 ONNX / OpenVINO / ONNX Runtime。
 """
@@ -17,15 +17,6 @@ from npux.ir import GraphBuilder
 from npux.ir.serialize import save_graph
 from npux.dynamic.multi_export import build_segment_pack
 from npux.dynamic.segment_graph import SegmentGraph, run_pack
-
-
-def _has_gpu() -> bool:
-    try:
-        from npux.backends.gpu import GpuBackend
-
-        return GpuBackend().available()
-    except Exception:  # noqa: BLE001
-        return False
 
 
 def _linear_graph(name, in_name, out_name, in_dim, out_dim, seed, relu=False):
@@ -103,7 +94,7 @@ def test_build_segment_pack_keeps_ir_and_merges_pool(tmp_path):
     assert graph.topo_order == ["seg_a", "seg_b"]
 
 
-def test_run_pack_cpu_gpu_and_mixed_plan(tmp_path):
+def test_run_pack_cpu_plan(tmp_path):
     pack, out_dir, params = _build_tiny_pack(tmp_path, name="pack_run")
     rng = np.random.default_rng(3)
     x = rng.standard_normal((1, 4)).astype(np.float32)
@@ -116,17 +107,6 @@ def test_run_pack_cpu_gpu_and_mixed_plan(tmp_path):
     assert all(r["device"] == "cpu" for r in rec)
     assert stats["devices"] == ["cpu"]
     np.testing.assert_allclose(out["y"], ref, atol=1e-4, rtol=1e-4)
-
-    if _has_gpu():
-        rec2: list[dict] = []
-        out2, stats2 = run_pack(
-            out_dir, {"x": x},
-            plan={"seg_a": "cpu", "seg_b": "gpu"},
-            record=rec2, fallback=None, log=lambda s: None,
-        )
-        assert [r["device"] for r in rec2] == ["cpu", "gpu"]
-        assert stats2["devices"] == ["cpu", "gpu"]
-        np.testing.assert_allclose(out2["y"], ref, atol=5e-3, rtol=5e-3)
 
 
 def test_segment_graph_fallback_records_error(tmp_path):

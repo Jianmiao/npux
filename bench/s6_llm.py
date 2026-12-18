@@ -13,7 +13,6 @@ import numpy as np
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
 from npux.backends.cpu import CpuCompiled
-from npux.backends.gpu import GpuBackend
 from npux.backends.npu import NpuBackend
 from npux.frontend.builders import llama
 from npux.frontend.builders import common as C
@@ -112,7 +111,7 @@ FULL_SAMPLE = 6          # 全量重算基线只采样这么多点：每个点�
 X = rng.standard_normal((1, PRE + N_DEC, H)).astype(np.float32)
 REF = ref_forward(CFG, SD, X)
 
-BACKENDS = {"cpu": None, "gpu": GpuBackend(), "npu": NpuBackend()}
+BACKENDS = {"cpu": None, "npu": NpuBackend()}
 rep = {"cfg": CFG, "buckets": list(BUCKETS), "prefill_len": PRE, "decode_steps": N_DEC,
        "devices": {}}
 

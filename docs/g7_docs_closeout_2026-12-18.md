@@ -1,5 +1,9 @@
 # G7：文档与对外收口
 
+> **后续清理说明（2026-12-18）**：本文保留 G7 当时的收口记录。随后按用户决定删除了自研 OpenCL GPU 后端
+> 与 QDQ 实验（含 `docs/qdq_int8_2026-12-18.md`），当前以 README / `docs/usage.md` 与
+> `docs/cleanup_gpu_qdq_2026-12-18.md` 为准：测试 **104 passed**，G6 **24/24 cells**。
+
 日期：2026-12-18 ｜ 环境：REDMIBOOKPRO14（Windows）
 
 ## 目标

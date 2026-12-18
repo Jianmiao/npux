@@ -1,4 +1,4 @@
-"""自研 IR segment 执行器：用 NPUX CPU / 自研 OpenCL GPU 后端执行 WeightPack 分段。
+"""自研 IR segment 执行器：用 NPUX CPU 执行器执行 WeightPack 分段。
 
 WeightPack 每个 segment 保存自研 IR 图（``ir/<safe>.json``），权重直接从 pack 的
 ``weights.bin`` 池按 manifest 的 offset/nbytes/shape/dtype 还原；不依赖 ONNX，
@@ -60,25 +60,23 @@ def _cast_semantic(arr, meta: dict):
 
 
 class IRSegmentExecutor(SegmentExecutor):
-    """在 CPU/GPU 上用 NPUX 自研后端执行 WeightPack 里的 IR segment。"""
+    """在 CPU 上用 NPUX 自研执行器执行 WeightPack 里的 IR segment。"""
 
     def __init__(self, pack: WeightPack | str, device: str = "cpu", *,
                  backend: str = "auto", providers=None, log=None):
         self.pack = pack if isinstance(pack, WeightPack) else WeightPack.load(pack)
         dev = str(device).lower()
-        if dev in ("xpu", "gpu", "gpu.0", "xpu:0"):
-            dev = "gpu"
-        elif dev in ("cpu", "host"):
+        if dev in ("cpu", "host"):
             dev = "cpu"
         else:
-            raise ValueError(f"IRSegmentExecutor 只支持 cpu/gpu，收到 {device!r}")
+            raise ValueError(f"IRSegmentExecutor 只支持 cpu，收到 {device!r}")
         self.device = dev
         self.name = dev
         self._log = log or (lambda _s: None)
         pref = str(backend).lower()
-        if pref not in ("auto", "npux", "cpu", "gpu"):
+        if pref not in ("auto", "npux", "cpu"):
             raise ValueError(
-                f"backend 只支持 auto/npux（收到 {backend!r}）；"
+                f"backend 只支持 auto/npux/cpu（收到 {backend!r}）；"
                 "OpenVINO / ONNX Runtime 已从执行路径移除"
             )
         self.backend_name: str | None = None
@@ -89,16 +87,9 @@ class IRSegmentExecutor(SegmentExecutor):
         self._probe_backend()
 
     def _probe_backend(self) -> None:
-        if self.device == "cpu":
-            from ..backends.cpu import CpuCompiled  # noqa: F401
+        from ..backends.cpu import CpuCompiled  # noqa: F401
 
-            self.backend_name = "npux-cpu"
-            return
-        from ..backends.gpu import GpuBackend
-
-        if not GpuBackend().available():
-            raise IRSegmentError("GPU segment 执行器不可用：自研 OpenCL GPU 后端未找到可用设备")
-        self.backend_name = "npux-gpu"
+        self.backend_name = "npux-cpu"
 
     def _segment_ir_path(self, seg: dict) -> str:
         rel = seg.get("ir")
@@ -145,7 +136,7 @@ class IRSegmentExecutor(SegmentExecutor):
         if not pool_path or not os.path.isfile(pool_path):
             if self.pack.runtime_filled:
                 raise IRSegmentError(
-                    f"segment {seg.get('name')!r} 的权重在运行时才灌池，CPU/GPU 回退不可用"
+                    f"segment {seg.get('name')!r} 的权重在运行时才灌池，CPU 回退不可用"
                 )
             raise IRSegmentError(f"权重池文件缺失：{pool_path}")
         with open(pool_path, "rb") as f:
@@ -179,7 +170,7 @@ class IRSegmentExecutor(SegmentExecutor):
                 np_dt = _WEIGHT_DTYPE.get(dtype_name)
                 if np_dt is None:
                     raise IRSegmentError(
-                        f"segment {seg.get('name')!r} 权重 {orig!r} 的 dtype {dtype_name!r} 不支持在 CPU/GPU 执行"
+                        f"segment {seg.get('name')!r} 权重 {orig!r} 的 dtype {dtype_name!r} 不支持在 CPU 执行"
                     )
                 f.seek(offset)
                 raw = f.read(nbytes)
@@ -235,14 +226,9 @@ class IRSegmentExecutor(SegmentExecutor):
             raise IRSegmentError(
                 f"IR 输出数不匹配：segment 元数据 {len(meta_out)}，图输出 {len(out_names)}"
             )
-        if self.device == "cpu":
-            from ..backends.cpu import CpuCompiled
+        from ..backends.cpu import CpuCompiled
 
-            compiled = CpuCompiled(graph, dict(graph.shapes))
-        else:
-            from ..backends.gpu import GpuBackend
-
-            compiled = GpuBackend().compile(graph, shapes=dict(graph.shapes))
+        compiled = CpuCompiled(graph, dict(graph.shapes))
         return {
             "backend": self.backend_name,
             "compiled": compiled,

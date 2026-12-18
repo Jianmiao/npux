@@ -88,21 +88,16 @@ class MultiSegCompiled:
 
 
 class Engine:
-    def __init__(self, enable=("npu", "gpu", "cpu")):
+    def __init__(self, enable=("npu", "cpu")):
         self.registry = Registry()
         self._load_backends(enable)
         self._compiled = {}
 
     def _load_backends(self, enable):
         from .backends.cpu import CpuBackend
-        from .backends.gpu import GpuBackend
-        from .backends.gpu.cl_backend import ClGpuBackend
         from .backends.npu import NpuBackend
 
-        # gpu_cl = 自研 OpenCL kernel 路径，和 gpu(OV plugin) 互斥；
-        # 默认 enable 不含它，需要显式开，避免影响 S4/S5 的既有基线。
-        factories = {"npu": NpuBackend, "gpu": GpuBackend,
-                     "gpu_cl": ClGpuBackend, "cpu": CpuBackend}
+        factories = {"npu": NpuBackend, "cpu": CpuBackend}
         for name in enable:
             f = factories.get(name)
             if f is None:
@@ -120,7 +115,7 @@ class Engine:
           union_ratio      —— 所有可用后端 supports() 的并集（声明能力）
           executable_ratio —— 只算 compile() 真的实现了的后端（实际能跑）
 
-        Npu/Gpu 的 compile 还是 NotImplementedError 时，后者才是诚实的数字。
+        Npu 的 compile 还是 NotImplementedError 时，后者才是诚实的数字。
         """
         total = len(graph)
         ops = graph.topo()
@@ -153,10 +148,6 @@ class Engine:
     def plan(self, graph, shapes=None):
         graph = graph.fold_identity()
         avail = self.registry.available()
-        for b in avail:
-            # 有些后端（gpu_cl）判断支撑性要看张量 dtype，切分前把整图挂给它
-            if hasattr(b, "attach"):
-                b.attach(graph)
         return partition(graph, avail, shapes)
 
     def backends(self):

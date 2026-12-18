@@ -409,14 +409,14 @@ class IrExporter:
             bshape[ax] = int(scale_raw.size)
             scale = scale_raw.reshape(bshape)
 
-        if xq in self._const_vals and os.environ.get("NPUX_KEEP_QDQ", "0") != "1":
+        if xq in self._const_vals:
             xqv = np.asarray(self._const_vals[xq], dtype=np.float32)
             folded = (xqv - float(zp)) * np.asarray(scale, dtype=np.float32)
             cn = self._const(f"{op.name}/dq", folded.astype(np.float32))
             self._alias_out(cn, op.outputs[0])
             return
 
-        qdq_wd = "float16" if os.environ.get("NPUX_QDQ_F16", "0") == "1" else self.weight_dtype
+        qdq_wd = self.weight_dtype
         dst_dt = {"float16": "f16", "float32": "f32", "bfloat16": "bf16"}.get(qdq_wd, "f16")
         cv1 = self._new_layer("Convert", f"{op.name}/cv1", data={"destination_type": dst_dt})
         self._bind_inputs(cv1, [xq])

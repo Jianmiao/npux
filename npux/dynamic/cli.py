@@ -379,7 +379,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--input", action="append", default=[], help="name=path.npy，可重复")
     p.add_argument("--out", default=None, help="单输出 .npy 文件或输出目录")
     p.add_argument("--plan", default=None, help="设备路由 JSON 文件/字符串/设备名（默认 npu）；传 auto 用代价模型自动选路")
-    p.add_argument("--fallback", default="cpu", choices=["cpu", "gpu", "none"],
+    p.add_argument("--fallback", default="cpu", choices=["cpu", "none"],
                    help="主设备失败时的回退（默认 cpu；none 关闭）")
     p.add_argument("--repeat", type=int, default=1)
     p.add_argument("--record-out", default=None)
@@ -409,7 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--plan", default=None)
-    p.add_argument("--fallback", default="cpu", choices=["cpu", "gpu", "none"],
+    p.add_argument("--fallback", default="cpu", choices=["cpu", "none"],
                    help="主设备失败时的回退（默认 cpu；none 关闭）")
     p.add_argument("--verbose", action="store_true")
     p.set_defaults(func=cmd_serve)

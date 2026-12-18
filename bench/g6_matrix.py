@@ -2,17 +2,16 @@
 
 矩阵三层（全部走真实执行，不用 mock 数据）：
   1. 基准模型 × 设备（ONNX 原生权重）：resnet18 / mobilenetv2 / bert-base /
-     whisper-tiny-encoder / qwen2.5-0.5b-prefill × CPU / NPU / GPU；
+     whisper-tiny-encoder / qwen2.5-0.5b-prefill × CPU / NPU；
      指标：cos / max_abs（对 CPU 参考）、时延 median/min、形状、NPU 覆盖率。
   2. 权重格式 × 设备组合（mobilenetv2 两段 pack，G4 原生挂载不落 weights.bin）：
-     ONNX / safetensors / pth / gguf × CPU / NPU / GPU / 混合（NPU+CPU）；
-     另跑 mobilenetv2_2seg 的 4 种混合设备组合。
-  3. 混合回退 / 缺口探针：abs_relu 自动混合（Abs 落 CPU）；GPU 对 Abs 的
-     显式不支持会原样记录成 expected_gap，不冒充通过。
+     ONNX / safetensors / pth / gguf × CPU / NPU / 混合（NPU+CPU）；
+     另跑 mobilenetv2_2seg 的 2 种混合设备组合。
+  3. 混合回退探针：abs_relu 自动混合（Abs 落 CPU，其余段落 NPU）。
 
 判据：
   · 任一模型/格式/设备 cell 执行失败、输出形状不一致、cos < 0.999 或非有限值 → 红；
-  · expected_fallback / expected_gap 只作为已知缺口记录，不冒充通过也不计红线；
+  · expected_fallback 只作为已知回退记录，不冒充通过也不计红线；
   · 退出码 0 表示矩阵全绿，1 表示有红线。
 
 用法：
@@ -50,8 +49,8 @@ warnings.filterwarnings("ignore", message="The given NumPy array is not writable
 BASELINE_JSON = os.path.join(ROOT, "bench", "baseline.json")
 MODEL_ORDER = ["resnet18", "mobilenetv2", "bert-base", "whisper-tiny-encoder",
                "qwen2.5-0.5b-prefill"]
-DEVICES = ("cpu", "npu", "gpu")
-PLAN_NAMES = ("cpu", "npu", "gpu", "mixed")
+DEVICES = ("cpu", "npu")
+PLAN_NAMES = ("cpu", "npu", "mixed")
 FORMATS = ("onnx", "safetensors", "pth", "gguf")
 COS_MIN = 0.999
 MOBILENET_PACK = os.path.join(ROOT, "artifacts", "packs", "mobilenetv2_2seg")
@@ -140,19 +139,6 @@ def feeds_for(name: str, baseline_models: dict) -> dict[str, np.ndarray]:
 def _clean_error(exc: BaseException) -> str:
     lines = [ln for ln in str(exc).strip().splitlines() if ln.strip()]
     return f"{type(exc).__name__}: {lines[-1][:300] if lines else ''}"
-
-
-def _extract_blocked_ops(msg: str) -> list[str]:
-    """从错误消息里抽取点名的算子，便于看矩阵直接定位。"""
-    ops = []
-    for pat in (r"不支持这些算子：\[(.*?)\]", r"不支持\s*(\w+)（", r"with type:\s*(\w+)",
-                r"算子\s+(\w+)"):
-        for m in re.finditer(pat, msg):
-            body = m.group(1)
-            for tok in re.findall(r"[A-Za-z][A-Za-z0-9_]*", body):
-                if tok not in ops:
-                    ops.append(tok)
-    return ops
 
 
 # --------------------------------------------------------------------------- 覆盖率
@@ -324,8 +310,7 @@ def run_mixed_cases(args, refs: dict[str, np.ndarray], out: dict) -> None:
                                "ok": False, "error": "pack 不是多段"}]
         return
     a, b = seg_names[0], seg_names[1]
-    plans = [("npu+cpu", a, "npu", b, "cpu"), ("npu+gpu", a, "npu", b, "gpu"),
-             ("gpu+cpu", a, "gpu", b, "cpu"), ("cpu+gpu", a, "cpu", b, "gpu")]
+    plans = [("npu+cpu", a, "npu", b, "cpu"), ("cpu+npu", a, "cpu", b, "npu")]
     for label, sa, da, sb, db in plans:
         plan = {"default": db, "segments": {sa: da, sb: db}}
         case = {"case": f"mobilenetv2_2seg/{label}", "model": "mobilenetv2",
@@ -460,7 +445,6 @@ def run_format_matrix(args, refs: dict[str, np.ndarray], out: dict,
     plans = {
         "cpu": "cpu",
         "npu": "npu",
-        "gpu": "gpu",
         "mixed": {"default": "cpu", "segments": {"mnet_a": "npu", "mnet_b": "cpu"}},
     }
     fmt_rows = []
@@ -569,32 +553,6 @@ def run_fallback_probes(args, out: dict) -> None:
                        "mode": "auto_mixed", "status": "fail", "ok": False,
                        "error": _clean_error(exc)})
 
-    # GPU 显式跑 Abs：应明确报不支持并点名算子（这是缺口定位样例，不是红线）
-    try:
-        m = nf.load(ABS_RELU_ONNX, device="gpu")
-        try:
-            y = np.asarray(list(m.run({"x": x}).values())[0])
-            cos, max_abs = cos_maxabs(y, ref)
-            ok = cos >= COS_MIN
-            probes.append({"probe": "abs_relu/gpu", "model": "abs_relu.onnx",
-                           "mode": "gpu_explicit", "status": "ok" if ok else "fail",
-                           "ok": bool(ok), "cos": round(cos, 8),
-                           "max_abs": round(max_abs, 8)})
-        finally:
-            m.close()
-    except Exception as exc:  # noqa: BLE001
-        msg = _clean_error(exc)
-        blocked = _extract_blocked_ops(msg)
-        expected = bool(blocked) or "ClUnsupported" in msg or "不支持" in msg
-        probes.append({
-            "probe": "abs_relu/gpu", "model": "abs_relu.onnx",
-            "mode": "gpu_explicit",
-            "status": "expected_gap" if expected else "fail",
-            "ok": False if not expected else None,
-            "known_gap": bool(expected), "blocked_ops": blocked,
-            "error": msg,
-            "note": "GPU 后端未实现 Abs；矩阵直接点名算子，后续按名补 kernel",
-        })
     out["fallback_probes"] = probes
 
 
@@ -732,8 +690,8 @@ def render_markdown(result: dict) -> str:
     lines.append("")
     lines.append("## 1. 基准模型 × 设备矩阵（ONNX）")
     lines.append("")
-    lines.append("| 模型 | NPU 层数/总层数 | 计算覆盖 | 缺口算子 | CPU | NPU | GPU |")
-    lines.append("|---|---:|---:|---|---|---|---|")
+    lines.append("| 模型 | NPU 层数/总层数 | 计算覆盖 | 缺口算子 | CPU | NPU |")
+    lines.append("|---|---:|---:|---|---|---|")
     for row in result.get("models", []):
         cov = row.get("coverage") or {}
         layers = f"{cov.get('layers_on_npu', '-')}/{cov.get('layers_total', '-')}"
@@ -742,8 +700,7 @@ def render_markdown(result: dict) -> str:
         gap = str(gap).replace("|", "/")[:50]
         devs = row.get("devices") or {}
         lines.append(f"| {row.get('model')} | {layers} | {comp} | {gap} | "
-                     f"{_cell_text(devs.get('cpu'))} | {_cell_text(devs.get('npu'))} | "
-                     f"{_cell_text(devs.get('gpu'))} |")
+                     f"{_cell_text(devs.get('cpu'))} | {_cell_text(devs.get('npu'))} |")
 
     mixed = result.get("mixed_cases") or []
     if mixed:
@@ -768,15 +725,15 @@ def render_markdown(result: dict) -> str:
         lines.append("")
         lines.append("## 3. 权重格式 × 设备组合（mobilenetv2_2seg 原生挂载，无 weights.bin）")
         lines.append("")
-        lines.append("| 格式 | 原生文件 | CPU | NPU | GPU | 混合(NPU+CPU) |")
-        lines.append("|---|---:|---|---|---|---|")
+        lines.append("| 格式 | 原生文件 | CPU | NPU | 混合(NPU+CPU) |")
+        lines.append("|---|---:|---|---|---|")
         for row in formats:
             cells = row.get("cells") or {}
             nbytes = (row.get("native") or {}).get("bytes")
             size = f"{nbytes / 1e6:.2f}MB" if nbytes else "-"
             lines.append(f"| {row.get('format')} | {size} | "
                          f"{_cell_text(cells.get('cpu'))} | {_cell_text(cells.get('npu'))} | "
-                         f"{_cell_text(cells.get('gpu'))} | {_cell_text(cells.get('mixed'))} |")
+                         f"{_cell_text(cells.get('mixed'))} |")
 
     probes = result.get("fallback_probes") or []
     if probes:
@@ -887,12 +844,12 @@ def main(argv: list[str] | None = None) -> int:
     for row in out.get("models", []):
         devs = row.get("devices") or {}
         print(f"  {row.get('model'):<26} cpu={_cell_text(devs.get('cpu')):<28} "
-              f"npu={_cell_text(devs.get('npu')):<28} gpu={_cell_text(devs.get('gpu'))}")
+              f"npu={_cell_text(devs.get('npu')):<28}")
     for row in out.get("formats", []):
         cells = row.get("cells") or {}
         print(f"  format {row.get('format'):<12} "
               f"cpu={_cell_text(cells.get('cpu')):<24} npu={_cell_text(cells.get('npu')):<24} "
-              f"gpu={_cell_text(cells.get('gpu')):<24} mixed={_cell_text(cells.get('mixed'))}")
+              f"mixed={_cell_text(cells.get('mixed'))}")
     print(f"  json={json_path}")
     print(f"  md={md_path}")
     if not s["green"]:

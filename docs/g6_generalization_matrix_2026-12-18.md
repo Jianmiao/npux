@@ -1,5 +1,9 @@
 # G6：泛化回归矩阵
 
+> **后续清理说明（2026-12-18）**：本文保留 G6 当时的验收记录（含当时仍存在的自研 OpenCL GPU 列）。
+> 随后按用户决定删除了自研 OpenCL GPU 后端与 QDQ 实验，当前 `bench/g6_matrix.py` 为 CPU/NPU 两设备矩阵
+> **24/24 cells ALL GREEN**（0 expected_gap、1 expected_fallback）；当前状态见 `docs/cleanup_gpu_qdq_2026-12-18.md`。
+
 日期：2026-12-18 ｜ 环境：REDMIBOOKPRO14（Windows / Intel Arc iGPU + Meteor Lake NPU）
 
 ## 目标

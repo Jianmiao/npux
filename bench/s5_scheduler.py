@@ -22,7 +22,6 @@ import numpy as np
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
 from npux.backends.cpu import CpuBackend, CpuCompiled
-from npux.backends.gpu import GpuBackend
 from npux.backends.npu import NpuBackend
 from npux.engine import MultiSegCompiled
 from npux.frontend.onnx_frontend import OnnxFrontend
@@ -33,8 +32,8 @@ MODELS = ["resnet18.onnx", "mobilenetv2.onnx", "bert-base.onnx",
           "whisper-tiny-encoder.onnx", "qwen2.5-0.5b-prefill.onnx"]
 rng = np.random.default_rng(79)
 
-cpu, gpu, npu = CpuBackend(), GpuBackend(), NpuBackend()
-BM = {b.name: b for b in (cpu, gpu, npu) if b.available()}
+cpu, npu = CpuBackend(), NpuBackend()
+BM = {b.name: b for b in (cpu, npu) if b.available()}
 print("backends:", {k: v.available() for k, v in BM.items()})
 cm = CostModel.load()
 
@@ -159,20 +158,16 @@ def run_pool(tag, assignment, seconds=3.0):
 for tag in MULTI_MODELS:
     n = 4
     rec = {}
-    base = run_pool(tag, ["gpu"] * n)
-    rec["all_gpu"] = {"streams": n, **base}
     if npu.available():
-        mix = ["gpu"] * (n // 2) + ["npu"] * (n - n // 2)
+        base = run_pool(tag, ["npu"] * n)
+        rec["all_npu"] = {"streams": n, **base}
+        mix = ["npu"] * (n // 2) + ["cpu"] * (n - n // 2)
         r = run_pool(tag, mix)
-        rec["gpu_npu"] = {"streams": n, "split": "gpu%d+npu%d" % (n // 2, n - n // 2),
-                          **r, "ratio_vs_all_gpu": round(r["ips"] / base["ips"], 3)}
-    r3 = run_pool(tag, ["gpu", "npu", "cpu", "gpu"])
-    rec["three_dev"] = {"streams": n, "split": "gpu+npu+cpu+gpu",
-                        **r3, "ratio_vs_all_gpu": round(r3["ips"] / base["ips"], 3)}
+        rec["npu_cpu"] = {"streams": n, "split": "npu%d+cpu%d" % (n // 2, n - n // 2),
+                          **r, "ratio_vs_all_npu": round(r["ips"] / base["ips"], 3)}
+        print(f"B {tag:<22} all-npu {base['ips']:.1f} ips | "
+              f"npu+cpu {r['ips']} ({rec['npu_cpu']['ratio_vs_all_npu']}x)")
     rep["multi_stream"][tag] = rec
-    print(f"B {tag:<22} all-gpu {base['ips']:.1f} ips | "
-          f"gpu+npu {rec.get('gpu_npu', {}).get('ips')} ({rec.get('gpu_npu', {}).get('ratio_vs_all_gpu')}x) | "
-          f"3dev {r3['ips']} ({rec['three_dev']['ratio_vs_all_gpu']}x)")
 
 p = os.path.join(ROOT, "bench", "s5_scheduler.json")
 json.dump(rep, open(p, "w", encoding="utf-8"), indent=2, ensure_ascii=False)

@@ -46,7 +46,7 @@ def _decode_entry_bytes(raw: bytes, w: dict, default_dtype: str, scale_raw: byte
         return decode_bf16(raw, shape)
     if dtype == "int8":
         if scale_raw is None:
-            # 原始 int8 权重（QDQ 图里的量化权重）：按 int8 语义返回，
+            # 原始 int8 权重（如外部 ONNX QDQ 模型的量化权重）：按 int8 语义返回，
             # 由图中的 DequantizeLinear 节点完成反量化。
             return np.frombuffer(raw, dtype=np.int8).reshape(shape).copy()
         return decode_int8(raw, shape, scale_raw, w.get("scale_shape"))
@@ -212,7 +212,7 @@ def build_weightpack(
                 f"与实际文件 {os.path.getsize(blob_abs)} 不一致"
             )
 
-    # 自研 IR 图结构：保留进 ir/<safe>.json，供 CPU/GPU IRSegmentExecutor
+    # 自研 IR 图结构：保留进 ir/<safe>.json，供 CPU IRSegmentExecutor
     # 直接还原 Graph 执行；不需要 ONNX，也不重复保存权重（权重从 pool 还原）。
     used_ir: set[str] = set()
     for i, seg in enumerate(pack.get("segments", [])):

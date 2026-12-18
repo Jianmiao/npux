@@ -7,7 +7,7 @@
 
 每段导出 ``blob + 权重 + graph.json``；多段权重按 256B 对齐合并到同一块池，权重名
 自动加 ``<segment>::`` 前缀避免跨段重名，blob 端口仍用原权重名（由 ``input`` 记录）。
-每段图结构保存到 ``ir/<safe>.json``，CPU/GPU 回退从池还原权重后直接执行自研 IR。
+每段图结构保存到 ``ir/<safe>.json``，CPU 回退从池还原权重后直接执行自研 IR。
 """
 
 from __future__ import annotations

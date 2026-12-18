@@ -205,15 +205,15 @@ def test_segment_graph_dag_and_route_plan():
             return {"z": feeds["h"] + feeds["x"]}
         raise AssertionError(seg)
 
-    def gpu_fn(seg, feeds):
+    def cpu_fn(seg, feeds):
         if seg == "seg_b":
             return {"y": feeds["h"] + 10.0}
         raise AssertionError(seg)
 
     rec = []
-    plan = RoutePlan.from_obj({"default": "npu", "segments": {"seg_b": "gpu"}})
+    plan = RoutePlan.from_obj({"default": "npu", "segments": {"seg_b": "cpu"}})
     outs = g.run(
-        {"npu": CallableExecutor(npu_fn, "npu"), "gpu": CallableExecutor(gpu_fn, "gpu")},
+        {"npu": CallableExecutor(npu_fn, "npu"), "cpu": CallableExecutor(cpu_fn, "cpu")},
         {"x": np.array([3.0], dtype=np.float32)},
         plan=plan,
         record=rec,
@@ -221,13 +221,13 @@ def test_segment_graph_dag_and_route_plan():
     np.testing.assert_allclose(outs["y"], [16.0])
     np.testing.assert_allclose(outs["z"], [9.0])
     assert [(r["segment"], r["device"]) for r in rec] == [
-        ("seg_a", "npu"), ("seg_c", "npu"), ("seg_b", "gpu")
+        ("seg_a", "npu"), ("seg_c", "npu"), ("seg_b", "cpu")
     ]
 
     # 逐段直派 executor（键都是段名）
     outs2 = g.run(
         {"seg_a": CallableExecutor(npu_fn, "a"),
-         "seg_b": CallableExecutor(gpu_fn, "b"),
+         "seg_b": CallableExecutor(cpu_fn, "b"),
          "seg_c": CallableExecutor(npu_fn, "c")},
         {"x": np.array([3.0], dtype=np.float32)},
     )
@@ -244,7 +244,7 @@ def test_segment_graph_dag_and_route_plan():
         SegmentGraph.from_manifest(cyc)
     with pytest.raises(SegmentGraphError, match="不存在"):
         g.run({"npu": CallableExecutor(npu_fn)}, {"x": np.array([1.0])},
-              plan={"segments": {"nope": "gpu"}})
+              plan={"segments": {"nope": "cpu"}})
     dup = {"segments": [
         {"name": "a", "inputs": ["x"], "outputs": ["out"]},
         {"name": "b", "inputs": ["x"], "outputs": ["out"]},

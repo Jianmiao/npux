@@ -126,7 +126,9 @@ cos / 延迟，跑一次出对比表，超阈值标红。
 
 **验收**：新脚本不允许自己 `perf_counter` 直接计时；harness 输出里带 loadavg 与双峰检测。
 
-### R8 GPU 自研冻结（对应 P8）— 已完成（gpu_cl opt-in）
+### R8 GPU 自研冻结（对应 P8）— 已完成（后续已删除）
+
+> 2026-12-18 清理：`gpu_cl` / `ClGpuBackend` 与 `npux/cl` 已整体删除，本项目自研执行后端只保留 NPU/CPU；SDXL GPU 并行分支走 PyTorch XPU。
 
 `ClGpuBackend` 保持 opt-in 默认关闭，文档标注「实验性、0.13–0.37×、不用于交付」。
 

@@ -4,7 +4,7 @@
   1. 声明自己支持哪些算子（决定切分器怎么切）
   2. 把一段子图编译成可执行对象并跑起来
 
-三个实现：npu（VCL + Level Zero）、gpu（自研 OpenCL 后端）、cpu（自研 numpy/torch 执行器）。
+两个实现：npu（VCL + Level Zero）、cpu（自研 numpy/torch 执行器）。
 """
 
 from abc import ABC, abstractmethod

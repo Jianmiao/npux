@@ -259,6 +259,9 @@ layout:    NCHW=0x01  NHWC=0x02  NCDHW=0x03  CHW=0x80  NC=0xC1  C=0x60
 
 ### 2.9 GPU 后端（S4，先封装 OV GPU plugin）
 
+> **2026-12-18 清理说明**：本节及后续 S4/S7 自研 OpenCL GPU 实现与 OV GPU plugin 封装均已删除；
+> 以下保留为历史架构记录。当前自研执行后端只有 NPU/CPU，SDXL 并行 GPU 分支使用 PyTorch XPU。
+
 只借 OV 的三个 Python 入口，不碰它自己的 IR 语义：
 
 ```

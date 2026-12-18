@@ -1,1 +1,0 @@
-{'cos_f16_vs_qdq': 0.9998979, 'max_abs': 0.375, 'f16_meta': {'blob_bytes': 302955264, 'weights_bytes': 302006528}, 'qdq_meta': {'blob_bytes': 152020736, 'weights_bytes': 151126656}}

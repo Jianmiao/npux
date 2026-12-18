@@ -5,7 +5,8 @@
 - 每个 segment 的 blob 不含权重常量，所有浮点权重都是 graph input；
 - 执行时把 graph input 直接绑到池内偏移（零拷贝），只喂激活；
 - WeightPack 负责把「架构/布局/dtype/分段」固化成可移植包；
-- SegmentGraph + SegmentExecutor/RoutePlan 负责把任意分段 DAG 调度到 NPU/GPU/CPU。
+- SegmentGraph + SegmentExecutor/RoutePlan 负责把任意分段 DAG 调度到 NPU/CPU
+  （SDXL ComfyUI 的 GPU 并行分支在插件层走 PyTorch XPU，不属于 NPUX 自研执行后端）。
 
 导出器按需惰性导入，只跑 runtime 的环境
 （如 ComfyUI python）不需要安装导出期依赖。

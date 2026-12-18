@@ -11,7 +11,7 @@
   空间转置）时才按张量逐个转换，峰值额外内存只有一个张量。
 * **一份 DRAM 池**：运行时把原生张量一次性灌入 ``zeMemAllocHost`` 共享池
   （同 dtype 走 memcpy 直拷；转换型按张量转换后写入），NPU 图零拷贝绑定池内
-  偏移，GPU/CPU 侧通过 ``weight_view()`` 读同一块池内存，不再有第二份全量副本。
+  偏移，CPU/XPU staging 侧通过 ``weight_view()`` 读同一块池内存，不再有第二份全量副本。
 """
 from __future__ import annotations
 

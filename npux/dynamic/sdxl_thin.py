@@ -12,7 +12,7 @@
 * 保留 ``run_prefix(stop_after=...)``，供 ComfyUI 的 NPU 前缀 + GPU 后缀
   混合模式复用同一张 DAG。
 
-之后接自研 IR/CPU/GPU 执行器或 RoutePlan 时，只需给 ``SDXLThinRuntime`` 换
+之后接自研 IR/CPU 执行器或 RoutePlan 时，只需给 ``SDXLThinRuntime`` 换
 executor，不需要 ComfyUI 节点感知段名和拓扑。
 """
 from __future__ import annotations

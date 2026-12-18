@@ -16,7 +16,7 @@ import os
 from dataclasses import dataclass, field
 
 NFIR_VERSION = 1
-BACKENDS = ("npu", "cpu", "gpu")
+BACKENDS = ("npu", "cpu")
 
 
 def _canonical(obj) -> str:

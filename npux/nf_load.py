@@ -207,12 +207,12 @@ def _graph_of(model_dir, kv, int8, gdir=None, compiled=None):
             prev_out = sid
 
     lp = os.path.join(root, "logits_proj_i8.onnx" if int8 else "logits_proj_f16.onnx")
-    segs.append(Segment("logits", len(segs), "gpu",
+    segs.append(Segment("logits", len(segs), "cpu",
                         [TensorSpec("xn", (1, 1, 2560))],
                         [TensorSpec("logits", (1, 1, 248320))],
-                        artifacts=[art(lp, "logits")], note="vocab GEMM，NPU 上收益低"))
+                        artifacts=[art(lp, "logits")], note="vocab GEMM，CPU 回退"))
     links.append(Link(prev_out, "logits", "hidden"))
-    verdicts.append(Verdict("logits", "gpu", "G1", "248320×2560 GEMM，NPU 调度开销大于收益"))
+    verdicts.append(Verdict("logits", "cpu", "G1", "248320×2560 GEMM，NPU 调度开销大于收益"))
 
     return NFGraph(
         name=name,
@@ -288,21 +288,18 @@ class _Cache:
         if dev_u in ("NPU",):
             from .backends.npu import NpuBackend
             cg = NpuBackend().compile(graph, shapes=dict(graph.shapes))
-        elif dev_u in ("GPU", "XPU"):
-            from .backends.gpu import GpuBackend
-            cg = GpuBackend().compile(graph, shapes=dict(graph.shapes))
         elif dev_u in ("CPU", "HOST"):
             from .backends.cpu import CpuCompiled
             cg = CpuCompiled(graph, dict(graph.shapes))
         else:
-            raise ValueError(f"nf_load 不支持的设备：{dev!r}（可用 NPU/GPU/CPU）")
+            raise ValueError(f"nf_load 不支持的设备：{dev!r}（可用 NPU/CPU）")
         net = _CompiledNet(cg, graph)
         if self.enabled:
             self._mem[ck] = net
         return net
 
 
-def load(path, kv=32, int8=True, dev="NPU", logits_dev="GPU",
+def load(path, kv=32, int8=True, dev="NPU", logits_dev="CPU",
          cache_dir=None, graphs_dir=None, cache=True, verbose=True):
     """统一入口：HF 目录 → Qwen3.5-4B decode；.onnx → 单图 NPU 编译。"""
     if os.path.isdir(path):

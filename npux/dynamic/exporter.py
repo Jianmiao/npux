@@ -2,7 +2,7 @@
 
 把 ``npux.ir.Graph`` 里的大浮点权重抽成动态 graph input，编译无权重 blob，
 并把权重按 256B 对齐写入 weights.bin 权重池；同时用自研 IR JSON
-（``graph.json``）保存图结构供 CPU/GPU 回退直接执行，不依赖 ONNX。
+（``graph.json``）保存图结构供 CPU 回退直接执行，不依赖 ONNX。
 
 ``build_dynamic_onnx`` 仅作为可选的外部模型导入适配器存在：外部模型本身是
 ``.onnx`` 时，用仓库内 ``OnnxFrontend`` 解析成 IR 后走同一条导出路径。
@@ -321,7 +321,7 @@ def build_dynamic_graph(
                 "outputs": output_meta,
                 "weights": extracted,
                 "lazy": False,
-                # 自研 IR 图结构（JSON），CPU/GPU 回退执行器直接读取，不需要 ONNX。
+                # 自研 IR 图结构（JSON），CPU 回退执行器直接读取，不需要 ONNX。
                 "ir": "graph.json",
                 "ir_bytes": os.path.getsize(graph_path),
             }

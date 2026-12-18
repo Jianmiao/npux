@@ -26,7 +26,6 @@ import numpy as np
 ROOT = r"E:\Intel NPU推理后端自建"
 sys.path.insert(0, ROOT)
 from npux.backends.cpu import CpuCompiled
-from npux.backends.gpu import GpuBackend
 from npux.backends.npu import NpuBackend
 from npux.frontend.onnx_frontend import OnnxFrontend
 from npux.ir import Graph, Op, Tensor
@@ -172,8 +171,8 @@ def bench_dev(backend, g, feed, n=30, warm=30):
         cg.close()
 
 
-gpu, npu = GpuBackend(), NpuBackend()
-print("GPU:", gpu.available(), "NPU:", npu.available())
+npu = NpuBackend()
+print("NPU:", npu.available())
 
 rep = {"segments_per_model": SEGMENTS, "models": {}}
 for fname in MODELS:
@@ -191,14 +190,14 @@ for fname in MODELS:
     rec = {"nodes": n, "identity_folded": idn, "segments": []}
 
     rec["full_us"] = {"cpu": round(bench_cpu(g, full_feed), 1)}
-    for name, be in (("gpu", gpu), ("npu", npu)):
+    for name, be in (("npu", npu),):
         if be.available():
             try:
                 rec["full_us"][name] = round(bench_dev(be, g, full_feed), 1)
             except Exception as e:
                 rec["full_us"][f"{name}_err"] = f"{type(e).__name__}: {str(e)[:70]}"
     print(f"  {tag:<14} ops={n:<5} FULL cpu={rec['full_us'].get('cpu')} "
-          f"gpu={rec['full_us'].get('gpu')} npu={rec['full_us'].get('npu')}")
+          f"npu={rec['full_us'].get('npu')}")
 
     for i in range(SEGMENTS):
         a, b = bounds[i], bounds[i + 1]
@@ -217,7 +216,7 @@ for fname in MODELS:
             s["cpu_us"] = round(bench_cpu(sub, feed), 1)
         except Exception as e:
             s["cpu_err"] = f"{type(e).__name__}: {str(e)[:70]}"
-        for name, be in (("gpu", gpu), ("npu", npu)):
+        for name, be in (("npu", npu),):
             if not be.available():
                 continue
             try:
@@ -226,7 +225,7 @@ for fname in MODELS:
                 s[f"{name}_err"] = f"{type(e).__name__}: {str(e)[:70]}"
         rec["segments"].append(s)
         print(f"  {tag:<14} seg{i} ops={b-a:<4} cpu={s.get('cpu_us')} "
-              f"gpu={s.get('gpu_us')} npu={s.get('npu_us')} "
+              f"npu={s.get('npu_us')} "
               f"{str(s.get('npu_err') or s.get('cpu_err') or '')[:40]}")
     rep["models"][tag] = rec
 

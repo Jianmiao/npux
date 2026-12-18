@@ -1,7 +1,7 @@
 # NPUX 通用化收尾计划（2026-12-18 制定）
 
 > 目标：把「主流结构能跑」推进到「任意模型、任意原始权重、任意场景都能走 NPUX 自研路径」，
-> 并且不偏离初衷：**运行路径不引入 OpenVINO；权重默认直接读取原始缓冲、与 GPU 共用，不重打包、不额外复制**。
+> 并且不偏离初衷：**运行路径不引入 OpenVINO；权重默认直接读取原始缓冲、不重打包、不额外复制**。
 > 本计划只列当前通用性上还没做完的事，按 G1 → G8 顺序推进；每项完成写入 `docs/roadmap.md` 并更新 `docs/goal.md`。
 
 ## 现状边界（制定计划时）
@@ -9,7 +9,7 @@
 - 已打通：自研 IR 导出 → 动态图构建 → WeightPack → RoutePlan/图切分多段混合路由 → NPU/CPU 执行。
 - 已验证：真实 mobilenetv2 整图、bert-base IR、LLM 通用 WeightPack + KV cache、合成 Attention (1,1,4,4096)、SDXL UNet 主要段 NPU+GPU 并行。
 - 未做完：SDXL `middle_block`/`up` 未上 NPU；长尾算子、动态 shape、控制流无系统验证；权重仍依赖导出器生成 pack；未 profile 新模型的自动路由误差偏大；缺统一泛化回归矩阵。
-- 支线说明：权重离线 QDQ（写一份 int8 副本）与「共用原始权重」初衷相悖，降级为可选实验，不占主线队列；激活量化只有在确认不新增权重副本且确有 int8 算力收益时再单独立项。
+- 支线清理：权重离线 QDQ（写一份 int8 副本）与「共用原始权重」初衷相悖，已按用户要求删除实验代码/文档/bench/测试；自研 OpenCL GPU 后端亦已删除，设备收敛为 CPU/NPU，SDXL 并行 GPU 分支保留 PyTorch XPU。
 
 ## G1 SDXL 全路径 NPU 覆盖（middle_block + up）✅ 2026-12-18 完成
 
@@ -53,14 +53,14 @@
 
 ## G6 泛化回归矩阵 ✅ 2026-12-18 完成
 
-- 状态：`bench/g6_matrix.py` 三层真执行矩阵，`--reps 3` 一次跑通 **35/35 cells ALL GREEN**（failed=0、expected_gaps=1、66.36s）：五基准模型 × CPU/NPU/GPU 精度全部 cos≥0.99998；`mobilenetv2_2seg` 4 种混合路由全绿；ONNX/safetensors/pth/gguf 原生挂载（无 weights.bin）× CPU/NPU/GPU/混合 16/16 全绿；`abs_relu` 自动回退与 GPU `Abs` 已知缺口探针可定位到算子名。GPU 后端补 `Identity` 实现与共享权重别名（whisper 39 个 Identity 直接别名常驻权重，修复后 cos=1.0）。新增 `tests/test_g6_matrix.py` 2 项，全量 `pytest tests` **121 passed**；详录 `docs/g6_generalization_matrix_2026-12-18.md`。
-- 内容：固化基准模型 × 权重格式 × 设备组合（CPU / NPU / GPU / 混合）的一键回归脚本与结果报表，覆盖精度（cos/maxabs）、覆盖率、时延、fallback 记录。
+- 状态（清理后当前）：`bench/g6_matrix.py` 两层设备真执行矩阵（CPU/NPU）当前跑通 **24/24 cells ALL GREEN**（failed=0、expected_gaps=0、expected_fallbacks=1）：五基准模型 × CPU/NPU 10/10 精度全绿；`mobilenetv2_2seg` 2 种 CPU/NPU 混合路由全绿；ONNX/safetensors/pth/gguf 原生挂载（无 weights.bin）× CPU/NPU/混合 12/12 全绿；`abs_relu` 自动回退探针记录 Abs 落 CPU。`tests/test_g6_matrix.py` 已更新为两设备判据，全量 `pytest tests` **104 passed**。详录 `docs/cleanup_gpu_qdq_2026-12-18.md`；最初 G6 验收记录保留在 `docs/g6_generalization_matrix_2026-12-18.md`（历史含已删除 GPU 列）。
+- 内容：固化基准模型 × 权重格式 × 设备组合（CPU / NPU / 混合）的一键回归脚本与结果报表，覆盖精度（cos/maxabs）、覆盖率、时延、fallback 记录。
 - 验收：矩阵全绿，输出一份可复跑的报表；新增模型/算子缺口的定位时间从人工排查缩短到看矩阵即可。
 
 ## G7 文档与对外收口 ✅ 2026-12-18 完成
 
-- 状态：新增 `docs/usage.md`（安装、三行上手、mobilenetv2 Python/CLI/原生挂载/G6 矩阵、SDXL ComfyUI/整条 UNet 脚本、支持范围、已知不支持、QDQ 归档、排障）；README 更新测试数 **121 passed**、G1–G7 记录表、实测数据、`--plan auto` 默认自动 profile 与限制；`docs/qdq_int8_2026-12-18.md` 顶部加归档横幅（可选实验、非主线）。按文档实跑验证：mobilenetv2 三行 API 输出 `(1,1000)`、export-onnx 2.643s/pack 6.98MB、validate 通过、`run --plan auto` 落 NPU wall 8.694ms；SDXL `validate` 23 段/1672 张量通过，`verify_sdxl_whole_unet_npu.py --skip-legacy` 23/23 段全 NPU（load 6.9s / run 17.15s / finite）；`pytest tests` **121 passed**。详录 `docs/g7_docs_closeout_2026-12-18.md`。**G1–G7 全链路完成。**
-- 内容：更新 README / 使用文档，写清支持范围、已知不支持清单、三行上手示例（加载原始权重 → 选设备/路由 → 运行）；归档可选 QDQ 实验说明，避免被误解为主线格式。
+- 状态（清理后当前）：`docs/usage.md` 与 README 已同步为 CPU/NPU 两设备口径、24/24 G6 矩阵与 **104 passed**；QDQ 归档文档与自研 OpenCL GPU 后端已删除，所有文档不再宣称提供 `device="gpu"`；SDXL ComfyUI 并行分支明确标注为 PyTorch XPU。清理验收详录 `docs/cleanup_gpu_qdq_2026-12-18.md`；历史收口记录见 `docs/g7_docs_closeout_2026-12-18.md`。
+- 内容：更新 README / 使用文档，写清支持范围、已知不支持清单、三行上手示例（加载原始权重 → 选设备/路由 → 运行）；移除已废弃的离线 QDQ 与自研 GPU 说明。
 - 验收：文档与代码能力一致，新用户按文档可跑通 mobilenetv2 与 SDXL 两个示例。
 
 ## 执行顺序

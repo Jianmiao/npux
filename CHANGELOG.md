@@ -1,6 +1,13 @@
 # CHANGELOG
 
 
+## Unreleased — 清理：移除自研 OpenCL GPU 后端与离线 QDQ 实验
+
+- 删除自研 OpenCL GPU 后端：`npux/backends/gpu/`、`npux/cl/`、对应专项测试 `test_gpu_backend.py` / `test_cl_kernels.py` / `test_s7_ew.py`、`bench/s7_*` 及自研 GPU 探针；`Engine` / `loader` / `nf_load` / `nfir` / `IRSegmentExecutor` / `SegmentGraph` / CLI / HTTP / S5 代价模型中的 `gpu`/`gpu_cl` 路径全部收敛为 CPU/NPU。`device="gpu"` 现显式报不支持。
+- 删除离线 QDQ 实验：`npux/dynamic/qdq.py`、`tests/test_qdq.py`、`docs/qdq_int8_2026-12-18.md`、`bench/p11_qdq*` / `bench/dbg_qdq_pct.py`；通用 ONNX QDQ 算子执行与 Qwen 量化解码路径不受影响。
+- 保留 SDXL ComfyUI 的 PyTorch XPU 并行路径与原生共享权重源；`docs/usage.md`、README、`docs/goal.md`、`docs/generalization_plan.md` 同步为 CPU/NPU 口径。
+- 验证：`pytest tests` **104 passed**；`bench/g6_matrix.py --reps 1` → **G6 ALL GREEN cells=24/24 failed=0 expected_gaps=0 elapsed=61.17s**（五模型 CPU/NPU 10 + 2 混合路由 + 四格式×CPU/NPU/混合 12；`abs_relu` 自动回退为 expected_fallback）。详录 `docs/cleanup_gpu_qdq_2026-12-18.md`。
+
 ## Unreleased — 注意力精度收口：Softmax 算后除 IR pass
 
 - 新增 `npux/ir/softmax_div.py::rewrite_softmax_matmul(graph, min_key_len=512)`：把长 key 的 `Softmax→MatMul` 改写为 `ReduceMax→Sub→Exp→ReduceSum→MatMul→Div`（`(exp(S-max)@V)/sum(exp)`）；短 key/非 MatMul 消费/图输出保留原样。

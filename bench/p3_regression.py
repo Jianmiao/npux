@@ -7,7 +7,6 @@
 
 用法：
   python bench/p3_regression.py                 # cpu+npu，默认 7 次
-  python bench/p3_regression.py --gpu           # 加 gpu（实验支线）
   python bench/p3_regression.py --models resnet18 --reps 5
 退出码：0 全绿；1 有红线。
 """
@@ -56,12 +55,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", nargs="*", default=None)
     ap.add_argument("--reps", type=int, default=7)
-    ap.add_argument("--gpu", action="store_true")
     args = ap.parse_args()
 
     base = json.load(open(BASE, encoding="utf-8"))["models"]
     names = args.models or list(base)
-    devices = ["cpu", "npu"] + (["gpu"] if args.gpu else [])
+    devices = ["cpu", "npu"]
     rng = np.random.default_rng(77)
     rows, fail = [], []
 

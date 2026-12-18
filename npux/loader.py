@@ -212,6 +212,10 @@ class Model:
         self.buckets = buckets
         self.name = name
         self.device = device
+        if device is not None and str(device).lower() not in ("cpu", "npu", "auto"):
+            raise LoadError(
+                f"不支持的设备 {device!r}；可用 device='cpu' / 'npu' / 'auto'"
+            )
         if engine is None:
             from .engine import Engine
 
@@ -280,13 +284,12 @@ class Model:
             from .backends.cpu import CpuCompiled
 
             cg = CpuCompiled(g, {})
-        elif self.device in ("gpu", "npu"):
-            # 单设备直连：不做切分，整图压给该后端（失败就报错，不偷偷回落）
+        elif self.device == "npu":
+            # 单设备直连：不做切分，整图压给 NPU（失败就报错，不偷偷回落）
             if self._single is None:
-                from .backends.gpu import GpuBackend
                 from .backends.npu import NpuBackend
 
-                self._single = {"gpu": GpuBackend, "npu": NpuBackend}[self.device]()
+                self._single = NpuBackend()
                 if not self._single.available():
                     raise LoadError(f"后端 {self.device} 不可用：{getattr(self._single, '_err', '')}")
             cg = self._single.compile(g)

@@ -39,7 +39,6 @@ from .segment_graph import SegmentGraph, SegmentGraphError
 # 仅用于未知模型的第一版粗估；若包自带 cost_us / 提供 profile 则优先使用。
 _GENERIC_COEF = {
     "cpu": (-6763.4710, 393.3669, 0.0235182),
-    "gpu": (134.6152, 25.0412, 0.0030501),
     "npu": (412.3943, 26.3249, 0.0038032),
 }
 _MIN_SEG_US = 10.0
@@ -657,7 +656,7 @@ def resolve_route_plan(obj, graph=None, pack=None, *, base_dir: str | None = Non
                        log=None):
     """把 ``None`` / str / dict / RoutePlan 统一解析为 RoutePlan。
 
-    支持 ``plan="auto"``、``plan="auto:npu,cpu,gpu"`` 或
+    支持 ``plan="auto"``、``plan="auto:npu,cpu"`` 或
     ``{"mode": "auto", "devices": [...], "profile": {...}}``。
     """
     from .segment_graph import RoutePlan
