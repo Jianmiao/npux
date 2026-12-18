@@ -197,8 +197,22 @@ class IrExporter:
         "Concat", "Split", "Gather", "GatherElements", "Tile", "Identity", "StridedSlice",
     })
 
+    _INT_TYPES = frozenset({"int32", "int64", "int8", "uint8"})
+
     def _bind_out(self, lay: _Layer, tensor: str, shape, dtype: str, port_names=None):
-        if getattr(lay, "type", None) in self._DTYPE_PRESERVING and lay.inputs:
+        # 图里显式声明成整数的张量（位置 id / 索引链）必须保住整数端口：vpux 的
+        # Gather/TopK 索引端口只接受整数，一旦被整图浮点覆盖就报
+        # "Indices element type must be of an integral number type"。
+        decl = None
+        g = getattr(self, "_graph", None)
+        if g is not None:
+            decl = (getattr(g, "dtypes", {}) or {}).get(tensor)
+        forced = (getattr(self, "_const_dtype", {}) or {}).get(tensor)
+        if forced is not None:
+            dtype = forced
+        elif decl in self._INT_TYPES:
+            dtype = decl
+        elif getattr(lay, "type", None) in self._DTYPE_PRESERVING and lay.inputs:
             dtype = lay.inputs[0][2]
         dtype = self._norm_dtype(dtype)
         port = len(lay.inputs) + len(lay.outputs)
@@ -255,6 +269,12 @@ class IrExporter:
             # 图内已统一降位（由 export_ir 边界统一降位）
             arr = arr.astype(np.int32)
         offset, size = self._append_weight(arr)
+        # Const 的实际写入精度必须和端口一致：i64 会被降成 i32 落盘，端口若还按
+        # graph.dtypes 声明 I64，vpux 里就是「常量 i32 / 端口 i64」不一致，
+        # TileActShaveKernelTask 直接失败（T5 的 Broadcast 形状常量踩的就是这个）。
+        if not hasattr(self, "_const_dtype"):
+            self._const_dtype = {}
+        self._const_dtype[name_hint] = str(arr.dtype)
         et, _ = PRECISION.get(str(arr.dtype), ("f32", "FP32"))
         lay = self._new_layer("Const", f"{name_hint}",
                               data={"element_type": et,

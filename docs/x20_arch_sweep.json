@@ -1,0 +1,116 @@
+{
+  "cases": 6,
+  "all_npu": 5,
+  "rows": [
+    {
+      "name": "roberta",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          76
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998893285859,
+      "maxabs": 0.00034123659133911133,
+      "rel": 0.0009764462405369993,
+      "compile_run_ms": 6146.0
+    },
+    {
+      "name": "t5_encoder",
+      "stage": "run",
+      "ok": false,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          139
+        ]
+      ],
+      "compile_errors": {
+        "0": "segment 0 编译失败: VclError: vclExecutableCreate failed: INVALID_ARGUMENT"
+      },
+      "cos": 0.9999999999998104,
+      "maxabs": 0.0,
+      "rel": 0.0,
+      "compile_run_ms": 1291.1
+    },
+    {
+      "name": "whisper_encoder",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          66
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998779656716,
+      "maxabs": 0.00023728609085083008,
+      "rel": 0.0007032591051385611,
+      "compile_run_ms": 1225.1
+    },
+    {
+      "name": "swin_tiny",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          162
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999998501267894,
+      "maxabs": 0.0002009868621826172,
+      "rel": 0.0009378456167607363,
+      "compile_run_ms": 2069.3
+    },
+    {
+      "name": "convnext_tiny",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          28
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999999006501517,
+      "maxabs": 0.0001258254051208496,
+      "rel": 0.0006091524945891185,
+      "compile_run_ms": 1027.2
+    },
+    {
+      "name": "mobilenet_v2",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          153
+        ]
+      ],
+      "compile_errors": {},
+      "cos": 0.9999997833775099,
+      "maxabs": 0.0014409422874450684,
+      "rel": 0.0005758488309518401,
+      "compile_run_ms": 3676.5
+    }
+  ]
+}

@@ -187,7 +187,9 @@ def test_pixel_shuffle_numeric():
 
 def test_unfold_numeric():
     x = _x2()
-    _run(_m(lambda t: t.unfold(1, 4, 4)).eval(), (x,), maxabs_max=0.0)
+    # 纯切片/拼接图，理论上无算术误差；但 VCL 用 f16 执行，端口来回转换会带
+    # ~5e-4 的量化噪声，所以口径放到 1e-3（cos 仍要 0.9999 以上）。
+    _run(_m(lambda t: t.unfold(1, 4, 4)).eval(), (x,), maxabs_max=1e-3)
 
 
 def test_conv1d_numeric():

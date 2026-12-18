@@ -2288,3 +2288,19 @@ X13 64/64、X14 12/12、X7 82/82、标定 24/25、selfcheck ALL GREEN、X6 矩�
 - `_eval_int_const`：补 `empty/new_empty`（只认零元素）、修 `expand(-1)` 的 PyTorch 语义；空常量判定做成尽力而为（求值失败不影响正常 Concat）。
 - `TorchExportRunner._resolve_arg`：被吸收节点（split/chunk 等）仍被 fallback 路径引用时按需补算，不再报「缺少占位值」。
 - `bench/x19_hf_arch.py` 4/4 单段全 NPU；`tests/test_xpu_x19_hf_arch.py` 6 项；全量 322 passed；注册表 318 键不变。报告 `docs/x19_hf_arch_2026-12-18.md`。
+
+## X20（2026-12-18）六架构族压力扫
+
+**动机**：X19 的四个族结构上仍是「Transformer + 卷积 patch」。换成差异更大的六族（RoBERTa / T5 / Whisper / Swin / ConvNeXt / MobileNetV2）专挑只在特定结构暴露的前端坑。
+
+**修的真 bug**：
+- `_add_slice_op` 默认输出落节点名 → conv1d 一次三个 Slice 重名，vpux 报「Attempt to access node N that not in graph」；
+- conv1d im2col 的 MatMul 维度本来不成立（此前无真实模型走过 conv1d），按 `(N,n_win,C·k)@(C·k,out_ch)` 重写；
+- 位置 id 链整条走浮点，只在 `Embedding`/`GatherElements` 消费端补 `Cast to=6`；`_bind_out` 增加整数端口优先；
+- `_const` 写入精度（i64→i32）必须与端口声明一致，否则 `TileActShave` 失败；
+- `_assert_tensor_metadata` 断言节点污染段边界（T5 多出 10 个 Result），分区加 `ignored_users`、输出只保 `USER_OUTPUT`；
+- `to(long)` 在设备上不截断（vpux 把 `Convert` 往返折成恒等），改 `x − fmod(x,1)`；Cast 常量折叠的整数枚举；索引 Cast 输出形状。
+
+**验收**：`bench/x20_arch_sweep.py` **5/6 单段全 NPU 0 回退**（t5 前端 0 回退、vpux pass 失败，微图等价结构全通过）；`tests/test_xpu_x20_arch_sweep.py` 4 项；全量 **326 passed**；注册表 318→**330**。报告 `docs/x20_arch_sweep_2026-12-18.md`。
+
+**遗留（X21）**：T5 的 vpux 融合限制继续按层二分；扩 decoder 类架构（bart_decoder / llama 单层 + KV cache 形态）；运行时整数索引不下沉做成显式诊断。

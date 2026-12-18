@@ -238,13 +238,30 @@ def _concat(node, v):
         [x.astype(np.float32, copy=False) for x in xs], axis=axis)}
 
 
+_CAST_TO = {
+    1: np.float32, 10: np.float16, 6: np.int32, 7: np.int64,
+    2: np.uint8, 3: np.int8, 9: np.bool_,
+}
+
+
 @op("Cast")
 def _cast(node, v):
+    """IR 的 Cast 属性 `to` 是**整数枚举**（1=f32, 6=i32, 7=i64…），不是 dtype 名。
+
+    此前只按 dtype 名查 DTYPES，`to=6` 一律落到默认 np.float32——折叠出来的
+    「转 i32 的索引常量」实际是 f32，`_const` 又把它压成 f16，vpux 随后报
+    "indices must be of int32 or int64 type. But instead got: f16"
+    （X18 的 BERT padding 掩码链就是这么炸的）。
+    """
     x = v[node.inputs[0]]
-    to = node.attrs.get("to", "float32")
+    to = node.attrs.get("to", 1)
     from ...ir import DTYPES
 
-    return {node.outputs[0]: x.astype(DTYPES.get(to, np.float32))}
+    if isinstance(to, (int, np.integer)):
+        dtype = _CAST_TO.get(int(to), np.float32)
+    else:
+        dtype = DTYPES.get(str(to), np.float32)
+    return {node.outputs[0]: x.astype(dtype)}
 
 
 @op("ReduceMean")
@@ -680,6 +697,23 @@ def _sqrt(node, v):
 @op("Exp")
 def _exp(node, v):
     return {node.outputs[0]: np.exp(v[node.inputs[0]].astype(np.float32, copy=False))}
+
+
+@op("Where")
+def _where(node, v):
+    """数值掩码 select：cond != 0 取 x，否则取 y（折叠期用，等价 torch.where）。"""
+    cond = np.asarray(v[node.inputs[0]])
+    x = v[node.inputs[1]]
+    y = v[node.inputs[2]]
+    return {node.outputs[0]: np.where(cond != 0, x, y)}
+
+
+@op("Select")
+def _select(node, v):
+    cond = np.asarray(v[node.inputs[0]])
+    x = v[node.inputs[1]]
+    y = v[node.inputs[2]]
+    return {node.outputs[0]: np.where(cond != 0, x, y)}
 
 
 @op("Log")

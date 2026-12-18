@@ -135,14 +135,25 @@ def test_cast_f16_compute_between():
     assert torch.equal(out, ref)
 
 
-def test_cast_to_int_rejected():
+def test_cast_to_int_truncates():
+    """X12 时这里是「转 int 必须回退」；X20 起支持了 float→int 的 Cast
+    （T5 的 `to(torch.long)` 需要），语义按真截断：先 Convert 到 i32 再回浮点。"""
     backend = _require_npu()
 
     class _ToInt(nn.Module):
         def forward(self, x):
-            return x.to(torch.int32)
+            return x.to(torch.int32).to(torch.float32)
 
-    x = torch.randn(2, 8)
-    ep = torch.export.export(_ToInt().eval(), (x,), strict=False)
-    plan = partition_exported(ep, backend=backend, cost_aware=False)
-    assert not plan.npu_nodes, plan.segments
+    x = torch.tensor([[-1.7, -0.2, 0.2, 1.7, 2.9, -2.9, 0.0, 3.5]])
+    runner = TorchExportRunner.from_module(
+        _ToInt().eval(), (x,), backend=backend, fallback_device="cpu"
+    )
+    try:
+        runner.compile()
+        assert not runner.plan.fallback_nodes, runner.plan.fallback_nodes
+        assert not runner.compile_errors, runner.compile_errors
+        out = runner.run(x)
+    finally:
+        runner.close()
+    ref = torch.trunc(x)
+    assert torch.equal(out.float(), ref), (out, ref)

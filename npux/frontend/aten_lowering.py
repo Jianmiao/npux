@@ -943,6 +943,10 @@ def _add_slice_op(b: _Builder, x: str, starts, ends, axes, steps,
     en = b.const(np.asarray(ends_l, dtype=np.int64), "en", dtype=np.int64)
     ax = b.const(np.asarray(axes_l, dtype=np.int64), "ax", dtype=np.int64)
     sp = b.const(np.asarray(steps_l, dtype=np.int64), "sp", dtype=np.int64)
+    if output is None:
+        # 默认不能落节点名：im2col / split 一次会发多个 Slice，落同名会让 vpux 反序列化
+        # 建出重名层（`Attempt to access node N that not in graph`）。终态调用要显式传 output。
+        output = b._tmp("sl")
     return b.op("Slice", [x, st, en, ax, sp], output, attrs={
         "starts": starts_l, "ends": ends_l, "axes": axes_l, "steps": steps_l,
     }, shape=shape)
@@ -974,7 +978,7 @@ def _lower_slice(node, weights):
     end = max(0, min(end, dim_size))
     if end < start:
         end = start
-    _add_slice_op(b, x, [start], [end], [dim], [step])
+    _add_slice_op(b, x, [start], [end], [dim], [step], output=b.node_name)
     return b.finish()
 
 
@@ -1027,6 +1031,17 @@ def _lower_gather(node, weights):
             idx_val.meta.get("val") if hasattr(idx_val, "meta") else None)
         if dt not in ("int32", "int64"):
             raise LoweringUnsupported(f"gather index dtype={dt} 不是整型")
+        if dt in ("int32", "int64"):
+            # 位置 id 链在 IR 里是浮点（见 `_lower_to_layout` 的注释），Gather* 只吃整数。
+            # 形状必须显式给索引自己的 shape：`_Builder.op` 默认落节点输出形状，
+            # 会把 (1,16) 的索引写成 (2,16,64)，编译器随后按 broadcast 判成 f16 索引。
+            ishape = _arg_shape(idx_val, "gather index")
+            curl = b.dtypes.get(idx)
+            if curl in ("float16", "float32") or (curl is None and _is_node(idx_val)):
+                c = b._tmp("idx32")
+                b.op("Cast", [idx], output=c, attrs={"to": 6},
+                     shape=ishape, dtype="int32")
+                idx = c
     else:
         raise LoweringUnsupported(f"gather index 类型不认识: {type(idx_val).__name__}")
     b.op("GatherElements", [x, idx], attrs={"axis": dim})
@@ -1040,7 +1055,17 @@ def _lower_embedding(node, weights):
     w = _tensor_node(_arg(args, node.kwargs, 0, "weight"), "embedding weight")
     if w.name not in weights:
         raise LoweringUnsupported("embedding 权重不是 lifted parameter/buffer")
-    idx = _operand(b, _arg(args, node.kwargs, 1, "indices"), "indices")
+    idx_val = _arg(args, node.kwargs, 1, "indices")
+    idx = _operand(b, idx_val, "indices")
+    idx_meta = _dtype_name(getattr(idx_val, "meta", {}).get("val"))
+    if idx_meta in ("int64", "int32", "int16", "int8", "uint8", "long", "int"):
+        # 掩码/位置 id 链在 IR 里是浮点（序列长度内的整数在 f16 里精确），
+        # 但 Gather 的索引端口必须是整数：这里无条件补一次 Convert 到 i32。
+        # 常量索引已经在 _const_index_array 里内联过，不会走到这条。
+        c = b._tmp("idx32")
+        b.op("Cast", [idx], output=c, attrs={"to": 6},
+             shape=_arg_shape(idx_val, "embedding indices"), dtype="int32")
+        idx = c
     b.op("Gather", [w.name, idx], attrs={"axis": 0, "batch_dims": 0})
     return b.finish()
 
@@ -1358,7 +1383,7 @@ def _lower_getitem_split(node, weights):
     b = _Builder(node, weights)
     x = _operand(b, base, "x")
     if sq_dim is None:
-        _add_slice_op(b, x, [start], [end], [dim], [1])
+        _add_slice_op(b, x, [start], [end], [dim], [1], output=b.node_name)
     else:
         sl = b._tmp("sl")
         in_shape = _arg_shape(base, "unbind 输入")
@@ -1422,7 +1447,7 @@ def _same_shape_copy(b: _Builder, x: str) -> str:
 
 @register("clone.default", "clone", "contiguous.default", "contiguous",
           "detach.default", "detach", "detach_.default",
-          "_assert_tensor_metadata.default")
+          "_assert_tensor_metadata.default", "alias.default", "alias")
 def _lower_alias_copy(node, weights):
     b = _Builder(node, weights)
     x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
@@ -1594,9 +1619,18 @@ def _lower_log_sigmoid(node, weights):
 
 @register("log.default", "log")
 def _lower_log(node, weights):
+    """`log(x)`：定义域先钳到 f16 最小正规数。
+
+    vpux 的 Log 在 x<=0 上给 -inf，而我们的 where 是算术实现（c + (a-c)*m），
+    一旦某一支是 ±inf 就会 `inf*0 -> NaN` 污染整条链（T5 的相对位置分桶
+    就是 `log(0)` 落在被丢弃的那一支）。钳到 6.1e-5 让结果保持有限，
+    被丢弃分支的具体取值不影响 select 结果。
+    """
     b = _Builder(node, weights)
     x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
-    b.op("Log", [x])
+    cl = b._tmp("pos")
+    b.op("Clip", [x], cl, attrs={"min": 6.103515625e-05, "max": 3.3895313892515355e38})
+    b.op("Log", [cl])
     return b.finish()
 
 
@@ -2218,6 +2252,28 @@ def _lower_conv_transpose2d(node, weights):
     return b.finish()
 
 
+@register("adaptive_avg_pool1d.default")
+def _lower_adaptive_avg_pool1d(node, weights):
+    """adaptive_avg_pool1d：目前覆盖输出长度 1（= 全局均值）与等长（恒等）。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    size = _arg(args, node.kwargs, 1, "output_size")
+    out_len = int(size[0]) if isinstance(size, (list, tuple)) else int(size)
+    in_shape = _arg_shape(x_val, "adaptive_avg_pool1d 输入")
+    if len(in_shape) != 3:
+        raise LoweringUnsupported(f"adaptive_avg_pool1d 输入不是 3D: {in_shape}")
+    n, c, length = (int(v) for v in in_shape)
+    if out_len == length:
+        b.op("Identity", [x])
+        return b.finish()
+    if out_len == 1:
+        b.op("ReduceMean", [x], attrs={"axes": [2], "keepdims": 1}, shape=(n, c, 1))
+        return b.finish()
+    raise LoweringUnsupported(f"adaptive_avg_pool1d 输出 {out_len}（输入 {length}）暂不展开")
+
+
 @register("adaptive_avg_pool2d.default")
 def _lower_adaptive_avg_pool2d(node, weights):
     """adaptive_avg_pool2d：任意输出尺寸。
@@ -2370,7 +2426,7 @@ def _lower_narrow(node, weights):
         start += dim_size
     start = max(0, min(start, dim_size))
     end = min(start + length, dim_size)
-    _add_slice_op(b, x, [start], [end], [dim], [1])
+    _add_slice_op(b, x, [start], [end], [dim], [1], output=b.node_name)
     return b.finish()
 
 
@@ -2452,6 +2508,14 @@ def _lower_compare(node, weights):
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
     x = _operand(b, x_val, "x")
+    # 整数输入（token id、位置索引）不能直接和浮点阈值做 Sub：端口是 i32，常量是 f16，
+    # vpux 会报 element type 不一致（RoBERTa 的 `ids.ne(pad)` 就踩在这）。
+    if _dtype_name(getattr(x_val, "meta", {}).get("val")) in (
+        "int64", "int32", "int16", "int8", "uint8", "long", "int"
+    ):
+        xt = b._tmp("xf")
+        b.op("Cast", [x], output=xt, dtype=b.mask_dtype)
+        x = xt
     other = _arg(args, node.kwargs, 1, "other")
     if key.endswith(".Tensor"):
         ref = _operand(b, other, "y")
@@ -2532,15 +2596,61 @@ def _lower_mask_not(node, weights):
     return b.finish()
 
 
-@register("where.self", "where")
+@register("min.other", "minimum.default", "min.elementwise")
+def _lower_elementwise_min(node, weights):
+    return _lower_elementwise_minmax(node, weights, "Min")
+
+
+@register("max.other", "maximum.default", "max.elementwise")
+def _lower_elementwise_max(node, weights):
+    return _lower_elementwise_minmax(node, weights, "Max")
+
+
+def _lower_elementwise_minmax(node, weights, opname):
+    """torch.minimum/maximum：逐元素 Min/Max（标量另一支铺成同形状常量）。"""
+    b = _Builder(node, weights)
+    args = node.args
+    a_val = _arg(args, node.kwargs, 0, "self")
+    o_val = _arg(args, node.kwargs, 1, "other")
+    a = _operand(b, a_val, "a")
+    if _is_node(o_val):
+        o = _operand(b, o_val, "b")
+    elif isinstance(o_val, (int, float, bool, np.number)):
+        shape = tuple(int(v) for v in _arg_shape(a_val, f"{opname} self"))
+        o = b.const(np.full(shape, float(o_val), dtype=np.float32), "cst", dtype=np.float32)
+    else:
+        raise LoweringUnsupported(f"{opname} 的 other 既不是张量也不是标量")
+    try:
+        a, o = _broadcast_pair(b, a, _arg_shape(a_val, f"{opname} a"), o,
+                               _arg_shape(o_val, f"{opname} b"))
+    except LoweringUnsupported:
+        pass
+    b.op(opname, [a, o], output=b.node_name)
+    return b.finish()
+
+
+@register("where.self", "where", "where.ScalarOther", "where.ScalarSelf")
 def _lower_where(node, weights):
     b = _Builder(node, weights)
     args = node.args
     m = _mask_operand(b, _arg(args, node.kwargs, 0, "condition"), "where condition")
     a_val = _arg(args, node.kwargs, 1, "input")
     c_val = _arg(args, node.kwargs, 2, "other")
-    a = _operand(b, a_val, "a")
-    c = _operand(b, c_val, "b")
+    # where.ScalarOther / ScalarSelf：一支是 Python 标量（T5 的相对位置分桶）。
+    # 标量直接铺成同形状常量——vpux 的非标量隐式广播会把首行复制到所有行。
+    if _is_node(c_val):
+        a = _operand(b, a_val, "a")
+        c = _operand(b, c_val, "b")
+    elif _is_node(a_val):
+        a = _operand(b, a_val, "a")
+        shape = tuple(int(v) for v in _arg_shape(a_val, "where a"))
+        c = b.const(np.full(shape, float(c_val), dtype=np.float32), "cst", dtype=np.float32)
+    elif _is_node(a_val) is False and not _is_node(c_val):
+        raise LoweringUnsupported("where 两支都是标量")
+    else:
+        c = _operand(b, c_val, "b")
+        shape = tuple(int(v) for v in _arg_shape(c_val, "where b"))
+        a = b.const(np.full(shape, float(a_val), dtype=np.float32), "cst", dtype=np.float32)
     try:
         a, c = _broadcast_pair(b, a, _arg_shape(a_val, "where a"), c,
                                _arg_shape(c_val, "where b"))
@@ -3129,13 +3239,18 @@ def _lower_conv1d(node, weights):
         pieces.append(u)
     pat = b._tmp("pat")
     b.op("Concat", pieces, pat, attrs={"axis": -1}, shape=(n, c, n_win, k))
+    # (N,C,n_win,k) → (N,n_win,C,k) → (N,n_win,C·k)：行是窗口、列是感受野，
+    # 这样才和 (C·k, out_ch) 的权重对上（(N,C·k,n_win)@(C·k,out_ch) 维度不成立）。
     tr = b._tmp("tr")
-    b.op("Transpose", [pat], tr, attrs={"perm": [0, 1, 3, 2]}, shape=(n, c, k, n_win))
-    col = _reshape_to(b, tr, (n, c * k, n_win), "col")
+    b.op("Transpose", [pat], tr, attrs={"perm": [0, 2, 1, 3]}, shape=(n, n_win, c, k))
+    col = _reshape_to(b, tr, (n, n_win, c * k), "col")
     w2 = np.ascontiguousarray(w_arr.reshape(o_ch, c * k).T)
     wname = b.const(w2, "w2", dtype=np.float32)
     mm = b._tmp("mm")
-    b.op("MatMul", [col, wname], mm, shape=(n, o_ch, n_win))
+    b.op("MatMul", [col, wname], mm, shape=(n, n_win, o_ch))
+    mm_t = b._tmp("mmt")
+    b.op("Transpose", [mm], mm_t, attrs={"perm": [0, 2, 1]}, shape=(n, o_ch, n_win))
+    mm = mm_t
     bias = _arg(args, node.kwargs, 2, "bias")
     if bias is not None:
         bn = _tensor_node(bias, "conv1d bias")
@@ -3345,7 +3460,68 @@ def _lower_to_layout(node, weights):
     if (src, dst) in {("float32", "float16"), ("float16", "float32")}:
         b.op("Cast", [x], attrs={"to": 10 if dst == "float16" else 1})
         return b.finish()
+    if src == "bool":
+        # RoBERTa 的 `ids.ne(pad).to(long)`：布尔在 IR 里就是 0/1 浮点，转整数只是
+        # 「换个名字」——整条位置 id 链（cumsum/add/mul）继续在浮点上跑，
+        # 真正要当索引时由消费端（embedding）补一次 Convert。
+        md = getattr(x_val, "meta", {}).get("npux_mask_dtype") or b.mask_dtype
+        if md not in ("float16", "float32"):
+            to_type = _float_cast_to(b)
+            md = "float16" if to_type == 10 else "float32"
+        b.op("Cast", [x], attrs={"to": 10 if md == "float16" else 1}, dtype=md)
+        return b.finish()
+    ints = {"int8", "int16", "int32", "int64", "uint8", "long", "int"}
+    if src in ("float16", "float32") and dst in ints:
+        # `.to(int64)`（T5 的相对位置分桶）：真截断一次（Convert→i32 是截断），
+        # 再回到浮点继续算——整条 id 链仍然只走浮点端口。
+        # vpux 会把 Convert(f32→i32→f32) 整条链优化成恒等（实测 -1.7 原值返回、
+        # 后续 +0.5 / ×2 全部按未截断算），所以不能靠 Cast 做截断。改成
+        # trunc(x) = x − fmod(x, 1)：两个原生层，负值也朝零截断。
+        fone = b.const(np.asarray([1.0], np.float32), "one")
+        t = b._tmp("trunc")
+        b.op("Mod", [x, fone], output=t, attrs={"auto_broadcast": "numpy", "fmod": 1})
+        # 能力表里只有 IR 短名（Sub/Mul），写 "Subtract" 会被判 unsupported 直接回退
+        b.op("Sub", [x, t], attrs={"auto_broadcast": "numpy"})
+        return b.finish()
+        b.op("Cast", [x], output=t, attrs={"to": 6}, dtype="int32")
+    if src in ints and dst in ("float16", "float32"):
+        b.op("Cast", [x], attrs={"to": 10 if dst == "float16" else 1}, dtype=dst)
+        return b.finish()
+    if src in ints and dst in ints:
+        # 整数之间互转同理：IR 里整数只承载「索引/计数」，位宽换名不影响取值。
+        # 但上游可能已经被数值化成浮点（掩码链），这时保持浮点更安全。
+        if b.dtypes.get(x) in ("float16", "float32"):
+            _same_shape_copy(b, x)
+            return b.finish()
+        _same_shape_copy(b, x)
+        return b.finish()
     raise LoweringUnsupported(f"to {src}->{dst} 暂不展开")
+
+
+@register("type_as.default")
+def _lower_type_as(node, weights):
+    """`x.type_as(y)`：把 x 转成 y 的精度。
+
+    RoBERTa 的 mask 链里 `type_as` 的节点 meta 可能记成 int（`ne().int()` 之后接
+    `new_ones`/`type_as`），但语义上它就是「0/1 掩码换个精度」。所以这里按**目标
+    张量**的 dtype 决定：目标是浮点就 Cast 成那个浮点精度（端口也声明成浮点），
+    目标是整数就做恒等拷贝。
+    """
+    b = _Builder(node, weights)
+    x_val = _arg(node.args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    other = _arg(node.args, node.kwargs, 1, "other")
+    od = _dtype_name(getattr(other, "meta", {}).get("val"))
+    if od in ("int64", "int32", "int16", "int8", "uint8", "long", "int"):
+        _same_shape_copy(b, x)
+        return b.finish()
+    md = od if od in ("float16", "float32") else (
+        getattr(x_val, "meta", {}).get("npux_mask_dtype") or b.mask_dtype)
+    if md not in ("float16", "float32"):
+        to_type = _float_cast_to(b)
+        md = "float16" if to_type == 10 else "float32"
+    b.op("Cast", [x], attrs={"to": 10 if md == "float16" else 1}, dtype=md)
+    return b.finish()
 
 
 @register("new_ones.default", "new_zeros.default")
@@ -3598,11 +3774,42 @@ def _lower_index_tensor(node, weights):
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
     idx_list = _arg(args, node.kwargs, 1, "indices")
-    if not isinstance(idx_list, (list, tuple)) or len(idx_list) != 2:
-        raise LoweringUnsupported("index.Tensor 仅支持两个整数索引张量")
+    if not isinstance(idx_list, (list, tuple)) or not idx_list:
+        raise LoweringUnsupported("index.Tensor 只支持索引张量列表")
     if any(v is None for v in idx_list):
         raise LoweringUnsupported("index.Tensor 不支持 None / slice 混合索引")
     xshape = _arg_shape(x_val, "index 输入")
+    if len(idx_list) == 1 and len(xshape) >= 2:
+        # x[idx]：等价 Gather(axis=0)，索引可以是常数也可以是运行期张量
+        idx_val = idx_list[0]
+        x = _operand(b, x_val, "x")
+        out_shape = tuple(int(v) for v in b.out_shape)
+        row_shape = tuple(int(v) for v in xshape[1:])
+        const = _eval_int_const(idx_val, weights)
+        if const is not None:
+            idx_c = b.const(np.asarray(const.reshape(-1), dtype=np.int32), "lin",
+                            dtype=np.int32)
+        else:
+            idx_c = _operand(b, idx_val, "idx")
+            dt = b.dtypes.get(idx_c) or _dtype_name(
+                idx_val.meta.get("val") if hasattr(idx_val, "meta") else None)
+            if dt not in ("int32", "int64"):
+                raise LoweringUnsupported(f"index.Tensor 索引 dtype={dt} 不是整型")
+            if b.dtypes.get(idx_c) in ("float16", "float32") or b.dtypes.get(idx_c) is None:
+                c = b._tmp("idx32")
+                b.op("Cast", [idx_c], output=c, attrs={"to": 6}, dtype="int32")
+                idx_c = c
+        gth = b._tmp("gth")
+        head = int(np.prod(const.shape)) if const is not None else out_shape[0]
+        gshape = (head,) + row_shape
+        if len(row_shape) > 1 or out_shape[:1] != gshape[:1] or out_shape != gshape:
+            b.op("Gather", [x, idx_c], gth, attrs={"axis": 0, "batch_dims": 0}, shape=gshape)
+            b.op("Reshape", [gth], attrs={"shape": list(out_shape)})
+        else:
+            b.op("Gather", [x, idx_c], attrs={"axis": 0, "batch_dims": 0}, shape=gshape)
+        return b.finish()
+    if len(idx_list) != 2:
+        raise LoweringUnsupported("index.Tensor 只支持 1~2 个整数索引张量")
     if len(xshape) != 2:
         raise LoweringUnsupported(f"index.Tensor 仅支持 2D 输入，收到 {xshape}")
     n0, n1 = int(xshape[0]), int(xshape[1])

@@ -258,6 +258,8 @@ def _collect_tensor_args(value, out: list) -> None:
 
 _MASK_USERS = {
     "aten.where.self",
+    "aten.where.ScalarOther",
+    "aten.where.ScalarSelf",
     "aten.masked_fill.Scalar",
     "aten.masked_fill.Tensor",
     # 掩码取反：链式布尔（lt → logical_not → masked_fill）也要能标成数值掩码
@@ -466,7 +468,8 @@ def _annotate_mask_nodes(ep, consumers, graph_outputs, tensor_dtypes) -> list[st
 
 
 def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
-                       tensor_dtypes, graph_outputs: set[str], consumers: dict[str, list[str]]) -> TorchSegment:
+                       tensor_dtypes, graph_outputs: set[str], consumers: dict[str, list[str]],
+                       ignored_users: set[str] | None = None) -> TorchSegment:
     """把一组连续的 NPU 节点建成 NPUX IR Graph。"""
     nodes = [d[0] for d in decisions]
     lowered = {n.name: d[1] for n, d in zip(nodes, decisions)}
@@ -518,9 +521,13 @@ def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
                 op_decls.append((out_name, op_spec.ir_type))
                 produced_so_far.add(out_name)
 
+    ignored = ignored_users or set()
     outputs: list[str] = []
     for nm in names:
-        users = consumers.get(nm, [])
+        # 形状断言（_assert_tensor_metadata）之类的节点不参与执行，不能因为它们
+        # 「不在 produced 里」就把上游一律当成段输出——T5 因此多出 10 个 Result，
+        # vpux 的 TileActShaveKernelTask 直接失败。
+        users = [u for u in consumers.get(nm, []) if u not in ignored]
         if nm in graph_outputs or any(u not in produced for u in users):
             outputs.append(nm)
     for nm in outputs:
@@ -691,9 +698,28 @@ def partition_exported(
             _collect_tensor_args(node.args, refs)
             graph_outputs.update(r.name for r in refs)
             break
+    # 导出图里除用户输出外还挂着「属性/缓冲区改写」这类副产物（T5 把
+    # `relative_position_bias` 缓存到 self 上，torch.export 就把它连同分桶链
+    # 一起当输出带出来，T5 一次多了 10 个）。它们不参与推理结果，留着会变成
+    # 一堆 Result 层（还带 i64 端口），vpux 直接编译失败。只保留 USER_OUTPUT。
+    try:
+        _user_out = {
+            spec.arg.name
+            for spec in ep.graph_signature.output_specs
+            if str(getattr(spec, "kind", "")).endswith("USER_OUTPUT")
+            and getattr(spec, "arg", None) is not None
+        }
+    except Exception:
+        _user_out = set()
+    if _user_out:
+        graph_outputs &= _user_out
 
     by_name_all = {n.name: n for n in ep.graph.nodes}
 
+    ignored_nodes = {
+        n.name for n in ep.graph.nodes
+        if n.op == "call_function" and str(n.target) in _ASSERT_OPS
+    }
     absorbed = _absorbed_nodes(ep, consumers, graph_outputs)
     mask_nodes = _annotate_mask_nodes(ep, consumers, graph_outputs, tensor_dtypes)
 
@@ -792,7 +818,7 @@ def partition_exported(
         if kind == "npu":
             seg = _build_npu_segment(len(segments), [(n, low) for n, _, low, _ in group],
                                      weight_arrays, tensor_shapes, tensor_dtypes,
-                                     graph_outputs, consumers)
+                                     graph_outputs, consumers, ignored_nodes)
             segments.append(seg)
         else:
             node_names = [n.name for n, _, _, _ in group]
