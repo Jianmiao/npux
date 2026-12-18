@@ -96,6 +96,9 @@ def _cases():
          lambda: torch.randn(2, 4, 8)),
         ("matmul", "einsum", m(lambda x: torch.einsum("bnd,bmd->bnm", x, x)), x3),
         ("matmul", "sdpa", m(lambda x: F.scaled_dot_product_attention(x, x, x)), xa),
+        ("matmul", "sdpa_causal", m(lambda x: F.scaled_dot_product_attention(x, x, x, is_causal=True)), xa),
+        ("matmul", "sdpa_bool_mask", m(lambda x: F.scaled_dot_product_attention(
+            x, x, x, attn_mask=torch.arange(6.0)[:, None] >= torch.arange(6.0)[None, :])), xa),
         # --- 归一化 ---
         ("norm", "layer_norm", m(lambda x: F.layer_norm(x, (8,))), x2),
         ("norm", "layer_norm_affine", lambda: nn.LayerNorm(8), x2),

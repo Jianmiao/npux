@@ -1,11 +1,11 @@
 {
   "torch": "2.14.1+cpu",
-  "cases": 80,
-  "all_npu": 78,
+  "cases": 82,
+  "all_npu": 80,
   "partial": 0,
   "fallback": 2,
   "export_fail": 0,
-  "all_npu_coverage": 97.5,
+  "all_npu_coverage": 97.56,
   "rows": [
     {
       "group": "activation",
@@ -440,9 +440,9 @@
       "pruned": [],
       "fallback_reasons": {},
       "npu_ir_ops": {
-        "gt": "Sub,Mul,Add,Clip,Expand,Sub,Mul,Add",
-        "zeros_like": "Sub,Mul,Add,Clip,Expand,Sub,Mul,Add",
-        "where": "Sub,Mul,Add,Clip,Expand,Sub,Mul,Add"
+        "gt": "Sub,Mul,Clip,Expand,Sub,Mul,Add",
+        "zeros_like": "Sub,Mul,Clip,Expand,Sub,Mul,Add",
+        "where": "Sub,Mul,Clip,Expand,Sub,Mul,Add"
       },
       "all_npu": true
     },
@@ -456,8 +456,8 @@
       "pruned": [],
       "fallback_reasons": {},
       "npu_ir_ops": {
-        "lt": "Sub,Mul,Add,Clip,Sub,Mul,Add",
-        "masked_fill": "Sub,Mul,Add,Clip,Sub,Mul,Add"
+        "lt": "Sub,Mul,Clip,Sub,Mul,Add",
+        "masked_fill": "Sub,Mul,Clip,Sub,Mul,Add"
       },
       "all_npu": true
     },
@@ -560,6 +560,39 @@
       "fallback_reasons": {},
       "npu_ir_ops": {
         "scaled_dot_product_attention": "Transpose,MatMul,Mul,Softmax,MatMul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "matmul",
+      "case": "sdpa_causal",
+      "export_ok": true,
+      "nodes": 1,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "scaled_dot_product_attention": "Transpose,MatMul,Mul,Expand,Add,Softmax,MatMul"
+      },
+      "all_npu": true
+    },
+    {
+      "group": "matmul",
+      "case": "sdpa_bool_mask",
+      "export_ok": true,
+      "nodes": 6,
+      "npu_nodes": 6,
+      "fallback_nodes": 0,
+      "pruned": [],
+      "fallback_reasons": {},
+      "npu_ir_ops": {
+        "arange": "Identity,Unsqueeze,Identity,Unsqueeze,Expand,Expand,Sub,Mul,Add,Clip,Transpose,MatMul,Mul,Unsqueeze,Unsqueeze,Mul,Add,Mul,Expand,Add,Softmax,MatMul",
+        "unsqueeze": "Identity,Unsqueeze,Identity,Unsqueeze,Expand,Expand,Sub,Mul,Add,Clip,Transpose,MatMul,Mul,Unsqueeze,Unsqueeze,Mul,Add,Mul,Expand,Add,Softmax,MatMul",
+        "arange_1": "Identity,Unsqueeze,Identity,Unsqueeze,Expand,Expand,Sub,Mul,Add,Clip,Transpose,MatMul,Mul,Unsqueeze,Unsqueeze,Mul,Add,Mul,Expand,Add,Softmax,MatMul",
+        "unsqueeze_1": "Identity,Unsqueeze,Identity,Unsqueeze,Expand,Expand,Sub,Mul,Add,Clip,Transpose,MatMul,Mul,Unsqueeze,Unsqueeze,Mul,Add,Mul,Expand,Add,Softmax,MatMul",
+        "ge": "Identity,Unsqueeze,Identity,Unsqueeze,Expand,Expand,Sub,Mul,Add,Clip,Transpose,MatMul,Mul,Unsqueeze,Unsqueeze,Mul,Add,Mul,Expand,Add,Softmax,MatMul",
+        "scaled_dot_product_attention": "Identity,Unsqueeze,Identity,Unsqueeze,Expand,Expand,Sub,Mul,Add,Clip,Transpose,MatMul,Mul,Unsqueeze,Unsqueeze,Mul,Add,Mul,Expand,Add,Softmax,MatMul"
       },
       "all_npu": true
     },

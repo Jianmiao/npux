@@ -21,6 +21,30 @@ class LoweringUnsupported(RuntimeError):
     """当前 ATen 节点不能下沉，调用方应回退到 PyTorch。"""
 
 
+def _expand_to(b, name: str, shape, target, dtype=None, tag: str = "bcs") -> str:
+    """把张量显式 Expand 到目标形状（IR 的隐式广播只对标量可靠）。"""
+    if tuple(shape) == tuple(target):
+        return name
+    t = b.const(np.asarray(list(target), dtype=np.int64), tag, dtype=np.int64)
+    out = b._tmp("exp")
+    b.op("Expand", [name, t], out, shape=tuple(target), dtype=dtype)
+    return out
+
+
+def _broadcast_pair(b, a: str, ashape, c: str, cshape, dtype=None):
+    """两个操作数形状不同时显式补 Expand；标量（元素数 ≤1）交给 IR 自己广播。"""
+    if tuple(ashape) == tuple(cshape):
+        return a, c
+    if int(np.prod(ashape)) <= 1 or int(np.prod(cshape)) <= 1:
+        return a, c
+    try:
+        tgt = tuple(np.broadcast_shapes(tuple(ashape), tuple(cshape)))
+    except ValueError:
+        raise LoweringUnsupported(f"广播形状不兼容: {ashape} vs {cshape}") from None
+    return (_expand_to(b, a, ashape, tgt, dtype),
+            _expand_to(b, c, cshape, tgt, dtype))
+
+
 @dataclass
 class LoweredOp:
     """一个展开后的 NPUX IR op（单输出）。"""
@@ -406,8 +430,17 @@ def _lower_binary(ir_type: str):
             rounding = _arg(args, node.kwargs, 2, "rounding_mode")
             if rounding is not None:
                 raise LoweringUnsupported(f"div rounding_mode={rounding} 暂不展开")
-        a = _operand(b, _arg(args, node.kwargs, 0, "self"), "a")
-        c = _operand(b, _arg(args, node.kwargs, 1, "other"), "b")
+        a_val = _arg(args, node.kwargs, 0, "self")
+        c_val = _arg(args, node.kwargs, 1, "other")
+        a = _operand(b, a_val, "a")
+        c = _operand(b, c_val, "b")
+        shapes = None
+        try:
+            shapes = (_arg_shape(a_val, "binary a"), _arg_shape(c_val, "binary b"))
+        except LoweringUnsupported:
+            shapes = None
+        if shapes is not None:
+            a, c = _broadcast_pair(b, a, shapes[0], c, shapes[1])
         b.op(ir_type, [a, c])
         return b.finish()
     return fn
@@ -1781,9 +1814,76 @@ def _parse_einsum(eq: str):
     return a, b, rhs
 
 
+_SDPA_MASK_FLOOR = -1.0e4
+_SDPA_CASUAL_MAX = 4_000_000  # causal 常量掩码元素上限（f32 约 16MB）
+
+
+def _sdpa_align_mask(b: _Builder, name: str, mshape: tuple, rank: int = 4):
+    """把掩码显式 Unsqueeze 到和 scores 同秩，避免 (L,S) 对 4D 的隐式广播出错。"""
+    cur, cur_shape = name, tuple(mshape)
+    while len(cur_shape) < rank:
+        out = b._tmp("mup")
+        b.op("Unsqueeze", [cur], out, attrs={"axes": [0]}, shape=(1,) + cur_shape)
+        cur, cur_shape = out, (1,) + cur_shape
+    return cur, cur_shape
+
+
+def _sdpa_add_bias(b: _Builder, scaled: str, bias: str, bias_shape, shape) -> str:
+    """把偏置加到 scores 上；形状不同先显式 Expand，别指望 IR 隐式广播。"""
+    a, c = _broadcast_pair(b, scaled, shape, bias, bias_shape)
+    out = b._tmp("masked_scores")
+    b.op("Add", [a, c], out, shape=shape)
+    return out
+
+
+def _sdpa_bias(b: _Builder, scaled: str, mask, causal: bool,
+               qs: tuple, ks: tuple) -> str:
+    """把 causal / attn_mask 折成加在 logits 上的偏置，返回新的 scores 名。"""
+    shape = (qs[0], qs[1], qs[2], ks[2])
+    if mask is None and not causal:
+        return scaled
+    if causal:
+        L, S = qs[2], ks[2]
+        if L != S:
+            raise LoweringUnsupported(f"sdpa causal 要求 L==S，收到 {L} vs {S}")
+        if L * S > _SDPA_CASUAL_MAX:
+            raise LoweringUnsupported(f"sdpa causal 掩码过大: {L}x{S}")
+        arr = np.triu(np.full((L, S), _SDPA_MASK_FLOOR, np.float32), k=1)
+        c = b.const(arr, tag="causal")
+        return _sdpa_add_bias(b, scaled, c, (L, S), shape)
+    if _is_node(mask):
+        val = mask.meta.get("val") if hasattr(mask, "meta") else None
+        dt = _dtype_name(val)
+        if dt == "bool":
+            m = _mask_operand(b, mask, "sdpa attn_mask")
+            m, mshape = _sdpa_align_mask(b, m, _arg_shape(mask, "sdpa attn_mask"))
+            inv = b._tmp("minv")
+            b.op("Mul", [m, b.const(-1.0, "neg_one")], inv, shape=mshape)
+            keep = b._tmp("mkeep")
+            b.op("Add", [inv, b.const(1.0, "one")], keep, shape=mshape)
+            bias = b._tmp("mbias")
+            b.op("Mul", [keep, b.const(_SDPA_MASK_FLOOR, "floor")], bias, shape=mshape)
+            return _sdpa_add_bias(b, scaled, bias, mshape, shape)
+        if dt not in ("float16", "float32"):
+            raise LoweringUnsupported(f"sdpa attn_mask dtype 不支持: {dt}")
+        m, mshape = _sdpa_align_mask(b, mask.name, _arg_shape(mask, "sdpa attn_mask"))
+        return _sdpa_add_bias(b, scaled, m, mshape, shape)
+    if hasattr(mask, "detach") and hasattr(mask, "shape"):
+        arr = mask.detach().cpu().numpy()
+        if arr.dtype == np.bool_:
+            bias = (1.0 - arr.astype(np.float32)) * _SDPA_MASK_FLOOR
+        else:
+            if arr.dtype not in (np.float32, np.float16):
+                raise LoweringUnsupported(f"sdpa attn_mask dtype 不支持: {arr.dtype}")
+            bias = arr.astype(np.float32)
+        c = b.const(bias, tag="mask")
+        return _sdpa_add_bias(b, scaled, c, tuple(bias.shape), shape)
+    raise LoweringUnsupported(f"sdpa attn_mask 类型不认识: {type(mask).__name__}")
+
+
 @register("scaled_dot_product_attention.default")
 def _lower_sdpa(node, weights):
-    """无 mask、无 dropout、非 causal 的 SDPA → MatMul/Softmax/MatMul。"""
+    """SDPA → MatMul/Softmax/MatMul；支持 causal 与 bool/float attn_mask。"""
     b = _Builder(node, weights)
     args = node.args
     q_val = _arg(args, node.kwargs, 0, "query")
@@ -1794,14 +1894,12 @@ def _lower_sdpa(node, weights):
     causal = _arg(args, node.kwargs, 5, "is_causal", False)
     scale = _arg(args, node.kwargs, 6, "scale")
     gqa = _arg(args, node.kwargs, 7, "enable_gqa", False)
-    if mask is not None:
-        raise LoweringUnsupported("sdpa 带 attn_mask 暂不展开")
     if float(dropout or 0.0) != 0.0:
         raise LoweringUnsupported("sdpa dropout_p != 0（训练态）")
-    if bool(causal):
-        raise LoweringUnsupported("sdpa is_causal=True 暂不展开")
     if bool(gqa):
         raise LoweringUnsupported("sdpa enable_gqa=True 暂不展开")
+    if causal and mask is not None:
+        raise LoweringUnsupported("sdpa causal 与 attn_mask 同时给出（PyTorch 语义不允许）")
     qs = _arg_shape(q_val, "sdpa query")
     ks = _arg_shape(k_val, "sdpa key")
     vs = _arg_shape(v_val, "sdpa value")
@@ -1823,8 +1921,9 @@ def _lower_sdpa(node, weights):
     sconst = b.const(sc, "scale")
     scaled = b._tmp("scaled")
     b.op("Mul", [logits, sconst], scaled, shape=(qs[0], qs[1], qs[2], ks[2]))
+    biased = _sdpa_bias(b, scaled, mask, bool(causal), qs, ks)
     probs = b._tmp("probs")
-    b.op("Softmax", [scaled], probs, attrs={"axis": 3},
+    b.op("Softmax", [biased], probs, attrs={"axis": 3},
          shape=(qs[0], qs[1], qs[2], ks[2]))
     out_shape = (qs[0], qs[1], qs[2], vs[3])
     if tuple(out_shape) != tuple(b.out_shape):
@@ -2051,20 +2150,30 @@ def _lower_compare(node, weights):
     if not b.mask_mode:
         raise LoweringUnsupported(f"{key} 的布尔结果只支持喂给 where/masked_fill")
     args = node.args
-    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
     other = _arg(args, node.kwargs, 1, "other")
     if key.endswith(".Tensor"):
         ref = _operand(b, other, "y")
+        try:
+            x, ref = _broadcast_pair(b, x, _arg_shape(x_val, "compare x"), ref,
+                                     _arg_shape(other, "compare y"))
+        except LoweringUnsupported:
+            pass
     else:
         if not isinstance(other, (int, float, np.number)):
             raise LoweringUnsupported(f"{key} 的阈值不是标量")
         ref = b.const(np.float32(float(other)), "thr", dtype=np.float32)
     dtype = b.mask_dtype
     big = b.const(np.float32(_MASK_BIG), "big", dtype=np.float32)
-    half = b.const(np.float32(0.5), "half", dtype=np.float32)
+    one = b.const(np.float32(1.0), "one", dtype=np.float32)
     base = key.split(".")[0]
     negate = base in ("eq", "ne")
-    swapped = base == "lt"
+    # le 是 lt 的镜像（t - x），ge/le 在等号处必须给 1：+1 而不是 +0.5。
+    # 老实现把 +0.5 当四舍五入用，恰好相等时给出 0.5，causal 掩码的对角线
+    # 因此变成「半开」——实测 attention 输出在 [1][1] 处被平均成 8.5。
+    swapped = base in ("lt", "le")
+    inclusive = base in ("ge", "le")
     d = b._tmp("d")
     b.op("Sub", [ref, x] if swapped else [x, ref], output=d, dtype=dtype)
     if negate:
@@ -2080,12 +2189,14 @@ def _lower_compare(node, weights):
             # ne 直接用 clamp 的结果：|d| 明显大于 0 才是「不等」
             b.op("Identity", [cl], output=b.node_name, dtype=dtype)
         else:
-            one = b.const(np.float32(1.0), "one", dtype=np.float32)
             b.op("Sub", [one, cl], output=b.node_name, dtype=dtype)
     else:
-        sh = b._tmp("sh")
-        b.op("Add", [sc, half], output=sh, dtype=dtype)
-        b.op("Clip", [sh], output=b.node_name, attrs={"min": 0.0, "max": 1.0}, dtype=dtype)
+        cur = sc
+        if inclusive:
+            sh = b._tmp("sh")
+            b.op("Add", [sc, one], output=sh, dtype=dtype)
+            cur = sh
+        b.op("Clip", [cur], output=b.node_name, attrs={"min": 0.0, "max": 1.0}, dtype=dtype)
     return b.finish()
 
 
@@ -2126,8 +2237,15 @@ def _lower_where(node, weights):
     b = _Builder(node, weights)
     args = node.args
     m = _mask_operand(b, _arg(args, node.kwargs, 0, "condition"), "where condition")
-    a = _operand(b, _arg(args, node.kwargs, 1, "input"), "a")
-    c = _operand(b, _arg(args, node.kwargs, 2, "other"), "b")
+    a_val = _arg(args, node.kwargs, 1, "input")
+    c_val = _arg(args, node.kwargs, 2, "other")
+    a = _operand(b, a_val, "a")
+    c = _operand(b, c_val, "b")
+    try:
+        a, c = _broadcast_pair(b, a, _arg_shape(a_val, "where a"), c,
+                               _arg_shape(c_val, "where b"))
+    except LoweringUnsupported:
+        pass
     d = b._tmp("diff")
     b.op("Sub", [a, c], output=d)
     p = b._tmp("prod")
@@ -2140,7 +2258,8 @@ def _lower_where(node, weights):
 def _lower_masked_fill(node, weights):
     b = _Builder(node, weights)
     args = node.args
-    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
     m = _mask_operand(b, _arg(args, node.kwargs, 1, "mask"), "masked_fill mask")
     val = _arg(args, node.kwargs, 2, "value")
     if _is_node(val):
@@ -2151,7 +2270,12 @@ def _lower_masked_fill(node, weights):
     d = b._tmp("diff")
     b.op("Sub", [v, x], output=d)
     p = b._tmp("prod")
-    b.op("Mul", [d, m], output=p)
+    try:
+        _, m2 = _broadcast_pair(b, x, _arg_shape(x_val, "masked_fill x"), m,
+                                _arg_shape(_arg(args, node.kwargs, 1, "mask"), "masked_fill mask"))
+    except LoweringUnsupported:
+        m2 = m
+    b.op("Mul", [d, m2], output=p)
     b.op("Add", [x, p], output=b.node_name)
     return b.finish()
 

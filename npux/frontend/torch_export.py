@@ -261,6 +261,8 @@ _MASK_USERS = {
     # 掩码取反：链式布尔（lt → logical_not → masked_fill）也要能标成数值掩码
     "aten.logical_not.default",
     "aten.bitwise_not.default",
+    # X11：sdpa 的 bool attn_mask 也吃数值掩码（True=保留）
+    "aten.scaled_dot_product_attention.default",
 }
 
 

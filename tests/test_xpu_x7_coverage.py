@@ -369,11 +369,12 @@ def test_x7_index_select_numeric():
         runner.close()
 
 
-def test_x7_sdpa_with_mask_rejected():
+def test_x7_sdpa_gqa_rejected():
+    """X11 起 attn_mask 已支持；仍未支持的是 enable_gqa。"""
     class _M(nn.Module):
         def forward(self, x):
             mask = torch.zeros(6, 6)
-            return F.scaled_dot_product_attention(x, x, x, attn_mask=mask)
+            return F.scaled_dot_product_attention(x, x, x, attn_mask=mask, enable_gqa=True)
 
     ep = torch.export.export(_M().eval(), (_xattn(),), strict=False)
     sdpa = next(n for n in ep.graph.nodes

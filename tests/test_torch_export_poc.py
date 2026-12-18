@@ -43,7 +43,8 @@ def test_partition_torch_export_plan_keeps_weights_in_memory():
     assert [s.kind for s in plan.segments] == ["npu", "fallback", "npu"]
     s0, sf, s1 = plan.segments
     assert s0.ir_ops == ["Gemm", "Relu", "Gemm"]
-    assert s1.ir_ops == ["ReduceMean", "Add"]
+    # mean 的输出是 (2,1)，bias 是 (2,4)：显式 Expand 之后再做 Add（IR 隐式广播不可靠）
+    assert s1.ir_ops == ["ReduceMean", "Expand", "Add"]
     assert sf.node_names == ["sin"]
     assert "Sin" in sf.fallback_reasons["sin"]
     assert plan.fallback_nodes == ["sin"]
@@ -57,7 +58,9 @@ def test_partition_torch_export_plan_keeps_weights_in_memory():
     assert total_w == total_sd
     assert total_w > 0
     assert all(isinstance(v, np.ndarray) for v in s0.graph.weights.values())
-    assert s1.graph.weights == {}
+    # 第二段只有 Expand 的目标 shape 这一个 inline 常量，没有模型权重
+    assert set(s1.graph.weights) == {"add__c0_bcs"}
+    assert s1.graph.weights["add__c0_bcs"].tolist() == [2, 4]
 
 
 class _DummyBackend:
