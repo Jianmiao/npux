@@ -14,7 +14,7 @@
 |---|---|---|
 | 算子与整模型覆盖 | PyTorch `torch.export` / ATen → 自研 IR → VCL blob；整模型单段全 NPU、0 回退，数值 cos ≥ 0.999、maxabs/rel 记录在报告 | X51 已完成：ATen lowering 注册表 **415 键**；X44–X49 共 83 个视觉/音频/OCR/文档模型 + X50 MobileViTV2 + X51 VideoMAE / Vivit 微型整模型全 NPU（逐阶段见下表） |
 | 回归门禁 | `pytest tests` 全量通过；`bench/selfcheck.py --full` 三项全部通过 | **692 项收集：0 failed（1 skipped）**；最近一次 `selfcheck --full` ALL GREEN 3 项（X49 时 742.3s；X50/X51 后待重跑） |
-| 多目标平台 | 目标表 3720/4000/5010/5020；离线编译 blob 兼容串与错平台拦截 | N00 离线编译 **4/4 目标 × 2 图通过**；二代/三代实机运行时 ABI 待 B390 云实例或真机数据验证 |
+| 多目标平台 | 目标表 3720/4000/5010/5020；离线编译 blob 兼容串与错平台拦截 | N00 离线编译 **4/4 目标 × 2 图通过**；N01 收到 B390（HONOR XWC-P）探针：NPU `0xB03E` 正确映射 5010、驱动 32.0.100.5540、带 `ZE_extension_graph` 1.1–1.3；运行时 ABI 待回传 `b390_runtime_smoke.exe` 冒烟结果验证 |
 | 性能与集成 | 五模型历史基准、X6 CPU/XPU 矩阵、SDXL 1080×1920 NPU+XPU 并行 | X6 矩阵 16/16 全绿；SDXL 并行路径保留；历史五模型计算覆盖 100%（ONNX 清理前口径） |
 
 ## 三、推进协议
@@ -30,7 +30,8 @@
 - **当前阶段：X51 已完成** —— 通用 Conv3d（按时间核拆 `kD` 个 2D Conv 求和，支持任意 kernel/stride/padding/dilation，`groups=1`；整块 patch 仍走 MatMul 快路径）；VideoMAE 微型（52 节点，输出 `[1,32,32]`，cos 0.99999986、maxabs 2.18e-3、rel 9.42e-4）与 Vivit 微型（71 节点，输出 `[1,33,32]`，cos 0.99999978、maxabs 3.20e-4、rel 8.15e-4）均 **1 段全 NPU 0 回退 0 编译错误**；注册表保持 415 键；`tests/test_xpu_x51_conv3d_video.py` 6 passed；全量 pytest **692 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x51_conv3d_video_2026-12-19.md`；`conv3d groups>1` 与 3D 池化仍待补。
 - **X50 上一阶段** —— 高频缺口算子补齐：注册表 405→**415 键**；通用 4D `im2col` / `col2im`、`argsort` / `sort`（全长度 TopK）、`scatter_.src`（one-hot 逐源覆盖）、`empty.memory_format`（零张量）；MobileViTV2 微型整模型 **1 段全 NPU 0 回退**（274 节点 / 443 IR ops，cos 0.9999999652，maxabs 6.39e-5，rel 4.20e-4）；ViT-MAE 边界收敛为仅 `rand.default`×1，Reformer LSH 收敛为仅 `randn.default`×2（RNG 无设备 IR 层，保持 CPU 回退）。验收：`tests/test_xpu_x50_gap_ops.py` 18 passed、`docs/x50_gap_ops_2026-12-19.md`；全量 pytest 686 项 0 failed；负向回退样例由 `torch.sort` 改为 `grid_sample`。
 - **X49 上一阶段** —— OCR / 文档视觉 **9/9 单段全 NPU 0 回退**（donut_swin、pix2struct_vision、pp_ocrv5_mobile_rec、pp_ocrv5_server_rec、uvdoc、got_ocr2_vision、florence2_vision、glm_ocr_vision、lighton_ocr_vision；cos ≥ 0.9999890、maxabs ≤ 1e-2 或 rel ≤ 7.962e-3、`compile_errors={}`）。新增 `prelu`、`upsample_linear1d`、`outer`、`conv3d` 整块 patch lowering、`sdpa` `enable_gqa=True` 放行、常量广播 Add/Sub 修复；注册表 396→405 键。验收：`bench/x49_ocr_document_sweep.py` 9/9、`docs/x49_ocr_document_2026-12-19.md`、`tests/test_xpu_x49_ocr_document.py` 15 项；全量 668 passed，`selfcheck --full` ALL GREEN。
-- **N00 多目标平台（2026-12-19）**：`npux/targets.py` 支持 3720（MTL/ARL）、4000（Lunar Lake）、5010（Panther Lake）、5020（Wildcat Lake）离线编译与 `compat.check_blob(target=...)` 拦截；`bench/n00_multi_target_compile.py` **4/4 目标 × 2 图通过**（共 8 blob）；`bench/npu_target_probe.py` / `.ps1` 供云实例现场探测；报告 `docs/n00_multi_target_2026-12-19.md`。实测仅验证 3720；4000/5010/5020 的 `ZE_extension_graph` 运行时 ABI 与驱动执行待二代/三代实机数据（已联系 B390 机器，等待样本）。
+- **N00 多目标平台（2026-12-19）**：`npux/targets.py` 支持 3720（MTL/ARL）、4000（Lunar Lake）、5010（Panther Lake）、5020（Wildcat Lake）离线编译与 `compat.check_blob(target=...)` 拦截；`bench/n00_multi_target_compile.py` **4/4 目标 × 2 图通过**（共 8 blob）；`bench/npu_target_probe.py` / `.ps1` 供云实例现场探测；报告 `docs/n00_multi_target_2026-12-19.md`。
+- **N01 B390 实机探针回收（2026-12-19）**：朋友 HONOR XWC-P（Arc B390 GPU `0xB080` + AI Boost NPU `0xB03E`，驱动 32.0.100.5540，Win11 26200）探针确认 `0xB03E` 对应目标 5010，NPU driver 18 个扩展含 `ZE_extension_graph` 及 `_1_1/_1_2/_1_3`（对照 3720 本机为 graph + 1.1–1.8）。已构建免 Python 的 `b390_runtime_smoke.exe` 冒烟包（3720 本机自检 `RESULT: PASS`，relu/mlp maxabs=0、cos=1.0），等回传 B390 的 `smoke_out.txt` 判定运行时 ABI；报告 `docs/n01_b390_probe_2026-12-19.md`。
 - **X48 上一阶段**：torchvision 经典/现代视觉 **21/21 单段全 NPU**（cos ≥ 0.9999990）；`unflatten`/`swapaxes`/`zero` lowering、`adaptive_avg_pool2d` 输出大于输入、活视图 `zero_` 功能化；注册表 389→396。报告 `docs/x48_torchvision_2026-12-19.md`。
 - **历史收口**：X1–X6 已完成 PyTorch XPU 生态产品化；G1–G7 与 OpenCL/ONNX 清理已完成（见 `docs/generalization_plan.md`、`docs/cleanup_*_2026-12-18.md`）；原 GPU A–D 队列作废。
 - **终局目标（保留）**：用 NPU + GPU 并行跑完一次 SDXL 采样，产出与单 GPU 当前效果一致的 1080×1920 图；精度基座为 NPU bf16 语义（bf16→f16 逐位精确 + 2^k 缩放兜底）与 GPU 原生 bf16 并行。
@@ -52,11 +53,11 @@
 ## 五、推进队列
 
 1. **持续扩大通用算子与架构覆盖（默认主线）**：继续按架构族扫描真实模型整网（优先尚未覆盖的架构/配置与失败边界），把新的 lowering/IR pass 归入 `npux/frontend/aten_lowering.py`、`npux/ir/` 与通用脚本，保持「单段全 NPU、0 回退、数值对拍 + 测试」门禁。
-2. **多目标平台实机复核（条件触发）**：拿到 B390 / Lunar Lake / Panther Lake / Wildcat Lake 实机探针数据后，运行 `bench/npu_target_probe.py --json`，确认 `ZE_extension_graph` DDI ABI；必要时补运行时适配与能力表重标定。
+2. **多目标平台实机复核（进行中）**：B390（Panther Lake 5010）已回传探针并确认设备号/驱动/扩展；等待朋友运行 `b390_runtime_smoke.exe`（`dist\b390_smoke_kit.zip`）回传 `smoke_out.txt`，据结果确认或适配 `ZE_extension_graph` DDI ABI，再做能力表重标定。
 3. **不做的事**：不恢复自研 OpenCL GPU 后端、离线 QDQ、ONNX 前端；不为单一模型写专用路径，算子保持通用；不为清理缓存删除月狐娘生图站 `web_queue` 目录。
 
 ## 六、参考入口
 
 - 实时支持范围与命令：`README.md`、`docs/usage.md`
 - 阶段详录：`docs/roadmap.md`、`docs/architecture.md`、各 `docs/x*_2026-12-*.md`
-- 用户痛点：`docs/npu_user_painpoints.md`；泛化与清理记录：`docs/generalization_plan.md`、`docs/cleanup_*_2026-12-18.md`、`docs/n00_multi_target_2026-12-19.md`
+- 用户痛点：`docs/npu_user_painpoints.md`；泛化与清理记录：`docs/generalization_plan.md`、`docs/cleanup_*_2026-12-18.md`、`docs/n00_multi_target_2026-12-19.md`、`docs/n01_b390_probe_2026-12-19.md`
