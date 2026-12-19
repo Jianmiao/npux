@@ -898,6 +898,87 @@ def _lower_cat(node, weights):
 # 卷积 / 归一化 / 池化
 # ---------------------------------------------------------------------------
 
+@register("conv3d.default", "conv3d")
+def _lower_conv3d(node, weights):
+    """Conv3d 整块 patch 卷积（kernel==输入空间尺寸、stride==kernel）等价 MatMul。
+
+    GLM-OCR 等视觉 patch embed 把每个 patch 预先展平后做 Conv3d，输出空间维恒为
+    1x1x1；直接展平成矩阵乘 + bias + Reshape，避开 NPU 无原生 Conv3D 的限制。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "input")
+    x = _operand(b, x_val, "x")
+    w_val = _tensor_node(_arg(args, node.kwargs, 1, "weight"), "conv3d weight")
+    w_arr = _lifted_weight_array(w_val, weights)
+    if w_arr is None:
+        raise LoweringUnsupported("conv3d 权重不是 lifted parameter/buffer")
+    in_shape = _arg_shape(x_val, "conv3d 输入")
+    w_shape = _arg_shape(w_val, "conv3d 权重")
+    if len(in_shape) != 5 or w_arr.ndim != 5:
+        raise LoweringUnsupported(f"conv3d 仅支持 5D 输入/权重: {in_shape}, {w_arr.shape}")
+    stride_raw = _arg(args, node.kwargs, 3, "stride", 1)
+    if isinstance(stride_raw, (int, np.integer)):
+        stride = [int(stride_raw)] * 3
+    else:
+        stride = [int(v) for v in stride_raw]
+        if len(stride) == 1:
+            stride = stride * 3
+    padding_raw = _arg(args, node.kwargs, 4, "padding", 0)
+    if isinstance(padding_raw, str):
+        if padding_raw != "valid":
+            raise LoweringUnsupported(f"conv3d padding={padding_raw!r} 暂不支持")
+        pad = [0, 0, 0]
+    elif isinstance(padding_raw, (int, np.integer)):
+        pad = [int(padding_raw)] * 3
+    else:
+        pad = [int(v) for v in padding_raw]
+    dil_raw = _arg(args, node.kwargs, 5, "dilation", 1)
+    if isinstance(dil_raw, (int, np.integer)):
+        dil = [int(dil_raw)] * 3
+    else:
+        dil = [int(v) for v in dil_raw]
+    groups = int(_arg(args, node.kwargs, 6, "groups", 1))
+    kshape = [int(v) for v in w_shape[2:]]
+    if groups != 1 or any(pad) or any(d != 1 for d in dil):
+        raise LoweringUnsupported("conv3d 仅支持 groups=1 / padding=0 / dilation=1")
+    if kshape != [int(v) for v in in_shape[2:]] or stride != kshape:
+        raise LoweringUnsupported(
+            f"conv3d 仅支持整块 patch 卷积（kernel==输入空间={in_shape[2:]} 且 stride==kernel），"
+            f"收到 kernel={kshape} stride={stride}")
+    n = int(in_shape[0])
+    kdim = int(np.prod(in_shape[1:]))
+    o = int(w_shape[0])
+    if int(w_shape[1]) * int(np.prod(kshape)) != kdim:
+        raise LoweringUnsupported(f"conv3d 权重输入维与输入不匹配: {w_shape} vs {in_shape}")
+    xsh = b.const(np.asarray([n, kdim], dtype=np.int64), "xshape", dtype=np.int64)
+    xflat = b._tmp("xflat")
+    b.op("Reshape", [x, xsh], xflat, shape=(n, kdim))
+    wmat = np.ascontiguousarray(w_arr.reshape(o, kdim).T, dtype=np.float32)
+    wname = b.const(wmat, "wmat")
+    cur = b._tmp("mm")
+    b.op("MatMul", [xflat, wname], cur,
+         attrs={"transpose_a": False, "transpose_b": False}, shape=(n, o))
+    bias = _arg(args, node.kwargs, 2, "bias")
+    if bias is not None:
+        if _is_node(bias):
+            b_arr = _lifted_weight_array(bias, weights)
+            if b_arr is None:
+                raise LoweringUnsupported("conv3d bias 不是 lifted parameter/buffer")
+        elif hasattr(bias, "detach"):
+            b_arr = bias.detach().cpu().numpy()
+        else:
+            b_arr = np.asarray(bias, dtype=np.float32)
+        bn = b.const(np.asarray(b_arr, dtype=np.float32).reshape(o), "bias")
+        out = b._tmp("add")
+        b.op("Add", [cur, bn], out, shape=(n, o))
+        cur = out
+    out_shape = tuple(int(d) for d in b.out_shape)
+    osh = b.const(np.asarray(out_shape, dtype=np.int64), "outshape", dtype=np.int64)
+    b.op("Reshape", [cur, osh], node.name, shape=out_shape)
+    return b.finish()
+
+
 @register("conv2d.default", "conv2d", "conv2d.padding")
 def _lower_conv2d(node, weights):
     b = _Builder(node, weights)
@@ -1278,8 +1359,47 @@ def _lower_upsample_nearest(node, weights):
     return _lower_upsample(node, weights, "nearest")
 
 
+@register("prelu.default", "prelu")
+def _lower_prelu(node, weights):
+    """PReLU：标量 slope 走 LeakyRelu；逐通道 slope 用 Relu/Sub/Expand/Mul/Add 展开。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    w_val = _arg(args, node.kwargs, 1, "weight")
+    x = _operand(b, x_val, "x")
+    w_arr = _lifted_weight_array(w_val, weights) if _is_node(w_val) else None
+    if w_arr is None:
+        raise LoweringUnsupported("prelu 的 weight 不是静态参数")
+    w_flat = np.asarray(w_arr, dtype=np.float32).ravel()
+    if w_flat.size == 1:
+        b.op("LeakyRelu", [x], attrs={"alpha": float(w_flat[0])})
+        return b.finish()
+    in_shape = _arg_shape(x_val, "prelu 输入")
+    if len(in_shape) < 2 or w_flat.size != int(in_shape[1]):
+        raise LoweringUnsupported(
+            f"prelu weight 形状 {tuple(w_arr.shape)} 与输入 {in_shape} 不匹配")
+    slope = w_flat.reshape((1, int(in_shape[1])) + (1,) * (len(in_shape) - 2))
+    slope_name = b.const(slope, "slope")
+    shape_name = b.const(np.asarray(list(in_shape), dtype=np.int64), "shape", dtype=np.int64)
+    slope_exp = b._tmp("slope_exp")
+    b.op("Expand", [slope_name, shape_name], slope_exp, shape=in_shape)
+    pos = b._tmp("pos")
+    b.op("Relu", [x], pos)
+    neg = b._tmp("neg")
+    b.op("Sub", [x, pos], neg)
+    scaled = b._tmp("scaled")
+    b.op("Mul", [neg, slope_exp], scaled)
+    b.op("Add", [pos, scaled], node.name)
+    return b.finish()
+
+
 @register("upsample_bilinear2d.vec", "upsample_bilinear2d.default", "upsample_bilinear2d")
 def _lower_upsample_bilinear(node, weights):
+    return _lower_upsample(node, weights, "linear")
+
+
+@register("upsample_linear1d.vec", "upsample_linear1d.default", "upsample_linear1d")
+def _lower_upsample_linear1d(node, weights):
     return _lower_upsample(node, weights, "linear")
 
 
@@ -1299,6 +1419,41 @@ def _lower_expand_as(node, weights):
     x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
     shape = b.const(np.asarray(list(b.out_shape), dtype=np.int64), "shape", dtype=np.int64)
     b.op("Expand", [x, shape])
+    return b.finish()
+
+
+@register("outer.default", "outer")
+def _lower_outer(node, weights):
+    """torch.outer(a, b) → Reshape(m,1)/(1,n) + Expand + Mul。"""
+    b = _Builder(node, weights)
+    args = node.args
+    a_val = _arg(args, node.kwargs, 0, "self", args[0] if args else None)
+    c_val = _arg(args, node.kwargs, 1, "vec2", args[1] if len(args) > 1 else None)
+    a = _operand(b, a_val, "a")
+    c = _operand(b, c_val, "b")
+    ash = _arg_shape(a_val, "outer input")
+    csh = _arg_shape(c_val, "outer vec2")
+    m = int(np.prod(ash))
+    n = int(np.prod(csh))
+    if tuple(ash) != (m,):
+        sh = b.const(np.asarray([m], dtype=np.int64), "ash", dtype=np.int64)
+        a2 = b._tmp("aflat")
+        b.op("Reshape", [a, sh], a2, shape=(m,))
+        a = a2
+    if tuple(csh) != (n,):
+        sh = b.const(np.asarray([n], dtype=np.int64), "csh", dtype=np.int64)
+        c2 = b._tmp("cflat")
+        b.op("Reshape", [c, sh], c2, shape=(n,))
+        c = c2
+    sh1 = b.const(np.asarray([m, 1], dtype=np.int64), "a_col", dtype=np.int64)
+    acol = b._tmp("acol")
+    b.op("Reshape", [a, sh1], acol, shape=(m, 1))
+    sh2 = b.const(np.asarray([1, n], dtype=np.int64), "c_row", dtype=np.int64)
+    crow = b._tmp("crow")
+    b.op("Reshape", [c, sh2], crow, shape=(1, n))
+    ae = _expand_to(b, acol, (m, 1), (m, n))
+    ce = _expand_to(b, crow, (1, n), (m, n))
+    b.op("Mul", [ae, ce], node.name, shape=(m, n))
     return b.finish()
 
 
@@ -2750,8 +2905,6 @@ def _lower_sdpa(node, weights):
     gqa = _arg(args, node.kwargs, 7, "enable_gqa", False)
     if float(dropout or 0.0) != 0.0:
         raise LoweringUnsupported("sdpa dropout_p != 0（训练态）")
-    if bool(gqa):
-        raise LoweringUnsupported("sdpa enable_gqa=True 暂不展开")
     if causal and mask is not None:
         raise LoweringUnsupported("sdpa causal 与 attn_mask 同时给出（PyTorch 语义不允许）")
     qs = _arg_shape(q_val, "sdpa query")
@@ -2769,6 +2922,10 @@ def _lower_sdpa(node, weights):
         raise LoweringUnsupported(f"sdpa 仅支持 3D/4D，收到 {qs},{ks},{vs}")
     if qs[3] != ks[3] or ks[2] != vs[2]:
         raise LoweringUnsupported(f"sdpa 维度不自洽: q{qs} k{ks} v{vs}")
+    if bool(gqa) and (ks[1] != qs[1] or vs[1] != qs[1]):
+        # transformers 的 sdpa wrapper 即便没有真实 GQA 也会透传 enable_gqa=True；
+        # q/k/v head 数一致时是 no-op，只有确实需要重复 kv 头才拒绝。
+        raise LoweringUnsupported("sdpa enable_gqa=True 且 kv head 数不同暂不展开")
     sc = float(scale) if scale is not None else 1.0 / float(qs[3]) ** 0.5
 
     q = _operand(b, q_val, "q")

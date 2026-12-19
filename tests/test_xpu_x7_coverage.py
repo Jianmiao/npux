@@ -379,13 +379,17 @@ def test_x7_index_select_numeric():
 
 
 def test_x7_sdpa_gqa_rejected():
-    """X11 起 attn_mask 已支持；仍未支持的是 enable_gqa。"""
+    """X11 起 attn_mask 已支持；enable_gqa 仅放行 head 数一致的 no-op，真 GQA 仍拒绝。"""
     class _M(nn.Module):
-        def forward(self, x):
+        def forward(self, q, k, v):
             mask = torch.zeros(6, 6)
-            return F.scaled_dot_product_attention(x, x, x, attn_mask=mask, enable_gqa=True)
+            return F.scaled_dot_product_attention(q, k, v, attn_mask=mask, enable_gqa=True)
 
-    ep = torch.export.export(_M().eval(), (_xattn(),), strict=False)
+    ep = torch.export.export(
+        _M().eval(),
+        (torch.randn(2, 4, 6, 16), torch.randn(2, 2, 6, 16), torch.randn(2, 2, 6, 16)),
+        strict=False,
+    )
     sdpa = next(n for n in ep.graph.nodes
                 if n.op == "call_function" and "scaled_dot_product" in str(n.target))
     with pytest.raises(LoweringUnsupported):

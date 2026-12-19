@@ -20,6 +20,7 @@
 | S6 | LLM 支持 | ✅ 完成 | KV cache 增量解码 cos≥0.9999995；NPU decode 比全量重算快 1.28–2.01×，GPU 0.49–0.82×（见 S6 结论）；int8 权重 3.79× 压缩、cos 0.99998 |
 | S7 | GPU 算子替换为自研 | 🚧 Conv im2col + epilogue 融合 + fp16（8.83ms，0.190×）；GEMM fp16（FFN 0.55×） | 仍低于 0.90× 目标 |
 | N00 | 多目标平台适配（3720/4000/5010/5020） | 🟡 离线编译打通 | 4/4 目标 × 2 图兼容串/QueryNetwork 全通过；实机运行时 ABI 待云实例验证（`docs/n00_multi_target_2026-12-19.md`） |
+| X49 | OCR / 文档视觉架构整模型扫描 | ✅ 完成 | **9/9 单段全 NPU 0 回退**（cos ≥ 0.9999890、rel ≤ 7.962e-3）；新增 `prelu` / `upsample_linear1d` / `outer` / `conv3d` 整块 patch lowering、`sdpa` enable_gqa no-op 放宽、GLM 静态单图包装与常量广播 Add/Sub 修复；注册表 396→405 键（`docs/x49_ocr_document_2026-12-19.md`） |
 | X48 | torchvision 经典 / 现代视觉架构整模型扫描 | ✅ 完成 | **21/21 单段全 NPU 0 回退**（cos ≥ 0.9999990、rel ≤ 2.066e-3）；新增 `unflatten`/`swapaxes`/`zero` lowering、adaptive 上采样分箱、活视图 `zero_` 功能化；注册表 396 键（`docs/x48_torchvision_2026-12-19.md`） |
 
 ## S0 细分
@@ -2652,6 +2653,43 @@ compiler/runtime 探活通过。内核编译库实测已含 `NPU3720/4000/5010/5
 
 **验收**：`tests/test_npu_targets.py` 16 passed；全量 pytest **629 passed**（558.62s）；
 `bench/selfcheck.py --full` **ALL GREEN 3 项**（621.6s，单测 609.4s；见 `bench/selfcheck.json`）。
+
+## X49（2026-12-19）OCR / 文档视觉架构 9/9 单段全 NPU
+
+**动机**：X44–X48 覆盖 transformers 通用视觉、音频、视频与 torchvision 后，
+本轮补齐 OCR / 文档视觉方向：文本识别、文档矫正、文档 / OCR 视觉编码器。
+统一小配置、f16、随机权重（norm 权重 1、其余 `normal_(0,0.05)`）、seed=0。
+
+**修复（通用）**：
+- `ir_export.py::_emit_binary`：常量全形状 + Reduce 衍生小张量广播的 Add/Sub
+  显式补前导 1 + `Tile` 到输出形状（修 pix2struct 的 VPUX
+  `ConvertReduceSumToConv` / `ConvertGroupConvToConv` 报错），并恢复原
+  rank≥4 同形展平条件。
+- `aten_lowering.py`：新增 `prelu.default`/`prelu`（标量走 `LeakyRelu`，
+  逐通道走 Expand+Relu+Sub+Mul+Add）；`upsample_linear1d.*` 复用线性 Resize；
+  `outer.default`/`outer` → Reshape+Expand+Mul；`conv3d.default`/`conv3d`
+  整块 patch（kernel==输入空间、stride==kernel）等价 MatMul+bias+Reshape；
+  `_lower_sdpa` 允许 `enable_gqa=True` 且 q/k/v head 数一致时按 MHA 展开。
+- `bench/x49_ocr_document_sweep.py`：GLM-OCR 采用固定单图 grid 的静态包装
+  `_GlmOcrStaticWrap`，绕开 `lengths.tolist()`/`torch.split` 的导出数据依赖
+  guard（单图等价单序列 attention，CPU maxdiff=0.0、NPU cos 0.9999999）。
+注册表 396→**405** 键。
+
+**结果（`bench/x49_ocr_document_sweep.py`）9/9 单段全 NPU 0 回退**：
+donut_swin、pix2struct_vision、pp_ocrv5_mobile_rec、pp_ocrv5_server_rec、
+uvdoc、got_ocr2_vision、florence2_vision、glm_ocr_vision、lighton_ocr_vision；
+最差 cos 0.9999890、最差 rel 7.962e-3（got_ocr2 maxabs 2.16e-2，按 OR 口径
+通过），`compile_errors={}`。详细数据见 `docs/x49_ocr_document_2026-12-19.md`。
+
+**边界**：GLM-OCR 目前只验证固定单图 grid 的静态视觉塔，多图/变长 `grid_thw`
+未下沉；`conv3d` 只支持整块 patch 形态；`sdpa` GQA 只支持 head 数一致的
+no-op，真正 kv 头重复未实现；got_ocr2 线性插值 maxabs 略高于 1e-2。
+
+**验收**：`bench/x49_ocr_document_sweep.py` **9/9**（`docs/x49_ocr_document_sweep.json`）；
+`tests/test_xpu_x49_ocr_document.py` 15 项；全量 **668 passed**（selfcheck 单测步骤 729.4s，exit=0）；
+`bench/selfcheck.py --full` **ALL GREEN 3 项**（742.3s，单测 729.4s；见
+`bench/selfcheck.json`）；注册表 **405** 键。报告
+`docs/x49_ocr_document_2026-12-19.md`。
 
 ## X48（2026-12-19）torchvision 经典 / 现代视觉架构 21/21 单段全 NPU
 

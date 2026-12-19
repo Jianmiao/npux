@@ -1551,9 +1551,65 @@ class IrExporter:
                 self._bind_inputs(back, [fo, oshape])
                 self._bind_out(back, op.outputs[0], so, self.weight_dtype)
                 return
+        ins = list(op.inputs)
+        if ltype in ("Add", "Subtract") and len(ins) >= 2:
+            # VPUX 的布局/常量折叠路径会把「常量全形状 + 动态张量广播」的
+            # Add/Sub 改写坏（例如 ReduceSum 得到的 mask 广播加到常量上，
+            # ConvertGroupConvToConv 报 input channel 0）。这里把动态小张量
+            # 显式 Tile 到输出形状再逐元素相加，绕开该广播融合。
+            s0 = tuple(self._shape_of(ins[0]))
+            s1 = tuple(self._shape_of(ins[1]))
+            so = tuple(self._shape_of_op_out(op))
+            c0 = self._is_const_tensor(ins[0])
+            c1 = self._is_const_tensor(ins[1])
+            if c0 and not c1 and s0 == so and s1 != so:
+                ins[1] = self._materialize_broadcast(ins[1], s1, so, f"{op.name}/bcast1")
+            elif c1 and not c0 and s1 == so and s0 != so:
+                ins[0] = self._materialize_broadcast(ins[0], s0, so, f"{op.name}/bcast0")
         lay = self._new_layer(ltype, op.name, data={"auto_broadcast": "numpy"})
-        self._bind_inputs(lay, op.inputs)
+        self._bind_inputs(lay, ins)
         self._bind_out(lay, op.outputs[0], self._shape_of_op_out(op), self.weight_dtype)
+
+    def _is_const_tensor(self, tensor: str) -> bool:
+        if tensor in self._const_vals and tensor not in self._producer:
+            return True
+        prod = self._producer.get(tensor)
+        return prod is not None and self._layers[prod[0]].type == "Const"
+
+    def _materialize_broadcast(self, tensor: str, in_shape, out_shape,
+                               name_hint: str) -> str:
+        shp = tuple(int(d) for d in in_shape)
+        out = tuple(int(d) for d in out_shape)
+        cur = tensor
+        if len(shp) < len(out):
+            new_shape = (1,) * (len(out) - len(shp)) + shp
+            c = self._const(f"{name_hint}/shape",
+                            np.asarray(new_shape, np.int64), force_dtype="int64")
+            lay = self._new_layer("Reshape", f"{name_hint}/reshape",
+                                  data={"special_zero": False})
+            self._bind_inputs(lay, [cur, c])
+            cur = f"{name_hint}/reshaped"
+            self._bind_out(lay, cur, new_shape, self.weight_dtype)
+            shp = new_shape
+        if len(shp) != len(out):
+            return tensor
+        repeats = []
+        for i, o in zip(shp, out):
+            if i == o:
+                repeats.append(1)
+            elif i == 1:
+                repeats.append(o)
+            else:
+                return tensor
+        if all(r == 1 for r in repeats):
+            return cur
+        rc = self._const(f"{name_hint}/repeats",
+                         np.asarray(repeats, np.int64), force_dtype="int64")
+        lay = self._new_layer("Tile", name_hint)
+        self._bind_inputs(lay, [cur, rc])
+        out_name = f"{name_hint}/tiled"
+        self._bind_out(lay, out_name, out, self.weight_dtype)
+        return out_name
 
     def _emit_reduce(self, op, mode):
         """ReduceMean/ReduceMax：axes 必须是第二个输入（opset1 定义），不能写成属性。"""

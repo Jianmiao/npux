@@ -1,0 +1,368 @@
+{
+  "total": 9,
+  "passed": 9,
+  "rows": [
+    {
+      "name": "donut_swin",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          108
+        ]
+      ],
+      "graph_ops": 116,
+      "ir_types": {
+        "Conv": 1,
+        "Flatten": 1,
+        "Transpose": 17,
+        "LayerNormalization": 6,
+        "Reshape": 39,
+        "Pad": 2,
+        "Gemm": 13,
+        "MatMul": 4,
+        "Div": 2,
+        "Gather": 2,
+        "Unsqueeze": 2,
+        "Add": 8,
+        "Softmax": 2,
+        "Mul": 6,
+        "Erf": 2,
+        "Slice": 8,
+        "Concat": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999997300227973,
+      "maxabs": 0.0012366175651550293,
+      "rel": 0.0008918213444609757,
+      "compile_run_ms": 2322.1
+    },
+    {
+      "name": "pix2struct_vision",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          141
+        ]
+      ],
+      "graph_ops": 173,
+      "ir_types": {
+        "ReduceSum": 1,
+        "Sub": 11,
+        "Abs": 3,
+        "Mul": 30,
+        "Clip": 3,
+        "Identity": 3,
+        "Cast": 5,
+        "Slice": 3,
+        "Squeeze": 2,
+        "Mod": 2,
+        "Gemm": 15,
+        "Gather": 2,
+        "Add": 21,
+        "Reshape": 26,
+        "Pow": 7,
+        "ReduceMean": 5,
+        "Sqrt": 5,
+        "Div": 5,
+        "Transpose": 10,
+        "MatMul": 4,
+        "Unsqueeze": 4,
+        "Max": 2,
+        "Softmax": 2,
+        "Tanh": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999997460642521,
+      "maxabs": 0.0002512335777282715,
+      "rel": 0.0011185002596565846,
+      "compile_run_ms": 1268.8
+    },
+    {
+      "name": "pp_ocrv5_mobile_rec",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          578
+        ]
+      ],
+      "graph_ops": 591,
+      "ir_types": {
+        "Conv": 136,
+        "BatchNormalization": 152,
+        "Add": 172,
+        "Mul": 61,
+        "HardSwish": 24,
+        "GlobalAveragePool": 2,
+        "Relu": 2,
+        "HardSigmoid": 2,
+        "AveragePool": 1,
+        "Sigmoid": 6,
+        "Flatten": 1,
+        "Transpose": 6,
+        "LayerNormalization": 3,
+        "Gemm": 5,
+        "Reshape": 6,
+        "Slice": 3,
+        "Squeeze": 4,
+        "MatMul": 2,
+        "Softmax": 2,
+        "Concat": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999999306858962,
+      "maxabs": 6.136298179626465e-05,
+      "rel": 0.0008990570489685897,
+      "compile_run_ms": 14245.0
+    },
+    {
+      "name": "pp_ocrv5_server_rec",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          115
+        ]
+      ],
+      "graph_ops": 128,
+      "ir_types": {
+        "Conv": 27,
+        "BatchNormalization": 27,
+        "Relu": 17,
+        "Pad": 2,
+        "MaxPool": 1,
+        "Concat": 6,
+        "AveragePool": 1,
+        "Sigmoid": 6,
+        "Mul": 7,
+        "Flatten": 1,
+        "Transpose": 6,
+        "LayerNormalization": 3,
+        "Gemm": 5,
+        "Reshape": 6,
+        "Slice": 3,
+        "Squeeze": 4,
+        "MatMul": 2,
+        "Softmax": 2,
+        "Add": 2
+      },
+      "compile_errors": {},
+      "cos": 0.999999961088636,
+      "maxabs": 4.2244791984558105e-05,
+      "rel": 0.0006419884931205328,
+      "compile_run_ms": 2916.6
+    },
+    {
+      "name": "uvdoc",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          98
+        ]
+      ],
+      "graph_ops": 102,
+      "ir_types": {
+        "Conv": 31,
+        "BatchNormalization": 30,
+        "Relu": 27,
+        "Add": 6,
+        "Concat": 1,
+        "Gather": 4,
+        "Identity": 2,
+        "LeakyRelu": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999999677244035,
+      "maxabs": 7.386505603790283e-05,
+      "rel": 0.000385836732917929,
+      "compile_run_ms": 2785.9
+    },
+    {
+      "name": "got_ocr2_vision",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          148
+        ]
+      ],
+      "graph_ops": 206,
+      "ir_types": {
+        "Conv": 3,
+        "Transpose": 34,
+        "Add": 15,
+        "LayerNormalization": 6,
+        "Pad": 1,
+        "Reshape": 51,
+        "Gemm": 8,
+        "Slice": 6,
+        "Squeeze": 6,
+        "Mul": 16,
+        "MatMul": 8,
+        "Resize": 4,
+        "Identity": 8,
+        "Unsqueeze": 12,
+        "Cast": 8,
+        "Sub": 8,
+        "Mod": 4,
+        "Gather": 4,
+        "Softmax": 2,
+        "Erf": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999889991733091,
+      "maxabs": 0.021609365940093994,
+      "rel": 0.00796194849871443,
+      "compile_run_ms": 1785.6
+    },
+    {
+      "name": "florence2_vision",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          307
+        ]
+      ],
+      "graph_ops": 395,
+      "ir_types": {
+        "Reshape": 73,
+        "Conv": 20,
+        "Transpose": 76,
+        "LayerNormalization": 20,
+        "Add": 40,
+        "Flatten": 16,
+        "Pad": 4,
+        "Gemm": 32,
+        "Slice": 26,
+        "Squeeze": 24,
+        "MatMul": 16,
+        "Mul": 32,
+        "Softmax": 8,
+        "Erf": 8
+      },
+      "compile_errors": {},
+      "cos": 0.999999278854457,
+      "maxabs": 0.0027692317962646484,
+      "rel": 0.0011707263775085068,
+      "compile_run_ms": 4070.9
+    },
+    {
+      "name": "glm_ocr_vision",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          114
+        ]
+      ],
+      "graph_ops": 239,
+      "ir_types": {
+        "Reshape": 30,
+        "MatMul": 3,
+        "Add": 31,
+        "Identity": 3,
+        "Unsqueeze": 9,
+        "Expand": 2,
+        "Transpose": 9,
+        "Flatten": 3,
+        "Concat": 4,
+        "Tile": 1,
+        "Mul": 57,
+        "Cast": 1,
+        "Gather": 1,
+        "Floor": 4,
+        "Sub": 25,
+        "Abs": 8,
+        "Clip": 8,
+        "Pow": 5,
+        "ReduceMean": 5,
+        "Sqrt": 5,
+        "Div": 5,
+        "Gemm": 5,
+        "Slice": 7,
+        "Squeeze": 3,
+        "Neg": 2,
+        "Softmax": 1,
+        "Sigmoid": 1,
+        "Conv": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999999422357175,
+      "maxabs": 4.3623149394989014e-05,
+      "rel": 0.0003594586178714844,
+      "compile_run_ms": 837.6
+    },
+    {
+      "name": "lighton_ocr_vision",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          143
+        ]
+      ],
+      "graph_ops": 172,
+      "ir_types": {
+        "Reshape": 26,
+        "Conv": 1,
+        "Slice": 12,
+        "Squeeze": 2,
+        "Flatten": 1,
+        "Transpose": 11,
+        "Unsqueeze": 11,
+        "Mul": 30,
+        "Pow": 5,
+        "ReduceMean": 5,
+        "Add": 16,
+        "Sqrt": 5,
+        "Div": 5,
+        "Identity": 6,
+        "Expand": 3,
+        "Concat": 5,
+        "Cast": 1,
+        "Gather": 1,
+        "Gemm": 14,
+        "Neg": 4,
+        "MatMul": 4,
+        "Softmax": 2,
+        "Sigmoid": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999997355017438,
+      "maxabs": 0.00021535158157348633,
+      "rel": 0.0006761160101295765,
+      "compile_run_ms": 1524.0
+    }
+  ]
+}
