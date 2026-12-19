@@ -1,0 +1,497 @@
+{
+  "total": 12,
+  "passed": 12,
+  "rows": [
+    {
+      "name": "wav2vec2",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          73
+        ]
+      ],
+      "graph_ops": 262,
+      "ir_types": {
+        "Unsqueeze": 66,
+        "Slice": 65,
+        "Concat": 5,
+        "Transpose": 21,
+        "Reshape": 21,
+        "MatMul": 8,
+        "Identity": 5,
+        "GroupNormalization": 1,
+        "Mul": 22,
+        "Erf": 5,
+        "Add": 17,
+        "LayerNormalization": 6,
+        "Gemm": 13,
+        "Cast": 1,
+        "Sub": 1,
+        "Clip": 1,
+        "Expand": 1,
+        "Pad": 1,
+        "Softmax": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998769595413,
+      "maxabs": 0.0002316981554031372,
+      "rel": 0.0011586328504938888,
+      "compile_run_ms": 5723.8
+    },
+    {
+      "name": "hubert",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          73
+        ]
+      ],
+      "graph_ops": 262,
+      "ir_types": {
+        "Unsqueeze": 66,
+        "Slice": 65,
+        "Concat": 5,
+        "Transpose": 21,
+        "Reshape": 21,
+        "MatMul": 8,
+        "Identity": 5,
+        "GroupNormalization": 1,
+        "Mul": 22,
+        "Erf": 5,
+        "Add": 17,
+        "LayerNormalization": 6,
+        "Gemm": 13,
+        "Cast": 1,
+        "Sub": 1,
+        "Clip": 1,
+        "Expand": 1,
+        "Pad": 1,
+        "Softmax": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998822224591,
+      "maxabs": 0.00038060545921325684,
+      "rel": 0.0012837930550927258,
+      "compile_run_ms": 1209.8
+    },
+    {
+      "name": "wavlm",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          144
+        ]
+      ],
+      "graph_ops": 345,
+      "ir_types": {
+        "Unsqueeze": 66,
+        "Slice": 75,
+        "Concat": 7,
+        "Transpose": 28,
+        "Reshape": 40,
+        "MatMul": 8,
+        "Identity": 6,
+        "GroupNormalization": 1,
+        "Mul": 29,
+        "Erf": 5,
+        "Add": 24,
+        "LayerNormalization": 6,
+        "Gemm": 15,
+        "Pad": 1,
+        "Sub": 7,
+        "Cast": 9,
+        "Clip": 3,
+        "Abs": 1,
+        "Div": 2,
+        "Log": 1,
+        "Mod": 1,
+        "Expand": 1,
+        "Min": 1,
+        "Gather": 1,
+        "Tile": 1,
+        "ReduceSum": 2,
+        "Sigmoid": 2,
+        "Softmax": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998786287391,
+      "maxabs": 0.00029838085174560547,
+      "rel": 0.0009261391965381709,
+      "compile_run_ms": 1270.8
+    },
+    {
+      "name": "sew",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          72
+        ]
+      ],
+      "graph_ops": 255,
+      "ir_types": {
+        "Unsqueeze": 64,
+        "Slice": 65,
+        "Concat": 5,
+        "Transpose": 21,
+        "Reshape": 24,
+        "MatMul": 8,
+        "Identity": 4,
+        "GroupNormalization": 1,
+        "Mul": 20,
+        "Erf": 6,
+        "Add": 12,
+        "LayerNormalization": 6,
+        "Gemm": 14,
+        "Pad": 1,
+        "AveragePool": 1,
+        "Squeeze": 1,
+        "Softmax": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998832891123,
+      "maxabs": 8.067488670349121e-05,
+      "rel": 0.0010319577137504839,
+      "compile_run_ms": 1095.1
+    },
+    {
+      "name": "sew_d",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          256
+        ]
+      ],
+      "graph_ops": 463,
+      "ir_types": {
+        "Unsqueeze": 74,
+        "Slice": 65,
+        "Concat": 5,
+        "Transpose": 31,
+        "Reshape": 85,
+        "MatMul": 12,
+        "Identity": 7,
+        "GroupNormalization": 1,
+        "Mul": 38,
+        "Erf": 6,
+        "Add": 30,
+        "LayerNormalization": 6,
+        "Gemm": 18,
+        "Pad": 1,
+        "AveragePool": 1,
+        "Squeeze": 6,
+        "Sub": 14,
+        "Clip": 11,
+        "Cast": 15,
+        "Abs": 1,
+        "Div": 10,
+        "Log": 2,
+        "Ceil": 1,
+        "Mod": 1,
+        "Sqrt": 6,
+        "Tile": 4,
+        "Expand": 4,
+        "GatherElements": 4,
+        "Neg": 2,
+        "Softmax": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998872073265,
+      "maxabs": 6.6317617893219e-05,
+      "rel": 0.0009088586609911246,
+      "compile_run_ms": 2526.8
+    },
+    {
+      "name": "unispeech",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          73
+        ]
+      ],
+      "graph_ops": 262,
+      "ir_types": {
+        "Unsqueeze": 66,
+        "Slice": 65,
+        "Concat": 5,
+        "Transpose": 21,
+        "Reshape": 21,
+        "MatMul": 8,
+        "Identity": 5,
+        "GroupNormalization": 1,
+        "Mul": 22,
+        "Erf": 5,
+        "Add": 17,
+        "LayerNormalization": 6,
+        "Gemm": 13,
+        "Cast": 1,
+        "Sub": 1,
+        "Clip": 1,
+        "Expand": 1,
+        "Pad": 1,
+        "Softmax": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998769595413,
+      "maxabs": 0.0002316981554031372,
+      "rel": 0.0011586328504938888,
+      "compile_run_ms": 483.6
+    },
+    {
+      "name": "unispeech_sat",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          73
+        ]
+      ],
+      "graph_ops": 262,
+      "ir_types": {
+        "Unsqueeze": 66,
+        "Slice": 65,
+        "Concat": 5,
+        "Transpose": 21,
+        "Reshape": 21,
+        "MatMul": 8,
+        "Identity": 5,
+        "GroupNormalization": 1,
+        "Mul": 22,
+        "Erf": 5,
+        "Add": 17,
+        "LayerNormalization": 6,
+        "Gemm": 13,
+        "Cast": 1,
+        "Sub": 1,
+        "Clip": 1,
+        "Expand": 1,
+        "Pad": 1,
+        "Softmax": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998769595413,
+      "maxabs": 0.0002316981554031372,
+      "rel": 0.0011586328504938888,
+      "compile_run_ms": 469.2
+    },
+    {
+      "name": "wav2vec2_conformer",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          145
+        ]
+      ],
+      "graph_ops": 467,
+      "ir_types": {
+        "Unsqueeze": 35,
+        "Slice": 105,
+        "Concat": 8,
+        "Transpose": 37,
+        "Reshape": 36,
+        "MatMul": 12,
+        "Identity": 10,
+        "GroupNormalization": 1,
+        "Mul": 92,
+        "Erf": 8,
+        "Add": 82,
+        "LayerNormalization": 12,
+        "Gemm": 19,
+        "Div": 2,
+        "Softmax": 2,
+        "Sigmoid": 2,
+        "Pad": 2,
+        "BatchNormalization": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998746796582,
+      "maxabs": 0.0003312826156616211,
+      "rel": 0.0009419602976784357,
+      "compile_run_ms": 1899.9
+    },
+    {
+      "name": "wav2vec2_bert",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          132
+        ]
+      ],
+      "graph_ops": 228,
+      "ir_types": {
+        "LayerNormalization": 13,
+        "Gemm": 17,
+        "Reshape": 42,
+        "Sigmoid": 8,
+        "Mul": 26,
+        "Add": 24,
+        "Transpose": 32,
+        "MatMul": 10,
+        "Div": 4,
+        "Identity": 10,
+        "Sub": 2,
+        "Clip": 2,
+        "Cast": 2,
+        "Gather": 2,
+        "Softmax": 2,
+        "Slice": 22,
+        "Unsqueeze": 4,
+        "Concat": 4,
+        "Pad": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999996984143077,
+      "maxabs": 0.00041173025965690613,
+      "rel": 0.002510698803102496,
+      "compile_run_ms": 1267.6
+    },
+    {
+      "name": "ast",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          55
+        ]
+      ],
+      "graph_ops": 71,
+      "ir_types": {
+        "Unsqueeze": 1,
+        "Transpose": 12,
+        "Conv": 1,
+        "Flatten": 1,
+        "Expand": 2,
+        "Concat": 1,
+        "Add": 7,
+        "Reshape": 13,
+        "LayerNormalization": 5,
+        "Gemm": 12,
+        "MatMul": 4,
+        "Mul": 8,
+        "Softmax": 2,
+        "Erf": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998494485264,
+      "maxabs": 0.00035719573497772217,
+      "rel": 0.0007806622175444511,
+      "compile_run_ms": 1269.2
+    },
+    {
+      "name": "whisper_encoder",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          66
+        ]
+      ],
+      "graph_ops": 117,
+      "ir_types": {
+        "Pad": 2,
+        "Slice": 6,
+        "Unsqueeze": 6,
+        "Concat": 2,
+        "Transpose": 15,
+        "Reshape": 25,
+        "MatMul": 6,
+        "Add": 11,
+        "Identity": 3,
+        "Mul": 16,
+        "Erf": 4,
+        "Cast": 1,
+        "Gather": 1,
+        "LayerNormalization": 5,
+        "Gemm": 12,
+        "Softmax": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999997231924421,
+      "maxabs": 0.0005083084106445312,
+      "rel": 0.0013391164908866905,
+      "compile_run_ms": 1024.7
+    },
+    {
+      "name": "speech_to_text_encoder",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          96
+        ]
+      ],
+      "graph_ops": 149,
+      "ir_types": {
+        "Transpose": 16,
+        "Reshape": 31,
+        "Pad": 2,
+        "Slice": 14,
+        "Unsqueeze": 13,
+        "Concat": 2,
+        "MatMul": 7,
+        "Add": 14,
+        "Identity": 5,
+        "Sigmoid": 2,
+        "Mul": 10,
+        "Cast": 4,
+        "Sub": 3,
+        "Abs": 1,
+        "Clip": 2,
+        "Gather": 1,
+        "Expand": 1,
+        "LayerNormalization": 5,
+        "Gemm": 12,
+        "Softmax": 2,
+        "Relu": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999997694237087,
+      "maxabs": 0.0003651082515716553,
+      "rel": 0.0013516841381946152,
+      "compile_run_ms": 1125.3
+    }
+  ]
+}

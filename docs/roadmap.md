@@ -2603,6 +2603,49 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X46（2026-12-19）音频 / 语音编码器 12/12 单段全 NPU
+
+**动机**：X44/X45 补齐视觉栈后，把整模型扫描扩展到音频 / 语音编码器：波形编码器
+（wav2vec2/HuBERT/WavLM/SEW/SEW-D/UniSpeech/UniSpeech-SAT/Wav2Vec2-Conformer/
+Wav2Vec2-BERT）与声学特征编码器（AST/Whisper Encoder/Speech2Text Encoder）。统一
+小配置、f16、weights `normal_(0, 0.05)`、seed=0。
+
+**lowering 修复（8 键）**：`_weight_norm` 静态权重折叠（`_weight_norm_array` /
+`_lifted_weight_array`）并支持任意核大小均匀分组 conv1d；新增 `avg_pool1d`、`glu`、
+`view_as`；`linear` 支持打包参数 cat→chunk→getitem 的动态 bias（Gemm+Expand+Add）；
+`masked_fill` 支持标量 lifted 常量 value；`to.device` 同整数 dtype 保持 i32，unary
+透传浮点位置链，被吸收的标量整数常量在 alias 节点内联。注册表 379→**387** 键。
+
+**结果（`bench/x46_audio_encoder_sweep.py`）12/12 单段全 NPU**：
+
+| 架构 | 节点 / IR ops | cos | maxabs | rel |
+|---|---:|---:|---:|---:|
+| wav2vec2 | 73 / 262 | 0.9999999 | 2.32e-4 | 1.159e-3 |
+| hubert | 73 / 262 | 0.9999999 | 3.81e-4 | 1.284e-3 |
+| wavlm | 144 / 345 | 0.9999999 | 2.98e-4 | 9.261e-4 |
+| sew | 72 / 255 | 0.9999999 | 8.07e-5 | 1.032e-3 |
+| sew_d | 256 / 463 | 0.9999999 | 6.63e-5 | 9.089e-4 |
+| unispeech | 73 / 262 | 0.9999999 | 2.32e-4 | 1.159e-3 |
+| unispeech_sat | 73 / 262 | 0.9999999 | 2.32e-4 | 1.159e-3 |
+| wav2vec2_conformer | 145 / 467 | 0.9999999 | 3.31e-4 | 9.420e-4 |
+| wav2vec2_bert | 132 / 228 | 0.9999997 | 4.12e-4 | 2.511e-3 |
+| ast | 55 / 71 | 0.9999998 | 3.57e-4 | 7.807e-4 |
+| whisper_encoder | 66 / 117 | 0.9999997 | 5.08e-4 | 1.339e-3 |
+| speech_to_text_encoder | 96 / 149 | 0.9999998 | 3.65e-4 | 1.352e-3 |
+
+全部 `fallback=0`、`segments=1`、`compile_errors={}`。
+
+**边界记录**：
+- CLAP 音频分支小配置下 `batch_norm` 通道数 / Swin 窗口相对位置偏置维度不匹配，
+  未纳入本轮 12 例；
+- `data2vec_audio` 在 transformers 5.5.4 中不存在该模块；
+- Whisper 完整 encoder-decoder 仍走 decoder cache 路径，本轮仅覆盖 `WhisperEncoder`。
+
+**验收**：`bench/x46_audio_encoder_sweep.py` **12/12**（`docs/x46_audio_encoder_sweep.json`）；
+`tests/test_xpu_x46_audio_encoder.py` 12 项；全量 **601 passed**；
+`bench/selfcheck.py --full` **ALL GREEN 3 项**（509.8s，单测 501.7s；见 `bench/selfcheck.json`）；注册表 **387** 键。
+报告 `docs/x46_audio_encoder_sweep_2026-12-19.md`。
+
 ## X45（2026-12-19）视觉骨干 / 多模态视觉塔第二轮 15/15 单段全 NPU
 
 **动机**：X44 验证视觉 Transformer 主干后，继续补齐 CNN 骨干（ConvNeXt/MobileNet/RegNet）、

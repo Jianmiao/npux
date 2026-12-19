@@ -251,6 +251,43 @@ def _operand(b: _Builder, v, what: str, *, allow_scalar: bool = True) -> str:
     raise LoweringUnsupported(f"{what} 不是张量节点或标量: {type(v).__name__}")
 
 
+def _weight_norm_array(v_node, g_node, dim, weights) -> np.ndarray:
+    """把静态 ``aten._weight_norm(v, g, dim)`` 折成 float32 权重数组。
+
+    重量归一化只在训练/导出参数上做（v、g 都是 lifted parameter），NPU 上
+    无需保留参数化链：按 torch 语义 norm 除 dim 之外的所有轴后乘以 g。
+    """
+    if not _is_node(v_node) or not _is_node(g_node):
+        raise LoweringUnsupported("_weight_norm 参数不是 FX 节点")
+    if v_node.name not in weights or g_node.name not in weights:
+        raise LoweringUnsupported("_weight_norm 的 v/g 不是 lifted parameter/buffer")
+    v = np.asarray(weights[v_node.name], dtype=np.float32)
+    g = np.asarray(weights[g_node.name], dtype=np.float32)
+    dim = int(dim)
+    if dim < 0:
+        dim += v.ndim
+    if not (0 <= dim < v.ndim):
+        raise LoweringUnsupported(f"_weight_norm dim 越界: {dim} rank={v.ndim}")
+    moved = np.moveaxis(v, dim, 0).reshape(v.shape[dim], -1)
+    norm = np.sqrt(np.sum(moved.astype(np.float64) ** 2, axis=1)).astype(np.float32)
+    nshape = [1] * v.ndim
+    nshape[dim] = v.shape[dim]
+    g_b = np.broadcast_to(g, v.shape)
+    return np.ascontiguousarray(v * (g_b / norm.reshape(nshape)), dtype=np.float32)
+
+
+def _lifted_weight_array(node, weights):
+    """取算子权重：直接 lifted parameter/buffer，或静态 ``_weight_norm`` 派生权重。"""
+    if node.name in weights:
+        return np.asarray(weights[node.name], dtype=np.float32)
+    tgt = str(getattr(node, "target", ""))
+    if "_weight_norm" in tgt:
+        args = getattr(node, "args", ())
+        if len(args) >= 3:
+            return _weight_norm_array(args[0], args[1], _arg(args, node.kwargs, 2, "dim", 0), weights)
+    return None
+
+
 def _tensor_node(v, what: str):
     if not _is_node(v):
         raise LoweringUnsupported(f"{what} 不是 FX 张量节点")
@@ -338,13 +375,25 @@ def _lower_linear(node, weights):
         raise LoweringUnsupported("linear 权重不是 lifted parameter/buffer")
     inputs = [x, wname]
     bias = _arg(args, node.kwargs, 2, "bias")
+    dynamic_bias = None
     if bias is not None:
         bn = _tensor_node(bias, "linear bias")
         bname = _lifted_weight_name(bn, weights)
-        if bname is None:
-            raise LoweringUnsupported("linear bias 不是 lifted parameter/buffer")
-        inputs.append(bname)
-    b.op("Gemm", inputs, attrs={"transB": 1, "alpha": 1.0, "beta": 1.0})
+        if bname is not None:
+            inputs.append(bname)
+        else:
+            # X46：WavLM q/k/v 的 bias 是打包参数经 cat→chunk→getitem 得到的图内张量；
+            # 走 Gemm(无 bias) + 显式 Expand + Add。
+            dynamic_bias = (_operand(b, bias, "bias"), _arg_shape(bn, "linear bias"))
+    if dynamic_bias is None:
+        b.op("Gemm", inputs, attrs={"transB": 1, "alpha": 1.0, "beta": 1.0})
+        return b.finish()
+    mm = b._tmp("mm")
+    b.op("Gemm", [x, wname], output=mm, attrs={"transB": 1, "alpha": 1.0, "beta": 1.0},
+         shape=b.out_shape, dtype=b.out_dtype)
+    bname, bshape = dynamic_bias
+    be = _expand_to(b, bname, bshape, b.out_shape, b.out_dtype)
+    b.op("Add", [mm, be], output=node.name, shape=b.out_shape, dtype=b.out_dtype)
     return b.finish()
 
 
@@ -401,7 +450,9 @@ for _nm in ("mm.default", "mm", "matmul.default", "matmul", "bmm.default", "bmm"
 def _lower_unary(ir_type: str):
     def fn(node, weights):
         b = _Builder(node, weights)
-        x = _operand(b, _arg(node.args, node.kwargs, 0, "self", node.args[0] if node.args else None), "x")
+        x_val = _arg(node.args, node.kwargs, 0, "self", node.args[0] if node.args else None)
+        x = _operand(b, x_val, "x")
+        _adopt_float_input(b, x, source=x_val)
         b.op(ir_type, [x])
         return b.finish()
     return fn
@@ -595,11 +646,40 @@ def _lower_softmax(node, weights):
 
 @register("view.default", "view", "_unsafe_view.default", "_unsafe_view",
           "reshape.default", "reshape",
-          "reshape_as.default", "reshape_as")
+          "reshape_as.default", "reshape_as",
+          "view_as.default", "view_as")
 def _lower_reshape(node, weights):
     b = _Builder(node, weights)
     x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
     b.op("Reshape", [x], attrs={"shape": list(b.out_shape)})
+    return b.finish()
+
+
+@register("glu.default", "glu")
+def _lower_glu(node, weights):
+    """GLU：沿 dim 拆两半，``a * sigmoid(b)``（Conformer 卷积模块使用）。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "input")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "glu 输入")
+    nd = len(in_shape)
+    dim = int(_arg(args, node.kwargs, 1, "dim", -1))
+    if dim < 0:
+        dim += nd
+    if not (0 <= dim < nd):
+        raise LoweringUnsupported(f"glu dim 越界: {dim} rank={nd}")
+    size = int(in_shape[dim])
+    if size % 2:
+        raise LoweringUnsupported(f"glu dim 大小必须为偶数: {size}")
+    half = size // 2
+    part_shape = list(in_shape)
+    part_shape[dim] = half
+    a = _add_slice_op(b, x, [0], [half], [dim], [1], shape=tuple(part_shape))
+    c = _add_slice_op(b, x, [half], [size], [dim], [1], shape=tuple(part_shape))
+    sig = b._tmp("sig")
+    b.op("Sigmoid", [c], output=sig, shape=tuple(part_shape))
+    b.op("Mul", [a, sig], output=node.name, shape=tuple(part_shape))
     return b.finish()
 
 
@@ -999,6 +1079,48 @@ def _lower_max_pool1d(node, weights):
         "kernel_shape": [1, k],
         "strides": [1, s],
         "pads": [0, p, 0, p],
+        "auto_pad": "NOTSET",
+    }, shape=(n, c, 1, out_l))
+    b.op("Squeeze", [yp], output=node.name, attrs={"axes": [2]}, shape=(n, c, out_l))
+    return b.finish()
+
+
+@register("avg_pool1d.default", "avg_pool1d")
+def _lower_avg_pool1d(node, weights):
+    """一维平均池化：Unsqueeze [N,C,1,L] → AveragePool(kernel=[1,k]) → Squeeze。
+
+    X46（SEW / SEW-D 的 downsample_avg_pool）。仅支持 3D 输入、ceil_mode=False。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    in_shape = _arg_shape(x_val, "avg_pool1d 输入")
+    if len(in_shape) != 3:
+        raise LoweringUnsupported(f"avg_pool1d 仅支持 3D [N,C,L] 输入，收到 {in_shape}")
+    x = _operand(b, x_val, "x")
+    kv = _arg(args, node.kwargs, 1, "kernel_size")
+    k = int(kv[0]) if isinstance(kv, (list, tuple)) else int(kv)
+    sv = _arg(args, node.kwargs, 2, "stride")
+    if sv is None:
+        s = k
+    else:
+        s = int(sv[0]) if isinstance(sv, (list, tuple)) else int(sv)
+    pv = _arg(args, node.kwargs, 3, "padding", 0)
+    p = int(pv[0]) if isinstance(pv, (list, tuple)) else int(pv)
+    ceil_mode = bool(_arg(args, node.kwargs, 4, "ceil_mode", False))
+    count_include_pad = bool(_arg(args, node.kwargs, 5, "count_include_pad", True))
+    if ceil_mode:
+        raise LoweringUnsupported("avg_pool1d ceil_mode 暂不展开")
+    n, c, l = (int(v) for v in in_shape)
+    out_l = int(b.out_shape[-1])
+    xu = b._tmp("xu")
+    b.op("Unsqueeze", [x], output=xu, attrs={"axes": [2]}, shape=(n, c, 1, l))
+    yp = b._tmp("yp")
+    b.op("AveragePool", [xu], output=yp, attrs={
+        "kernel_shape": [1, k],
+        "strides": [1, s],
+        "pads": [0, p, 0, p],
+        "count_include_pad": int(count_include_pad),
         "auto_pad": "NOTSET",
     }, shape=(n, c, 1, out_l))
     b.op("Squeeze", [yp], output=node.name, attrs={"axes": [2]}, shape=(n, c, out_l))
@@ -1806,6 +1928,19 @@ def _same_shape_copy(b: _Builder, x: str, source=None) -> str:
 def _lower_alias_copy(node, weights):
     b = _Builder(node, weights)
     x_val = _arg(node.args, node.kwargs, 0, "self")
+    if _is_node(x_val) and not getattr(b, "mask_mode", False):
+        # X46：被 `_absorbed_nodes` 吸收的标量整数常量（SEW-D 的 detach_(lift_fresh_copy)）
+        # 需要在这里内联成 i32 权重，否则段输入会引用一个没有产出者的节点名。
+        src_dt = _dtype_name((getattr(x_val, "meta", {}) or {}).get("val"))
+        arr = (_const_index_array(x_val, weights)
+               if src_dt in ("int64", "int32", "int16", "int8", "uint8", "long", "int")
+               else None)
+        if (arr is not None and np.asarray(arr).dtype.kind in "iu"
+                and int(np.asarray(arr).size) == 1):
+            c = b.const(np.ascontiguousarray(np.asarray(arr).astype(np.int32)),
+                        "constcopy", dtype=np.int32)
+            b.op("Reshape", [c], attrs={"shape": list(b.out_shape)}, dtype="int32")
+            return b.finish()
     x = _operand(b, x_val, "x")
     _same_shape_copy(b, x, source=x_val)
     return b.finish()
@@ -3385,7 +3520,13 @@ def _lower_masked_fill(node, weights):
     m = _mask_operand(b, _arg(args, node.kwargs, 1, "mask"), "masked_fill mask")
     val = _arg(args, node.kwargs, 2, "value")
     if _is_node(val):
-        raise LoweringUnsupported("masked_fill 的 value 是张量，暂不展开")
+        # X46：SEW-D 的 masked_fill 值是 detach_(lift_fresh_copy(标量常量)) 导出的
+        # 图内常量节点；从 lifted 权重组里取回标量数值。
+        vname = _lifted_weight_name(val, weights)
+        arr = weights.get(vname) if vname is not None else None
+        if arr is None or arr.size != 1:
+            raise LoweringUnsupported("masked_fill 的 value 是张量，暂不展开")
+        val = float(arr.reshape(-1)[0])
     if not isinstance(val, (int, float, np.number)):
         raise LoweringUnsupported(f"masked_fill 的 value 不是标量: {type(val).__name__}")
     v = b.const(np.float32(_safe_f16_scalar(val)), "fill", dtype=np.float32)
@@ -3980,6 +4121,20 @@ def _lower_unfold(node, weights):
     return b.finish()
 
 
+@register("_weight_norm.default", "_weight_norm")
+def _lower_weight_norm(node, weights):
+    """静态 weight_norm 参数化折成常量权重（Audio 编码器 pos_conv 使用）。"""
+    b = _Builder(node, weights)
+    args = node.args
+    v = _tensor_node(_arg(args, node.kwargs, 0, "v"), "_weight_norm v")
+    g = _tensor_node(_arg(args, node.kwargs, 1, "g"), "_weight_norm g")
+    dim = _arg(args, node.kwargs, 2, "dim", 0)
+    arr = _weight_norm_array(v, g, dim, weights)
+    c = b.const(arr, "wn", dtype=np.float32)
+    b.op("Identity", [c], output=b.node_name, shape=tuple(arr.shape), dtype="float32")
+    return b.finish()
+
+
 @register("conv1d.default", "conv1d")
 def _lower_conv1d(node, weights):
     """conv1d = im2col + MatMul。
@@ -3997,9 +4152,9 @@ def _lower_conv1d(node, weights):
         raise LoweringUnsupported(f"conv1d 输入不是 3D: {in_shape}")
     n, c, length = (int(v) for v in in_shape)
     w = _tensor_node(_arg(args, node.kwargs, 1, "weight"), "conv1d weight")
-    if w.name not in weights:
+    w_arr = _lifted_weight_array(w, weights)
+    if w_arr is None:
         raise LoweringUnsupported("conv1d 权重不是 lifted parameter/buffer")
-    w_arr = np.asarray(weights[w.name], dtype=np.float32)
     if w_arr.ndim != 3:
         raise LoweringUnsupported(f"conv1d 权重不是 3D: {w_arr.shape}")
     o_ch, c_in, k = (int(v) for v in w_arr.shape)
@@ -4018,9 +4173,9 @@ def _lower_conv1d(node, weights):
     depthwise = groups == c and c_in == 1 and o_ch == c
     grouped = groups != 1 and not depthwise
     if grouped:
-        if groups <= 0 or c % groups or o_ch % groups or c_in != c // groups or k != 1:
+        if groups <= 0 or c % groups or o_ch % groups or c_in != c // groups:
             raise LoweringUnsupported(
-                f"conv1d 分组卷积仅支持 k=1 的均匀分组: C={c} out={o_ch} c_in={c_in} k={k} groups={groups}"
+                f"conv1d 分组卷积仅支持均匀分组: C={c} out={o_ch} c_in={c_in} k={k} groups={groups}"
             )
 
     xin = x
@@ -4036,7 +4191,7 @@ def _lower_conv1d(node, weights):
     n_win = (lp - k) // stride + 1
     if n_win <= 0:
         raise LoweringUnsupported(f"conv1d 窗口算不出输出长度: L={lp} k={k} s={stride}")
-    if grouped:
+    if grouped and k == 1:
         # X42：SqueezeBERT 的分组 1x1 卷积（groups=4，weight [out, C/groups, 1]）。
         # 按组切输入通道 → 组内 MatMul → 沿输出通道 Concat，最后加 bias。
         cur_x = xin
@@ -4055,6 +4210,50 @@ def _lower_conv1d(node, weights):
             wc = b.const(wg, "gw", dtype=np.float32)
             mm = b._tmp("gmm")
             b.op("MatMul", [tr, wc], mm, shape=(n, n_win, o_per))
+            mmt = b._tmp("gmmt")
+            b.op("Transpose", [mm], mmt, attrs={"perm": [0, 2, 1]}, shape=(n, o_per, n_win))
+            pieces.append(mmt)
+        acc = pieces[0] if len(pieces) == 1 else b._tmp("gcat")
+        if len(pieces) > 1:
+            b.op("Concat", pieces, acc, attrs={"axis": 1}, shape=(n, o_ch, n_win))
+        bias = _arg(args, node.kwargs, 2, "bias")
+        if bias is not None:
+            bn = _tensor_node(bias, "conv1d bias")
+            if bn.name not in weights:
+                raise LoweringUnsupported("conv1d bias 不是 lifted parameter/buffer")
+            bc = b.const(np.asarray(weights[bn.name], dtype=np.float32).reshape(1, o_ch, 1),
+                         "bias", dtype=np.float32)
+            be = _expand_to(b, bc, (1, o_ch, 1), (n, o_ch, n_win), b.out_dtype)
+            hit = b._tmp("bias")
+            b.op("Add", [acc, be], hit, shape=(n, o_ch, n_win), dtype=b.out_dtype)
+            acc = hit
+        b.op("Identity", [acc], output=b.node_name, shape=(n, o_ch, n_win), dtype=b.out_dtype)
+        return b.finish()
+    if grouped:
+        # X46：任意 kernel 的均匀分组 conv1d（wav2vec2 族 pos_conv：C=64, groups=2,
+        # c_in=32, k=16）。逐组切输入通道 → 组内 im2col → MatMul → 输出通道 Concat。
+        c_per = c // groups
+        o_per = o_ch // groups
+        pieces = []
+        for g in range(groups):
+            xs = _add_slice_op(b, xin, [g * c_per], [(g + 1) * c_per], [1], [1],
+                               shape=(n, c_per, lp))
+            parts = []
+            for off in range(k):
+                sl = _add_slice_op(b, xs, [off], [off + n_win * stride], [2], [stride],
+                                   shape=(n, c_per, n_win))
+                u = b._tmp("gusq")
+                b.op("Unsqueeze", [sl], u, attrs={"axes": [-1]}, shape=(n, c_per, n_win, 1))
+                parts.append(u)
+            pat = b._tmp("gpat")
+            b.op("Concat", parts, pat, attrs={"axis": -1}, shape=(n, c_per, n_win, k))
+            tr = b._tmp("gtr")
+            b.op("Transpose", [pat], tr, attrs={"perm": [0, 2, 1, 3]}, shape=(n, n_win, c_per, k))
+            col = _reshape_to(b, tr, (n, n_win, c_per * k), "gcol")
+            wg = np.ascontiguousarray(w_arr[g * o_per:(g + 1) * o_per].reshape(o_per, c_per * k).T)
+            wc = b.const(wg, "gw", dtype=np.float32)
+            mm = b._tmp("gmm")
+            b.op("MatMul", [col, wc], mm, shape=(n, n_win, o_per))
             mmt = b._tmp("gmmt")
             b.op("Transpose", [mm], mmt, attrs={"perm": [0, 2, 1]}, shape=(n, o_per, n_win))
             pieces.append(mmt)
@@ -4455,6 +4654,12 @@ def _lower_to_layout(node, weights):
     _adopt_float_input(b, x, source=x_val)
     src = _dtype_name(x_val.meta.get("val")) if hasattr(x_val, "meta") else None
     dst = _dst_dtype_name(node)
+    _int_names = ("int64", "int32", "int16", "int8", "uint8", "long", "int")
+    if (dst is None or dst == src) and src in _int_names and b.int_mode:
+        # X46：`to(device='cpu', dtype=int64)` 对位置 id 链是纯设备搬运，必须保持
+        # i32 端口；之前一律 Cast 成浮点会让下游 `neg+256` 的整数常量撞型。
+        _same_shape_copy(b, x)
+        return b.finish()
     if dst == "bool" and src in ("float16", "float32"):
         # 浮点张量转 bool 按「非零」语义：`x != 0` 的数值掩码写法。
         # MPT 的 `where(...).to(bool)` 把 0 / finfo.min 变成 False / True，
