@@ -1,5 +1,0 @@
-[run] tokens=1 bucket=8 hit=1 miss=31 237.6s top5=[(846, 'user'), (8678, 'system'), (11, ','), (220, ' '), (6843, 'usr')]
-[run] tokens=1 bucket=8 hit=32 miss=0 32.5s top5=[(846, 'user'), (8678, 'system'), (11, ','), (220, ' '), (6843, 'usr')]
-[run] tokens=10 bucket=16 hit=1 miss=31 254.0s top5=[(271, '\n\n'), (198, '\n'), (95933, '你'), (248046, '<|im_end|>'), (96220, '请')]
-[run] tokens=10 bucket=16 hit=32 miss=0 22.8s top5=[(271, '\n\n'), (198, '\n'), (95933, '你'), (248046, '<|im_end|>'), (96220, '请')]
-[out] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_4b\bucket_runtime.json

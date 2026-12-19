@@ -1,3 +1,0 @@
-[run] tokens=21 bucket=32 hit=0 miss=32 300.2s top5=[(271, '\n\n'), (198, '\n'), (248046, '<|im_end|>'), (109455, '这是一个'), (108532, '例如')]
-[run] tokens=21 bucket=32 hit=32 miss=0 34.1s top5=[(271, '\n\n'), (198, '\n'), (248046, '<|im_end|>'), (109455, '这是一个'), (108532, '例如')]
-[out] E:\Intel NPU推理后端自建\bench\artifacts\qwen35_4b\bucket_runtime.json

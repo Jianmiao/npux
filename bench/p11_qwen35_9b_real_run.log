@@ -1,9 +1,0 @@
-The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
-Traceback (most recent call last):
-  File "E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_real_probe.py", line 155, in <module>
-    sys.exit(main())
-  File "E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_real_probe.py", line 80, in main
-    layer = load_real_layer(0)
-  File "E:\Intel NPU推理后端自建\bench\p11_qwen35_9b_real_probe.py", line 43, in load_real_layer
-    layer.linear_attn.in_proj_qkv.weight.data.copy_(
-RuntimeError: The size of tensor a (4096) must match the size of tensor b (8192) at non-singleton dimension 1
