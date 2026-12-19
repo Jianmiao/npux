@@ -26,7 +26,13 @@ from typing import Any
 import numpy as np
 
 from ..ir import Graph, GraphBuilder, Op
-from .aten_lowering import LoweredNode, LoweredOp, LoweringUnsupported, lower_aten
+from .aten_lowering import (
+    LoweredNode,
+    LoweredOp,
+    LoweringDynamicOutput,
+    LoweringUnsupported,
+    lower_aten,
+)
 
 
 class TorchExportError(RuntimeError):
@@ -84,6 +90,25 @@ class TorchExportPlan:
             for n in seg.node_names:
                 why = seg.fallback_reasons.get(n, "")
                 if "运行时整数索引不下沉" in why:
+                    out[n] = why
+        return out
+
+    @property
+    def dynamic_output_fallbacks(self) -> dict[str, str]:
+        """显式诊断：因「输出长度随运行时数据变化」而回退的节点 → 原因（X57）。
+
+        ``nonzero`` / ``masked_select`` / ``unique`` / ``bincount`` 以及运行时
+        ``repeats`` 的 ``repeat_interleave`` 在 torch.export 图里带未绑定符号
+        ``u0``，静态 NPU IR 无法预分配输出。这里与 ``runtime_index_fallbacks``
+        分开归类，调用方可以直接查询哪些节点是动态输出回退。
+        """
+        out: dict[str, str] = {}
+        for seg in self.segments:
+            if seg.kind != "fallback":
+                continue
+            for n in seg.node_names:
+                why = seg.fallback_reasons.get(n, "")
+                if "dynamic_output_shape" in why:
                     out[n] = why
         return out
 
@@ -590,7 +615,13 @@ _ASSERT_OPS = {
 }
 # X17：embedding 的 lowering 是「运行时 Gather」，不会把索引内联成权重，所以索引常量链
 # 不能吸收（否则 Gather 会引用一个不存在的节点名）。index_select/gather 才走内联。
-_INDEX_CONSUMERS = {"aten.index_select.default", "aten.gather.default"}
+_INDEX_CONSUMERS = {
+    "aten.index_select.default",
+    "aten.gather.default",
+    # X57：repeat_interleave 的编译期常量 repeats 会由 lowering 直接内联成
+    # Gather 索引，前面的 lift_fresh_copy / detach_ 常量链不再需要单独下沉
+    "aten.repeat_interleave.self_Tensor",
+}
 # 多输出算子：只取 values（getitem 0）时可以吸收，取 indices 不行
 _MULTI_OUT_ABSORB = {"aten.max.dim", "aten.min.dim", "aten.adaptive_max_pool2d.default",
                      "aten.topk.default", "aten.sort.default", "aten.sort.stable",
@@ -1147,6 +1178,9 @@ def partition_exported(
                 continue  # 被下游 lowering 消化，不单独占节点
             try:
                 low = lower_aten(node, weight_arrays)
+            except LoweringDynamicOutput as exc:
+                out.append((node, "fallback", None, f"dynamic_output_shape: {exc}"))
+                continue
             except LoweringUnsupported as exc:
                 out.append((node, "fallback", None, f"unsupported_lowering: {exc}"))
                 continue
@@ -2654,6 +2688,7 @@ class TorchExportRunner:
                 for s in self.plan.segments
             ],
             "runtime_index_fallbacks": dict(self.plan.runtime_index_fallbacks),
+            "dynamic_output_fallbacks": dict(self.plan.dynamic_output_fallbacks),
             "compile_ms": dict(self.compile_ms),
             "compile_total_ms": round(sum(self.compile_ms.values()), 3),
             "compile_cache_hits": self.compile_cache_hits,

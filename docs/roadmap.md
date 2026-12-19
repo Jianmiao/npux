@@ -3642,3 +3642,20 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 **边界**：`padding="same"` 仅合法于 `stride=1`（PyTorch 语义）；MaxPool 膨胀路径填充哨兵 `-30000.0`，2D 图规模随 `kH*kW` 个 tap 增长；Conv3d 整块 patch MatMul 快路径仍限 groups=1、零 pad、dilation=1、stride=kernel；其余动态输出形态（nonzero/unique/masked_select）仍留给 X57。
 
 报告：`docs/x56_conv_pool_longtail_2026-12-20.md`。
+
+---
+
+## X57（2026-12-20）：非零 / 唯一 / 动态输出形态的静态化与回退诊断
+
+- 注册表新增 19 个键（**448 → 467 键**）：
+  - `histc.default` / `histc`：显式 `min<max` 分箱下沉，`diff=x-min → floor(diff*bins/(max-min)) → Clip → 有效区间掩码 → |idx-center| one-hot → ReduceSum(axis=0)`；左闭右开、最大值入末箱、`bins=1` 可用；Aria MoE 的 `topk indices → flatten → float32 → histc(bins=E,min=0,max=E-1)` 单段全 NPU；
+  - `repeat_interleave.Tensor`：动态输出诊断 / `output_size` 未展开说明；
+  - 16 个动态输出诊断 stub（`.default` 与无重载别名成对）：`nonzero`、`masked_select`、`_unique2`、`unique`、`unique_dim`、`unique_dim_consecutive`、`unique_consecutive`、`bincount`。
+- `repeat_interleave.self_int/self_Tensor` 扩展：编译期常量 repeats（lifted 常量链 / buffer / 标量张量 / 单元素张量）用 `_const_eval_torch` 求值，`_Builder(out_shape=...)` 覆盖 torch.export 的未绑定符号 `u0`，推导静态输出 shape 后展开常量 `Gather`；支持指定 dim、`dim=None`、`output_size=` 校验；`torch_export._INDEX_CONSUMERS` 吸收 `lift_fresh_copy/detach_` 常量链。运行时 repeats 给 `dynamic_output_shape` 诊断（带 `output_size` 时仅普通 unsupported）。
+- 诊断：新增 `LoweringDynamicOutput`，`_decide` 写入 `dynamic_output_shape:` 前缀；`TorchExportPlan.dynamic_output_fallbacks` 按类别提取；`"unique*"` 的 getitem 传播动态原因；`summary()["dynamic_output_fallbacks"]` 透出；`histc` 默认 `min==max==0` 自动量程归普通 `unsupported_lowering`（输出 shape 固定，只是箱边界动态）。
+- 新增 `tests/test_xpu_x57_dynamic_output.py` **22 passed**：histc 4 组 + MoE topk→histc 链；repeat_interleave 常量 repeats 6 组 + buffer 1 组；动态输出诊断 9 项 + summary 集成 1 项；全 NPU 项均单段 0 回退精确对拍。
+- 回归：X55/X56/X22/导出 PoC/X1 lowering **82 passed**；全量 pytest **812 项收集，exit 0（1 skipped，0 failed）**。
+
+**边界**：`nonzero` / `masked_select` / `unique` / `bincount` 与运行时 repeats 仍回退 PyTorch（提供 `dynamic_output_fallbacks` 诊断）；`histc` 默认自动量程与非有限输入未下沉，显式区间路径未单独过滤 NaN；`histc` one-hot 中间张量规模 `[N,bins]`；`repeat_interleave` 运行期 repeats 即使给 `output_size` 也未展开索引。
+
+报告：`docs/x57_dynamic_output_2026-12-20.md`。

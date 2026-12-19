@@ -21,6 +21,23 @@ class LoweringUnsupported(RuntimeError):
     """当前 ATen 节点不能下沉，调用方应回退到 PyTorch。"""
 
 
+class LoweringDynamicOutput(LoweringUnsupported):
+    """输出元素个数随运行时数据变化的算子（X57）。
+
+    NPU IR 只承载静态 shape；`nonzero` / `masked_select` / `unique` / `bincount`
+    以及运行时 `repeats` 的 `repeat_interleave` 在导出图里会带未绑定符号
+    `u0`。这类节点不是「没写 lowering」，而是数学上需要动态长度——调用方
+    应回退 PyTorch，并在切分诊断里看到明确的 `dynamic_output_shape` 原因。
+    """
+
+
+def _dynamic_output_unsupported(op_desc: str) -> LoweringDynamicOutput:
+    return LoweringDynamicOutput(
+        f"动态输出形状不下沉：{op_desc} 的输出元素个数由运行时数据决定，"
+        "静态 NPU IR 无法预分配输出；该节点回退 PyTorch"
+    )
+
+
 def _runtime_index_unsupported(op_desc: str) -> LoweringUnsupported:
     """「运行时整数索引不下沉」的统一显式诊断（X21；X22 起只覆盖剩余索引形态）。
 
@@ -139,12 +156,16 @@ def _arg(args, kwargs, idx: int, name: str | None = None, default=None):
 
 
 class _Builder:
-    def __init__(self, node, weight_arrays: dict[str, np.ndarray]):
+    def __init__(self, node, weight_arrays: dict[str, np.ndarray], *,
+                 out_shape: tuple | None = None):
         self.node = node
         self.node_name = node.name
         self.weight_arrays = weight_arrays
         val = node.meta.get("val") if hasattr(node, "meta") else None
-        self.out_shape = _static_shape(val, f"节点 {node.name}")
+        if out_shape is not None:
+            self.out_shape = tuple(int(v) for v in out_shape)
+        else:
+            self.out_shape = _static_shape(val, f"节点 {node.name}")
         self.out_dtype = _dtype_name(val)
         # X8-1：布尔节点只在「数值掩码」模式下允许——此时它的 IR 表示是 0/1 的
         # float16/float32，而不是真正的 i1（vpux 建不出布尔链）。是否允许由
@@ -2087,6 +2108,41 @@ def _lower_arange(node, weights):
     return b.finish()
 
 
+_DYNAMIC_OUTPUT_PRODUCERS = {
+    "_unique2.default", "_unique2", "unique.default", "unique",
+    "unique_dim.default", "unique_dim",
+    "unique_dim_consecutive.default", "unique_dim_consecutive",
+    "unique_consecutive.default", "unique_consecutive",
+}
+
+
+def _register_dynamic_output_stub(op_desc: str, detail: str):
+    def fn(node, weights):
+        raise _dynamic_output_unsupported(f"{op_desc}（{detail}）")
+    return fn
+
+
+for _nm, _desc, _detail in (
+    ("nonzero.default", "nonzero", "非零元素个数随运行时数据变化"),
+    ("nonzero", "nonzero", "非零元素个数随运行时数据变化"),
+    ("masked_select.default", "masked_select", "被选中元素个数由运行时掩码决定"),
+    ("masked_select", "masked_select", "被选中元素个数由运行时掩码决定"),
+    ("_unique2.default", "unique", "唯一值个数由运行时数据决定"),
+    ("_unique2", "unique", "唯一值个数由运行时数据决定"),
+    ("unique.default", "unique", "唯一值个数由运行时数据决定"),
+    ("unique", "unique", "唯一值个数由运行时数据决定"),
+    ("unique_dim.default", "unique(dim=)", "该维唯一值个数由运行时数据决定"),
+    ("unique_dim", "unique(dim=)", "该维唯一值个数由运行时数据决定"),
+    ("unique_dim_consecutive.default", "unique_consecutive(dim=)", "该维唯一值个数由运行时数据决定"),
+    ("unique_dim_consecutive", "unique_consecutive(dim=)", "该维唯一值个数由运行时数据决定"),
+    ("unique_consecutive.default", "unique_consecutive", "唯一值个数由运行时数据决定"),
+    ("unique_consecutive", "unique_consecutive", "唯一值个数由运行时数据决定"),
+    ("bincount.default", "bincount", "输出长度由运行时最大取值决定（minlength 只是下界）"),
+    ("bincount", "bincount", "输出长度由运行时最大取值决定（minlength 只是下界）"),
+):
+    _REGISTRY[_nm] = _register_dynamic_output_stub(_desc, _detail)
+
+
 @register("<built-in function getitem>", "operator.getitem", "getitem")
 def _lower_getitem_split(node, weights):
     """torch.split/chunk 的 getitem：直接对原输入做一段 Slice。"""
@@ -2099,6 +2155,8 @@ def _lower_getitem_split(node, weights):
     idx = int(args[1])
     pkey = _op_key(producer)
     pa = producer.args
+    if pkey in _DYNAMIC_OUTPUT_PRODUCERS:
+        raise _dynamic_output_unsupported(f"{pkey} 的唯一值/索引输出")
     sq_dim = None  # unbind 切完还要把这维 Squeeze 掉（unbind 的本义就是降维）
     if pkey in ("split.Tensor", "split"):
         base = pa[0]
@@ -6187,34 +6245,204 @@ def _lower_roll(node, weights):
     return b.finish()
 
 
+@register("histc.default", "histc")
+def _lower_histc(node, weights):
+    """X57：histc 静态输出 `[bins]`，用「分箱号 + one-hot + 轴向 ReduceSum」下沉。
+
+    PyTorch 语义：显式 ``min < max`` 时等宽分箱，
+    ``floor((x-min)*bins/(max-min))`` 定箱号，区间外丢弃，最大值夹进最后一箱。
+    默认 ``min==max==0`` 会自动取运行时数据 min/max，箱边界不是静态常量，
+    这里明确回退并给诊断。
+    """
+    args = node.args
+    b = _Builder(node, weights)
+    x_val = _arg(args, node.kwargs, 0, "self")
+    bins = int(_arg(args, node.kwargs, 1, "bins", 100))
+    lo = float(_arg(args, node.kwargs, 2, "min", 0.0) or 0.0)
+    hi = float(_arg(args, node.kwargs, 3, "max", 0.0) or 0.0)
+    if bins <= 0:
+        raise LoweringUnsupported(f"histc bins={bins} 非法")
+    if not (np.isfinite(lo) and np.isfinite(hi)):
+        raise LoweringUnsupported("histc min/max 必须是有限标量")
+    if lo == hi:
+        raise LoweringUnsupported(
+            f"histc min==max=={lo}：含默认 0/0 自动量程，需按运行时数据求范围，暂不静态展开"
+        )
+    if lo > hi:
+        raise LoweringUnsupported("histc 要求 min <= max")
+    x = _operand(b, x_val, "x")
+    dtype = b.out_dtype
+    shape = _arg_shape(x_val, "histc 输入")
+    n = int(np.prod(shape)) if shape else 1
+    if n == 0:
+        z = b.const(np.zeros(bins, dtype=np.float32), "zeros", dtype=np.float32)
+        b.op("Identity", [z], shape=(bins,), dtype=dtype)
+        return b.finish()
+
+    flat = _reshape_to(b, x, (n,), "flat", dtype=dtype)
+    c_lo = b.const(lo, "lo")
+    diff = b._tmp("diff")
+    b.op("Sub", [flat, c_lo], diff, shape=(n,), dtype=dtype)
+    c_scale = b.const(float(bins) / (hi - lo), "scale")
+    scaled = b._tmp("scaled")
+    b.op("Mul", [diff, c_scale], scaled, shape=(n,), dtype=dtype)
+    fl = b._tmp("floor")
+    b.op("Floor", [scaled], fl, shape=(n,), dtype=dtype)
+    idx = b._tmp("idx")
+    b.op("Clip", [fl], idx, attrs={"min": 0.0, "max": float(bins - 1)},
+         shape=(n,), dtype=dtype)
+
+    # 区间内有效掩码：diff >= 0 且 hi - flat >= 0（沿用比较 lowering 的 BIG 夹取法）。
+    c_big = b.const(4096.0, "big")
+    c_one = b.const(1.0, "one")
+    lo_m = b._tmp("lom")
+    b.op("Mul", [diff, c_big], lo_m, shape=(n,), dtype=dtype)
+    lo_s = b._tmp("los")
+    b.op("Add", [lo_m, c_one], lo_s, shape=(n,), dtype=dtype)
+    lo_c = b._tmp("loc")
+    b.op("Clip", [lo_s], lo_c, attrs={"min": 0.0, "max": 1.0}, shape=(n,), dtype=dtype)
+    c_hi = b.const(hi, "hi")
+    rev = b._tmp("rev")
+    b.op("Sub", [c_hi, flat], rev, shape=(n,), dtype=dtype)
+    hi_m = b._tmp("him")
+    b.op("Mul", [rev, c_big], hi_m, shape=(n,), dtype=dtype)
+    hi_s = b._tmp("his")
+    b.op("Add", [hi_m, c_one], hi_s, shape=(n,), dtype=dtype)
+    hi_c = b._tmp("hic")
+    b.op("Clip", [hi_s], hi_c, attrs={"min": 0.0, "max": 1.0}, shape=(n,), dtype=dtype)
+    valid = b._tmp("valid")
+    b.op("Mul", [lo_c, hi_c], valid, shape=(n,), dtype=dtype)
+
+    # IR 的 Expand 按 numpy 右对齐广播，先在末尾补一维再扩到 (n, bins)。
+    idx_col = _reshape_to(b, idx, (n, 1), "idxcol", dtype=dtype)
+    valid_col = _reshape_to(b, valid, (n, 1), "valcol", dtype=dtype)
+    idx2 = _expand_to(b, idx_col, (n, 1), (n, bins), dtype=dtype)
+    valid2 = _expand_to(b, valid_col, (n, 1), (n, bins), dtype=dtype)
+    centers = b.const(np.arange(bins, dtype=np.float32).reshape(1, bins), "centers")
+    centers2 = _expand_to(b, centers, (1, bins), (n, bins), dtype=dtype)
+    dist = b._tmp("dist")
+    b.op("Sub", [idx2, centers2], dist, shape=(n, bins), dtype=dtype)
+    adist = b._tmp("adist")
+    b.op("Abs", [dist], adist, shape=(n, bins), dtype=dtype)
+    oh = b._tmp("oh")
+    b.op("Sub", [c_one, adist], oh, shape=(n, bins), dtype=dtype)
+    ohc = b._tmp("ohc")
+    b.op("Clip", [oh], ohc, attrs={"min": 0.0, "max": 1.0},
+         shape=(n, bins), dtype=dtype)
+    prod = b._tmp("prod")
+    b.op("Mul", [ohc, valid2], prod, shape=(n, bins), dtype=dtype)
+    b.op("ReduceSum", [prod], attrs={"axes": [0], "keepdims": 0},
+         shape=(bins,), dtype=dtype)
+    return b.finish()
+
+
+@register("repeat_interleave.Tensor")
+def _lower_repeat_interleave_tensor(node, weights):
+    out_size = _arg(node.args, node.kwargs, 1, "output_size", None)
+    if out_size is None:
+        raise _dynamic_output_unsupported(
+            "repeat_interleave(repeats) 的输出长度等于 repeats 之和，随运行时 repeats 变化"
+        )
+    raise LoweringUnsupported(
+        "repeat_interleave(repeats, output_size=...) 的运行期索引展开暂不实现"
+    )
+
+
 @register("repeat_interleave.self_int", "repeat_interleave.self_Tensor")
 def _lower_repeat_interleave(node, weights):
-    """repeat_interleave(x, r, dim) = 沿 dim 用 [0,0,1,1,...] 索引 Gather。"""
-    b = _Builder(node, weights)
+    """repeat_interleave(x, r, dim) = 沿 dim 用 [0,0,1,1,...] 索引 Gather。
+
+    X57：Tensor repeats 若是编译期常量（字面量 lifted 常量 / buffer / 常量链），
+    用 `_const_eval_torch` 求出 repeats 并在前端推导静态输出 shape，再展开成
+    Gather——绕开 torch.export 对 self_Tensor 输出打的未绑定符号 `u0`。
+    repeats 是运行时张量时输出长度随数据变化，给 `dynamic_output_shape` 诊断。
+    """
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
-    x = _operand(b, x_val, "x")
     shape = _arg_shape(x_val, "repeat_interleave 输入")
     r = _arg(args, node.kwargs, 1, "repeats")
-    if _is_node(r):
-        raise LoweringUnsupported("repeat_interleave 的 repeats 是张量，暂不展开")
     dim = _arg(args, node.kwargs, 2, "dim")
-    out_shape = _arg_shape(node, "repeat_interleave 输出") if False else b.out_shape
+    out_size_arg = _arg(args, node.kwargs, 3, "output_size", None)
+    rep_val = _const_eval_torch(r, weights)
+    if rep_val is None:
+        if out_size_arg is not None:
+            raise LoweringUnsupported(
+                "repeat_interleave 的 repeats 是运行时张量；即使给了 output_size，"
+                "索引仍依赖运行期 repeats，暂不展开"
+            )
+        raise _dynamic_output_unsupported(
+            "repeat_interleave 的 repeats 是运行时张量，输出长度等于 repeats 之和"
+        )
+
+    scalar_rep = None
+    rep_arr = None
+    if isinstance(rep_val, (int, np.integer)):
+        scalar_rep = int(rep_val)
+    elif hasattr(rep_val, "detach") and hasattr(rep_val, "cpu"):
+        arr = rep_val.detach().cpu().numpy()
+        if arr.size == 1 and arr.ndim <= 1:
+            # torch.repeat_interleave 把单元素张量（0D 或 [r]）当标量广播
+            scalar_rep = int(arr.reshape(-1)[0])
+        elif arr.ndim == 1:
+            if not np.issubdtype(arr.dtype, np.integer):
+                raise LoweringUnsupported(f"repeat_interleave repeats dtype 非整数: {arr.dtype}")
+            if np.any(arr < 0):
+                raise LoweringUnsupported("repeat_interleave repeats 含负数")
+            rep_arr = arr.astype(np.int64, copy=False)
+        else:
+            raise LoweringUnsupported(f"repeat_interleave repeats 不是标量/1D: shape={arr.shape}")
+    else:
+        raise LoweringUnsupported(f"repeat_interleave repeats 类型不支持: {type(rep_val).__name__}")
+    if scalar_rep is not None and scalar_rep < 0:
+        raise LoweringUnsupported("repeat_interleave repeats 含负数")
+
     if dim is None:
-        # 摊平后重复：先 flatten 再按一维索引，最后 reshape 回输出形状
-        flat = _reshape_to(b, x, (int(np.prod(shape)),), "flat")
-        r_int = int(r)
-        idx = np.repeat(np.arange(int(np.prod(shape)), dtype=np.int32), r_int)
-        g = _gather_index(b, flat, 0, idx, "rep", (int(np.prod(shape)) * r_int,))
-        _reshape_to(b, g, out_shape, "back", out=b.node_name)
+        n = int(np.prod(shape)) if shape else 1
+        if scalar_rep is not None:
+            idx = np.repeat(np.arange(n, dtype=np.int32), scalar_rep)
+        else:
+            if len(rep_arr) != n:
+                raise LoweringUnsupported(
+                    f"repeat_interleave repeats 长度 {len(rep_arr)} != 输入元素数 {n}"
+                )
+            idx = np.repeat(np.arange(n, dtype=np.int32), rep_arr)
+        out_shape = (int(idx.size),)
+        if out_shape[0] == 0:
+            raise LoweringUnsupported("repeat_interleave 输出长度为 0，NPU 静态图不承载空张量")
+        if out_size_arg is not None and int(out_size_arg) != out_shape[0]:
+            raise LoweringUnsupported(
+                f"repeat_interleave output_size={out_size_arg} 与常量 repeats 推导的 {out_shape[0]} 不一致"
+            )
+        b = _Builder(node, weights, out_shape=out_shape)
+        x = _operand(b, x_val, "x")
+        flat = _reshape_to(b, x, (n,), "flat")
+        g = _gather_index(b, flat, 0, idx, "rep", out_shape)
+        b.op("Identity", [g], output=b.node_name, shape=out_shape)
         return b.finish()
+
     d = int(dim) % len(shape)
-    r_int = int(r)
-    idx = np.repeat(np.arange(int(shape[d]), dtype=np.int32), r_int)
+    axis_n = int(shape[d])
+    if scalar_rep is not None:
+        idx = np.repeat(np.arange(axis_n, dtype=np.int32), scalar_rep)
+    else:
+        if len(rep_arr) != axis_n:
+            raise LoweringUnsupported(
+                f"repeat_interleave repeats 长度 {len(rep_arr)} != 输入第 {d} 维 {axis_n}"
+            )
+        idx = np.repeat(np.arange(axis_n, dtype=np.int32), rep_arr)
     new_shape = list(shape)
-    new_shape[d] = int(shape[d]) * r_int
-    g = _gather_index(b, x, d, idx, "rep", tuple(new_shape))
-    b.op("Identity", [g], output=b.node_name, shape=tuple(new_shape))
+    new_shape[d] = int(idx.size)
+    out_shape = tuple(new_shape)
+    if any(int(s) == 0 for s in out_shape):
+        raise LoweringUnsupported("repeat_interleave 输出含 0 维，NPU 静态图不承载空张量")
+    if out_size_arg is not None and int(out_size_arg) != out_shape[d]:
+        raise LoweringUnsupported(
+            f"repeat_interleave output_size={out_size_arg} 与常量 repeats 推导的 {out_shape[d]} 不一致"
+        )
+    b = _Builder(node, weights, out_shape=out_shape)
+    x = _operand(b, x_val, "x")
+    g = _gather_index(b, x, d, idx, "rep", out_shape)
+    b.op("Identity", [g], output=b.node_name, shape=out_shape)
     return b.finish()
 
 
