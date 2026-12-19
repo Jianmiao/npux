@@ -12,8 +12,8 @@
 
 | 维度 | 当前口径 | 现状（2026-12-19） |
 |---|---|---|
-| 算子与整模型覆盖 | PyTorch `torch.export` / ATen → 自研 IR → VCL blob；整模型单段全 NPU、0 回退，数值 cos ≥ 0.999、maxabs/rel 记录在报告 | X52 已完成：ATen lowering 注册表 **426 键**；X44–X49 共 83 个视觉/音频/OCR/文档模型 + X50 MobileViTV2 + X51 VideoMAE / Vivit 微型 + X52 微型 3D U-Net（3D 池化/Conv3d/ConvTranspose3d/AdaptiveAvgPool3d）整模型全 NPU（逐阶段见下表） |
-| 回归门禁 | `pytest tests` 全量通过；`bench/selfcheck.py --full` 三项全部通过 | **716 项收集：0 failed（1 skipped）**；最近一次 `selfcheck --full` ALL GREEN 3 项（X49 时 742.3s；X50–X52 后待重跑） |
+| 算子与整模型覆盖 | PyTorch `torch.export` / ATen → 自研 IR → VCL blob；整模型单段全 NPU、0 回退，数值 cos ≥ 0.999、maxabs/rel 记录在报告 | X53 已完成：ATen lowering 注册表 **434 键**；X44–X49 共 83 个视觉/音频/OCR/文档模型 + X50 MobileViTV2 + X51 VideoMAE / Vivit 微型 + X52 微型 3D U-Net + X53 索引/scatter 算子组（`index_add` / `scatter_add` / `index_put` / `masked_scatter`）全 NPU（逐阶段见下表） |
+| 回归门禁 | `pytest tests` 全量通过；`bench/selfcheck.py --full` 三项全部通过 | **731 项收集：0 failed（1 skipped）**；最近一次 `selfcheck --full` ALL GREEN 3 项（X49 时 742.3s；X50–X53 后待重跑） |
 | 多目标平台 | 目标表 3720/4000/5010/5020；离线编译 blob 兼容串与错平台拦截 | N00 离线编译 **4/4 目标 × 2 图通过**；N01 收到 B390（HONOR XWC-P）探针：NPU `0xB03E` 正确映射 5010、驱动 32.0.100.5540、带 `ZE_extension_graph` 1.1–1.3；运行时 ABI 待回传 `b390_runtime_smoke.exe` 冒烟结果验证 |
 | 性能与集成 | 五模型历史基准、X6 CPU/XPU 矩阵、SDXL 1080×1920 NPU+XPU 并行 | X6 矩阵 16/16 全绿；SDXL 并行路径保留；历史五模型计算覆盖 100%（ONNX 清理前口径） |
 
@@ -27,7 +27,8 @@
 
 ## 四、进度锚点（2026-12-19）
 
-- **当前阶段：X52 已完成** —— 3D 池化（`max_pool3d` / `avg_pool3d` / `adaptive_avg_pool3d`）与 `conv_transpose1d` / `conv_transpose3d` 通用 lowering；3D 池化沿时间核折叠成 2D 池化（avg 支持 ceil_mode/count_include_pad/divisor_override），adaptive 非整除路径改平铺 Gather 规避 5D 多轴 Slice striding 限制；ConvTranspose3d 用零插值 + 翻转核 Conv3D 拆 2D 实现（groups=1，支持 dilation 与 output_padding≤stride-1）；注册表 415→**426 键**；`tests/test_xpu_x52_pool3d_convt.py` **24 passed**；微型 3D U-Net 5 节点 / 81 IR ops，**1 段全 NPU 0 回退**，cos 1.0000000000、maxabs 4.87e-5；全量 pytest **716 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x52_pool3d_convt_2026-12-19.md`；`conv3d groups>1` 与转置卷积 groups>1 仍待补。
+- **当前阶段：X53 已完成** —— 长尾索引 / scatter 4 类通用 lowering（`index_add` / `scatter_add` / `index_put` / `masked_scatter`，含 in-place 别名共 8 键）；`index_add` 与 `index_put(accumulate=True)` 用数值 one-hot 矩阵 `W[N,K] @ src[K,R]` 一次 MatMul 求任意静态 K 的重复索引求和；`scatter_add` 逐源切片 one-hot 累加（源维 ≤ 64）；`index_put` 覆盖写/多索引逐项多维掩码（K ≤ 64）；`masked_scatter` 展平后前缀和 + `Gather`（N ≤ 1024，且 `_MASK_USERS` 纳入 `masked_scatter` 使上游比较节点数值掩码化）；注册表 426→**434 键**；`tests/test_xpu_x53_index_scatter.py` **15 passed**（全部 1 段全 NPU 0 回退）；全量 pytest **731 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x53_index_scatter_2026-12-19.md`；`nonzero` / `unique` 受动态输出 shape 限制仍保留回退。
+- **X52 上一阶段** —— 3D 池化（`max_pool3d` / `avg_pool3d` / `adaptive_avg_pool3d`）与 `conv_transpose1d` / `conv_transpose3d` 通用 lowering；3D 池化沿时间核折叠成 2D 池化（avg 支持 ceil_mode/count_include_pad/divisor_override），adaptive 非整除路径改平铺 Gather 规避 5D 多轴 Slice striding 限制；ConvTranspose3d 用零插值 + 翻转核 Conv3D 拆 2D 实现（groups=1，支持 dilation 与 output_padding≤stride-1）；注册表 415→**426 键**；`tests/test_xpu_x52_pool3d_convt.py` **24 passed**；微型 3D U-Net 5 节点 / 81 IR ops，**1 段全 NPU 0 回退**，cos 1.0000000000、maxabs 4.87e-5；全量 pytest **716 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x52_pool3d_convt_2026-12-19.md`；`conv3d groups>1` 与转置卷积 groups>1 仍待补。
 - **X51 上一阶段** —— 通用 Conv3d（按时间核拆 `kD` 个 2D Conv 求和，支持任意 kernel/stride/padding/dilation，`groups=1`；整块 patch 仍走 MatMul 快路径）；VideoMAE 微型（52 节点，输出 `[1,32,32]`，cos 0.99999986、maxabs 2.18e-3、rel 9.42e-4）与 Vivit 微型（71 节点，输出 `[1,33,32]`，cos 0.99999978、maxabs 3.20e-4、rel 8.15e-4）均 **1 段全 NPU 0 回退 0 编译错误**；注册表保持 415 键；`tests/test_xpu_x51_conv3d_video.py` 6 passed；全量 pytest **692 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x51_conv3d_video_2026-12-19.md`。
 - **X50 上一阶段** —— 高频缺口算子补齐：注册表 405→**415 键**；通用 4D `im2col` / `col2im`、`argsort` / `sort`（全长度 TopK）、`scatter_.src`（one-hot 逐源覆盖）、`empty.memory_format`（零张量）；MobileViTV2 微型整模型 **1 段全 NPU 0 回退**（274 节点 / 443 IR ops，cos 0.9999999652，maxabs 6.39e-5，rel 4.20e-4）；ViT-MAE 边界收敛为仅 `rand.default`×1，Reformer LSH 收敛为仅 `randn.default`×2（RNG 无设备 IR 层，保持 CPU 回退）。验收：`tests/test_xpu_x50_gap_ops.py` 18 passed、`docs/x50_gap_ops_2026-12-19.md`；全量 pytest 686 项 0 failed；负向回退样例由 `torch.sort` 改为 `grid_sample`。
 - **X49 上一阶段** —— OCR / 文档视觉 **9/9 单段全 NPU 0 回退**（donut_swin、pix2struct_vision、pp_ocrv5_mobile_rec、pp_ocrv5_server_rec、uvdoc、got_ocr2_vision、florence2_vision、glm_ocr_vision、lighton_ocr_vision；cos ≥ 0.9999890、maxabs ≤ 1e-2 或 rel ≤ 7.962e-3、`compile_errors={}`）。新增 `prelu`、`upsample_linear1d`、`outer`、`conv3d` 整块 patch lowering、`sdpa` `enable_gqa=True` 放行、常量广播 Add/Sub 修复；注册表 396→405 键。验收：`bench/x49_ocr_document_sweep.py` 9/9、`docs/x49_ocr_document_2026-12-19.md`、`tests/test_xpu_x49_ocr_document.py` 15 项；全量 668 passed，`selfcheck --full` ALL GREEN。
@@ -51,15 +52,16 @@
 | X50 | 高频缺口算子补齐 | 通用 im2col/col2im、sort/argsort（全长 TopK）、scatter_.src、empty；MobileViTV2 微型整模型单段全 NPU；注册表 405→415 键 |
 | X51 | 通用 Conv3d + 视频骨干 | 时间核拆 Conv2D 求和（任意 kernel/stride/pad/dilation，groups=1）；VideoMAE / Vivit 微型整模型单段全 NPU 0 回退；全量 692 项 0 failed |
 | X52 | 3D 池化 + ConvTranspose1d/3d | max/avg/adaptive_avg_pool3d（ceil/count_include_pad/divisor_override）；ConvTranspose1d 复用原生层、ConvTranspose3d 零插值拆 2D Conv；微型 3D U-Net 单段全 NPU；注册表 426 键，全量 716 项 0 failed |
+| X53 | 长尾索引 / scatter | `index_add`（one-hot MatMul 任意 K）、`scatter_add`、`index_put`（覆盖/累加/多索引）、`masked_scatter`（cumsum+Gather）；15 项测试全 1 段全 NPU 0 回退；注册表 434 键，全量 731 项 0 failed |
 
 ## 五、推进队列
 
-1. **持续扩大通用算子与架构覆盖（默认主线）**：继续按架构族扫描真实模型整网（优先尚未覆盖的架构/配置与失败边界），把新的 lowering/IR pass 归入 `npux/frontend/aten_lowering.py`、`npux/ir/` 与通用脚本，保持「单段全 NPU、0 回退、数值对拍 + 测试」门禁。X52 后下一批优先：`conv3d` / 转置卷积 `groups>1`、`scatter_add` / `index_add` / `index_put` / `masked_scatter` 长尾、`nonzero` / `unique`、`max_pool3d dilation>1`。
+1. **持续扩大通用算子与架构覆盖（默认主线）**：继续按架构族扫描真实模型整网（优先尚未覆盖的架构/配置与失败边界），把新的 lowering/IR pass 归入 `npux/frontend/aten_lowering.py`、`npux/ir/` 与通用脚本，保持「单段全 NPU、0 回退、数值对拍 + 测试」门禁。X53 后下一批优先：`conv3d` / 转置卷积 `groups>1`、`max_pool3d dilation>1`、真实 MoE 整层端到端回归（`index_add`/`scatter_add` 已补齐）、`nonzero` / `unique` 动态输出边界留档。
 2. **多目标平台实机复核（进行中）**：B390（Panther Lake 5010）已回传探针并确认设备号/驱动/扩展；等待朋友运行 `b390_runtime_smoke.exe`（`dist\b390_smoke_kit.zip`）回传 `smoke_out.txt`，据结果确认或适配 `ZE_extension_graph` DDI ABI，再做能力表重标定。
 3. **不做的事**：不恢复自研 OpenCL GPU 后端、离线 QDQ、ONNX 前端；不为单一模型写专用路径，算子保持通用；不为清理缓存删除月狐娘生图站 `web_queue` 目录。
 
 ## 六、参考入口
 
 - 实时支持范围与命令：`README.md`、`docs/usage.md`
-- 阶段详录：`docs/roadmap.md`、`docs/architecture.md`、各 `docs/x*_2026-12-*.md`（最新 `docs/x52_pool3d_convt_2026-12-19.md`）
+- 阶段详录：`docs/roadmap.md`、`docs/architecture.md`、各 `docs/x*_2026-12-*.md`（最新 `docs/x53_index_scatter_2026-12-19.md`）
 - 用户痛点：`docs/npu_user_painpoints.md`；泛化与清理记录：`docs/generalization_plan.md`、`docs/cleanup_*_2026-12-18.md`、`docs/n00_multi_target_2026-12-19.md`、`docs/n01_b390_probe_2026-12-19.md`

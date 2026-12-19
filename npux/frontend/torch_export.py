@@ -497,6 +497,9 @@ _MASK_USERS = {
     # X29：transformers batched_mm MoE 用的是原地 masked_fill_（invalid_mask）
     "aten.masked_fill_.Scalar",
     "aten.masked_fill_.Tensor",
+    # X53：masked_scatter 的 bool 掩码同样只当 0/1 数值用
+    "aten.masked_scatter.default",
+    "aten.masked_scatter_.default",
     # 掩码取反：链式布尔（lt → logical_not → masked_fill）也要能标成数值掩码
     "aten.logical_not.default",
     "aten.bitwise_not.default",

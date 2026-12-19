@@ -4525,6 +4525,464 @@ def _lower_scatter_src(node, weights):
     return b.finish()
 
 
+def _x53_arg_dtype(v) -> str:
+    return _dtype_name(getattr(v, "meta", {}).get("val"))
+
+
+def _x53_cast(b: _Builder, x: str, shape, dt_from: str, dt_to: str, tag: str) -> str:
+    """"X53：按目标 dtype 发 Cast；float64/bf16 落到 float32，整数统一走 int32。"""
+    if dt_from == dt_to:
+        return x
+    to = {"float32": 1, "float16": 10, "int32": 6, "int64": 6, "int16": 6,
+          "int8": 6, "uint8": 6, "bool": 6}.get(dt_to, 1)
+    out = b._tmp(tag)
+    b.op("Cast", [x], out, attrs={"to": to}, dtype=dt_to, shape=tuple(shape))
+    return out
+
+
+def _x53_float_operand(b: _Builder, name: str, v, shape, tag: str) -> str:
+    """X53：把整数/低精度输入转到当前浮点运算 dtype（i32 模式统一 fp32）。"""
+    op_dt = "float32" if b.int_mode else b.out_dtype
+    dt = _x53_arg_dtype(v)
+    return _x53_cast(b, name, shape, dt, op_dt, tag)
+
+
+def _x53_onehot_axis(b: _Builder, idx_f: str, idx_shape, axis: int, dim_len: int,
+                     out_shape, dtype: str, tag: str) -> str:
+    """X53：数值 one-hot 掩码，形状 out_shape。
+
+    idx_f 只有 axis 维可为 1（其他维是目标维度或维度 1），与 arange(dim_len)
+    显式广播后按 ``1 - clip(|idx - rng| * 4096, 0, 1)`` 得到 0/1 掩码。
+    不用循环，任意静态序列长度都只需常数个 IR op。
+    """
+    rank = len(out_shape)
+    ishape = tuple(idx_shape)
+    if len(ishape) == 1 and rank > 1:
+        if int(ishape[0]) == 1:
+            idx = _reshape_to(b, idx_f, (1,) * rank, tag + "ir", dtype=dtype)
+            ishape = (1,) * rank
+        elif rank == 2 and axis == 1:
+            idx = _reshape_to(b, idx_f, (int(ishape[0]), 1), tag + "ir", dtype=dtype)
+            ishape = (int(ishape[0]), 1)
+        else:
+            raise LoweringUnsupported(f"{tag}: 1D 索引形状 {ishape} 不能对齐秩 {rank}")
+    elif len(ishape) == rank:
+        idx = idx_f
+    else:
+        raise LoweringUnsupported(f"{tag}: 索引形状 {ishape} 与输出秩 {rank} 不兼容")
+    rshape = [1] * rank
+    rshape[axis] = int(dim_len)
+    rng_arr = np.arange(int(dim_len), dtype=np.float32).reshape(rshape)
+    rng = b.const(rng_arr, tag + "rng", dtype=np.float32)
+    bshape = tuple(np.broadcast_shapes(ishape, tuple(rshape)))
+    # 显式 Expand 到广播形状，避免 numel==1 时依赖 IR 隐式广播
+    a = _expand_to(b, idx, ishape, bshape, dtype, tag + "ia")
+    r = _expand_to(b, rng, tuple(rshape), bshape, dtype, tag + "ra")
+    big = b.const(np.float32(4096.0), tag + "big", dtype=np.float32)
+    one = b.const(np.float32(1.0), tag + "one", dtype=np.float32)
+    d = b._tmp(tag + "d")
+    b.op("Sub", [a, r], d, shape=bshape, dtype=dtype)
+    ad = b._tmp(tag + "ad")
+    b.op("Abs", [d], ad, shape=bshape, dtype=dtype)
+    sc = b._tmp(tag + "sc")
+    b.op("Mul", [ad, big], sc, shape=bshape, dtype=dtype)
+    cl = b._tmp(tag + "cl")
+    b.op("Clip", [sc], cl, attrs={"min": 0.0, "max": 1.0}, shape=bshape, dtype=dtype)
+    eq = b._tmp(tag + "eq")
+    b.op("Sub", [one, cl], eq, shape=bshape, dtype=dtype)
+    if bshape != tuple(out_shape):
+        eq = _expand_to(b, eq, bshape, out_shape, dtype, tag + "me")
+    return eq
+
+
+def _x53_index_add_core(b: _Builder, self_x: str, self_shape, dim: int,
+                        idx_val, src_x: str, src_val, out_shape, tag: str,
+                        alpha: float = 1.0):
+    """X53：index_add 核心 = one-hot 矩阵 [K,N] × 源张量展平 [K,R] → [N,R]。
+
+    把 dim 挪到最前，其余维合并成 R；对任意静态 K 只用一次 MatMul，
+    不按 K 展开循环（MoE 的 token 数可能上千）。返回 (贡献结果名, shape)。
+    """
+    op_dt = "float32" if b.int_mode else b.out_dtype
+    idx_shape = _arg_shape(idx_val, "index_add index")
+    if len(idx_shape) != 1:
+        raise LoweringUnsupported(f"index_add index 仅支持 1D: {idx_shape}")
+    k_len = int(idx_shape[0])
+    if k_len < 0:
+        raise LoweringUnsupported("index_add index 长度为负")
+    src_shape = _arg_shape(src_val, "index_add source")
+    if len(src_shape) != len(self_shape):
+        raise LoweringUnsupported("index_add source 与 self 秩不一致")
+    for i in range(len(self_shape)):
+        if i == dim:
+            if int(src_shape[i]) != k_len:
+                raise LoweringUnsupported(
+                    f"index_add source 在 dim={dim} 长度 {src_shape[i]} != index 长度 {k_len}")
+        elif int(src_shape[i]) != int(self_shape[i]):
+            raise LoweringUnsupported("index_add source 非 dim 维与 self 不一致")
+    s_dim = int(self_shape[dim])
+    rank = len(self_shape)
+    rest = [i for i in range(rank) if i != dim]
+    perm = [dim] + rest
+    rest_shape = tuple(int(self_shape[i]) for i in rest)
+    r_size = int(np.prod(rest_shape)) if rest_shape else 1
+    # 调用方保证 self_x/src_x 已是 op_dt；这里只转 index
+    idx_f = _x53_float_operand(b, _operand(b, idx_val, "index_add index"),
+                               idx_val, idx_shape, tag + "idxf")
+    if k_len == 0:
+        return b._tmp(tag + "zero_contrib"), self_shape
+    if alpha != 1.0:
+        av = b.const(np.float32(alpha), tag + "alpha", dtype=np.float32)
+        sm = b._tmp(tag + "amul")
+        b.op("Mul", [src_x, av], sm, shape=tuple(src_shape), dtype=op_dt)
+        src_x = sm
+    # 源张量转到 [K, R]
+    src_perm = _x53_transpose(b, src_x, src_shape, perm, tag + "sp", op_dt)
+    src_flat = _reshape_to(b, src_perm, (k_len, r_size), tag + "sf", dtype=op_dt)
+    # one-hot 矩阵 [N, K]：w[n, j] = 1 当且仅当 index[j] == n
+    # MatMul 收缩 K 维：w[N,K] @ src_flat[K,R] -> [N,R]
+    idx_row = _reshape_to(b, idx_f, (1, k_len), tag + "ic", dtype=op_dt)
+    w = _x53_onehot_axis(b, idx_row, (1, k_len), 0, s_dim, (s_dim, k_len), op_dt, tag + "oh")
+    contrib = b._tmp(tag + "mm")
+    b.op("MatMul", [w, src_flat], contrib, shape=(s_dim, r_size), dtype=op_dt)
+    contrib = _reshape_to(b, contrib, (s_dim,) + rest_shape, tag + "cr", dtype=op_dt)
+    if perm != list(range(rank)):
+        inv = [0] * rank
+        for i, p in enumerate(perm):
+            inv[p] = i
+        contrib_t = _x53_transpose(b, contrib, (s_dim,) + rest_shape, inv,
+                                   tag + "ct", op_dt)
+    else:
+        contrib_t = contrib
+    return contrib_t, tuple(self_shape)
+
+
+def _x53_transpose(b: _Builder, x: str, shape, perm, tag: str, dtype: str) -> str:
+    perm = list(perm)
+    if perm == list(range(len(shape))):
+        return x
+    oshape = tuple(int(shape[p]) for p in perm)
+    out = b._tmp(tag)
+    b.op("Transpose", [x], out, attrs={"perm": perm}, shape=oshape, dtype=dtype)
+    return out
+
+
+def _x53_finalize(b: _Builder, cur: str, shape, tag: str):
+    """X53：整数模式 Cast 回 i32，否则 Identity 落到节点输出名。"""
+    if b.int_mode:
+        b.op("Cast", [cur], output=b.node_name, attrs={"to": 6},
+             dtype="int32", shape=tuple(shape))
+    else:
+        b.op("Identity", [cur], output=b.node_name, shape=tuple(shape))
+    return b.finish()
+
+
+@register("index_add_.default", "index_add.default")
+def _lower_index_add(node, weights):
+    """index_add(self, dim, index[1D], source, alpha=1)：用 one-hot × 源矩阵求和。
+
+    支持任意静态 K（不展开循环），要求 source 与 self 同秩、非 dim 维一致、
+    dim 维长度等于 index 长度；任意 dim 通过 Transpose 把 dim 挪到最前。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    dim = int(_arg(args, node.kwargs, 1, "dim"))
+    idx_val = _arg(args, node.kwargs, 2, "index")
+    src_val = _arg(args, node.kwargs, 3, "source")
+    alpha = _arg(args, node.kwargs, 4, "alpha", 1)
+    if _is_node(alpha) or not isinstance(alpha, (int, float, np.number)):
+        raise LoweringUnsupported("index_add alpha 不是标量")
+    self_shape = _arg_shape(self_val, "index_add self")
+    if len(self_shape) == 0:
+        raise LoweringUnsupported("index_add 不支持 0 维")
+    dim %= len(self_shape)
+    op_dt = "float32" if b.int_mode else b.out_dtype
+    self_x = _x53_float_operand(b, _operand(b, self_val, "self"), self_val,
+                                self_shape, "idxadd_xf")
+    src_x = _x53_float_operand(b, _operand(b, src_val, "source"), src_val,
+                               _arg_shape(src_val, "source"), "idxadd_sf")
+    if int(_arg_shape(idx_val, "index_add index")[0]) == 0:
+        # K=0：无贡献，直接返回 self
+        return _x53_finalize(b, self_x, self_shape, "idxadd")
+    contrib, cshape = _x53_index_add_core(b, self_x, self_shape, dim, idx_val, src_x,
+                                          src_val, self_shape, "idxadd", float(alpha))
+    out = b._tmp("idxadd_out")
+    b.op("Add", [self_x, contrib], out, shape=tuple(self_shape), dtype=op_dt)
+    return _x53_finalize(b, out, self_shape, "idxadd")
+
+
+@register("scatter_add_.default", "scatter_add.default")
+def _lower_scatter_add(node, weights):
+    """scatter_add(self, dim, index, src)：逐 j 取源切片 one-hot 累加。
+
+    要求 index/src 同形、非 dim 维与 self 一致、src 的 dim 维长度 ≤ 64；
+    重复索引累加所有项，不覆盖（与 scatter 的覆盖语义区分）。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    dim = int(_arg(args, node.kwargs, 1, "dim"))
+    idx_val = _arg(args, node.kwargs, 2, "index")
+    src_val = _arg(args, node.kwargs, 3, "src")
+    self_shape = _arg_shape(self_val, "scatter_add self")
+    idx_shape = _arg_shape(idx_val, "scatter_add index")
+    src_shape = _arg_shape(src_val, "scatter_add src")
+    if len(self_shape) == 0 or len(idx_shape) != len(self_shape) or \
+            tuple(src_shape) != tuple(idx_shape):
+        raise LoweringUnsupported(
+            f"scatter_add 暂只支持 index/src 同形且与 self 同秩: self={self_shape} "
+            f"index={idx_shape} src={src_shape}")
+    rank = len(self_shape)
+    dim %= rank
+    for i in range(rank):
+        if i != dim and int(idx_shape[i]) != int(self_shape[i]):
+            raise LoweringUnsupported("scatter_add 非 scatter 维与 self 不一致")
+    s_len = int(idx_shape[dim])
+    if s_len <= 0:
+        raise LoweringUnsupported("scatter_add 的 src dim 为空")
+    if s_len > 64:
+        raise LoweringUnsupported(f"scatter_add src dim 长度 {s_len} > 64，暂不展开")
+    op_dt = "float32" if b.int_mode else b.out_dtype
+    cur = _x53_float_operand(b, _operand(b, self_val, "self"), self_val,
+                             self_shape, "sadd_xf")
+    idx_x = _operand(b, idx_val, "index")
+    idx_f = _x53_float_operand(b, idx_x, idx_val, idx_shape, "sadd_idxf")
+    src_f = _x53_float_operand(b, _operand(b, src_val, "src"), src_val,
+                               src_shape, "sadd_sf")
+    sl_shape = list(idx_shape)
+    sl_shape[dim] = 1
+    sl_shape = tuple(sl_shape)
+    for j in range(s_len):
+        ij = b._tmp("sadd_ij")
+        _add_slice_op(b, idx_f, [j], [j + 1], [dim], [1], output=ij, shape=sl_shape)
+        sj = b._tmp("sadd_sj")
+        _add_slice_op(b, src_f, [j], [j + 1], [dim], [1], output=sj, shape=sl_shape)
+        mask = _x53_onehot_axis(b, ij, sl_shape, dim, int(self_shape[dim]),
+                                self_shape, op_dt, f"sadd{j}")
+        s_exp = _expand_to(b, sj, sl_shape, self_shape, op_dt, f"sadd{sj}")
+        term = b._tmp("sadd_term")
+        b.op("Mul", [s_exp, mask], term, shape=tuple(self_shape), dtype=op_dt)
+        nxt = b._tmp("sadd_nxt")
+        b.op("Add", [cur, term], nxt, shape=tuple(self_shape), dtype=op_dt)
+        cur = nxt
+    return _x53_finalize(b, cur, self_shape, "sadd")
+
+
+@register("index_put_.default", "index_put.default")
+def _lower_index_put(node, weights):
+    """index_put(self, indices, values, accumulate=False)。
+
+    支持 indices 为 1..rank 个 1D 整数张量（等长 K，对应前 len 个轴）：
+    - accumulate=True 且单索引：复用 one-hot MatMul 求和（任意 K）；
+    - 其余：逐 k 构造多维 one-hot 掩码，覆盖写用 cur*(1-m) + v*m（后写覆盖）。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    indices = _arg(args, node.kwargs, 1, "indices")
+    val_val = _arg(args, node.kwargs, 2, "values")
+    accumulate = bool(_arg(args, node.kwargs, 3, "accumulate", False))
+    self_shape = _arg_shape(self_val, "index_put self")
+    rank = len(self_shape)
+    if rank == 0:
+        raise LoweringUnsupported("index_put 不支持 0 维")
+    if not isinstance(indices, (list, tuple)) or len(indices) == 0:
+        raise LoweringUnsupported("index_put 仅支持非空 indices 元组")
+    if any(not _is_node(iv) for iv in indices):
+        raise LoweringUnsupported("index_put indices 仅支持张量节点（不支持 None/slice）")
+    if len(indices) > rank:
+        raise LoweringUnsupported("index_put indices 数量超过 self 秩")
+    idx_shapes = [_arg_shape(iv, "index_put index") for iv in indices]
+    if any(len(sh) != 1 for sh in idx_shapes):
+        raise LoweringUnsupported(f"index_put 仅支持 1D 索引: {idx_shapes}")
+    k_len = int(idx_shapes[0][0])
+    if any(int(sh[0]) != k_len for sh in idx_shapes[1:]):
+        raise LoweringUnsupported(f"index_put 各索引长度不一致: {idx_shapes}")
+    op_dt = "float32" if b.int_mode else b.out_dtype
+    val_shape = _arg_shape(val_val, "index_put values")
+    self_x = _x53_float_operand(b, _operand(b, self_val, "self"), self_val,
+                                self_shape, "iput_xf")
+    val_x = _x53_float_operand(b, _operand(b, val_val, "values"), val_val,
+                               val_shape, "iput_vf")
+    if k_len == 0:
+        return _x53_finalize(b, self_x, self_shape, "iput")
+    naxes = len(indices)
+    if accumulate and naxes == 1:
+        # 单轴行更新：values 需能摊成 [K, R]（常见 [K, *rest] 或 [K] 广播）
+        rest_shape = tuple(int(d) for d in self_shape[1:])
+        r_size = int(np.prod(rest_shape)) if rest_shape else 1
+        if len(val_shape) == 1 and int(val_shape[0]) == k_len:
+            v2 = _reshape_to(b, val_x, (k_len, 1), "iput_v2", dtype=op_dt)
+            vflat = _expand_to(b, v2, (k_len, 1), (k_len, r_size), op_dt, "iput_ve")
+        elif len(val_shape) == rank and int(val_shape[0]) == k_len:
+            for i in range(1, rank):
+                if int(val_shape[i]) != int(self_shape[i]):
+                    raise LoweringUnsupported("index_put values 非索引维与 self 不一致")
+            vflat = _reshape_to(b, val_x, (k_len, r_size), "iput_vf2", dtype=op_dt)
+        else:
+            raise LoweringUnsupported(
+                f"index_put(accumulate=True) values 形状 {val_shape} 不支持")
+        idx_f = _x53_float_operand(b, _operand(b, indices[0], "index"), indices[0],
+                                   idx_shapes[0], "iput_idxf")
+        idx_row = _reshape_to(b, idx_f, (1, k_len), "iput_ir", dtype=op_dt)
+        w = _x53_onehot_axis(b, idx_row, (1, k_len), 0, int(self_shape[0]),
+                             (int(self_shape[0]), k_len), op_dt, "iput_oh")
+        contrib = b._tmp("iput_mm")
+        b.op("MatMul", [w, vflat], contrib, shape=(int(self_shape[0]), r_size),
+             dtype=op_dt)
+        contrib = _reshape_to(b, contrib, tuple(self_shape), "iput_cr", dtype=op_dt)
+        out = b._tmp("iput_out")
+        b.op("Add", [self_x, contrib], out, shape=tuple(self_shape), dtype=op_dt)
+        return _x53_finalize(b, out, self_shape, "iput")
+    if k_len > 64:
+        raise LoweringUnsupported(f"index_put 逐项展开 K={k_len} > 64")
+    # 逐 k 构造 mask
+    one_c = b.const(np.float32(1.0), "iput_one", dtype=np.float32)
+    idx_fs = []
+    for iv, sh in zip(indices, idx_shapes):
+        x = _operand(b, iv, "index")
+        idx_fs.append(_x53_float_operand(b, x, iv, sh, "iput_if"))
+    # values 切片形状：单索引时 values 可为 [K,*rest] 或 [K]；多索引时为 [K]
+    if naxes == 1:
+        if len(val_shape) == 1 and int(val_shape[0]) == k_len:
+            single_reshape_scalar = True
+        elif len(val_shape) == rank and int(val_shape[0]) == k_len:
+            for i in range(1, rank):
+                if int(val_shape[i]) not in (1, int(self_shape[i])):
+                    raise LoweringUnsupported("index_put values 非索引维与 self 不兼容")
+            single_reshape_scalar = False
+        else:
+            raise LoweringUnsupported(
+                f"index_put values 形状 {val_shape} 与 self={self_shape} 不匹配")
+    else:
+        if tuple(val_shape) != (k_len,):
+            raise LoweringUnsupported(
+                f"index_put 多索引仅支持 values 形状 ({k_len},): {val_shape}")
+        single_reshape_scalar = True
+    for k in range(k_len):
+        mask = None
+        for ax in range(naxes):
+            sh = idx_shapes[ax]
+            ik = b._tmp("iput_ik")
+            _add_slice_op(b, idx_fs[ax], [k], [k + 1], [0], [1], output=ik,
+                          shape=(1,))
+            mk = _x53_onehot_axis(b, ik, (1,), ax, int(self_shape[ax]),
+                                  self_shape, op_dt, f"iput{ax}_{k}")
+            if mask is None:
+                mask = mk
+            else:
+                mm = b._tmp("iput_mul")
+                b.op("Mul", [mask, mk], mm, shape=tuple(self_shape), dtype=op_dt)
+                mask = mm
+        vtail = tuple(int(d) for d in (self_shape[1:] if single_reshape_scalar else val_shape[1:]))
+        vk = b._tmp("iput_vk")
+        _add_slice_op(b, val_x, [k], [k + 1], [0], [1], output=vk,
+                      shape=(1,) + vtail)
+        if single_reshape_scalar:
+            vk = _reshape_to(b, vk, (1,) * rank, "iput_vkr", dtype=op_dt)
+            v_exp = _expand_to(b, vk, (1,) * rank, self_shape, op_dt, "iput_ve")
+        else:
+            vk_sl_shape = (1,) + vtail
+            v_exp = _expand_to(b, vk, vk_sl_shape, self_shape, op_dt, "iput_ve")
+        term = b._tmp("iput_term")
+        b.op("Mul", [v_exp, mask], term, shape=tuple(self_shape), dtype=op_dt)
+        if accumulate:
+            nxt = b._tmp("iput_add")
+            b.op("Add", [self_x, term], nxt, shape=tuple(self_shape), dtype=op_dt)
+        else:
+            keep = b._tmp("iput_keep")
+            b.op("Sub", [one_c, mask], keep, shape=tuple(self_shape), dtype=op_dt)
+            o1 = b._tmp("iput_o1")
+            b.op("Mul", [self_x, keep], o1, shape=tuple(self_shape), dtype=op_dt)
+            nxt = b._tmp("iput_nxt")
+            b.op("Add", [o1, term], nxt, shape=tuple(self_shape), dtype=op_dt)
+        self_x = nxt
+    return _x53_finalize(b, self_x, self_shape, "iput")
+
+
+@register("masked_scatter_.default", "masked_scatter.default")
+def _lower_masked_scatter(node, weights):
+    """masked_scatter(self, mask, source)：按行优先顺序把 source 填到 mask 处。
+
+    mask 与 self 同形（或可广播）；把两者展平后对 mask 做前缀和得到每个位置
+    1-based 序号，mask→rank-1 再 clip 到 [0, M-1]，Gather 从展平 source 取值；
+    out = self*(1-mask) + gathered*mask。要求 N≤1024（前缀和用 N×N 常矩阵）。
+    """
+    b = _Builder(node, weights)
+    if b.int_mode:
+        raise LoweringUnsupported("masked_scatter 暂不支持整数输出")
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    mask_val = _arg(args, node.kwargs, 1, "mask")
+    src_val = _arg(args, node.kwargs, 2, "source")
+    self_shape = _arg_shape(self_val, "masked_scatter self")
+    if len(self_shape) == 0:
+        raise LoweringUnsupported("masked_scatter 不支持 0 维 self")
+    mask_shape = _arg_shape(mask_val, "masked_scatter mask")
+    src_shape = _arg_shape(src_val, "masked_scatter source")
+    n_elems = int(np.prod(self_shape))
+    m_elems = int(np.prod(src_shape)) if src_shape else 1
+    if n_elems <= 0 or n_elems > 1024:
+        raise LoweringUnsupported(f"masked_scatter 展平长度 N={n_elems} 不在 (0,1024]")
+    if m_elems <= 0:
+        raise LoweringUnsupported("masked_scatter source 为空")
+    out_dt = b.out_dtype
+    self_x = _operand(b, self_val, "self")
+    src_x = _operand(b, src_val, "source")
+    src_dt = _x53_arg_dtype(src_val)
+    if src_dt not in ("float16", "float32"):
+        src_x = _x53_cast(b, src_x, src_shape, src_dt, out_dt, "ms_srcf")
+    elif src_dt != out_dt:
+        src_x = _x53_cast(b, src_x, src_shape, src_dt, out_dt, "ms_srct")
+    m = _mask_operand(b, mask_val, "masked_scatter mask")
+    rank = len(self_shape)
+    if tuple(mask_shape) == tuple(self_shape):
+        m_exp = m
+    elif mask_shape and int(np.prod(mask_shape)) == 1:
+        if len(mask_shape) == 0:
+            m_rs = _reshape_to(b, m, (1,) * rank, "ms_mr", dtype=out_dt)
+            m_exp = _expand_to(b, m_rs, (1,) * rank, self_shape, out_dt, "ms_me")
+        else:
+            m_exp = _expand_to(b, m, mask_shape, self_shape, out_dt, "ms_me")
+    elif len(mask_shape) == rank:
+        m_exp = _expand_to(b, m, mask_shape, self_shape, out_dt, "ms_me")
+    else:
+        raise LoweringUnsupported(
+            f"masked_scatter mask 形状 {mask_shape} 不能广播到 self={self_shape}")
+    self_flat = _reshape_to(b, self_x, (n_elems,), "ms_self_flat", dtype=out_dt)
+    m_flat = _reshape_to(b, m_exp, (n_elems,), "ms_m_flat", dtype=out_dt)
+    src_flat = _reshape_to(b, src_x, (m_elems,), "ms_src_flat", dtype=out_dt)
+    # 前缀和：mask 的 inclusive cumsum
+    m2 = _reshape_to(b, m_flat, (1, n_elems), "ms_m2", dtype=out_dt)
+    tri_const = np.triu(np.ones((n_elems, n_elems), dtype=np.float32))
+    tri = b.const(tri_const, "ms_tri", dtype=np.float32)
+    cs2 = b._tmp("ms_cs2")
+    b.op("MatMul", [m2, tri], cs2, shape=(1, n_elems), dtype=out_dt)
+    cs = _reshape_to(b, cs2, (n_elems,), "ms_cs", dtype=out_dt)
+    one = b.const(np.float32(1.0), "ms_one", dtype=np.float32)
+    rk = b._tmp("ms_rk")
+    b.op("Sub", [cs, one], rk, shape=(n_elems,), dtype=out_dt)
+    rk_clip = b._tmp("ms_rkc")
+    b.op("Clip", [rk], rk_clip, attrs={"min": 0.0, "max": float(m_elems - 1)},
+         shape=(n_elems,), dtype=out_dt)
+    rk_i = b._tmp("ms_rki")
+    b.op("Cast", [rk_clip], rk_i, attrs={"to": 6}, dtype="int32", shape=(n_elems,))
+    gathered = b._tmp("ms_gth")
+    b.op("Gather", [src_flat, rk_i], gathered, attrs={"axis": 0, "batch_dims": 0},
+         shape=(n_elems,), dtype=out_dt)
+    keep = b._tmp("ms_keep")
+    b.op("Sub", [one, m_flat], keep, shape=(n_elems,), dtype=out_dt)
+    o1 = b._tmp("ms_o1")
+    b.op("Mul", [self_flat, keep], o1, shape=(n_elems,), dtype=out_dt)
+    term = b._tmp("ms_term")
+    b.op("Mul", [gathered, m_flat], term, shape=(n_elems,), dtype=out_dt)
+    out = b._tmp("ms_out")
+    b.op("Add", [o1, term], out, shape=(n_elems,), dtype=out_dt)
+    _reshape_to(b, out, self_shape, "ms_final", out=b.node_name, dtype=out_dt)
+    return b.finish()
+
+
 @register("masked_fill_.Scalar", "masked_fill_.Tensor", "masked_fill.Scalar", "masked_fill.Tensor")
 def _lower_masked_fill(node, weights):
     b = _Builder(node, weights)

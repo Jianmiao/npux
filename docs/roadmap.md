@@ -3555,3 +3555,36 @@ conv_transpose1d dilation≠1；max_pool3d dilation≠1；其余 scatter_add/ind
 变体、nonzero/unique、grid_sample 硬限制、复数/FFT/STFT 长尾、动态 expert 循环。
 
 报告：`docs/x52_pool3d_convt_2026-12-19.md`。
+
+---
+
+## X53（2026-12-19）：长尾索引 / scatter（index_add / scatter_add / index_put / masked_scatter）
+
+- 新增 8 个注册键：`index_add.default` / `index_add_.default`、
+  `scatter_add.default` / `scatter_add_.default`、`index_put.default` /
+  `index_put_.default`、`masked_scatter.default` / `masked_scatter_.default`；
+  注册表 **426 → 434 键**。
+- 通用数值 one-hot helper `_x53_onehot_axis`：`1 - clip(|idx - arange| * 4096, 0, 1)`，
+  显式 Expand 对齐形状；任意静态长度无循环展开。
+- `index_add`：Transpose 把 dim 挪到最前、其余维合并 R，构造 one-hot 矩阵
+  `W[N,K] = 1[index[j]==n]`，一次 `MatMul W[N,K] @ src[K,R] -> [N,R]` 求和，支持任意静态 K
+  与 alpha；重复索引天然累加。首次尝试 `W[K,N] @ src[K,R]` 被 VCL 形状推断拒绝
+  （MatMul 收缩第一输入列与第二输入行），改为 `[N,K]` 后通过。
+- `scatter_add`：按源 dim 长度 j 切片构造 one-hot mask 并累加，重复索引累加不覆盖；
+  要求 index/src 同形、非 dim 维与 self 一致、源维 ≤ 64。
+- `index_put`：accumulate=True 单索引复用 one-hot MatMul（任意静态 K）；覆盖写或
+  多轴点索引逐 k 构造多轴掩码相乘（`cur*(1-m)` 覆盖 / `cur+m*term` 累加，K ≤ 64）；
+  单索引 values 支持非索引维为 1 的广播。
+- `masked_scatter`：展平 N ≤ 1024，mask 乘上三角 ones 做 MatMul 前缀和 → clip(rank) →
+  Cast i32 → Gather 展平 source → `self*(1-mask)+gathered*mask`；`torch_export._MASK_USERS`
+  补 `masked_scatter.default/_` 让上游比较节点标成数值掩码（未加前 gt 与 masked_scatter 同时回退）。
+- 测试 `tests/test_xpu_x53_index_scatter.py` **15 passed**（index_add 4、scatter_add 3、
+  index_put 单索引 4、index_put 2D 2、masked_scatter 1、链式 1），全部 1 段全 NPU 0 回退、
+  `compile_errors={}`、cos ≥ 0.9999、相对误差 ≤ 3e-3。
+- 全量 pytest **731 项收集，exit 0（1 skipped，0 failed）**。
+
+**边界**：index_add source 非 dim 维需与 self 完全一致；scatter_add 源维 ≤ 64；
+index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K]`；masked_scatter
+需图内掩码节点、浮点输出、N ≤ 1024；nonzero/unique 受动态输出 shape 限制未下沉。
+
+报告：`docs/x53_index_scatter_2026-12-19.md`。
