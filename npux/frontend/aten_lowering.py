@@ -1023,7 +1023,8 @@ def _lower_layer_norm(node, weights):
 def _lower_max_pool2d(node, weights):
     b = _Builder(node, weights)
     args = node.args
-    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
     kernel = _pair(_arg(args, node.kwargs, 1, "kernel_size"), "max_pool2d kernel")
     stride_arg = _arg(args, node.kwargs, 2, "stride")
     stride = kernel if stride_arg is None else _pair(stride_arg, "max_pool2d stride")
@@ -1031,8 +1032,29 @@ def _lower_max_pool2d(node, weights):
     pad = _pair(pad_arg, "max_pool2d padding", 0)
     dil = _pair(_arg(args, node.kwargs, 4, "dilation", 1), "max_pool2d dilation")
     ceil_mode = bool(_arg(args, node.kwargs, 5, "ceil_mode", False))
-    if dil != [1, 1] or ceil_mode:
-        raise LoweringUnsupported("max_pool2d 的 dilation/ceil_mode 暂不展开")
+    if dil != [1, 1]:
+        raise LoweringUnsupported("max_pool2d 的 dilation 暂不展开")
+    if ceil_mode:
+        # X47：ceil_mode 的最后一窗会越出输入右侧/下侧（HGNetV2 stem MaxPool2d
+        # kernel=2 stride=1 ceil_mode=True）。按目标 out_shape 反推尾部的显式 Pad
+        # （常量 -30000 作 -inf 语义），再走普通 MaxPool，避免依赖 IR 的 ceil_mode 支持。
+        in_shape = _arg_shape(x_val, "max_pool2d 输入")
+        if len(in_shape) != 4:
+            raise LoweringUnsupported(f"max_pool2d 仅支持 4D 输入，收到 {in_shape}")
+        tail_h = max(0, (int(b.out_shape[2]) - 1) * stride[0] + kernel[0]
+                     - (int(in_shape[2]) + 2 * pad[0]))
+        tail_w = max(0, (int(b.out_shape[3]) - 1) * stride[1] + kernel[1]
+                     - (int(in_shape[3]) + 2 * pad[1]))
+        if tail_h or tail_w:
+            full = [0, 0, 0, 0, 0, 0, tail_h, tail_w]
+            pc = b.const(np.asarray(full, dtype=np.int64), "mp_pads", dtype=np.int64)
+            fc = b.const(np.asarray(-30000.0, dtype=np.float32), "mp_fill", dtype=np.float32)
+            padded = b._tmp("mp_pad")
+            pshape = (int(in_shape[0]), int(in_shape[1]),
+                      int(in_shape[2]) + tail_h, int(in_shape[3]) + tail_w)
+            b.op("Pad", [x, pc, fc], output=padded,
+                 attrs={"pads": full, "mode": "constant", "value": -30000.0}, shape=pshape)
+            x = padded
     b.op("MaxPool", [x], attrs={
         "kernel_shape": kernel,
         "strides": stride,
@@ -1839,6 +1861,33 @@ def _lower_getitem_split(node, weights):
         x = _operand(b, base, "x")
         b.op("ReduceMax", [x],
              attrs={"axes": [-2, -1], "keepdims": 1})
+        return b.finish()
+    elif pkey in ("meshgrid.indexing", "meshgrid"):
+        # X47：DINOv3 ViT 的 2D RoPE 中心坐标用 torch.meshgrid(a, b, indexing="ij")
+        # 生成；meshgrid 本身返回 tuple，导出成 meshgrid + 两个 builtin getitem。
+        # 对第 idx 个输出：把第 idx 个 1D 输入在其余维 Unsqueeze 后显式 Expand 成目标形状。
+        srcs = pa[0] if pa and isinstance(pa[0], (list, tuple)) else []
+        if idx < 0 or idx >= len(srcs):
+            raise LoweringUnsupported(f"meshgrid 输出下标 {idx} 越界（共 {len(srcs)} 个）")
+        src_val = srcs[idx]
+        src_shape = _arg_shape(src_val, "meshgrid 输入")
+        b = _Builder(node, weights)
+        target = tuple(int(d) for d in b.out_shape)
+        if len(target) < 1:
+            raise LoweringUnsupported("meshgrid 输出 shape 为空")
+        if len(src_shape) != 1:
+            raise LoweringUnsupported(f"meshgrid 仅支持 1D 输入，收到 {src_shape}")
+        x = _operand(b, src_val, "x")
+        u_shape = [1] * len(target)
+        u_shape[idx] = int(src_shape[0])
+        axes = [d for d in range(len(target)) if d != idx]
+        if axes:
+            u = b._tmp("mg")
+            b.op("Unsqueeze", [x], output=u, attrs={"axes": axes}, shape=tuple(u_shape))
+        else:
+            u = x
+        exp = _expand_to(b, u, tuple(u_shape), target)
+        b.op("Identity", [exp], output=b.node_name, shape=target)
         return b.finish()
     else:
         raise LoweringUnsupported(f"getitem 的生产者不是 split/chunk/max: {pkey}")
@@ -2774,13 +2823,13 @@ def _lower_conv_transpose2d(node, weights):
     dil = _pair(_arg(args, node.kwargs, 7, "dilation", 1), "conv_transpose2d dilation")
     if dil != [1, 1]:
         raise LoweringUnsupported("conv_transpose2d dilation != 1 暂不展开")
-    inputs = [x, w.name]
     bias = _arg(args, node.kwargs, 2, "bias")
+    bias_name = None
     if bias is not None:
         bn = _tensor_node(bias, "conv_transpose2d bias")
         if bn.name not in weights:
             raise LoweringUnsupported("conv_transpose2d bias 不是 lifted parameter/buffer")
-        inputs.append(bn.name)
+        bias_name = bn.name
     attrs = {
         "strides": stride,
         "pads_begin": pad,
@@ -2791,8 +2840,19 @@ def _lower_conv_transpose2d(node, weights):
     }
     if out_pad != [0, 0]:
         attrs["output_padding"] = out_pad
-        attrs["output_shape"] = [int(b.out_shape[2]), int(b.out_shape[3])]
-    b.op("ConvTranspose", inputs, attrs=attrs)
+    # X47：VCL 的 ConvolutionBackpropData 第 3 个输入端口是可选 output_shape（整型），
+    # 直接塞 f16 bias 会报 `output_shape element type should be integer`。bias 改走
+    # ConvTranspose → Reshape[1,C,1,1] → Expand → Add，与 torch ConvTranspose2d 等价。
+    out_shape = tuple(int(d) for d in b.out_shape)
+    if bias_name is None:
+        b.op("ConvTranspose", [x, w.name], attrs=attrs)
+        return b.finish()
+    conv_out = b._tmp("ct")
+    b.op("ConvTranspose", [x, w.name], output=conv_out, attrs=attrs, shape=out_shape)
+    out_c = int(out_shape[1])
+    br = _reshape_to(b, bias_name, (1, out_c, 1, 1), "bias")
+    be = _expand_to(b, br, (1, out_c, 1, 1), out_shape)
+    b.op("Add", [conv_out, be], output=node.name, shape=out_shape)
     return b.finish()
 
 
@@ -3983,7 +4043,7 @@ def _lower_repeat_interleave(node, weights):
     return b.finish()
 
 
-@register("repeat.default", "repeat")
+@register("repeat.default", "repeat", "tile.default", "tile")
 def _lower_repeat(node, weights):
     """repeat = Tile（重复次数是常量；Tile 已在能力表里）。"""
     b = _Builder(node, weights)

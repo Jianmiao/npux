@@ -2603,6 +2603,57 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X47（2026-12-19）视觉骨干 / 深度 / 超分 / 视频编码器 12/12 单段全 NPU
+
+**动机**：X44/X45 视觉架构、X46 音频编码器之后，补齐剩余视觉骨干 / 密集预测 /
+超分 / 视频编码器：DPT、DepthAnything、Swin、Swin2SR、Timesformer、Cvt、
+PPLCNet、PPLCNetV3（backbone）、HGNetV2（backbone）、AIMv2 Vision、DINOv3 ViT、
+DINOv3 ConvNeXt。统一小配置、f16、weights `normal_(0, 0.05)`、seed=0。
+
+**lowering 修复（通用）**：
+- `ConvTranspose`：VCL `ConvolutionBackpropData` 第 3 输入端口是整型 `output_shape`，
+  原先把 f16 bias 塞第 3 输入会报 `output_shape element type should be integer`
+  （X7 ConvTranspose 单测实际是编译失败自动回退 CPU）；改为 `ConvTranspose(x,w)` +
+  `Reshape(1,C,1,1) → Expand → Add`，DPT 与 X7 都恢复真 NPU 编译。
+- `max_pool2d` 支持 `ceil_mode=True`：按目标 out_shape 反推尾部显式 Pad(-30000) 再走
+  普通 MaxPool（HGNetV2 stem kernel=2/stride=1）。
+- `tile` 复用 `repeat` 的 Tile lowering（注册 `tile.default`/`tile`）。
+- `meshgrid` 多输出吸收 + getitem 重写：`_MULTI_OUT_ABSORB` 加入
+  `aten.meshgrid.indexing`；`getitem` 把第 idx 个 meshgrid 输出重写成
+  `Unsqueeze(输入 idx, 其余维) → Expand`（DINOv3 ViT 2D RoPE 中心坐标）。
+注册表 387→**389** 键。
+
+**结果（`bench/x47_vision_foundation_sweep.py`）12/12 单段全 NPU**：
+
+| 架构 | 节点 / IR ops | cos | maxabs | rel |
+|---|---:|---:|---:|---:|
+| dpt | 224 / 281 | 1.0000000 | 2.55e-4 | 2.562e-4 |
+| depth_anything | 185 / 221 | 1.0000000 | 1.49e-5 | 6.552e-4 |
+| swin | 227 / 243 | 0.9999998 | 2.41e-4 | 1.296e-3 |
+| swin2sr | 165 / 179 | 0.9999999 | 5.25e-4 | 5.523e-4 |
+| timesformer | 155 / 180 | 0.9999998 | 2.92e-4 | 1.065e-3 |
+| cvt | 618 / 761 | 0.9999997 | 1.00e-3 | 1.377e-3 |
+| pplcnet | 99 / 99 | 1.0000000 | 2.00e-5 | 3.715e-4 |
+| pplcnetv3 | 530 / 530 | 1.0000000 | 6.99e-6 | 4.865e-4 |
+| hgnetv2 | 225 / 225 | 1.0000000 | 8.23e-5 | 4.861e-4 |
+| aimv2_vision | 93 / 116 | 0.9999997 | 2.53e-4 | 9.616e-4 |
+| dinov3_vit | 116 / 236 | 0.9999998 | 2.78e-4 | 1.098e-3 |
+| dinov3_convnext | 59 / 75 | 0.9999999 | 1.90e-4 | 8.515e-4 |
+
+全部 `fallback=0`、`segments=1`、`compile_errors={}`。DPT 的 depth head 两层 ReLU
+在 normal_(0,0.05) 下输出退化全 0，末层 conv bias 固定 1.0（仅初始化调整）。
+
+**边界记录**：
+- Hiera：IR 单段全 NPU 108 节点，但 VCL 编译内部报 `Failed to find BLOCKED for 0`
+  （32x32 / 64x64 均复现），未纳入本轮 12 例；
+- VideoMAE / ViViT：embedding 层 `conv3d` 无 lowering（显式回退 CPU，其余段全 NPU）；
+- Swin 小图需 window_size ≤ 最后 stage 网格（本轮 patch=2/window=2）。
+
+**验收**：`bench/x47_vision_foundation_sweep.py` **12/12**（`docs/x47_vision_foundation_sweep.json`）；
+`tests/test_xpu_x47_vision_foundation.py` 12 项；全量 **613 passed**；
+`bench/selfcheck.py --full` **ALL GREEN 3 项**（539.9s，单测 531.5s；见 `bench/selfcheck.json`）；注册表 **389** 键。
+报告 `docs/x47_vision_foundation_sweep_2026-12-19.md`。
+
 ## X46（2026-12-19）音频 / 语音编码器 12/12 单段全 NPU
 
 **动机**：X44/X45 补齐视觉栈后，把整模型扫描扩展到音频 / 语音编码器：波形编码器

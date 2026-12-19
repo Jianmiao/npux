@@ -1,0 +1,442 @@
+{
+  "total": 12,
+  "passed": 12,
+  "rows": [
+    {
+      "name": "dpt",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          224
+        ]
+      ],
+      "graph_ops": 281,
+      "ir_types": {
+        "Slice": 11,
+        "Squeeze": 6,
+        "Reshape": 41,
+        "Transpose": 35,
+        "Resize": 6,
+        "Concat": 6,
+        "Conv": 31,
+        "Flatten": 5,
+        "Expand": 5,
+        "Add": 29,
+        "LayerNormalization": 8,
+        "Gemm": 28,
+        "MatMul": 8,
+        "Mul": 28,
+        "Softmax": 4,
+        "Erf": 8,
+        "Unsqueeze": 4,
+        "ConvTranspose": 2,
+        "Relu": 16
+      },
+      "compile_errors": {},
+      "cos": 0.9999999899690282,
+      "maxabs": 0.00025475025177001953,
+      "rel": 0.0002562378539570133,
+      "compile_run_ms": 7836.8
+    },
+    {
+      "name": "depth_anything",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          185
+        ]
+      ],
+      "graph_ops": 221,
+      "ir_types": {
+        "Reshape": 32,
+        "Conv": 31,
+        "Flatten": 1,
+        "Transpose": 25,
+        "Expand": 1,
+        "Concat": 1,
+        "Add": 25,
+        "LayerNormalization": 12,
+        "Gemm": 24,
+        "MatMul": 8,
+        "Mul": 25,
+        "Softmax": 4,
+        "Erf": 4,
+        "Slice": 4,
+        "ConvTranspose": 2,
+        "Relu": 16,
+        "Resize": 5,
+        "Squeeze": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999999785239175,
+      "maxabs": 1.4871358871459961e-05,
+      "rel": 0.0006551854390616405,
+      "compile_run_ms": 3080.5
+    },
+    {
+      "name": "swin",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          227
+        ]
+      ],
+      "graph_ops": 243,
+      "ir_types": {
+        "Conv": 1,
+        "Flatten": 1,
+        "Transpose": 33,
+        "LayerNormalization": 13,
+        "Reshape": 81,
+        "Pad": 4,
+        "Gemm": 27,
+        "MatMul": 8,
+        "Div": 4,
+        "Gather": 4,
+        "Unsqueeze": 4,
+        "Add": 16,
+        "Softmax": 4,
+        "Mul": 12,
+        "Erf": 4,
+        "Slice": 24,
+        "Concat": 3
+      },
+      "compile_errors": {},
+      "cos": 0.999999846724878,
+      "maxabs": 0.0002406388521194458,
+      "rel": 0.0012961119370713536,
+      "compile_run_ms": 2928.5
+    },
+    {
+      "name": "swin2sr",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          165
+        ]
+      ],
+      "graph_ops": 179,
+      "ir_types": {
+        "Identity": 1,
+        "Cast": 1,
+        "Sub": 1,
+        "Mul": 15,
+        "Conv": 10,
+        "Flatten": 3,
+        "Transpose": 23,
+        "LayerNormalization": 6,
+        "Reshape": 51,
+        "Pad": 2,
+        "Gemm": 16,
+        "ReduceSum": 4,
+        "Sqrt": 4,
+        "Clip": 6,
+        "Div": 5,
+        "MatMul": 4,
+        "Exp": 2,
+        "Relu": 2,
+        "Gather": 2,
+        "Sigmoid": 2,
+        "Unsqueeze": 2,
+        "Add": 12,
+        "Softmax": 2,
+        "Erf": 2,
+        "LeakyRelu": 1
+      },
+      "compile_errors": {},
+      "cos": 0.999999940243836,
+      "maxabs": 0.0005248785018920898,
+      "rel": 0.0005523111266544873,
+      "compile_run_ms": 2525.8
+    },
+    {
+      "name": "timesformer",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          155
+        ]
+      ],
+      "graph_ops": 180,
+      "ir_types": {
+        "Reshape": 47,
+        "Conv": 1,
+        "Flatten": 1,
+        "Transpose": 18,
+        "Expand": 1,
+        "Concat": 8,
+        "Add": 10,
+        "Slice": 25,
+        "Squeeze": 17,
+        "Unsqueeze": 3,
+        "LayerNormalization": 7,
+        "Gemm": 14,
+        "MatMul": 8,
+        "Mul": 10,
+        "Softmax": 4,
+        "Tile": 2,
+        "ReduceMean": 2,
+        "Erf": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998130159214,
+      "maxabs": 0.00029183924198150635,
+      "rel": 0.001065241282997596,
+      "compile_run_ms": 1729.4
+    },
+    {
+      "name": "cvt",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          618
+        ]
+      ],
+      "graph_ops": 761,
+      "ir_types": {
+        "Conv": 42,
+        "Reshape": 248,
+        "Transpose": 129,
+        "LayerNormalization": 29,
+        "BatchNormalization": 39,
+        "Gemm": 78,
+        "MatMul": 26,
+        "Mul": 52,
+        "Softmax": 13,
+        "Add": 39,
+        "Erf": 13,
+        "Expand": 1,
+        "Concat": 31,
+        "Slice": 21
+      },
+      "compile_errors": {},
+      "cos": 0.9999996523906407,
+      "maxabs": 0.0010028481483459473,
+      "rel": 0.0013773165420505587,
+      "compile_run_ms": 8426.3
+    },
+    {
+      "name": "pplcnet",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          99
+        ]
+      ],
+      "graph_ops": 99,
+      "ir_types": {
+        "Conv": 32,
+        "BatchNormalization": 27,
+        "HardSwish": 28,
+        "GlobalAveragePool": 3,
+        "Relu": 2,
+        "HardSigmoid": 2,
+        "Mul": 3,
+        "Flatten": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999999866514844,
+      "maxabs": 2.0015984773635864e-05,
+      "rel": 0.0003714675068252747,
+      "compile_run_ms": 2710.4
+    },
+    {
+      "name": "pplcnetv3",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          530
+        ]
+      ],
+      "graph_ops": 530,
+      "ir_types": {
+        "Conv": 131,
+        "BatchNormalization": 146,
+        "Add": 169,
+        "Mul": 54,
+        "HardSwish": 24,
+        "GlobalAveragePool": 2,
+        "Relu": 2,
+        "HardSigmoid": 2
+      },
+      "compile_errors": {},
+      "cos": 0.999999985621009,
+      "maxabs": 6.990507245063782e-06,
+      "rel": 0.00048648730628491564,
+      "compile_run_ms": 12801.2
+    },
+    {
+      "name": "hgnetv2",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          225
+        ]
+      ],
+      "graph_ops": 225,
+      "ir_types": {
+        "Conv": 80,
+        "BatchNormalization": 80,
+        "Relu": 53,
+        "Pad": 2,
+        "MaxPool": 1,
+        "Concat": 7,
+        "Add": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999999626761249,
+      "maxabs": 8.22991132736206e-05,
+      "rel": 0.00048607650015062827,
+      "compile_run_ms": 7149.3
+    },
+    {
+      "name": "aimv2_vision",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          93
+        ]
+      ],
+      "graph_ops": 116,
+      "ir_types": {
+        "Conv": 1,
+        "Flatten": 1,
+        "Transpose": 11,
+        "Reshape": 20,
+        "Mul": 24,
+        "Pow": 6,
+        "ReduceMean": 6,
+        "Add": 11,
+        "Sqrt": 6,
+        "Div": 6,
+        "Cast": 1,
+        "Gather": 1,
+        "Gemm": 14,
+        "MatMul": 4,
+        "Softmax": 2,
+        "Sigmoid": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999997318387372,
+      "maxabs": 0.0002529621124267578,
+      "rel": 0.0009616496869256996,
+      "compile_run_ms": 1008.3
+    },
+    {
+      "name": "dinov3_vit",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          116
+        ]
+      ],
+      "graph_ops": 236,
+      "ir_types": {
+        "Reshape": 15,
+        "Conv": 1,
+        "Flatten": 2,
+        "Transpose": 11,
+        "Expand": 4,
+        "Concat": 10,
+        "Identity": 4,
+        "Div": 2,
+        "Unsqueeze": 7,
+        "Mul": 57,
+        "Sub": 26,
+        "Tile": 1,
+        "Add": 31,
+        "Floor": 4,
+        "Abs": 8,
+        "Clip": 8,
+        "LayerNormalization": 5,
+        "Gemm": 12,
+        "Slice": 16,
+        "Neg": 4,
+        "MatMul": 4,
+        "Softmax": 2,
+        "Erf": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998354829694,
+      "maxabs": 0.00027845799922943115,
+      "rel": 0.001098068499448586,
+      "compile_run_ms": 1212.2
+    },
+    {
+      "name": "dinov3_convnext",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          59
+        ]
+      ],
+      "graph_ops": 75,
+      "ir_types": {
+        "Conv": 8,
+        "Transpose": 18,
+        "LayerNormalization": 9,
+        "Gemm": 8,
+        "Mul": 16,
+        "Erf": 4,
+        "Add": 8,
+        "GlobalAveragePool": 1,
+        "Flatten": 2,
+        "Concat": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999998537185893,
+      "maxabs": 0.0001901686191558838,
+      "rel": 0.0008515499316397975,
+      "compile_run_ms": 1119.2
+    }
+  ]
+}
