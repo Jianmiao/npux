@@ -560,6 +560,13 @@ _MASK_USERS = {
     # X32：Qwen3-Next GatedDeltaNet 的 causal mask 链 ones(bool) → triu → masked_fill
     "aten.triu.default",
     "aten.tril.default",
+    # X38：GPT-Neo 的 attention_bias 是 bool buffer，经两级 slice 后进 where；
+    # XLM 的 padding 位置链 ne→sum、lt→slice→eq→view→expand_as→masked_fill。
+    # slice / expand_as 是纯搬运，sum(dim) 对 0/1 掩码计数（短序列 f16 精确）。
+    "aten.slice.Tensor",
+    "aten.slice",
+    "aten.expand_as.default",
+    "aten.sum.dim_IntList",
 }
 
 

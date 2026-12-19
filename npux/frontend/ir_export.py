@@ -256,6 +256,15 @@ class IrExporter:
         if arr.ndim:
             arr = np.ascontiguousarray(arr)
         if self.weight_dtype == "float16" and arr.dtype in (np.float32, np.float64):
+            # X38（GPT-Neo 的 torch.finfo(dtype).min 注意力掩码常量）：
+            # ±3.4e38 直接 astype(f16) 会变 ±inf，随后 where 的 (a-c)*m 产生
+            # inf-inf=NaN。f16 溢出的有限值先夹到 30000（与前端 _safe_f16_scalar
+            # 一致），确保落盘常量不会变成无穷。
+            if arr.size:
+                bad = np.abs(arr.astype(np.float64)) > 65504.0
+                if bad.any():
+                    a64 = arr.astype(np.float64)
+                    arr = np.where(bad, np.sign(a64) * 30000.0, a64)
             arr = arr.astype(np.float16)
         if array.ndim == 0:
             arr = arr.reshape(())

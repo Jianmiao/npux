@@ -2603,6 +2603,74 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X38（2026-12-19）剩余 Decoder / Encoder 架构 16/16 单段全 NPU（CodeGen、XLNet、ModernBERT、BitNet、GPT-Neo、XLM 等）
+
+**动机**：X37 后继续扫 transformers 5.5.4 中剩余的 Decoder / Encoder 架构；本轮
+选出 16 个可构造可导出的架构（统一 hidden=64、seq=8、2 层、4 头、f16、weights
+`normal_(0, 0.05)`）。14 例前端本就 0 回退；GPT-Neo 与 XLM 暴露 4 个前端真问题：
+4D einsum 输出重排、bool lifted weight 的 slice 常量折叠成 boolean、掩码
+sum→unsqueeze 的 i32/f16 撞型、where 大负常量 f16 溢出与抵消。
+
+**前端改动**：
+- `npux/frontend/torch_export.py`：`_MASK_USERS` 增加
+  `aten.slice.Tensor` / `aten.slice` / `aten.expand_as.default` /
+  `aten.sum.dim_IntList`，GPT-Neo / XLM 前端回退从 2 / 6 降到 0。
+- `npux/frontend/aten_lowering.py`：
+  - `_lower_einsum`：输出重排时若 3D `(bt,m,n)` 与完整 `names_c` 形状不一致，
+    先 Reshape 回完整形状再 Transpose 再 Reshape 到输出（XLNet 4D einsum 的
+    `Transpose order rank 不匹配`）；
+  - `_lower_slice`：bool lifted weight（GPT-Neo `attention_bias` buffer）在 host
+    侧按 slice 区间切好并内联成 0/1 浮点常量，Identity 收口；
+  - 新增 `_adopt_masked_sum` + `meta["npux_float_dtype"]`：bool 掩码 sum 输出声明
+    为 mask 浮点精度并沿 `_Builder` / `_adopt_float_input` / `_lower_to_layout` /
+    `_lower_unsqueeze` / `_lower_squeeze` / `_same_shape_copy` 传播；`_lower_compare`
+    两侧整数 FX 操作数都 Cast 但跳过已带浮点 override 的节点（XLM 位置链）；
+  - `_lower_where` 改 `a*m + c*(1-m)`：避免 `c=-30000` 时 `(a-c)*m` 在 f16 下吞掉
+    小注意力分数（GPT-Neo 输出 NaN）。
+- `npux/frontend/ir_export.py`：`_const` 在 f16 落盘前把超过 f16 最大有限值 65504
+  的有限值夹到 ±30000（与 `_safe_f16_scalar` 同口径），消除
+  `torch.finfo(float32).min` 转 -inf 后的 `inf-inf=NaN` 与 cast overflow 警告。
+- 无新增 ATen 注册键，注册表保持 **358** 键。
+
+**结果（`bench/x38_decoder_encoder_sweep.py`）**：
+- `codegen`：188 节点 / 217 ops，cos 0.9999999、maxabs 1.84e-4、rel 8.338e-4
+- `xlnet`：82 / 258，0.9999998、2.50e-4、1.130e-3
+- `modernbert`：158 / 197，0.9999998、1.50e-4、6.531e-4
+- `modernbert_decoder`：180 / 221，0.9999997、2.28e-4、1.039e-3
+- `bitnet`：204 / 244，0.9999984、4.39e-4、1.872e-3
+- `helium`：187 / 233，0.9999998、3.61e-4、1.106e-3
+- `nanochat`：198 / 240，0.9999998、2.72e-3、8.619e-4
+- `eurobert`：152 / 183，0.9999998、3.10e-4、9.476e-4
+- `glm`：198 / 244，0.9999996、3.33e-4、1.232e-3
+- `diffllama`：214 / 258，0.9999994、2.85e-4、1.281e-3
+- `nomic_bert`：115 / 138，0.9999999、3.74e-4、8.884e-4
+- `ernie`：63 / 95，0.9999999、2.63e-4、1.259e-3
+- `megatron_bert`：73 / 84，0.9999999、2.50e-4、8.517e-4
+- `albert`：75 / 99，0.9999998、3.35e-4、1.548e-3
+- `gpt_neo`：122 / 140，0.9999999、1.95e-4、8.720e-4
+- `xlm`：106 / 134，0.9999998、3.36e-4、1.488e-3
+
+**16/16 单段全 NPU 0 回退**，`compile_errors={}`，数据落盘
+`docs/x38_decoder_encoder_sweep.json`。
+
+**边界记录**：`fnet` 缺 `fft_fftn`/`real` lowering；`reformer` 导出期
+`RuntimeError: Tried to erase Node dropout_10 but it still had 1 users in the graph`；
+`chameleon` 构造 `AttributeError: 'NoneType' object has no attribute 'get'`；
+GraniteMoeHybrid / GraniteMoe / GraniteMoeShared / JetMoe 旧式路由仍有
+`item`/`sort`/`index_add`/动态形状；Gemma3n / LongcatFlash / NllbMoe 尚未探查成功；
+`_lower_where` 通用形式 3→4 op；掩码 sum f16 只在 seq≤2048 内整数精确。
+
+**验收**：`bench/x38_decoder_encoder_sweep.py` **16/16**；
+`tests/test_xpu_x38_decoder_encoder_arch.py` 18 项（16 整模型 + `_MASK_USERS`
+X38 键 + where 大负常量回归探针）；全量 **510 passed**（297.86s）；
+`bench/selfcheck.py --full` ALL GREEN 3 项（309.8s）；注册表保持 **358** 键。
+报告 `docs/x38_decoder_encoder_sweep_2026-12-19.md`。
+
+**遗留（X39 候选）**：`fnet` FFT / `reformer` 导出期 dropout 节点清理；
+`chameleon` / `Gemma3n` / `LongcatFlash` / `NllbMoe` 混合架构；`GraniteMoe*` /
+`JetMoe` 旧式 MoE 动态路由；topk 双输出合并 pass；qwen3_next seq32/64 VPUX
+编译限制；掩码 sum 长上下文 f32 精度路径。
+
 ## X37（2026-12-19）状态空间 / 线性循环第三轮 5/5 全 NPU（Mamba2、RWKV、Zamba v1、RecurrentGemma）
 
 **动机**：X36 后继续扫 transformers 5.5.4 的状态空间 / 线性循环架构；Mamba2 与

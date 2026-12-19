@@ -161,6 +161,10 @@ class _Builder:
             self.mask_mode = True
             self.mask_dtype = meta.get("npux_mask_dtype") or "float16"
             self.out_dtype = self.mask_dtype
+        elif meta.get("npux_float_dtype") in ("float16", "float32"):
+            # X38：语义上是 int64 但上游其实是 0/1 掩码浮点链（如 XLM 的
+            # `ne(...).sum()` 位置计数），IR 里继续沿浮点端口走，不能落回 i32。
+            self.out_dtype = meta["npux_float_dtype"]
         elif self.out_dtype in ("int64", "int32", "int8", "uint8"):
             self.int_mode = True
             self.out_dtype = "int32"
@@ -675,6 +679,7 @@ def _lower_unsqueeze(node, weights):
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
     x = _operand(b, x_val, "x")
+    _adopt_float_input(b, x, source=x_val)
     in_shape = _arg_shape(x_val, "unsqueeze 输入")
     nd = len(in_shape)
     dim = int(_arg(args, node.kwargs, 1, "dim"))
@@ -692,6 +697,7 @@ def _lower_squeeze(node, weights):
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
     x = _operand(b, x_val, "x")
+    _adopt_float_input(b, x, source=x_val)
     in_shape = _arg_shape(x_val, "squeeze 输入")
     if len(args) > 1 and args[1] is not None:
         dims = int(args[1])
@@ -1080,6 +1086,21 @@ def _lower_slice(node, weights):
     end = max(0, min(end, dim_size))
     if end < start:
         end = start
+    # X38（GPT-Neo）：bool lifted weight（causal/global attention_bias）不能作为
+    # Slice 的输入进 NPU——vpux 折叠后留下 boolean 常量，和 f16 做 Mul 报
+    # element type 不一致。这里直接在 host 侧切片并内联成 0/1 浮点常量。
+    warr = weights.get(x_val.name) if _is_node(x_val) else None
+    if warr is not None and np.asarray(warr).dtype == np.bool_:
+        arr = np.asarray(warr)
+        if tuple(arr.shape) != tuple(in_shape):
+            arr = arr.reshape(in_shape)
+        sl = [slice(None)] * nd
+        sl[dim] = slice(start, end, step)
+        md = b.mask_dtype if b.mask_dtype in ("float16", "float32") else "float16"
+        sub = np.ascontiguousarray(arr[tuple(sl)].astype(np.float16 if md == "float16" else np.float32))
+        c = b.const(sub, "boolw", dtype=sub.dtype)
+        b.op("Identity", [c], output=b.node_name, dtype=b.out_dtype)
+        return b.finish()
     _add_slice_op(b, x, [start], [end], [dim], [step], output=b.node_name)
     return b.finish()
 
@@ -1622,12 +1643,26 @@ def _lower_baddbmm(node, weights):
 # 任何一层没过 NPU 能力表，整节点照旧回退 PyTorch，不会静默错。
 # ---------------------------------------------------------------------------
 
+def _adopt_float_input(b: _Builder, x: str, source=None) -> bool:
+    """整数语义节点吃到浮点 IR（掩码链/位置计数链）时，输出继续按浮点走。"""
+    dt = b.dtypes.get(x)
+    if dt not in ("float16", "float32") and source is not None:
+        dt = (getattr(source, "meta", {}) or {}).get("npux_float_dtype")
+    if dt in ("float16", "float32") and b.out_dtype == "int32":
+        b.out_dtype = dt
+        b.int_mode = False
+        b.node.meta["npux_float_dtype"] = dt
+        return True
+    return False
+
+
 def _same_shape_copy(b: _Builder, x: str) -> str:
     """同 shape 的 Reshape：承载 clone/contiguous/detach 这类纯别名语义。
 
     不用 Identity —— 导出器里的 Identity 只是把输出名改成生产者名，
     跨段时生产者未必在本段内；Reshape 是真实 DMA 层，边界行为可预期。
     """
+    _adopt_float_input(b, x)
     return b.op("Reshape", [x], attrs={"shape": list(b.out_shape)})
 
 
@@ -2003,11 +2038,25 @@ def _lower_lerp(node, weights):
 
 # ---- 归约 ----
 
+def _adopt_masked_sum(b: _Builder, node, x_val) -> None:
+    """bool 掩码求和（如 XLM 的 `ne(pad).sum()` 位置计数）：输入 IR 是 0/1 浮点，
+    ReduceSum 输出也必须声明成同一浮点精度，否则下游 Unsqueeze/Sub 撞型。"""
+    meta = getattr(x_val, "meta", {}) or {}
+    if meta.get("npux_mask_node"):
+        md = meta.get("npux_mask_dtype") or b.mask_dtype or "float16"
+        if md in ("float16", "float32"):
+            b.out_dtype = md
+            b.int_mode = False
+            node.meta["npux_float_dtype"] = md
+
+
 @register("sum.dim_IntList", "sum.dim_DimnameList")
 def _lower_sum_dim(node, weights):
     b = _Builder(node, weights)
     args = node.args
-    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    _adopt_masked_sum(b, node, x_val)
     dims = _arg(args, node.kwargs, 1, "dim")
     keep = bool(_arg(args, node.kwargs, 2, "keepdim", False))
     attrs: dict = {"keepdims": int(keep)}
@@ -2023,7 +2072,9 @@ def _lower_sum_dim(node, weights):
 def _lower_sum(node, weights):
     b = _Builder(node, weights)
     args = node.args
-    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    _adopt_masked_sum(b, node, x_val)
     dtype = _arg(args, node.kwargs, 1, "dtype")
     if dtype is not None and "float" not in str(dtype):
         raise LoweringUnsupported(f"sum dtype={dtype} 暂不展开")
@@ -2242,15 +2293,24 @@ def _lower_einsum(node, weights):
 
     cur = c3
     cur_shape = (bt, m, n)
-    # names_c 的轴序是 batch + free_a + free_b
+    # names_c 的轴序是 batch + free_a + free_b；MatMul 输出已经被压成 3D
+    # (bt, m, n)。若输出要求别的下标顺序，必须先把 3D 还原成 names_c 的完整
+    # 形状再做 Transpose（否则会生成 perm 长度 > 3 的非法 3D Transpose，
+    # 例如 XLNet 的 4 维 einsum 输出重排会被 vpux 编译器拒绝）。
     names_c = batch + free_a + free_b
     order = [names_c.index(c) for c in so]
     if order != list(range(len(names_c))):
+        full_shape = tuple(dims[c] for c in names_c)
+        src = cur
+        if full_shape != cur_shape:
+            rs = b._tmp("out_pre")
+            b.op("Reshape", [cur], rs, attrs={"shape": list(full_shape)}, shape=full_shape)
+            src = rs
         tp = b._tmp("out_perm")
-        b.op("Transpose", [cur], tp, attrs={"perm": order},
-             shape=tuple(dims[c] for c in so))
+        out_shape = tuple(dims[c] for c in so)
+        b.op("Transpose", [src], tp, attrs={"perm": order}, shape=out_shape)
         cur = tp
-        cur_shape = tuple(dims[c] for c in so)
+        cur_shape = out_shape
     if tuple(cur_shape) != tuple(b.out_shape):
         b.op("Reshape", [cur], node.name, attrs={"shape": list(b.out_shape)})
     else:
@@ -2750,17 +2810,24 @@ def _lower_compare(node, weights):
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
     x = _operand(b, x_val, "x")
+    _ints = ("int64", "int32", "int16", "int8", "uint8", "long", "int")
+    _floats = ("float16", "float32")
     # 整数输入（token id、位置索引）不能直接和浮点阈值做 Sub：端口是 i32，常量是 f16，
     # vpux 会报 element type 不一致（RoBERTa 的 `ids.ne(pad)` 就踩在这）。
-    if _dtype_name(getattr(x_val, "meta", {}).get("val")) in (
-        "int64", "int32", "int16", "int8", "uint8", "long", "int"
-    ):
+    # X38：两边都要查；掩码/计数链已经以浮点 IR 承载的节点（meta npux_float_dtype）不再重复 Cast。
+    if (_dtype_name(getattr(x_val, "meta", {}).get("val")) in _ints
+            and (getattr(x_val, "meta", {}) or {}).get("npux_float_dtype") not in _floats):
         xt = b._tmp("xf")
         b.op("Cast", [x], output=xt, dtype=b.mask_dtype)
         x = xt
     other = _arg(args, node.kwargs, 1, "other")
     if key.endswith(".Tensor"):
         ref = _operand(b, other, "y")
+        if (_dtype_name(getattr(other, "meta", {}).get("val")) in _ints
+                and (getattr(other, "meta", {}) or {}).get("npux_float_dtype") not in _floats):
+            yf = b._tmp("yf")
+            b.op("Cast", [ref], output=yf, dtype=b.mask_dtype)
+            ref = yf
         try:
             x, ref = _broadcast_pair(b, x, _arg_shape(x_val, "compare x"), ref,
                                      _arg_shape(other, "compare y"))
@@ -2904,11 +2971,17 @@ def _lower_where(node, weights):
                                _arg_shape(c_val, "where b"))
     except LoweringUnsupported:
         pass
-    d = b._tmp("diff")
-    b.op("Sub", [a, c], output=d)
-    p = b._tmp("prod")
-    b.op("Mul", [d, m], output=p)
-    b.op("Add", [c, p], output=b.node_name)
+    # X38（GPT-Neo）：`c + (a - c) * m` 在 c=-30000 且 a 很小时，f16 下
+    # a-c 会吞掉 a（相对精度 ~16），m=1 的位置算回 0。改用
+    # `a*m + c*(1-m)`：m=1 时 c*0 精确为 0，a 原样保留；m=0 时 c 原样保留。
+    one = b.const(np.float32(1.0), "one", dtype=np.float32)
+    inv = b._tmp("inv")
+    b.op("Sub", [one, m], output=inv)
+    pa = b._tmp("proda")
+    b.op("Mul", [a, m], output=pa)
+    pc = b._tmp("prodc")
+    b.op("Mul", [c, inv], output=pc)
+    b.op("Add", [pa, pc], output=b.node_name)
     return b.finish()
 
 
@@ -4068,6 +4141,8 @@ def _lower_to_layout(node, weights):
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
     x = _operand(b, x_val, "x")
+    x_float = (getattr(x_val, "meta", {}) or {}).get("npux_float_dtype") in ("float16", "float32")
+    _adopt_float_input(b, x, source=x_val)
     src = _dtype_name(x_val.meta.get("val")) if hasattr(x_val, "meta") else None
     dst = _dst_dtype_name(node)
     if dst == "bool" and src in ("float16", "float32"):
@@ -4090,7 +4165,7 @@ def _lower_to_layout(node, weights):
         # attention_mask、int32 索引）时不能只做 Reshape——搬数据层会沿用整数精度，
         # 后面的 Mul/Expand 就和 f16 常量撞型（X18：Multiply f32 vs i32）。
         src_int = src in ("int64", "int32", "int16", "int8", "uint8", "long", "int")
-        if src_int or src is None:
+        if (src_int and not x_float) or src is None:
             # Cast 的目标要跟整图精度一致：TorchExportRunner 默认按 f32 编译，
             # 这时写死 f16 会和 f32 常量按 Mul 配型时报 element type 不一致。
             b.op("Cast", [x], attrs={"to": _float_cast_to(b)})
