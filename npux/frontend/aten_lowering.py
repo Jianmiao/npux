@@ -816,7 +816,7 @@ def _lower_cat(node, weights):
 # 卷积 / 归一化 / 池化
 # ---------------------------------------------------------------------------
 
-@register("conv2d.default", "conv2d")
+@register("conv2d.default", "conv2d", "conv2d.padding")
 def _lower_conv2d(node, weights):
     b = _Builder(node, weights)
     args = node.args
@@ -828,13 +828,28 @@ def _lower_conv2d(node, weights):
     w_shape = _arg_shape(w, "conv2d weight")
     if len(w_shape) != 4:
         raise LoweringUnsupported(f"conv2d 权重不是 4D: {w_shape}")
-    stride = _pair(_arg(args, node.kwargs, 3, "stride", 1), "conv2d stride")
-    padding = _arg(args, node.kwargs, 4, "padding", 0)
-    if isinstance(padding, str):
-        raise LoweringUnsupported(f"conv2d padding={padding!r} 暂不支持")
-    pad = _pair(padding, "conv2d padding", 0)
-    dilation = _pair(_arg(args, node.kwargs, 5, "dilation", 1), "conv2d dilation")
-    groups = int(_arg(args, node.kwargs, 6, "groups", 1))
+    is_padding_overload = str(node.target).endswith("conv2d.padding")
+    if is_padding_overload:
+        # aten::conv2d.padding(input, weight, bias, stride=[1,1], padding="valid", dilation=1, groups=1)
+        stride = _pair(_arg(args, node.kwargs, 3, "stride", 1), "conv2d stride")
+        padding = _arg(args, node.kwargs, 4, "padding", "valid")
+        if isinstance(padding, str):
+            if padding == "valid":
+                pad = (0, 0)
+            else:
+                raise LoweringUnsupported(f"conv2d padding={padding!r} 暂不支持")
+        else:
+            pad = _pair(padding, "conv2d padding", 0)
+        dilation = _pair(_arg(args, node.kwargs, 5, "dilation", 1), "conv2d dilation")
+        groups = int(_arg(args, node.kwargs, 6, "groups", 1))
+    else:
+        stride = _pair(_arg(args, node.kwargs, 3, "stride", 1), "conv2d stride")
+        padding = _arg(args, node.kwargs, 4, "padding", 0)
+        if isinstance(padding, str):
+            raise LoweringUnsupported(f"conv2d padding={padding!r} 暂不支持")
+        pad = _pair(padding, "conv2d padding", 0)
+        dilation = _pair(_arg(args, node.kwargs, 5, "dilation", 1), "conv2d dilation")
+        groups = int(_arg(args, node.kwargs, 6, "groups", 1))
     inputs = [x, w.name]
     bias = _arg(args, node.kwargs, 2, "bias")
     if bias is not None:

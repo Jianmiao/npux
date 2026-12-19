@@ -2603,6 +2603,57 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X45（2026-12-19）视觉骨干 / 多模态视觉塔第二轮 15/15 单段全 NPU
+
+**动机**：X44 验证视觉 Transformer 主干后，继续补齐 CNN 骨干（ConvNeXt/MobileNet/RegNet）、
+ViT 变体（ViT-MSN/SwiftFormer）与 CLIP 系多模态视觉塔。统一小配置、f16、weights
+`normal_(0, 0.05)`、seed=0。
+
+**lowering 修复（1 键）**：`aten_lowering.py` `@register("conv2d.default", "conv2d",
+"conv2d.padding")`——`_lower_conv2d` 识别 `conv2d.padding` overload，按 ATen schema
+`conv2d.padding(input, weight, bias, stride=[1,1], padding="valid", dilation=1, groups=1)`
+解析：stride 取第 3 参、padding 取第 4 参（`"valid"`→`(0,0)`，其余字符串显式拒绝）、
+dilation 第 5 参、groups 第 6 参。SigLIP patch_embedding 以 `stride=patch_size` +
+`padding="valid"` 调用该 overload，修复前 fallback 且运行失败；注册表 378→**379** 键。
+
+**结果（`bench/x45_vision_layer_sweep.py`）15/15 单段全 NPU**：
+
+| 架构 | 节点 / IR ops | cos | maxabs | rel |
+|---|---:|---:|---:|---:|
+| convnext | 44 / 60 | 0.9999999 | 1.78e-4 | 6.498e-4 |
+| mobilenet_v1 | 108 / 108 | 1.0000000 | 9.53e-5 | 5.465e-4 |
+| mobilenet_v2 | 201 / 201 | 1.0000000 | 9.72e-5 | 6.805e-4 |
+| regnet | 75 / 75 | 1.0000000 | 5.85e-5 | 3.127e-4 |
+| vit | 52 / 68 | 0.9999998 | 4.01e-4 | 9.721e-4 |
+| vit_msn | 52 / 68 | 0.9999999 | 3.68e-4 | 9.473e-4 |
+| swiftformer | 180 / 220 | 0.9999999 | 5.41e-5 | 5.826e-4 |
+| siglip_vision | 47 / 70 | 0.9999999 | 2.99e-4 | 8.909e-4 |
+| clip_vision | 53 / 62 | 0.9999998 | 3.81e-4 | 1.042e-3 |
+| chinese_clip_vision | 69 / 70 | 0.9999998 | 3.95e-4 | 1.032e-3 |
+| altclip_vision | 67 / 68 | 0.9999998 | 3.80e-4 | 8.838e-4 |
+| metaclip2_vision | 53 / 62 | 0.9999998 | 3.81e-4 | 1.042e-3 |
+| clipseg_vision | 66 / 67 | 0.9999998 | 3.81e-4 | 1.042e-3 |
+| owlvit_vision | 53 / 62 | 0.9999998 | 3.95e-4 | 1.032e-3 |
+| owlv2_vision | 53 / 62 | 0.9999998 | 3.95e-4 | 1.032e-3 |
+
+全部 `fallback=0`、`segments=1`、`compile_errors={}`。
+
+**边界记录**：
+- ViT-MAE `rand.default` / `argsort.default` 随机掩码链 2 fallback；
+- VitDet 前端 0 回退单段，但 VPUX 编译报 `Reshape ... in_out_elements_equal`；
+- EfficientNet 非默认 `width_coefficient` 构造即报 BN `running_mean` 形状不匹配；
+- MobileViTV2 `image_size=64` 导出 6 个 `im2col`/`col2im` fallback；
+- GroupViT Vision 0 回退但 cos 0.99933 / maxabs 2.19e-2（`num_hidden_layers=2` 与内部
+  `sum(depth)=12` 冲突）；
+- SigLIP2 Vision forward 需额外 `pixel_attention_mask` 与 `spatial_shapes`；
+- 旧边界保持：CPM-Ant、LongT5、Funnel/Tapas、Longformer、T5 完整模型、Reformer LSH、
+  MoE 动态 expert 循环、topk 双输出、qwen3_next seq32/64 VPUX 限制。
+
+**验收**：`bench/x45_vision_layer_sweep.py` **15/15**（`docs/x45_vision_layer_sweep.json`）；
+`tests/test_xpu_x45_vision_layer.py` 15 项；全量 **589 passed**（447.58s）；
+`bench/selfcheck.py --full` **ALL GREEN 3 项**（465.0s，单测 457.0s；见 `bench/selfcheck.json`）；注册表 **379** 键。
+报告 `docs/x45_vision_layer_sweep_2026-12-19.md`。
+
 ## X44（2026-12-19）transformers 5.5.4 视觉架构 + xLSTM 14/14 单段全 NPU
 
 **动机**：X43 后继续按架构扫描 transformers 5.5.4 剩余模型族。前几十轮集中在文本
