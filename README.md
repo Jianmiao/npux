@@ -1,6 +1,6 @@
 # NPUX — Intel NPU × XPU 自建推理后端
 
-[![tests](https://img.shields.io/badge/tests-653%20passed-brightgreen)](https://github.com/Jianmiao/npux)
+[![tests](https://img.shields.io/badge/tests-691%20passed%20%2F%201%20skipped-brightgreen)](https://github.com/Jianmiao/npux)
 [![python](https://img.shields.io/badge/python-%3E%3D3.10-blue)](https://github.com/Jianmiao/npux)
 
 NPUX 是一个自研 Intel NPU 推理后端：核心路径绕开 OpenVINO runtime，
@@ -10,7 +10,7 @@ Lunar Lake (NPU4000) / Panther Lake (NPU5010/5020) 离线编译对应代际 blob
 同时支持 Intel Arc GPU（PyTorch XPU）参与 SDXL 计算，让 NPU 与 GPU 共用同一份 DRAM 原始权重池并行推理。
 NPUX 自研整图执行后端只保留 NPU 与 CPU 两套；原实验性自研 OpenCL GPU 后端与离线 QDQ 实验已移除。
 
-仓库：<https://github.com/Jianmiao/npux> ｜ 新用户上手与支持范围：[docs/usage.md](docs/usage.md)
+仓库：<https://github.com/Jianmiao/npux> ｜ 技术原理与功能总览：[docs/technical_overview.md](docs/technical_overview.md) ｜ 新用户上手与支持范围：[docs/usage.md](docs/usage.md)
 
 ```
 safetensors / pth / gguf / torch.export
@@ -38,7 +38,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | 能力 | 状态 |
 |---|---|
 | 原生 IR / torch.export → blob → NPU | 通；`npux.ir.Graph` 与 `torch.export` ATen 图两种前端；历史五模型回归（ONNX 清理前）计算覆盖 100% |
-| 算子类型与长尾 | 59/62 = 95.16%（口径见 `docs/coverage_gap.md`）；CPU 执行器 73 算子、IR 导出 39 类；If/Loop/Scan 显式拒绝 + CPU 回退 |
+| 算子类型与长尾 | PyTorch ATen lowering 注册表 **415 键**（X50/X51）；最小集 / 真实用法 / 整块结构探针均 **100%**；CPU 执行器 73 算子；If/Loop/Scan 显式拒绝 + CPU 回退（`docs/coverage_gap.md` 为旧 ONNX 口径，不代表当前覆盖率） |
 | 原生权重加载 | `.safetensors` / `.pth` / `.gguf`；`NativeWeightSource` 直接挂载原始权重，无 `weights.bin`，NPU/CPU/XPU 共用同一份原始权重源 |
 | 双端执行 | `device="cpu" / "npu" / "auto"`；混合 plan 支持 cpu/npu 组合（原自研 OpenCL `"gpu"` 后端已删除） |
 | 通用权重包 | **WeightPack**：`pack.json + weights.bin + blobs/*.blob + ir/*.json`，与模型架构解耦；运行时不依赖 OpenVINO 等外部 runtime |
@@ -47,18 +47,31 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | SDXL + ComfyUI | SDXL 23 段整条 UNet 全 NPU；共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
 | 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关）；Swin-T shape 链折叠通过 |
 | KV cache | llama/qwen 构造器与 WeightPack 会话支持增量解码与显式 cache 张量 |
-| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 668 项为门禁 |
+| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 692 项收集（0 failed / 1 skipped）为门禁 |
 | PyTorch 图接入 PoC | `torch.export` ATen 图自动切 NPU 子图 + PyTorch XPU/CPU 回退，TinyNet 实测 NPU→XPU→NPU cos=0.99999994（`docs/poc_torch_export_npu_2026-12-18.md`） |
 | XPU 生态接入 X1–X6 | ATen lowering 注册表 + `TorchExportRunner` 产品化（动态分桶/混合段/权重零副本）+ `torch.compile(backend="npux")` 自动接入 + ComfyUI 通用子模块节点；X6 矩阵 CPU/XPU × 四基准 × 静态/动态 **16/16** 全绿 |
-| 算子覆盖（X7–X49） | 最小集探针 82 用例 **100%** + 真实用法探针 64 用例 **100%** + 整块结构探针 12 block **100%**（ResNet/Transformer/SDXL/whisper/LLM/Swin 类 block 全 NPU） 整段落 NPU（partial/fallback/export_fail 全 0）；注册表 405 个 ATen 键；bool 掩码走数值 0/1（vpux 无布尔链）；SDPA 支持 causal 与 float/bool attn_mask；`gather` 走 IR `GatherElements`、int64 索引常量内联为 i32、`f32↔f16` 走 `Cast`；`mask[..., -1] = v` 的常量视图原地写折叠进常量（X15）；torchvision ResNet18 / MobileNetV3-Small、transformers BERT-tiny **整网 0 回退单段全 NPU**（X17）；显式 padding `attention_mask` 的 bool 掩码链（`index` 常量索引 + 恒真 `and` 消去）**整网 0 回退单段全 NPU**（X18）；跨架构族四连测 BERT token_type / DistilBERT / GPT-2 causal / ViT **4/4 整网 0 回退单段全 NPU**（X19）；六架构压力扫 roberta / whisper / swin / convnext / mobilenet **5/6 单段全 NPU**（t5 卡 vpux 编译器 pass，前端已 0 回退）（X20）；decoder 类八例 llama_l1/l2、llama_kv_decode（DynamicCache past 8）、bart_decoder、qwen2、qwen3、mistral、opt **8/8 单段全 NPU 0 回退**（X21，含 diff/cumsum 掩码链、sin/cos 多项式、GQA `UnrollPermuteDMA` 绕行）；X22：运行时整数索引下沉（`index_select`/`index.Tensor` 1 索引与 2D 满秩两索引 i32 激活通道，剩余形态仍显式诊断）+ decoder 第二轮 gemma/gpt_neox/phi/cohere/stablelm/falcon **6/6 单段全 NPU 0 回退**（Falcon：导出期禁 vmap 掩码上下文、`aten.numpy_T`、bool 常量 `lift_fresh_copy` 掩码内联）；X23：decoder 第三轮 falcon_mqa/falcon_nd/falcon_alibi/gpt_bigcode/persimmon/olmo/olmo2/bloom/gptj/mpt/gemma2 **11/11 单段全 NPU 0 回退**（含 `where.Scalar*` f16 安全标量、`to(bool)` 数值化、导出图 DCE、RMSNorm 幂次缩放 k=8 精度重写）；X24：decoder 第四轮 phi3/starcoder2/cohere2/granite/olmo3/gemma3_text/smollm3/seedoss/apertus/arcee/ernie45/jais2/hunyuan_dense/exaone4 **14/14 单段全 NPU 0 回退**（新增 `expm1` lowering，注册表 341 键）；X25：GQA kv=2 修复（`expand_broadcast.py` 单侧 Expand 简化 + `trig_fold.py` 静态 RoPE 表折叠），exaone4_gqa / glm4 **2/2 单段全 NPU 0 回退**；X26：deepseek_v3_dense（MLA）/qwen2_moe_dense/ministral/ministral3/gemma4_text/lfm2_attn/xglm **7/7 单段全 NPU 0 回退**；X27：glm4_moe_dense/ernie45_moe_dense/exaone_moe_dense **3/3 单段全 NPU 0 回退**；X28：复数 RoPE 实数化（complex_rope.py）+ deepseek_v2_dense **单段全 NPU 0 回退**；X29：MoE 稀疏路由层（batched_mm）补齐 TopK indices 双输出 / 原地 `masked_fill_` 掩码链 / Clamp 单边界默认值，qwen2_moe/qwen3_moe/mixtral/olmoe/flex_olmo/afmoe/gptoss/lfm2_moe **8/8 单段全 NPU 0 回退**；X30：剩余分组路由/sparsemixer/MLA-MoE 稀疏层补齐线性权重 cast 透传、`scatter`/`scatter_` 数值掩码（含 ±inf 标量钳位）、`max.dim`/`min.dim` values+indices、`concat` 别名，glm4_moe/exaone_moe/solar_open/deepseek_v2/mistral4/ernie45_moe/phimoe **7/7 单段全 NPU 0 回退**（累计 15 个 MoE 架构稀疏层）；X31：多索引 scatter（静态 K 逐切片 one-hot 取 union）、`full(-inf)` 等非有限常量钳到 ±30000、`_MASK_USERS` 补 `select`/`alias`/`add` 让 DSA bool 掩码链数值化，deepseek_v3/dots1/glm4_moe_lite/hunyuan_v1_moe/minimax_m2/qwen3_next/qwen3_5_moe/glm_moe_dsa **8/8 单段全 NPU 0 回退**（累计 23 个 MoE 架构稀疏层）；X32：Qwen3-Next / Qwen3.5-MoE `linear_attention`（GatedDeltaNet）整层全 NPU——视图 `copy_` 功能化 + `slice_scatter`/`select_scatter`→单条 ScatterND、`chunk_size` 按 seq 自适应（绕开 63 轮 UT 循环与 `TileActShaveKernelTask`）、rank≥4 同形 Add 展平 / 3D Concat axis=2 转置 workaround、depthwise conv1d/eye/triu/tril 下沉，2/2 单段全 NPU 0 回退（cos 0.9999997、maxabs ≤ 4.35e-3）；X33：Qwen3-Next / Qwen3.5-MoE linear+full 2 层混合与 Lfm2/Lfm2Moe conv+full 2 层混合整模型全 NPU（int64→float32 Cast、slice_scatter 任意 step/越界钳位/空选择），qwen3_next_hybrid2/qwen3_5_moe_hybrid2/lfm2_hybrid2/lfm2_moe_hybrid2/qwen3_next_linear_seq16 **5/5 单段全 NPU 0 回退**（cos ≥ 0.9999887、maxabs ≤ 2.68e-2、rel ≤ 8.57e-3）；X34：MiniMax（linear/full/两层混合，batched_mm）与 Jamba（mamba 两层/attention+MoE 两层/attention+mamba 两层）整模型全 NPU **6/6 单段全 NPU 0 回退**（cos ≥ 0.9999993、maxabs ≤ 8.69e-4）；X35：`cumsum` 任意维（Transpose 到末维后 MatMul triu 再转回）+ `concatenate` 别名，Zamba2 mamba+hybrid / hybrid2 **2/2 单段全 NPU 0 回退**（cos ≥ 0.9999956、maxabs ≤ 9.58e-4）；X36：`movedim.int`/`movedim.intlist` → Transpose lowering（注册表 356→358）+ Bamba/FalconH1/NemotronH/OlmoHybrid、Mamba/FalconMamba（`use_associative_scan=False`）**9/9 单段全 NPU 0 回退**（cos ≥ 0.9999877、maxabs ≤ 1.90e-3）；X37：视图 `copy_` 活性检测功能化（RWKV wkv `select_scatter`/`slice_scatter`）+ 恒等原地写 `param.div_(1)`/`mul_(1)` 折叠 + constant Pad 负 padding（Slice 裁剪 + 正 padding Pad）+ `_MASK_USERS` 补 `aten.mul.Tensor`，Mamba2(2 层)/RWKV(2 层)/Zamba v1(3 层)/RecurrentGemma(2 层 recurrent / 3 层含 attention) **5/5 单段全 NPU 0 回退**（cos ≥ 0.9999962、maxabs ≤ 3.03e-3、rel ≤ 3.65e-3）；X38：剩余 Decoder / Encoder 架构 16 个（CodeGen / XLNet / ModernBERT / ModernBERTDecoder / BitNet / Helium / NanoChat / EuroBERT / GLM / DiffLlama / NomicBERT / ERNIE / MegatronBERT / ALBERT / GPT-Neo / XLM）**16/16 单段全 NPU 0 回退**（4D einsum 输出重排、bool lifted weight slice 内联、掩码 sum→unsqueeze 浮点链、where 大负常量 f16 溢出与抵消四类前端修复；cos ≥ 0.9999984、maxabs ≤ 2.72e-3、rel ≤ 1.872e-3）；X39：FNet `fft_fftn().real` 改写成实数 2D DFT 矩阵乘（`fnet_fourier.py` + trig_fold 上限放宽）、`multiply.Tensor` 别名、Chameleon/Gemma3n-Text 小配置，fnet/chameleon/gemma3n_text **3/3 单段全 NPU 0 回退**（cos ≥ 0.9999887、maxabs ≤ 1.55e-3、rel ≤ 6.756e-3）；X40：编码器 / 遗留架构 Reformer（local）/ RoFormer / DeBERTa-v2 / MPNet / RoBERTa-PreLayerNorm / ELECTRA——修复导出输出规格 `TensorArgument` 同步、`reshape_as` 别名、整数掩码链浮点端口传播、整数 `GatherElements` 浮点中转，**6/6 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 3.91e-4、rel ≤ 1.380e-3）；X41：编码器-解码器（Seq2Seq）BART / Marian / mBART / M2M100 / Blenderbot / Pegasus 与遗留编码器 DeBERTa-v1 / CamemBERT / FlauBERT / XLM-RoBERTa / XLM-RoBERTa-XL / BertGeneration **12/12 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 3.02e-4、rel ≤ 1.342e-3，现有 lowering 无需新增）；X42：遗留文本架构第三轮 BigBird / ConvBERT / I-BERT / MobileBERT / ReMBERT / SqueezeBERT / Splinter / Nystromformer / BioGPT / CTRL / OpenAI-GPT / GPT-NeoX-Japanese / Megatron-BERT / MarkupLM / LUKE / LayoutLM / FSMT / PLBart / BlenderbotSmall **19/19 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 3.80e-4、rel ≤ 2.044e-3；新增 `im2col`/`max.default`/`min.default` lowering 与标量 f64 常量链降级，注册表 366 键）；X43：遗留 / 多模态文本架构第四轮 ProphetNet / PegasusX / BigBirdPegasus / Bros / Canine / LayoutLMv3 **6/6 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 2.67e-4、rel ≤ 1.220e-3；整数输出 where 转浮点回 Cast、lifted 标量 f64 常量链降级、整数-浮点混合算术 Cast、`max_pool1d`/整数 `remainder`/`clip`/`t` lowering，注册表 378 键）；X44：transformers 5.5.4 视觉架构 + xLSTM 14 架构整模型扫描——xLSTM / DeiT / BEiT / ConvNextV2 / SegFormer / PoolFormer / DINOv2 / SwinV2 / PVT / GLPN / FocalNet / MobileViT / LeViT / PVTv2 **14/14 单段全 NPU 0 回退**（cos ≥ 0.9999950、maxabs ≤ 1.67e-3、rel ≤ 7.180e-3；零前端修改、零新增 lowering，注册表保持 378 键）；X45：视觉骨干 / 多模态视觉塔第二轮——ConvNeXt / MobileNetV1 / MobileNetV2 / RegNet / ViT / ViT-MSN / SwiftFormer / SigLIP Vision / CLIP Vision / Chinese-CLIP Vision / AltCLIP Vision / MetaClip-2 Vision / CLIPSeg Vision / OwlViT Vision / OwlV2 Vision **15/15 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 4.01e-4、rel ≤ 1.042e-3；新增 `conv2d.padding` overload lowering 解锁 SigLIP patch_embedding，注册表 378→379 键）；X46：音频 / 语音编码器 12 架构整模型全 NPU——wav2vec2 / hubert / wavlm / sew / sew_d / unispeech / unispeech_sat / wav2vec2_conformer / wav2vec2_bert / ast / whisper_encoder / speech_to_text_encoder **12/12 单段全 NPU 0 回退**（cos ≥ 0.9999997、maxabs ≤ 5.08e-4、rel ≤ 2.511e-3；新增 `_weight_norm` 静态折叠 + 均匀分组 conv1d 任意核、`avg_pool1d`/`glu`/`view_as`、dynamic linear bias、masked_fill lifted scalar、`to.device` 整数保持与 unary 浮点传播，注册表 379→387 键）；X47：视觉骨干 / 深度 / 超分 / 视频编码器 12 架构整模型全 NPU——DPT / DepthAnything / Swin / Swin2SR / Timesformer / Cvt / PPLCNet / PPLCNetV3 / HGNetV2 / AIMv2 Vision / DINOv3 ViT / DINOv3 ConvNeXt **12/12 单段全 NPU 0 回退**（cos ≥ 0.9999997、maxabs ≤ 1.00e-3、rel ≤ 1.377e-3；ConvTranspose bias 拆 Expand+Add、max_pool2d ceil_mode 尾部 Pad、tile 复用 repeat、meshgrid 多输出吸收 + getitem 重写，注册表 387→389 键）；X48：torchvision 经典/现代视觉架构 21 模型（AlexNet / VGG11-BN / DenseNet121 / SqueezeNet1.0 / ShuffleNetV2-x0.5 / MNASNet0.5 / EfficientNet-B0 / EfficientNet-V2-S / RegNetY-400MF / ResNeXt50 / WideResNet50-2 / ConvNeXt-Tiny / GoogLeNet / Inception-v3 / Swin-T / Swin-V2-T / ViT-B/16 / MaxViT-T / LRASPP / DeepLabV3 / FCN-ResNet50）**21/21 单段全 NPU 0 回退**（cos ≥ 0.9999990、maxabs ≤ 1e-2 或 rel ≤ 2.066e-3；`unflatten`/`swapaxes`/`zero` lowering + `adaptive_avg_pool2d` 输出大于输入 + 活视图 `zero_` 功能化，注册表 389→396 键）；X49：OCR / 文档视觉 9 架构（donut_swin / pix2struct_vision / pp_ocrv5_mobile_rec / pp_ocrv5_server_rec / uvdoc / got_ocr2_vision / florence2_vision / glm_ocr_vision / lighton_ocr_vision）**9/9 单段全 NPU 0 回退**（cos ≥ 0.9999890、maxabs ≤ 1e-2 或 rel ≤ 7.962e-3；新增 `prelu` / `upsample_linear1d` / `outer` / `conv3d` 整块 patch lowering、`sdpa` enable_gqa no-op 放宽、GLM 静态单图包装与常量广播 Add/Sub 修复，注册表 396→405 键） |
+| 算子覆盖（X7–X51） | 最小集探针 82 用例 **100%** + 真实用法探针 64 用例 **100%** + 整块结构探针 12 block **100%**；ATen lowering 注册表 **415 键**；整模型扫描累计覆盖 Transformer/Decoder/MoE/SSM/视觉/音频/OCR/视频等架构，X44–X49 共 83 个架构 + X50 MobileViTV2 + X51 VideoMAE/Vivit 均为单段全 NPU 0 回退；逐阶段明细见下文「算子覆盖演进 X7–X51」 |
 | blob 兼容预检 | `npux.compat.check_blob()`，按目标平台预检 `compiler/npu`；多目标平台表 `npux.targets`（3720/4000/5010/5020，`NPUX_NPU_TARGET` 可覆盖）；二代/三代离线编译 4/4 通过，实机运行时待云实例验证（`docs/n00_multi_target_2026-12-19.md`） |
 
-### 实测结果（本机，非对外基准）
+### 实测结果（参考平台与软件环境）
+
+以下未特别注明的实测数字均在同一参考平台（可复跑配置）采集：
+
+| 项目 | 配置 |
+|---|---|
+| 设备 | Redmi Book Pro 14 2024 |
+| 处理器 | Intel Core Ultra 5 125H（Meteor Lake，14 核 18 线程） |
+| 内存 | 32 GB LPDDR5X（8×4 GB SK Hynix H58G76BK7HX095，标称 8533 MT/s，实际运行 7467 MT/s） |
+| 核显 | Intel Arc Graphics（共享系统内存，驱动 32.0.101.9261） |
+| NPU | Intel AI Boost NPU3720（Meteor Lake，PCI `8086:7D1D`，标称 11 TOPS INT8，驱动 32.0.100.5600） |
+| 操作系统 | Windows 11 家庭版 10.0.26300 |
+| 编译器 / 运行时 | VCL 编译器 8.4；Level Zero `ZE_extension_graph`；blob 兼容串 `compiler=8.4;npu=3720;t=2;elf=1.2.0;mi=7.0.4` |
+| 软件栈 | Python ≥ 3.10；测试 venv 为 torch 2.14.1+cpu；SDXL 分支使用 ComfyUI 0.19.3 内置 torch 2.13.0+xpu |
 
 - 五模型 NPU 延迟（min of 7）：resnet18 3.40 ms、mobilenetv2 2.27 ms、bert 15.57 ms、
   whisper-tiny 33.73 ms、qwen2.5-0.5b prefill 39.24 ms，cos 全部 ≥0.99998。
 - G6 泛化矩阵（ONNX 清理前历史记录，`--reps 3`，62.47s）：**24/24 cells 全绿**；清理后 ONNX 入口、
-  相关资产与基准脚本已删除，当前回归以单测 322 项为准。
+  相关资产与基准脚本已删除，当前回归以全量 pytest 692 项收集（0 failed / 1 skipped）为准。
 - SDXL 1080×1920，8 步（ComfyUI 0.19.3）：纯 GPU API wall 159.44 s、采样约 131 s；
   NPU+GPU 并行 API wall **134.95 s**、采样合计 **97.35 s**（稳态约 11.9 s/步），
   成图对纯 GPU PSNR 25.95 dB；10 步并行 API wall **155.56 s**、采样 117.41 s。
@@ -68,61 +81,69 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
   SDXL 1672 权重/5.12GB 挂载 init 4.55s（1632 权重直拷 4.48GB、40 权重转置、峰值临时 56.3MB）；
   Qwen3.5-4B GGUF（q4_k+f32）挂载子图 cos=0.99999992，NPU/XPU 共用池 maxabs=6.1e-5。
 - 多目标平台适配（N00）：新增 `npux/targets.py` 目标表（3720 MTL/ARL、4000 Lunar Lake、5010 Panther Lake、5020 Wildcat Lake），`Compiler(target=...)` / `compat.check_blob(target=...)` / `runtime_info()` / 设备打开与共享池全部去硬编码；`bench/n00_multi_target_compile.py` **4/4 目标 × 2 图全通过**（blob 兼容串 `npu=3720/4000/5010/5020` 正确、错平台被拦、QueryNetwork 正常），新增 `bench/npu_target_probe.py` 云实例诊断探针；实机只验证 3720，二代/三代为离线编译级证据，报告 `docs/n00_multi_target_2026-12-19.md`。
-- 测试：`.\.venv\Scripts\python.exe -m pytest tests -o addopts="" --disable-warnings -q` → **668 passed**。
+- 测试：`.\.venv\Scripts\python.exe -m pytest tests -o addopts="" --disable-warnings -q` → **692 项收集：0 failed，1 skipped**。
 - PyTorch 图接入 PoC：`torch.export` 抓 ATen 图，`Gemm/Relu/ReduceMean/Add` 下沉 NPU，`aten.sin` 自动回退到 PyTorch XPU（ComfyUI torch 2.13.0+xpu）或 CPU；实测 trace 为 NPU→XPU→NPU，cos=0.99999994，权重只在内存编译、不写 `weights.bin`。记录见 `docs/poc_torch_export_npu_2026-12-18.md`。
 - XPU 生态接入（X5）：`torch.compile(model, backend="npux", options={"fallback_device": "xpu"})` 在 ComfyUI embedded torch+xpu 跑通 `NPU → XPU(sin) → NPU`（cos=0.999999946，maxabs=4.12e-4，events=1，权重 host 共享、磁盘写入 0）；通用子模块 `Conv2d+ReLU` 走 NPU、cos=0.999999954。演示：`bench/x5_comfyui_npux_demo.py`。
 - XPU 生态接入（X6 矩阵）：`bench/torch_xpu_matrix.py` 在 ComfyUI embedded torch 2.13.0+xpu 跑 CPU/XPU fallback × TinyNet/TinyConvBlock/TinyResBlock/TinyDecoderBlock × 静态/动态 shape **16/16 cells 全绿**；cos 0.999999634–0.999999949，maxabs ≤0.00199，权重 host 共享/临时拷贝 0 B/磁盘写入 0 B；结果 `docs/x6_matrix_2026-12-18.json`，报告 `docs/xpu_integration_report_2026-12-18.md`。
-- 算子覆盖（X7）：`bench/x7_op_probe.py` 80 用例 `all_npu` 35→**70**（覆盖率 43.8%→**87.5%**），partial 8→4、fallback 35→6、export_fail 2→0；`bench/x7_op_calib.py` 标定 16 个 IR 算子 15 通过（`ReduceL2` 编译器 QueryNetwork 失败）；新增 82 项 X7 测试含真实 NPU 数值对拍；报告 `docs/x7_op_coverage_report_2026-12-18.md`、数据 `docs/x7_op_probe.json`。
-- 算子覆盖（X8）：`where`/`masked_fill`/比较类改走数值掩码（cos=1.0，maxabs≤8.9e-4），`split`/`chunk`、`index_select` 常量索引、`max(dim=)` 与 `adaptive_max_pool2d` 的 values 分支改为吸收后直发 `Slice`/`Gather`/`ReduceMax`；探针覆盖率 87.5%→**95.0%**（76/80），全量 **247 passed**；报告 `docs/x8_coverage_report_2026-12-18.md`。
-- 真实掩码链（X9）：SDXL/ComfyUI 形态的 attention（`pos<6` → `~mask` → `masked_fill(-1e4)` → `softmax` → `@v`）编译成**单条 8 节点 NPU 段**，无 `Select/Greater/Less` 布尔链，cos=0.9999999 / maxabs=1.02e-3；`mask==0` 的 float 掩码变体同样整段 NPU；bool 逃逸（把 mask 当返回值）仍明确回退。全量 **252 passed**，记录 `docs/x9_attention_mask_2026-12-18.md`。
-- 归一化收口（X10）：`F.normalize` / `linalg_vector_norm(ord=2)` 改走 `sqrt(sum(x^2))`（`ReduceL2` 在 vpux 上 QueryNetwork 直接失败），补 `expand_as` → `Expand`，`F.normalize` 整图 3 段全 NPU、cos=1.0 / maxabs=0；探针覆盖率 **97.5%**（78/80，partial 清零），全量 **254 passed**。
-- SDPA 掩码下沉（X11）：`scaled_dot_product_attention` 支持 `is_causal=True`（常量下三角偏置）与 float/bool `attn_mask`，整段落 NPU，cos=0.9999999 / maxabs=1.3e-3；同轮修掉两个会算错值的 bug——`ge`/`le` 极性写反且等号处给 0.5、IR 非标量隐式广播把首行复制到所有行（改为显式 `Expand`）；探针 82 用例 **97.6%**、全量 **266 passed**，报告 `docs/x11_sdpa_mask_2026-12-18.md`。
-- 算子覆盖收口（X12）：`gather` 改走逐元素语义的 `GatherElements`（字面量 int64 索引内联为 i32 权重，NPU 无 i64 激活），`f32↔f16` 跨精度转换走 `Cast`（单向位精确）；探针 **82/82 = 100.0%**（partial/fallback/export_fail 全 0），全量 **274 passed**；顺带修掉常量索引链 `lift_fresh_copy`/`detach_` 未吸收导致段输入悬空的真 bug；报告 `docs/x12_gather_cast_2026-12-18.md`。
-- 真实用法算子覆盖（X13）：新建 `bench/x13_op_probe.py`（64 个取自真实模型的用例：SDXL UNet / ResNet / BERT-LLM / whisper），首测真实覆盖率仅 **46.9%**；两批补齐后 **63/64 = 98.4%**——统计/取整/余数/var-std/logsumexp/argmax/topk/triu、形状族（flip/roll/repeat/repeat_interleave/unbind/pixel_shuffle/unfold）、conv1d（im2col+MatMul）、上采样变体、pad reflect/replicate/circular、ceil_mode 池化、cumsum（x@triu）。注册表 230→**281** 键，全量 **295 passed**；唯一保留 `adaptive_avg_pool2d(7×7)`；报告 `docs/x13_op_coverage_2026-12-18.md`。
-- 整块结构覆盖（X14）：新建 `bench/x14_block_probe.py`（12 个真实 block：ResNet BasicBlock/Bottleneck、Transformer encoder layer、带 4D mask 的 BERT attention、SDXL ResnetBlock/attention block、whisper conv 栈、SwiGLU MLP、MobileNetV3 bneck、SE block、GroupNorm 卷积块、nearest 上采样块），首测 10/12；补 `sdpa` 3D（`(B,L,E)` 自动补 1 头再 Squeeze）、修 non-persistent buffer 常量解析（`ep.constants` 回落，否则段报「缺少输入 b_mask」）后 **12/12 = 100%**；`fill_` 在常量视图上的原地写**明确拒绝**（别名语义 + 导出产物不可重放，需 ScatterND 图重写）；新增 `tests/test_xpu_x14_blocks.py` 7 项真 NPU 数值对拍；全量 **302 passed**；报告 `docs/x14_block_coverage_2026-12-18.md`。
-- 常量视图原地写（X15）：`mask[..., -1] = -10000.` 在 torch.export 里是 `zeros→select→fill_` 的别名链，而消费者（`add(x, mask)`）读的是**基张量**——只下沉 fill_ 会漏掉那次写、静默算错。X15 在切分前加一遍图标注（`_annotate_inplace_mask`），把 `(dim, idx, value)` 记到 base 节点的 meta 上，`_lower_const_fill` 生成常量时把写**烘进常量值**，`fill_` 本身降成 `Slice + Squeeze`（只为可能的下游产出视图）。消费者天然读到更新后的基张量，无需重写图；只处理 `zeros/ones/full` 基张量 + 标量常量值，其余视图写仍明确拒绝。X14 探针的 BERT attention 恢复成真实原地写形态，仍 **12/12 = 100%**；新增 1 项真 NPU 数值对拍（cos=1.000000、maxabs 5.7e-4）；全量 **303 passed**。报告 `docs/x15_inplace_mask_2026-12-18.md`。
-- 自适应池化（X16）：`adaptive_avg_pool2d` 原来只支持输出 1×1，ResNet 的 224→7 只能回退。现在三条路径：1×1 走 `GlobalAveragePool`；`H/oh`、`W/ow` 整除走 `AveragePool(kernel=H/oh)`（与 adaptive 完全等价）；其余按 torch 的分箱规则 `start=floor(i*H/oh)`、`end=ceil((i+1)*H/oh)` 逐箱 `Slice + ReduceMean` 再 `Concat`。X13 探针 63/64 → **64/64 = 100%**；新增 3 项真 NPU 对拍（整除 32→4、非整除 14×26→3×5、1×1）；全量 **306 passed**；报告 `docs/x16_adaptive_pool_2026-12-18.md`。
-- 真实第三方模型整网（X17）：前几阶段都是「自造小模块」，X17 换成别人写好的线上模型——torchvision **ResNet18**、**MobileNetV3-Small**、transformers **BERT-tiny**。首次接入挖出四个真问题：① 真实模型的残差写 `out += identity` + `relu(inplace=True)`，导出是 `add_.Tensor`/`relu_.default`，原来没有 lowering（ResNet18 上 17 个 relu_ + 8 个 add_ 全回退）；FX 是**有序 DAG**、原地节点自己就是写后的值，所以把原地变体按 out-of-place 下沉数值等价，一次性补了 22 个原地别名（含 hardswish_/hardsigmoid_/dropout_）。② BERT 的 attention_mask 走 `ge → expand → sdpa` 的 **bool 链**，`expand` 不在掩码白名单里，导致上游比较节点没被标成数值掩码而拒绝——把 expand/unsqueeze/view/transpose 这类纯形状算子加进 `_MASK_USERS` 即可。③ 索引常量链的吸收规则太宽：`embedding` 的 lowering 是**运行时** Gather，不会内联索引，但吸收器把它当 `index_select` 一样处理，把 buffer 扩出来的 `expand` 节点吞掉，段里就缺输入 `expand`——改成「只有能追到 `lift_fresh_copy` 字面量才吸收」。④ 未训练 torchvision 模型输出会塌到 1e-9（cos 无意义），探针里统一重填 BN running stats 与权重到正常量级。结果：三个模型 **3/3 全部 0 回退、单段全 NPU**（ResNet18 cos=0.9999997、MobileNetV3 cos=0.9999998、BERT cos=0.9999999）；新增 `bench/x17_real_models.py` 与 `tests/test_xpu_x17_real_models.py` 5 项；全量 **311 passed**；注册表 283→**305** 键；报告 `docs/x17_real_models_2026-12-18.md`。
 - 清理：自研 OpenCL GPU 后端与离线 QDQ 实验已移除（`docs/cleanup_gpu_qdq_2026-12-18.md`）；
   ONNX 前端 / `.onnx` 加载分支 / Qwen3.5 ONNX 图生成链路 / 相关测试、文档与资产已移除
   （`docs/cleanup_onnx_2026-12-18.md`）；设备收敛为 CPU/NPU，SDXL 并行保留 PyTorch XPU。
 
-## 通用化收尾 G1–G7（2026-12-18 全部完成）
+## 算子覆盖演进 X7–X51（每个阶段一行）
+
+> 注册表规模从 X7 的 148 键增长到 X51 的 **415 键**。除另注外均为真机 NPU 数值对拍，报告见每行末列。
+
+| 阶段 | 主题与结果 | 报告 |
+|---|---|---|
+| X7 | 算子覆盖率起步：ATen lowering 注册表 148→206 键；80 用例探针 all_npu 35→70（43.8%→87.5%），新增 82 项 X7 测试含真机对拍 | `docs/x7_op_coverage_report_2026-12-18.md` |
+| X8 | bool 掩码链路：where/masked_fill/比较改数值 0/1 掩码；split/chunk、index_select、多输出 values 吸收；探针 87.5%→95.0%（76/80），全量 247 passed | `docs/x8_coverage_report_2026-12-18.md` |
+| X9 | 真实 attention 掩码链：长度掩码→取反→masked_fill→softmax→@v 编译成单条 8 节点 NPU 段，cos 0.9999999；ComfyUI `mask==0` 同样全段 NPU；全量 252 passed | `docs/x9_attention_mask_2026-12-18.md` |
+| X10 | 归一化收口：linalg_vector_norm(ord=2) 改走 Sqrt(ReduceSum(x²)) 绕开 vpux ReduceL2 失败，补 expand_as；探针 97.5%、partial 清零；全量 254 passed | `docs/x8_coverage_report_2026-12-18.md` |
+| X11 | SDPA 掩码下沉：支持 is_causal 与 float/bool attn_mask；修 ge/le 极性与等号 0.5、IR 非标量隐式广播两个真 bug；探针 97.6%（82 用例），全量 266 passed | `docs/x11_sdpa_mask_2026-12-18.md` |
+| X12 | gather 改走 GatherElements（int64 字面量索引内联 i32 权重）、f32↔f16 走 Cast；82 用例探针 **82/82 = 100%**（partial/fallback/export_fail 全 0），全量 274 passed | `docs/x12_gather_cast_2026-12-18.md` |
+| X13 | 真实用法算子覆盖：64 用例真实模型探针 46.9%→98.4%，补统计/形状族/conv1d/上采样/pad 模式/ceil 池化/cumsum；注册表 230→281 键，全量 295 passed | `docs/x13_op_coverage_2026-12-18.md` |
+| X14 | 整块结构覆盖：12 个真实 block 探针 **12/12 = 100%**（首测 10/12），补 SDPA 3D、修 non-persistent buffer 常量解析；视图 fill_ 明确拒绝；全量 302 passed | `docs/x14_block_coverage_2026-12-18.md` |
+| X15 | 常量视图原地写：zeros→select→fill_ 的写折叠进常量基张量、fill_ 降成 Slice+Squeeze，BERT 掩码 attention 真实写法整块全 NPU；探针 12/12、全量 303 passed | `docs/x15_inplace_mask_2026-12-18.md` |
+| X16 | adaptive_avg_pool2d 任意输出尺寸：整除走 AveragePool、非整除逐箱 Slice+ReduceMean+Concat；真实用法探针 **64/64 = 100%**，全量 306 passed | `docs/x16_adaptive_pool_2026-12-18.md` |
+| X17 | 真实第三方模型整网：ResNet18 / MobileNetV3-Small / BERT-tiny **3/3 单段全 NPU 0 回退**；补 22 个原地变体别名、扩 bool 掩码白名单、收紧索引吸收；注册表 283→305 键，全量 311 passed | `docs/x17_real_models_2026-12-18.md` |
+| X18 | 显式 padding attention_mask 下沉：index 常量索引内联 i32 Gather、恒真 and 消去；BERT-tiny 左右 padding 与 masked attention **3/3 单段全 NPU 0 回退**；注册表 305→318，全量 316 passed | `docs/x18_padding_mask_2026-12-18.md` |
+| X19 | 跨架构族摸底：BERT token_type / DistilBERT / GPT-2 causal / ViT **4/4 单段全 NPU 0 回退**；修空张量 Concat 与 expand(-1) 求值；全量 322 passed | `docs/x19_hf_arch_2026-12-18.md` |
+| X20 | 六架构族压力扫：roberta / whisper / swin / convnext / mobilenet **5/6 单段全 NPU 0 回退**（T5 前端 0 回退但卡 vpux TileActShaveKernelTask）；注册表 318→330，全量 326 passed | `docs/x20_arch_sweep_2026-12-18.md` |
+| X21 | Decoder 第一轮：llama 1/2 层、llama KV cache 解码步、BartDecoder、Qwen2 / Qwen3 / Mistral / OPT **8/8 单段全 NPU 0 回退**；注册表 330→334，全量 338 passed | `docs/x21_decoder_sweep_2026-12-18.md` |
+| X22 | 运行时整数索引下沉 + Decoder 第二轮：index_select / index.Tensor 走 i32 线性索引 Gather；Gemma / GPT-NeoX / Phi / Cohere / StableLM / Falcon **6/6 单段全 NPU 0 回退**；注册表 334→336，全量 357 passed | `docs/x22_runtime_index_decoder_2026-12-19.md` |
+| X23 | Decoder 第三轮 + f16 数值健壮性：falcon_mqa / falcon_nd / falcon_alibi / gpt_bigcode / persimmon / olmo / olmo2 / bloom / gptj / mpt / gemma2 **11/11 单段全 NPU 0 回退**；注册表 336→339，全量 375 passed | `docs/x23_decoder_sweep_2026-12-19.md` |
+| X24 | Decoder 第四轮：phi3 / starcoder2 / cohere2 / granite / olmo3 / gemma3_text / smollm3 / seedoss / apertus / arcee / ernie45 / jais2 / hunyuan_dense / exaone4 **14/14 单段全 NPU 0 回退**；新增 expm1；注册表 339→341，全量 390 passed | `docs/x24_decoder_sweep_2026-12-19.md` |
+| X25 | GQA kv=2 修复 + 静态 RoPE 表折叠：exaone4_gqa / glm4 **2/2 单段全 NPU 0 回退**；X24 复跑 14/14 无回归；注册表保持 341，全量 396 passed | `docs/x25_gqa_trig_2026-12-19.md` |
+| X26 | Decoder 第五轮：deepseek_v3_dense / qwen2_moe_dense / ministral / ministral3 / gemma4_text / lfm2_attn / xglm **7/7 单段全 NPU 0 回退**；注册表保持 341，全量 403 passed | `docs/x26_decoder_sweep_2026-12-19.md` |
+| X27 | Decoder 第六轮（MoE dense）：glm4_moe_dense / ernie45_moe_dense / exaone_moe_dense **3/3 单段全 NPU 0 回退**；注册表保持 341，全量 406 passed | `docs/x27_decoder_sweep_2026-12-19.md` |
+| X28 | 复数 RoPE 实数化（complex_rope.py）→ (real, imag) 实节点对；deepseek_v2_dense **单段全 NPU 0 回退**；注册表保持 341，全量 409 passed | `docs/x28_complex_rope_2026-12-19.md` |
+| X29 | MoE 稀疏路由层（batched_mm）：TopK indices 双输出、masked_fill_ 掩码链、Clamp 单边界；qwen2_moe / qwen3_moe / mixtral / olmoe / flex_olmo / afmoe / gptoss / lfm2_moe **8/8 单段全 NPU 0 回退**；全量 420 passed | `docs/x29_moe_sparse_2026-12-19.md` |
+| X30 | 分组路由 / sparsemixer / MLA-MoE：scatter 数值掩码、max.dim/min.dim values+indices、concat 别名；glm4_moe / exaone_moe / solar_open / deepseek_v2 / mistral4 / ernie45_moe / phimoe **7/7 单段全 NPU 0 回退**（累计 15 个 MoE 架构）；注册表 341→345，全量 432 passed | `docs/x30_moe_sparse_routing_2026-12-19.md` |
+| X31 | 稀疏 MoE / MLA-DSA 第三轮：多索引 scatter、非有限常量钳位 ±30000、DSA bool 掩码数值化；deepseek_v3 / dots1 / glm4_moe_lite / hunyuan_v1_moe / minimax_m2 / qwen3_next / qwen3_5_moe / glm_moe_dsa **8/8 单段全 NPU 0 回退**（累计 23 个 MoE 架构）；全量 442 passed | `docs/x31_moe_dsa_2026-12-19.md` |
+| X32 | GatedDeltaNet 线性注意力整层：视图 copy_ 功能化 + slice_scatter/select_scatter→单条 ScatterND、chunk_size 自适应、depthwise conv1d 等；qwen3_next_linear / qwen3_5_moe_linear **2/2 单段全 NPU 0 回退**；注册表 345→354，全量 448 passed | `docs/x32_linear_attention_2026-12-19.md` |
+| X33 | 混合层整模型：int64/int32→浮点 Cast、slice_scatter 任意 step；Qwen3-Next/Qwen3.5-MoE linear+full 与 Lfm2/Lfm2Moe conv+full **5/5 单段全 NPU 0 回退**；全量 456 passed | `docs/x33_hybrid_layers_2026-12-19.md` |
+| X34 | MiniMax（linear/full/混合，batched_mm）与 Jamba（mamba/attention+MoE/混合）**6/6 单段全 NPU 0 回退**；注册表保持 354，全量 462 passed | `docs/x34_hybrid_arch_sweep_2026-12-19.md` |
+| X35 | cumsum 任意维（非末维 Transpose→MatMul(triu)→Transpose 回）+ concatenate 别名；Zamba2 mamba+hybrid / hybrid2 **2/2 单段全 NPU 0 回退**；注册表 354→356，全量 469 passed | `docs/x35_zamba2_cumsum_2026-12-19.md` |
+| X36 | SSM / 混合架构第二轮：movedim→Transpose；Bamba / FalconH1 / NemotronH / OlmoHybrid / Mamba / FalconMamba **9/9 单段全 NPU 0 回退**；注册表 356→358，全量 482 passed | `docs/x36_ssm_arch_sweep_2026-12-19.md` |
+| X37 | 状态空间 / 线性循环第三轮：视图 copy_ 活性检测功能化、恒等原地写折叠、负 padding；Mamba2 / RWKV / Zamba v1 / RecurrentGemma **5/5 单段全 NPU 0 回退**；全量 492 passed | `docs/x37_state_space_arch_sweep_2026-12-19.md` |
+| X38 | 剩余 Decoder / Encoder 16 架构：CodeGen / XLNet / ModernBERT / ModernBERTDecoder / BitNet / Helium / NanoChat / EuroBERT / GLM / DiffLlama / NomicBERT / ERNIE / MegatronBERT / ALBERT / GPT-Neo / XLM **16/16 单段全 NPU 0 回退**；全量 510 passed | `docs/x38_decoder_encoder_sweep_2026-12-19.md` |
+| X39 | 杂项剩余架构：FNet 实数 2D DFT 改写成矩阵乘、Chameleon / Gemma3n-Text 小配置 **3/3 单段全 NPU 0 回退**；注册表 358→360，全量 515 passed | `docs/x39_misc_arch_sweep_2026-12-19.md` |
+| X40 | 编码器 / 遗留架构：Reformer(local) / RoFormer / DeBERTa-v2 / MPNet / RoBERTa-PreLayerNorm / ELECTRA **6/6 单段全 NPU 0 回退**；注册表 360→362，全量 523 passed | `docs/x40_encoder_arch_sweep_2026-12-19.md` |
+| X41 | 编码器-解码器（Seq2Seq）+ 遗留编码器：BART / Marian / mBART / M2M100 / Blenderbot / Pegasus 与 DeBERTa-v1 / CamemBERT / FlauBERT / XLM-RoBERTa / XLM-RoBERTa-XL / BertGeneration **12/12 单段全 NPU 0 回退**；全量 535 passed | `docs/x41_seq2seq_legacy_sweep_2026-12-19.md` |
+| X42 | 遗留文本架构第三轮：BigBird / ConvBERT / I-BERT / MobileBERT / ReMBERT / SqueezeBERT / Splinter / Nystromformer / BioGPT / CTRL / OpenAI-GPT / GPT-NeoX-Japanese / Megatron-BERT / MarkupLM / LUKE / LayoutLM / FSMT / PLBart / BlenderbotSmall **19/19 单段全 NPU 0 回退**；注册表 362→366，全量 554 passed | `docs/x42_legacy_text_sweep_2026-12-19.md` |
+| X43 | 遗留 / 多模态文本第四轮：ProphetNet / PegasusX / BigBirdPegasus / Bros / Canine / LayoutLMv3 **6/6 单段全 NPU 0 回退**；注册表 366→378，全量 560 passed | `docs/x43_more_text_sweep_2026-12-19.md` |
+| X44 | 视觉架构 + xLSTM：xLSTM / DeiT / BEiT / ConvNextV2 / SegFormer / PoolFormer / DINOv2 / SwinV2 / PVT / GLPN / FocalNet / MobileViT / LeViT / PVTv2 **14/14 单段全 NPU 0 回退**；零前端修改，注册表保持 378，全量 574 passed | `docs/x44_vision_arch_sweep_2026-12-19.md` |
+| X45 | 视觉骨干 / 多模态视觉塔第二轮：ConvNeXt / MobileNetV1 / MobileNetV2 / RegNet / ViT / ViT-MSN / SwiftFormer / SigLIP / CLIP / Chinese-CLIP / AltCLIP / MetaClip-2 / CLIPSeg / OwlViT / OwlV2 视觉塔 **15/15 单段全 NPU 0 回退**；注册表 378→379，全量 589 passed | `docs/x45_vision_layer_sweep_2026-12-19.md` |
+| X46 | 音频 / 语音编码器：wav2vec2 / hubert / wavlm / sew / sew_d / unispeech / unispeech_sat / wav2vec2_conformer / wav2vec2_bert / ast / whisper_encoder / speech_to_text_encoder **12/12 单段全 NPU 0 回退**；注册表 379→387，全量 601 passed | `docs/x46_audio_encoder_sweep_2026-12-19.md` |
+| X47 | 视觉骨干 / 深度 / 超分 / 视频编码器：DPT / DepthAnything / Swin / Swin2SR / Timesformer / Cvt / PPLCNet / PPLCNetV3 / HGNetV2 / AIMv2 Vision / DINOv3 ViT / DINOv3 ConvNeXt **12/12 单段全 NPU 0 回退**；注册表 387→389，全量 613 passed | `docs/x47_vision_foundation_sweep_2026-12-19.md` |
+| X48 | torchvision 经典 / 现代视觉 21 模型：AlexNet / VGG11-BN / DenseNet121 / SqueezeNet1.0 / ShuffleNetV2-x0.5 / MNASNet0.5 / EfficientNet-B0 / EfficientNet-V2-S / RegNetY-400MF / ResNeXt50 / WideResNet50-2 / ConvNeXt-Tiny / GoogLeNet / Inception-v3 / Swin-T / Swin-V2-T / ViT-B/16 / MaxViT-T / LRASPP / DeepLabV3 / FCN-ResNet50 **21/21 单段全 NPU 0 回退**；注册表 389→396，全量 653 passed | `docs/x48_torchvision_2026-12-19.md` |
+| X49 | OCR / 文档视觉 9 架构：donut_swin / pix2struct_vision / pp_ocrv5_mobile_rec / pp_ocrv5_server_rec / uvdoc / got_ocr2_vision / florence2_vision / glm_ocr_vision / lighton_ocr_vision **9/9 单段全 NPU 0 回退**；注册表 396→405，全量 668 passed，selfcheck ALL GREEN 3 项 | `docs/x49_ocr_document_2026-12-19.md` |
+| X50 | 高频缺口算子：通用 4D im2col/col2im、argsort/sort（全长 TopK）、scatter_.src、empty.memory_format；MobileViTV2 微型整模型 **1/1 单段全 NPU 0 回退**；注册表 405→415，全量 686 项 0 failed | `docs/x50_gap_ops_2026-12-19.md` |
+| X51 | 通用 Conv3d（时间核拆 2D Conv 求和，groups=1）+ 视频骨干：VideoMAE 微型（52 节点）、Vivit 微型（71 节点）**2/2 单段全 NPU 0 回退**；注册表保持 415，全量 **692 项收集 0 failed / 1 skipped** | `docs/x51_conv3d_video_2026-12-19.md` |
+
+## 通用化与产品化收尾 G1–G7（2026-12-18 全部完成）
 
 | 项 | 内容 | 记录 |
-|---|---|---|
-| X49 | OCR / 文档视觉 9 架构整模型全 NPU：donut_swin / pix2struct_vision / pp_ocrv5_mobile_rec / pp_ocrv5_server_rec / uvdoc / got_ocr2_vision / florence2_vision / glm_ocr_vision / lighton_ocr_vision **9/9 单段全 NPU 0 回退**（cos ≥ 0.9999890、maxabs ≤ 1e-2 或 rel ≤ 7.962e-3）；新增 `prelu` / `upsample_linear1d` / `outer` / `conv3d` 整块 patch lowering、`sdpa` enable_gqa no-op 放宽、GLM 静态单图包装与常量广播 Add/Sub 修复，注册表 396→405 键；全量 668 passed、selfcheck ALL GREEN 3 项（742.3s，单测 729.4s） | `docs/x49_ocr_document_2026-12-19.md` |
-| X48 | torchvision 经典 / 现代视觉架构 21 模型整模型全 NPU：AlexNet / VGG11-BN / DenseNet121 / SqueezeNet1.0 / ShuffleNetV2-x0.5 / MNASNet0.5 / EfficientNet-B0 / EfficientNet-V2-S / RegNetY-400MF / ResNeXt50 / WideResNet50-2 / ConvNeXt-Tiny / GoogLeNet / Inception-v3 / Swin-T / Swin-V2-T / ViT-B/16 / MaxViT-T / LRASPP / DeepLabV3 / FCN-ResNet50 **21/21 单段全 NPU 0 回退**（cos ≥ 0.9999990、maxabs ≤ 1e-2 或 rel ≤ 2.066e-3）；新增 `unflatten`/`swapaxes`/`zero` lowering、`adaptive_avg_pool2d` 输出大于输入、活视图 `zero_` 功能化，注册表 389→396 键；全量 653 passed、selfcheck ALL GREEN 3 项（676.0s，单测 664.0s） | `docs/x48_torchvision_2026-12-19.md` |
-| X47 | 视觉骨干 / 深度 / 超分 / 视频编码器 12 架构整模型全 NPU：DPT / DepthAnything / Swin / Swin2SR / Timesformer / Cvt / PPLCNet / PPLCNetV3 / HGNetV2 / AIMv2 Vision / DINOv3 ViT / DINOv3 ConvNeXt **12/12 单段全 NPU 0 回退**（cos ≥ 0.9999997、maxabs ≤ 1.00e-3、rel ≤ 1.377e-3）；ConvTranspose bias 拆 Expand+Add、max_pool2d ceil_mode 尾部显式 Pad、tile 复用 repeat、meshgrid 多输出吸收 + getitem 重写，注册表 387→389 键；全量 613 passed | `docs/x47_vision_foundation_sweep_2026-12-19.md` |
-| X46 | 音频 / 语音编码器 12 架构整模型全 NPU：wav2vec2 / hubert / wavlm / sew / sew_d / unispeech / unispeech_sat / wav2vec2_conformer / wav2vec2_bert / ast / whisper_encoder / speech_to_text_encoder **12/12 单段全 NPU 0 回退**（cos ≥ 0.9999997、maxabs ≤ 5.08e-4、rel ≤ 2.511e-3）；新增 `_weight_norm` 折叠、任意核均匀分组 conv1d、`avg_pool1d`/`glu`/`view_as`、dynamic linear bias、masked_fill lifted scalar、`to.device` int 保持与 unary 浮点传播，注册表 379→387 键；全量 601 passed | `docs/x46_audio_encoder_sweep_2026-12-19.md` |
-| X45 | 视觉骨干 / 多模态视觉塔第二轮 15 架构整模型全 NPU：ConvNeXt / MobileNetV1 / MobileNetV2 / RegNet / ViT / ViT-MSN / SwiftFormer / SigLIP Vision / CLIP Vision / Chinese-CLIP Vision / AltCLIP Vision / MetaClip-2 Vision / CLIPSeg Vision / OwlViT Vision / OwlV2 Vision **15/15 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 4.01e-4、rel ≤ 1.042e-3）；新增 `conv2d.padding` overload lowering（`_lower_conv2d` 解析 stride/padding="valid" schema），注册表 378→379 键；全量 589 passed | `docs/x45_vision_layer_sweep_2026-12-19.md` |
-| X44 | transformers 5.5.4 视觉架构 + xLSTM 14 架构整模型全 NPU：xLSTM / DeiT / BEiT / ConvNextV2 / SegFormer / PoolFormer / DINOv2 / SwinV2 / PVT / GLPN / FocalNet / MobileViT / LeViT / PVTv2 **14/14 单段全 NPU 0 回退**（cos ≥ 0.9999950、maxabs ≤ 1.67e-3、rel ≤ 7.180e-3）；零前端修改、零新增 lowering，注册表保持 378 键；全量 574 passed | `docs/x44_vision_arch_sweep_2026-12-19.md` |
-| X43 | 遗留 / 多模态文本架构第四轮 6 架构整模型全 NPU：ProphetNet 整数输出 where 浮点中转、PegasusX lifted 标量 f64 常量链降级 + divide/negative 别名 + 0-D shape、Bros/Canine 整数-浮点混合算术 Cast、Canine `max_pool1d` 与整数 `remainder` 浮点中转、LayoutLMv3 `clip`/`t` lowering 与截断链浮点端口，注册表 366→378 键；ProphetNet / PegasusX / BigBirdPegasus / Bros / Canine / LayoutLMv3 **6/6 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 2.67e-4、rel ≤ 1.220e-3）；全量 560 passed | `docs/x43_more_text_sweep_2026-12-19.md` |
-| X42 | 遗留文本架构第三轮 19 架构整模型全 NPU：ConvBERT `im2col` lowering、CTRL 标量 float64 常量链降级、SqueezeBERT grouped 1×1 conv1d、Nystromformer `max.default`/`min.default` 全归约，注册表 362→366 键；BigBird / ConvBERT / I-BERT / MobileBERT / ReMBERT / SqueezeBERT / Splinter / Nystromformer / BioGPT / CTRL / OpenAI-GPT / GPT-NeoX-Japanese / Megatron-BERT / MarkupLM / LUKE / LayoutLM / FSMT / PLBart / BlenderbotSmall **19/19 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 3.80e-4、rel ≤ 2.044e-3）；全量 554 passed | `docs/x42_legacy_text_sweep_2026-12-19.md` |
-| X41 | 编码器-解码器（Seq2Seq）与遗留编码器整模型扫描：BART / Marian / mBART / M2M100 / Blenderbot / Pegasus（含交叉注意力）与 DeBERTa-v1 / CamemBERT / FlauBERT / XLM-RoBERTa / XLM-RoBERTa-XL / BertGeneration **12/12 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 3.02e-4、rel ≤ 1.342e-3）；现有 lowering 无需新增，注册表保持 362 键；全量 535 passed | `docs/x41_seq2seq_legacy_sweep_2026-12-19.md` |
-| X40 | 编码器 / 遗留架构 Reformer（local）/ RoFormer / DeBERTa-v2 / MPNet / RoBERTa-PreLayerNorm / ELECTRA：修复 `_inline_grad_enabled_hops` 输出规格 `TensorArgument` 名称同步、新增 `reshape_as.default`/`reshape_as` 别名（注册表 360→362 键）、整数掩码链浮点端口传播（MPNet）、整数 `GatherElements` 经浮点中转（RoBERTa-PreLayerNorm）；**6/6 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 3.91e-4、rel ≤ 1.380e-3）；全量 523 passed | `docs/x40_encoder_arch_sweep_2026-12-19.md` |
-| X39 | 杂项剩余架构 FNet / Chameleon / Gemma3n-Text：FNet 实数 2D DFT 改写成两路实数矩阵乘（`arange→mul→cos/sin` 表经 X25 `trig_fold` 静态折叠，上限放宽到 2M 元素）；新增 `multiply.Tensor`/`multiply.default` → Mul 别名；Chameleon 补 `vocabulary_map`、Gemma3n-Text 显式 `layer_types` + `num_kv_shared_layers=0`；**3/3 单段全 NPU 0 回退**（cos ≥ 0.9999887、maxabs ≤ 1.55e-3、rel ≤ 6.756e-3）；注册表 358→360 键，全量 515 passed | `docs/x39_misc_arch_sweep_2026-12-19.md` |
-| X38 | 剩余 Decoder / Encoder 16 架构单段全 NPU：4D einsum 输出重排修复、bool lifted weight slice 内联 0/1 常量、掩码 sum→unsqueeze 浮点精度链、where `a*m+c*(1-m)` 稳定式与 f16 大负常量钳位；CodeGen / XLNet / ModernBERT / ModernBERTDecoder / BitNet / Helium / NanoChat / EuroBERT / GLM / DiffLlama / NomicBERT / ERNIE / MegatronBERT / ALBERT / GPT-Neo / XLM **16/16 单段全 NPU 0 回退**（cos ≥ 0.9999984、maxabs ≤ 2.72e-3、rel ≤ 1.872e-3）；全量 510 passed | `docs/x38_decoder_encoder_sweep_2026-12-19.md` |
-| X37 | 状态空间 / 线性循环第三轮：视图 `copy_` 活性检测功能化、恒等原地权重写折叠、constant 负 padding（Slice 裁剪 + Pad）、`_MASK_USERS` 补 `aten.mul.Tensor`；Mamba2 x2 层、RWKV x2 层、Zamba v1 x3 层、RecurrentGemma（2 层 recurrent / 3 层含 attention）**5/5 单段全 NPU 0 回退**（cos ≥ 0.9999962、maxabs ≤ 3.03e-3）；全量 492 passed | `docs/x37_state_space_arch_sweep_2026-12-19.md` |
-| X36 | SSM / 混合架构第二轮：新增 `movedim.int`/`movedim.intlist` → Transpose lowering（注册表 358 键）；Bamba x3、FalconH1、NemotronH x2、OlmoHybrid、Mamba(seq8)、FalconMamba(seq8)（Mamba 系配置 `use_associative_scan=False`）**9/9 单段全 NPU 0 回退**（cos ≥ 0.9999877、maxabs ≤ 1.90e-3）；全量 482 passed | `docs/x36_ssm_arch_sweep_2026-12-19.md` |
-| X35 | `cumsum` 任意维（非末维 Transpose→MatMul(triu)→Transpose 回）+ `aten.concatenate.default` 别名；Zamba2 mamba+hybrid / hybrid2 **2/2 单段全 NPU 0 回退**（cos ≥ 0.9999956、maxabs ≤ 9.58e-4）；全量 469 passed、注册表 354→356 键 | `docs/x35_zamba2_cumsum_2026-12-19.md` |
-| X34 | MiniMax（linear/full/两层混合，batched_mm）+ Jamba（mamba 两层 / attention+MoE 两层 / attention+mamba 两层）整模型全 NPU **6/6 单段全 NPU 0 回退**（cos ≥ 0.9999993、maxabs ≤ 8.69e-4）；全量 462 passed、注册表保持 354 键 | `docs/x34_hybrid_arch_sweep_2026-12-19.md` |
-| X33 | 混合层整模型全 NPU：int64/int32→浮点 Cast、`slice_scatter` 任意 step（slice 语义钳位/空选择，仍单条 ScatterND）；Qwen3-Next / Qwen3.5-MoE linear+full 2 层与 Lfm2/Lfm2Moe conv+full 2 层、qwen3_next_linear_seq16 **5/5 单段全 NPU 0 回退**（cos ≥ 0.9999887、maxabs ≤ 2.68e-2、rel ≤ 8.57e-3）；全量 456 passed、注册表保持 354 键 | `docs/x33_hybrid_layers_2026-12-19.md` |
-| X32 | Qwen3-Next / Qwen3.5-MoE `linear_attention`（GatedDeltaNet）整层全 NPU：视图 `copy_` 功能化 + `slice_scatter`/`select_scatter`→单条 ScatterND、`chunk_size` 按 seq 自适应、rank≥4 同形 Add 展平 / 3D Concat axis=2 转置、depthwise conv1d/eye/triu/tril；qwen3_next_linear / qwen3_5_moe_linear **2/2 单段全 NPU 0 回退**（cos 0.9999997、maxabs ≤ 4.35e-3）；全量 448 passed、注册表 345→354 键 | `docs/x32_linear_attention_2026-12-19.md` |
-| X31 | 第三轮稀疏 MoE / MLA-DSA：多索引 scatter（静态 K 逐切片 one-hot union）、`full(-inf)` 等非有限常量钳位 ±30000、DSA bool 掩码链 `_MASK_USERS` 补 `select`/`alias`/`add`；deepseek_v3/dots1/glm4_moe_lite/hunyuan_v1_moe/minimax_m2/qwen3_next/qwen3_5_moe/glm_moe_dsa **8/8 单段全 NPU 0 回退**（cos ≥ 0.9999078、maxabs ≤ 4.91e-3）；全量 442 passed、注册表保持 345 键 | `docs/x31_moe_dsa_2026-12-19.md` |
-| X30 | 分组路由 MoE / sparsemixer / MLA-MoE 稀疏层：`_lifted_weight_name` 权重 cast 透传、`scatter_.value`/`scatter.value` 数值 one-hot 掩码（±inf 钳位防 NaN）、`max.dim`/`min.dim` values+indices（min 走 Neg+ArgMax）、`concat.default` 别名、`_emit_argmax` keepdims=1 别名输出；glm4_moe/exaone_moe/solar_open/deepseek_v2/mistral4/ernie45_moe/phimoe **7/7 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 1.93e-4）；全量 432 passed、注册表 341→345 键 | `docs/x30_moe_sparse_routing_2026-12-19.md` |
-| X29 | MoE 稀疏路由层（transformers `batched_mm`）：TopK indices 双输出 lowering + 吸收 values/indices 双 getitem、`masked_fill_` 原地掩码白名单、`_emit_clip` 单边界默认 min/max 修正；qwen2_moe/qwen3_moe/mixtral/olmoe/flex_olmo/afmoe/gptoss/lfm2_moe **8/8 单段全 NPU 0 回退**（cos ≥ 0.9999905、maxabs ≤ 1.73e-3）；全量 420 passed、注册表保持 341 键 | `docs/x29_moe_sparse_2026-12-19.md` |
-| X28 | 复数 RoPE 实数化改写 + DeepSeek-V2 MLA dense 层：新增 `npux/frontend/complex_rope.py`（polar/view_as_complex/复数 mul/view_as_real → (real,imag) 实节点对）；deepseek_v2_dense 147 节点、cos 0.9999999/maxabs 1.54e-4 **单段全 NPU 0 回退**；全量 409 passed、注册表保持 341 键 | `docs/x28_complex_rope_2026-12-19.md` |
-| X27 | decoder 第六轮（更多 MoE dense 层）：glm4_moe_dense（124 节点，cos 0.9999999/maxabs 1.61e-4）、ernie45_moe_dense（127，0.9999999/1.61e-4）、exaone_moe_dense（140，0.9999998/1.87e-4）**3/3 单段全 NPU 0 回退**；全量 406 passed、注册表保持 341 键 | `docs/x27_decoder_sweep_2026-12-19.md` |
-| X26 | decoder 第五轮：deepseek_v3_dense（MLA + first_k_dense_replace=1，143 节点，cos 0.9999999/maxabs 1.54e-4）、qwen2_moe_dense（117，0.9999998）、ministral（124，0.9999998）、ministral3（127，0.9999999）、gemma4_text（201，0.9999951）、lfm2_attn（133，0.9999998）、xglm（68，0.9999999）**7/7 单段全 NPU 0 回退**；全量 403 passed、注册表保持 341 键 | `docs/x26_decoder_sweep_2026-12-19.md` |
-| X25 | GQA kv=2 编译限制修复 + 静态 RoPE 表折叠：`expand_broadcast.py` 单侧 Expand 二元逐元素简化 + `trig_fold.py` 静态 sin/cos 子图折成 f32 常量表；exaone4_gqa（kv=2，140 节点，cos 0.9999968/maxabs 7.89e-4）与 glm4（kv=2/head_dim=16，147 节点，cos 0.9999110/maxabs 4.64e-3）**2/2 单段全 NPU 0 回退**；X24 基准复跑 14/14 无回归；全量 396 passed、注册表保持 341 键 | `docs/x25_gqa_trig_2026-12-19.md` |
-| X24 | decoder 第四轮（现代 dense decoder 14 家族）：phi3/starcoder2/cohere2/granite/olmo3/gemma3_text/smollm3/seedoss/apertus/arcee/ernie45/jais2/hunyuan_dense/exaone4(kv4) **14/14 单段全 NPU 0 回退**（cos ≥ 0.9999963、maxabs ≤ 7.9e-3）；新增 `expm1` lowering（`Exp - 1`，Apertus 链）；记录 exaone4/glm4 的 GQA `UnrollPermuteDMA` 编译限制与 glm4 interleaved RoPE 精度待攻坚；全量 390 passed、注册表 339→341 键 | `docs/x24_decoder_sweep_2026-12-19.md` |
-| X23 | decoder 第三轮 + f16 数值健壮性：falcon_mqa/falcon_nd/falcon_alibi/gpt_bigcode/persimmon/olmo/olmo2/bloom/gptj/mpt/gemma2 **11/11 单段全 NPU 0 回退**（cos ≥ 0.9999965、maxabs ≤ 5.2e-3）；前端补 `index.Tensor` None 占位、`broadcast_to` 别名、flatten 中间维、repeat rank 扩展、`pow.Scalar`、bf16 常量子图折叠、`_safe_f16_scalar`、`to(bool)` 数值语义、`where.ScalarSelf` 参数顺序修复、导出图 DCE、`rmsnorm_scale.py` 幂次缩放（k=8）；全量 375 passed、注册表 336→339 键 | `docs/x23_decoder_sweep_2026-12-19.md` |
-| X22 | 运行时整数索引下沉 + decoder 第二轮：`index_select` / `index.Tensor` 单索引任意秩 / 2D 满秩双索引改在设备端算 i32 线性索引并 `Gather`（8 种写法 0 回退、maxabs ≤ 5.3e-4，剩余多索引形态保留统一诊断）；新 decoder 架构 Gemma / GPT-NeoX / Phi / Cohere / StableLM / Falcon **6/6 单段全 NPU 0 回退**（cos ≥ 0.9999998、maxabs ≤ 3.4e-3）；Falcon 修导出期 `_force_no_vmap_masks` 关掉掩码构造的 `torch.vmap`（导出后原样还原）、`aten.numpy_T` lowering、数值掩码模式 bool 常量 `lift_fresh_copy` 内联；全量 357 passed、注册表 334→336 键 | `docs/x22_runtime_index_decoder_2026-12-19.md` |
-| X21 | decoder 类架构扫：llama 1/2 层（GQA 4q/2kv + RoPE）、llama KV cache 解码步（`DynamicCache` past 8 + 1 token）、`BartDecoder`（cross-attn + encoder mask）、Qwen2 / Qwen3 / Mistral / OPT **8/8 单段全 NPU 0 回退**（cos ≥ 0.9999997、maxabs ≤ 3.2e-4）；修 `wrap_with_set_grad_enabled` HOP 内联、`aten.diff` lowering + `cumsum` 数值掩码通道、sin/cos 象限归约多项式近似、`_emit_neg` 对 Slice 输入改落 `Subtract(0, x)` 绕开 vpux `UnrollPermuteDMA`；「运行时整数索引不下沉」显式诊断（`runtime_index_fallbacks`）；全量 338 passed、注册表 330→334 键 | `docs/x21_decoder_sweep_2026-12-18.md` |
-| X18 | 显式 padding `attention_mask` 下沉：`index.Tensor` 常量索引内联成 i32 Gather、恒真 `and` 链消去、bool 端口归一浮点、搬数据层继承输入精度；BERT-tiny 左右 padding 与 masked attention 单 block **3/3 单段全 NPU 0 回退**；全量 316 passed | `docs/x18_padding_mask_2026-12-18.md` |
-| X20 | 六架构族压力扫：roberta（浮点位置 id 链）/ whisper（conv1d im2col 维度 + 同名 Slice 撞车）/ swin（单索引 Gather + adaptive_avg_pool1d）/ convnext / mobilenet **5/6 单段全 NPU 0 回退**；t5 前端 0 回退但卡 vpux `TileActShaveKernelTask`；修 `to(long)` 在设备上不截断（Mod/Sub 真截断）、Cast 折叠整数枚举、索引 Cast 形状；全量 326 passed、注册表 330 键 | `docs/x20_arch_sweep_2026-12-18.md` |
-| X19 | 跨架构族摸底：BERT token_type_ids、DistilBERT（无 token_type）、GPT-2 causal（Conv1D 转置权重 + 空 `past_key_values` Concat）、ViT（patch-embed Conv2d + cls/pos 嵌入）；修「Concat 遇零元素常量 / 空 `empty` 张量」与 `_eval_int_const` 的 `expand(-1)`/`empty` 求值；**4/4 单段全 NPU 0 回退**；全量 322 passed、注册表 318 键不变 | `docs/x19_hf_arch_2026-12-18.md` |
 |---|---|---|
 | G1 | SDXL 23 段整条 UNet 全 NPU，thin vs 旧运行时 maxabs=0 / cos=1.0 | `docs/g1_whole_unet_npu_2026-12-18.md` |
 | G2 | CPU 算子 54→73（+19 长尾），4 模型 IR 算子 39/39 支持、节点覆盖 100% | `docs/g2_op_coverage_2026-12-18.md` |
@@ -143,17 +164,6 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | X4 | 动态 shape 分桶与缓存、超桶回退、控制流 eager 回退、静态 runner 可读错误、边界语义 | `docs/x4_dynamic_report_2026-12-18.md` |
 | X5 | `torch.compile(model, backend="npux")` 自动接入、失败安全回退、ComfyUI 通用节点 `NPUXGenericTorchRunner`、embedded XPU `NPU→XPU→NPU` | `docs/x5_compile_backend_report_2026-12-18.md` |
 | X6 | `bench/torch_xpu_matrix.py`：CPU/XPU × 四基准 × 静态/动态 **16/16** 全绿；矩阵 JSON 与收口报告 | `docs/xpu_integration_report_2026-12-18.md` |
-| X7 | 扩大算子覆盖：ATen lowering 注册表 148→206 键，探针 80 用例覆盖率 43.8%→**87.5%**，新算子逐项过 NPU 编译标定 + 数值对拍 | `docs/x7_op_coverage_report_2026-12-18.md` |
-| X8 | bool 掩码链路（数值 0/1 改写 where/masked_fill/比较）+ split/index_select/多输出 values 吸收，覆盖率 87.5%→**95.0%** | `docs/x8_coverage_report_2026-12-18.md` |
-| X9 | 真实 attention 掩码链（长度掩码 → 取反 → masked_fill → softmax → @v）整段 8 节点上 NPU，cos 0.9999999；ComfyUI 风格 `mask==0` 同样全段 NPU | `docs/x9_attention_mask_2026-12-18.md` |
-| X10 | `linalg_vector_norm` 改走 `Sqrt(ReduceSum(x²))` 绕开 vpux 建不出的 `ReduceL2`，补 `expand_as`；探针 **97.5%**、partial 清零 | `docs/x8_coverage_report_2026-12-18.md` |
-| X11 | SDPA 支持 causal 与 float/bool attn_mask；修 `ge/le` 极性与等号 0.5、IR 非标量隐式广播两个真 bug；探针 **97.6%**（82 用例） | `docs/x11_sdpa_mask_2026-12-18.md` |
-| X12 | `gather`→IR `GatherElements`（int64 字面量索引内联成 i32 权重）、`f32↔f16` 跨精度 `Cast`；探针 82 用例 **100.0%**（82/82，partial/fallback 全 0） | `docs/x12_gather_cast_2026-12-18.md` |
-| X13 | 真实模型用法口径扩覆盖：新建 64 用例探针（46.9%→**98.4%**），补统计/形状族/conv1d/上采样/pad 模式/ceil 池化/cumsum；注册表 230→281 键，全量 295 passed | `docs/x13_op_coverage_2026-12-18.md` |
-| X14 | 整块结构覆盖：12 个真实 block 探针 **100%**（首测 83.3%），补 SDPA 3D、修 non-persistent buffer 常量解析；`fill_` 视图原地写明确拒绝；全量 302 passed | `docs/x14_block_coverage_2026-12-18.md` |
-| X15 | 常量视图原地写下沉：`zeros→select→fill_` 的写折叠进常量基张量、`fill_` 降成 Slice+Squeeze，BERT 掩码 attention 真实写法整块全 NPU；探针 12/12、全量 303 passed | `docs/x15_inplace_mask_2026-12-18.md` |
-| X16 | `adaptive_avg_pool2d` 任意输出尺寸：整除走 AveragePool、非整除逐箱 Slice+ReduceMean+Concat；真实用法探针 64/64 = 100%，全量 306 passed | `docs/x16_adaptive_pool_2026-12-18.md` |
-| X17 | 真实第三方模型整网：ResNet18 / MobileNetV3-Small / BERT-tiny **3/3 单段全 NPU 0 回退**；补 22 个原地变体别名、扩 bool 掩码白名单、收紧索引吸收规则；全量 311 passed | `docs/x17_real_models_2026-12-18.md` |
 
 ## 安装与跑通
 
@@ -165,7 +175,7 @@ cd npux
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,formats,hf]"
 .\.venv\Scripts\python.exe examples\mlp_e2e.py          # 最小端到端 + numpy 对拍
-.\.venv\Scripts\python.exe -m pytest tests               # 274 passed
+.\.venv\Scripts\python.exe -m pytest tests               # 692 项收集（0 failed / 1 skipped）
 ```
 
 运行时（`npux/`、`examples/`、`tests/`）不 import、不加载 OpenVINO runtime 或任何外部图推理 runtime。
@@ -239,7 +249,7 @@ print(m.summary())
 .\.venv\Scripts\python.exe -m npux.dynamic.cli run out\pack_dag\pack.json `
     --plan auto --no-auto-profile --input x=in\x.npy --out out\y.npy
 
-# 本机 HTTP 服务（GET /health、GET /info、POST /run；同样支持 --plan / --fallback）
+# 本地 HTTP 服务（GET /health、GET /info、POST /run；同样支持 --plan / --fallback）
 .\.venv\Scripts\python.exe -m npux.dynamic.cli serve out\pack_my\pack.json --port 8765 --plan cpu
 ```
 
@@ -261,7 +271,7 @@ Python 侧可直接用 `WeightPack`、`SegmentGraph`、`IRSegmentExecutor`、`bu
 ### ComfyUI 插件（SDXL，NPU + GPU 并行）
 
 插件位于 `comfy_plugin/ComfyUI-NPUX/`：把整个目录复制到 ComfyUI 的 `custom_nodes/` 下，
-复制 `npux_config.example.json` 为 `npux_config.json` 并填写本机路径后重启 ComfyUI。
+复制 `npux_config.example.json` 为 `npux_config.json` 并填写实际路径后重启 ComfyUI。
 prestartup 会把 136×240 动态索引转成带 skip 接线的通用 `SegmentGraph`，
 NPU 采样与 hybrid 前缀切分走 `SDXLThinRuntime` 薄适配层执行。
 
@@ -277,7 +287,7 @@ NPU 采样与 hybrid 前缀切分走 `SDXLThinRuntime` 薄适配层执行。
 
 ## 性能：NPUX 五模型实测
 
-`bench/p3_regression.py` 在本机跑五模型 CPU/NPU 回归（同进程中位，完整表见
+`bench/p3_regression.py` 在参考平台跑五模型 CPU/NPU 回归（同进程中位，完整表见
 [docs/performance.md](docs/performance.md)）：NPU 相对 CPU 参考实现快 **8.97–15.95×**。
 resnet18 2.999 ms（CPU 29.968）、mobilenetv2 1.915 ms（30.537）、bert-base 14.616 ms（202.580）、
 whisper-tiny-encoder 33.161 ms（297.506）、qwen2.5-0.5b-prefill 38.495 ms（589.207）；
@@ -290,7 +300,7 @@ NPU 输出余弦均 ≥0.999984。历史外部 runtime 对照脚本与结果已�
 .\.venv\Scripts\python.exe -m npux.coverage --types a.graph.json b.graph.json --probe bench\p1_corpus.json
 ```
 
-- `GridSample` / `NonZero` / `NonMaxSuppression` 是本机 NPU 的硬限制（vpux 无层或真值不可得），
+- `GridSample` / `NonZero` / `NonMaxSuppression` 是 NPU3720（Meteor Lake / vpux）的硬限制（无可用层或真值不可得），
   已在 `docs/coverage_gap.md` 标清，不计入分母造假。
 - 三端都不支持的算子直接报 `没有后端支持算子 X`，不静默降级。
 - 部分算子缺实现时会真实混合：Abs→Relu→Abs→Add 切成 `cpu(1) → npu(1) → cpu(1) → npu(1)`，
@@ -304,7 +314,7 @@ NPU 输出余弦均 ≥0.999984。历史外部 runtime 对照脚本与结果已�
 .\.venv\Scripts\python.exe bench\g6_matrix.py --reps 3    # G6 泛化回归矩阵（24 cells）
 .\.venv\Scripts\python.exe bench\selfcheck.py             # 快检
 .\.venv\Scripts\python.exe bench\selfcheck.py --full      # 全量自检（发布闸）
-.\.venv\Scripts\python.exe -m pytest tests                # 148 项
+.\.venv\Scripts\python.exe -m pytest tests                # 692 项收集（0 failed / 1 skipped）
 .\.venv\Scripts\python.exe bench\torch_xpu_matrix.py --fallbacks cpu --iters 5
 D:\ComfyUI_windows_portable_intel\python_embeded\python.exe bench\torch_xpu_matrix.py --fallbacks cpu,xpu --iters 5 --json docs\x6_matrix_2026-12-18.json
 D:\ComfyUI_windows_portable_intel\python_embeded\python.exe bench\x5_comfyui_npux_demo.py
@@ -329,7 +339,7 @@ comfy_plugin/
   ComfyUI-NPUX/     ComfyUI 插件：prestartup、节点、配置模板（SDXL GPU 分支走 PyTorch XPU）
 bench/              可复现脚本与结果（含 g6_matrix.py）
 docs/               usage、roadmap、goal、generalization_plan、g1–g6 验收记录、coverage_gap、performance
-tests/              148 项单测
+tests/              692 项收集（0 failed / 1 skipped）
 ```
 
 ## 已知限制
