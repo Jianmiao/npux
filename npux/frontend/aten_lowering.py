@@ -2943,6 +2943,22 @@ def _lower_elementwise_max(node, weights):
     return _lower_elementwise_minmax(node, weights, "Max")
 
 
+@register("max.default", "min.default")
+def _lower_full_reduce_maxmin(node, weights):
+    """全张量 max/min（无 dim、返回单个 0-D 张量）：ReduceMax/ReduceMin 全轴归约。
+
+    Nystromformer 的 ``torch.max(torch.sum(key, dim=-2))`` 在 torch 2.14 导出图
+    直接是单输出的 ``aten.max.default``，不是 old-style 两输出 tuple。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    opname = "ReduceMin" if _op_key(node).startswith("min") else "ReduceMax"
+    b.op(opname, [x], attrs={"keepdims": 0})
+    return b.finish()
+
+
 def _lower_elementwise_minmax(node, weights, opname):
     """torch.minimum/maximum：逐元素 Min/Max（标量另一支铺成同形状常量）。"""
     b = _Builder(node, weights)
@@ -3711,6 +3727,68 @@ def _lower_pixel_shuffle(node, weights):
     return b.finish()
 
 
+@register("im2col.default", "im2col")
+def _lower_im2col(node, weights):
+    """im2col（4D，宽度维为 1 的卷积窗）：Pad + 滑窗 Slice + Reshape。
+
+    ConvBERT 的 ``nn.Unfold(kernel=[k,1], padding=[(k-1)//2, 0])`` 导出为
+    ``aten.im2col.default``；vpux 没有 im2col 层，这里把 [N,C,H,1] 展成
+    [N,C,H]，按 kernel 逐个偏移 Slice 后沿新 kernel 维拼接，再 flatten 成
+    [N, C*kH, H_out]。只接受 kW=1 / W=1 / pW=0 / sW=1 / dW=1 的形态，
+    其余宽度方向卷积继续显式回退。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "im2col 输入")
+    if len(in_shape) != 4:
+        raise LoweringUnsupported(f"im2col 仅支持 4D，收到 {in_shape}")
+    n, c, h, w = (int(v) for v in in_shape)
+    kernel = [int(v) for v in _arg(args, node.kwargs, 1, "kernel_size")]
+    dilation = [int(v) for v in _arg(args, node.kwargs, 2, "dilation")]
+    padding = [int(v) for v in _arg(args, node.kwargs, 3, "padding")]
+    stride = [int(v) for v in _arg(args, node.kwargs, 4, "stride")]
+    if not (len(kernel) == len(dilation) == len(padding) == len(stride) == 2):
+        raise LoweringUnsupported("im2col 参数不是 2D 核")
+    kh, kw = kernel
+    dh, dw = dilation
+    ph, pw = padding
+    sh, sw = stride
+    if kw != 1 or w != 1 or pw != 0 or sw != 1 or dw != 1 or kh <= 0 or sh <= 0 or dh <= 0:
+        raise LoweringUnsupported(
+            f"im2col 仅支持宽度维为 1 的形态: kernel={kernel} pad={padding} stride={stride} dilation={dilation} W={w}"
+        )
+    oh = (h + 2 * ph - dh * (kh - 1) - 1) // sh + 1
+    if oh <= 0:
+        raise LoweringUnsupported(f"im2col 输出长度非法: H={h} k={kh} pad={ph} stride={sh}")
+    cur = _reshape_to(b, x, (n, c, h), "sq")
+    if ph:
+        begins = [0, 0, ph]
+        ends = [0, 0, ph]
+        full = begins + ends
+        pc = b.const(np.asarray(full, dtype=np.int64), "pads", dtype=np.int64)
+        fc = b.const(0.0, "fill", dtype=np.float32)
+        padded = b._tmp("pad")
+        b.op("Pad", [cur, pc, fc], padded,
+             attrs={"pads": full, "mode": "constant", "value": 0.0},
+             shape=(n, c, h + 2 * ph))
+        cur = padded
+    pieces = []
+    for i in range(kh):
+        st = i * dh
+        en = st + (oh - 1) * sh + 1
+        sl = b._tmp("sl")
+        _add_slice_op(b, cur, [st], [en], [2], [sh], output=sl, shape=(n, c, oh))
+        piece = _reshape_to(b, sl, (n, c, 1, oh), "kw")
+        pieces.append(piece)
+    stacked = pieces[0] if len(pieces) == 1 else b._tmp("cat")
+    if len(pieces) > 1:
+        b.op("Concat", pieces, stacked, attrs={"axis": 2}, shape=(n, c, kh, oh))
+    _reshape_to(b, stacked, (n, c * kh, oh), "im2col", out=b.node_name)
+    return b.finish()
+
+
 @register("unfold.default", "unfold")
 def _lower_unfold(node, weights):
     """unfold(dim, size, step)：size 次带步长切片 + 末轴 Unsqueeze + Concat。"""
@@ -3777,8 +3855,13 @@ def _lower_conv1d(node, weights):
     pad_v = _arg(args, node.kwargs, 4, "padding", 0)
     pad = int(pad_v[0]) if isinstance(pad_v, (list, tuple)) else int(pad_v)
     groups = int(_arg(args, node.kwargs, 6, "groups", 1))
-    if groups != 1 and not (groups == c and c_in == 1 and o_ch == c):
-        raise LoweringUnsupported("conv1d groups != 1 仅支持 depthwise（groups==C）暂不展开")
+    depthwise = groups == c and c_in == 1 and o_ch == c
+    grouped = groups != 1 and not depthwise
+    if grouped:
+        if groups <= 0 or c % groups or o_ch % groups or c_in != c // groups or k != 1:
+            raise LoweringUnsupported(
+                f"conv1d 分组卷积仅支持 k=1 的均匀分组: C={c} out={o_ch} c_in={c_in} k={k} groups={groups}"
+            )
 
     xin = x
     if pad:
@@ -3793,6 +3876,44 @@ def _lower_conv1d(node, weights):
     n_win = (lp - k) // stride + 1
     if n_win <= 0:
         raise LoweringUnsupported(f"conv1d 窗口算不出输出长度: L={lp} k={k} s={stride}")
+    if grouped:
+        # X42：SqueezeBERT 的分组 1x1 卷积（groups=4，weight [out, C/groups, 1]）。
+        # 按组切输入通道 → 组内 MatMul → 沿输出通道 Concat，最后加 bias。
+        cur_x = xin
+        if stride != 1:
+            cur_x = _add_slice_op(b, xin, [0], [n_win * stride], [2], [stride],
+                                  shape=(n, c, n_win))
+        c_per = c // groups
+        o_per = o_ch // groups
+        pieces = []
+        for g in range(groups):
+            xs = _add_slice_op(b, cur_x, [g * c_per], [(g + 1) * c_per], [1], [1],
+                               shape=(n, c_per, n_win))
+            tr = b._tmp("gtr")
+            b.op("Transpose", [xs], tr, attrs={"perm": [0, 2, 1]}, shape=(n, n_win, c_per))
+            wg = np.ascontiguousarray(w_arr[g * o_per:(g + 1) * o_per, :, 0].T)
+            wc = b.const(wg, "gw", dtype=np.float32)
+            mm = b._tmp("gmm")
+            b.op("MatMul", [tr, wc], mm, shape=(n, n_win, o_per))
+            mmt = b._tmp("gmmt")
+            b.op("Transpose", [mm], mmt, attrs={"perm": [0, 2, 1]}, shape=(n, o_per, n_win))
+            pieces.append(mmt)
+        acc = pieces[0] if len(pieces) == 1 else b._tmp("gcat")
+        if len(pieces) > 1:
+            b.op("Concat", pieces, acc, attrs={"axis": 1}, shape=(n, o_ch, n_win))
+        bias = _arg(args, node.kwargs, 2, "bias")
+        if bias is not None:
+            bn = _tensor_node(bias, "conv1d bias")
+            if bn.name not in weights:
+                raise LoweringUnsupported("conv1d bias 不是 lifted parameter/buffer")
+            bc = b.const(np.asarray(weights[bn.name], dtype=np.float32).reshape(1, o_ch, 1),
+                         "bias", dtype=np.float32)
+            be = _expand_to(b, bc, (1, o_ch, 1), (n, o_ch, n_win), b.out_dtype)
+            hit = b._tmp("bias")
+            b.op("Add", [acc, be], hit, shape=(n, o_ch, n_win), dtype=b.out_dtype)
+            acc = hit
+        b.op("Identity", [acc], output=b.node_name, shape=(n, o_ch, n_win), dtype=b.out_dtype)
+        return b.finish()
     if groups != 1:
         # X32：depthwise conv1d（groups==C, weight [C,1,k]）直接按 kernel 偏移拆成
         # k 次 Slice + 逐通道权重 Expand/Mul 再累加；避免 im2col 后的分组 MatMul。

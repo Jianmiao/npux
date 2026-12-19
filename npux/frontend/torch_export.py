@@ -869,6 +869,49 @@ def _resolve_lifted_const(value_node, ep):
     return None
 
 
+def _downgrade_scalar_f64_ops(ep) -> int:
+    """把「标量常量 → float64 → sqrt/算术」链降成 float32。
+
+    CTRL 的 ``np.sqrt(self.d_model_size)`` 在导出图里表现为
+    ``lift_fresh_copy(c_lifted_tensor_0) → to.dtype(float64) → sqrt → mul_/div``。
+    NPUX IR / vpux 不承载 f64，这 2-3 个标量节点会把整图切出多段 fallback。
+    这里只改标量（numel==1）且输出 dtype 为 float64 的常量链节点：把
+    ``to.dtype`` 的 dtype 参数改成 float32，并同步该节点与下游标量
+    ``sqrt`` 的 meta val dtype，让它们继续走普通 f32 标量 lowering。
+    不改任何向量/权重 dtype，也不静默截断非标量 f64 张量。
+    """
+    import torch
+
+    count = 0
+    try:
+        nodes = list(ep.graph.nodes)
+    except Exception:
+        return 0
+    for n in nodes:
+        val = n.meta.get("val") if hasattr(n, "meta") else None
+        if not isinstance(val, torch.Tensor) or val.dtype != torch.float64:
+            continue
+        if val.numel() != 1:
+            continue
+        tgt = str(getattr(n, "target", ""))
+        args = list(getattr(n, "args", ()) or ())
+        changed = False
+        if tgt in ("aten.to.dtype", "aten.to.dtype_layout", "aten._to_copy.default") and len(args) >= 2:
+            if args[1] is torch.float64:
+                args[1] = torch.float32
+                n.args = tuple(args)
+                changed = True
+        elif tgt in ("aten.sqrt.default", "aten.sqrt"):
+            src = args[0] if args else None
+            sval = src.meta.get("val") if hasattr(src, "meta") else None
+            if isinstance(sval, torch.Tensor) and sval.dtype == torch.float32:
+                changed = True
+        if changed:
+            n.meta["val"] = torch.empty(tuple(val.shape), dtype=torch.float32, device="meta")
+            count += 1
+    return count
+
+
 def _annotate_inplace_mask(ep) -> None:
     """把 ``base → select(dim, idx) → fill_(v)`` 的原地写折叠信息挂到 base 的 meta 上。
 
@@ -1903,6 +1946,12 @@ class TorchExportRunner:
         # 折叠恒等原地写，否则 linear 的权重不是 lifted parameter 会回退。
         try:
             _fold_identity_inplace_param_ops(ep)
+        except Exception:
+            pass
+        # X42：CTRL 等架构用 np.sqrt(d_model) 产生 float64 标量常量链
+        # （to(float64) → sqrt → mul_/div），vpux 不承载 f64，降成 f32 标量。
+        try:
+            _downgrade_scalar_f64_ops(ep)
         except Exception:
             pass
         # X32：Qwen3-Next GatedDeltaNet 等导出图会对视图做 copy_ 原地写

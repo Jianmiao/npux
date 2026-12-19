@@ -2603,6 +2603,72 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X42（2026-12-19）遗留文本架构第三轮 19/19 单段全 NPU
+
+**动机**：X41 后继续清理 transformers 5.5.4 遗留文本架构。统一 hidden/d_model=64、
+4 头、f16、weights `normal_(0, 0.05)`；encoder-only seq=8、2 层，Seq2Seq
+encoder seq=8 / decoder seq=6、1 层。
+
+**前端 / lowering 修复（4 架构）**：
+- **ConvBERT**：`aten_lowering.py` 新增 `@register("im2col.default", "im2col")`
+  `_lower_im2col`，支持 4D 且宽度维为 1 的 `nn.Unfold(kernel=[k,1], padding=[(k-1)//2,0])`
+  形态（展平 [N,C,H,1]→[N,C,H]，可选 Pad H，逐 kernel 偏移 Slice→Reshape→Concat→Reshape
+  [N,C*kH,H_out]）；其他形态显式 `LoweringUnsupported`。
+- **CTRL**：`torch_export.py` 新增 `_downgrade_scalar_f64_ops`（在
+  `_fold_identity_inplace_param_ops` 之后调用），仅对 `numel()==1` 且输出 float64
+  的常量链节点把 `to.dtype`/`to.dtype_layout`/`_to_copy` 的 float64 参数改为
+  float32，并同步该节点及下游标量 `sqrt` 的 meta `val`，不触碰非标量 float64。
+- **SqueezeBERT**：`aten_lowering.py` `_lower_conv1d` 新增 grouped 分支：要求均匀
+  分组且 `k==1`，按组 Slice 输入→Transpose→组权重 `w_arr[g*o_per:(g+1)*o_per,:,0].T`
+  MatMul→Transpose→Concat→加 bias；原 depthwise 与 groups=1 路径保留。
+- **Nystromformer**：`aten_lowering.py` 新增 `@register("max.default", "min.default")`
+  `_lower_full_reduce_maxmin`，直接发 `ReduceMax`/`ReduceMin` attrs
+  `{"keepdims":0}`；原 tuple 输出分支保留。config 需
+  `segment_means_seq_len=8, num_landmarks=4`。
+
+**原生直接通过（15）**：BigBird（`attention_type="original_full"`）/ I-BERT /
+MobileBERT / ReMBERT / Splinter / BioGPT / OpenAI-GPT / GPT-NeoX-Japanese /
+Megatron-BERT / MarkupLM / LUKE / LayoutLM（bbox 全 0）/ FSMT / PLBart /
+BlenderbotSmall。
+
+**结果（`bench/x42_legacy_text_sweep.py`）**：
+- `big_bird`：88 节点 / 91 ops，cos 0.9999999、maxabs 2.97e-4、rel 1.425e-3
+- `convbert`：119 / 240，0.9999999、1.89e-4、7.794e-4
+- `ibert`：121 / 137，0.9999999、2.35e-4、1.051e-3
+- `mobilebert`：125 / 148，1.0000000、5.57e-5、4.385e-4
+- `rembert`：74 / 85，0.9999998、3.31e-4、2.044e-3
+- `squeezebert`：79 / 286，0.9999998、2.58e-4、1.260e-3
+- `splinter`：75 / 86，0.9999998、2.17e-4、1.402e-3
+- `nystromformer`：262 / 265，0.9999999、2.14e-4、1.532e-3
+- `biogpt`：92 / 127，0.9999999、1.89e-4、7.340e-4
+- `ctrl`：93 / 95，0.9999999、2.00e-4、4.147e-4
+- `openai_gpt`：107 / 109，0.9999999、2.43e-4、1.064e-3
+- `gpt_neox_japanese`：160 / 180，0.9999999、3.53e-4、9.995e-4
+- `megatron_bert`：73 / 84，0.9999999、2.05e-4、8.265e-4
+- `markuplm`：294 / 510，0.9999999、3.80e-4、9.570e-4
+- `luke`：86 / 102，0.9999999、1.35e-4、7.111e-4
+- `layoutlm`：97 / 122，0.9999999、1.64e-4、8.937e-4
+- `fsmt`：128 / 142，0.9999999、2.74e-5、5.002e-4
+- `plbart`：121 / 172，0.9999999、1.79e-4、7.808e-4
+- `blenderbot_small`：114 / 165，0.9999999、1.86e-4、8.521e-4
+
+**19/19 单段全 NPU 0 回退**，`compile_errors={}`，数据落盘
+`docs/x42_legacy_text_sweep.json`；注册表 362→**366** 键。
+
+**边界记录**：
+- Pegasus-X 位置编码 `arange(type_as) * float64 标量` 导出为非标量 float64
+  常量链（12 个 fallback：clone/log/divide/negative/mul_），超出本轮标量 f64
+  降级范围，且混合段 VPUX 报 `element::Type::merge` 失败；
+- ProphetNet 266 节点 0 回退单段，但 VPUX 编译 `compile_errors[0]`
+  （`element::Type::merge` INVALID_ARGUMENT）；
+- LongT5 小配置导出 `segments=[]` 无 NPU 段；
+- Funnel/Tapas 未绑定符号形状、Longformer 数据相关 `item()` 控制流、T5
+  完整模型 VPUX 限制沿用 X41 记录。
+
+**验收**：`bench/x42_legacy_text_sweep.py` **19/19**（`docs/x42_legacy_text_sweep.json`）；
+`tests/test_xpu_x42_legacy_text.py` 19 项；全量 **554 passed**；`bench/selfcheck.py --full` **ALL GREEN 3 项**（386.5s）；注册表 **366** 键。
+报告 `docs/x42_legacy_text_sweep_2026-12-19.md`。
+
 ## X41（2026-12-19）编码器-解码器（Seq2Seq）与遗留编码器 12/12 单段全 NPU
 
 **动机**：X40 后继续扩大整模型覆盖，本轮首次把完整 encoder+decoder（含交叉注意力）
