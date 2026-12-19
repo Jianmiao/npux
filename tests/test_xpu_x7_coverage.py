@@ -294,14 +294,14 @@ def test_x7_conv_transpose_numeric():
 # 3. 负向：该回退的还得回退
 # ---------------------------------------------------------------------------
 
-def test_x7_atan_still_falls_back():
-    """X21 把 sin/cos 换成了多项式 lowering；负向样本改用仍无 lowering 的 atan。"""
-    plan = _partition(_wrap(torch.atan), (_x2(),))
+def test_x7_lgamma_still_falls_back():
+    """X21 把 sin/cos 换成了多项式 lowering、X59 又补齐了 atan；负向样本改用仍无 lowering 的 lgamma。"""
+    plan = _partition(_wrap(torch.lgamma), (_x2(),))
     assert plan.npu_nodes == []
     reasons = " ".join(
         r for seg in plan.segments if seg.kind == "fallback" for r in seg.fallback_reasons.values()
     )
-    assert "unsupported_lowering" in reasons and "atan" in reasons
+    assert "unsupported_lowering" in reasons and "lgamma" in reasons
 
 
 def test_x7_float_cast_to_bf16_still_falls_back():

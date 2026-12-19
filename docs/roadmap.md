@@ -3677,3 +3677,22 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 **边界**：SDPA GQA 仅 `enable_gqa=True` 且 kv 头整除（单 kv 头无 enable_gqa 走广播）；`dropout_p!=0` 不支持；矩形 causal 常量掩码上限 4M；flash CPU 仅主输出 0；einsum 仍限双操作数，单输入重复下标与显式输出缺失省略号拒绝；embedding_bag 仅 2D 权重 + 1D indices/offsets，`per_sample_weights` 仅 sum，辅助输出 1/2/3 未下沉，每袋掩码 IR 随袋数线性增长。
 
 报告：`docs/x58_attention_longtail_2026-12-20.md`。
+
+---
+
+## X59（2026-12-20）：归一化 / 激活 / 数学与量化长尾
+
+- 注册表新增 49 个键（**472 → 521 键**）：`softshrink`、`hardshrink`、`celu`、`relu6`；`erfc`、`exp2`、`log2`、`log10`、`trunc`、`frac`、`sinh`、`cosh`、`asinh`、`atanh`、`atan`、`asin`、`acos`、`erfinv`、`sinc`、`logaddexp`、`hypot`、`atan2`（均含 `.default` 与无重载别名）；`fake_quantize_per_tensor_affine.default` / `.tensor_qparams` 与 `fake_quantize_per_channel_affine.default`（含无 `.default` 别名）。
+- **激活长尾**：`softshrink` 用 `relu(x-λ)-relu(-x-λ)`；`hardshrink` 用 `x * sat01(|x|-λ)`；`celu` 只对负半轴做 `exp(x/alpha)` 避免 f16 溢出；`relu6` 用 `Clip(0,6)`。
+- **数学一元**：`erfc=1-erf`、`exp2=exp(x*ln2)`、`log2/log10` 复用定义域裁剪再除 `ln2/ln10`、`trunc` 正半轴 Floor + 负半轴 Ceil、`frac=x-trunc`；`sinh/cosh` 对称化 `e^|x| ± e^-|x|`、`asinh` 符号对称、`atanh=0.5*log((1+x)/(1-x))`；`atan` 对 `|x|>1` 折 `1/|x|` + 两次半角 + 11 阶 Taylor；`asin` 半角公式 `sign(x)*(π/2-2*asin(u))`（`u=sqrt((1-|x|)/2)≤0.707`，端点 ±1 精确）、`acos=π/2-asin`；`erfinv` Winitzki 初值 + 2 次基于 `erf` 的牛顿迭代；`sinc` 复用象限多项式 `sin`，`|x|` 极小区间输入平移 `+1e-3` 规避 `0/0`。
+- **数学二元**：`logaddexp=max+log1p(exp(-|a-b|))`（含广播）；`hypot=m*sqrt(1+(n/m)²)`；`atan2` 由 `y/|x| * sign(x)` 加象限/坐标轴修正（`x==0`、`x<0`、`y==0&&x<0`）。
+- **归一化**：`linalg_vector_norm` 补 `ord=+inf`（Abs+ReduceMax）与 `ord=-inf`（Abs+ReduceMin），支持 `keepdim` 与 `dim` 元组，`F.normalize(p=inf, dim=...)` 全 NPU。
+- **伪量化（QAT）**：`fake_quantize_per_tensor_affine`（标量 / tensor_qparams）和 `fake_quantize_per_channel_affine`（buffer / 内联常量 / 负 axis 归一）统一走 `q=Clip(Round(x/scale)+zp,qmin,qmax)`、`y=(q-zp)*scale`；IR `Div→Round→Add→Clip→Sub→Mul`，Round 为 nearest-even；校验 `scale>0` 与通道数。
+- **数值健壮性**：新增 `_emit_sat01` / 新版 `_emit_sign_clip`，饱和掩码先 `Clip` 到 `[-1,1]`/`[0,1]` 再乘安全增益 `5e4`（f16 直接乘 1e6 会溢出成 inf，vpux `Clip(inf)` 不可靠）；`atan2` 使用恒正分母 `|x|+[x==0]*1e-3` 规避 vpux 负分母 `Div` 异常。
+- 新增 `tests/test_xpu_x59_norm_activation_quant.py` **28 passed**（全部单段全 NPU 0 回退、0 编译错误；含 Linear→ReLU6→F.normalize(p=inf)→fake_quant 混合块）；更新旧负向样例：`test_xpu_x1_lowering.py`（erfc→special_i1）、`test_xpu_x2_runner.py`（TinyNet atan→special_i1，Island atan/relu/sinh→lgamma/relu/i0）、`test_xpu_x7_coverage.py`（atan 负向→lgamma）、`test_torch_export_poc.py`（TinyNet atan→special_i1）。
+- 真机实测（NPU3720 f16）：softshrink λ=0.5 maxabs 7.81e-4 / cos 0.9999999783；hardshrink λ=0.5 1.95e-4 / 0.9999999974；celu α=1.0 4.56e-4 / 0.9999999931；relu6 7.81e-4 / 0.9999999968；erfc 3.41e-4 / 0.9999999932；exp2 3.54e-3 / 0.9999999466；log2 4.85e-3 / 0.9999999550；log10 7.28e-4 / 0.9999999868；trunc 0 / 1.0；frac 7.81e-4 / 0.9999997209；sinh 8.67e-3 / 0.9999999690；cosh 5.30e-3 / 0.9999999766；asinh 1.53e-3 / 0.9999999583；atanh 5.40e-4 / 0.9999999562；atan 7.04e-4 / 0.9999999917；asin 1.41e-3 / 0.9999997957；acos 1.89e-3 / 0.9999999261；erfinv 2.83e-3 / 0.9999997195；sinc 2.11e-4 / 0.9999999955；logaddexp 1.12e-3 / 0.9999999359；hypot 2.98e-8 / 1.0；atan2 2.16e-3 / 0.9999999581；F.normalize(p=inf) 3.93e-4 / 0.9999999673；fake_quantize per-tensor 7.81e-4 / 0.9999999718；per-channel 4.88e-4 / 0.9999999698；QAT 混合块 9.28e-5 / 0.9999999979。
+- 回归：全量 pytest 首轮 2 failed / 871 passed / 1 skipped（`test_torch_export_poc.py` 两例仍假设 `atan` 回退）；更改为 `special_i1` 后该文件 3 passed，全量复跑 **874 项收集，873 passed / 1 skipped，exit 0**（790.77s）。
+
+**边界**：`lgamma` / `digamma` / `polygamma` / `logaddexp2` / Bessel `i0/i1` 等特殊函数仍无 lowering；`atan`/`asin`/`acos`/`erfinv`/`sinc` 为多项式或迭代近似（f16 abs 误差约 1e-3~3e-3），`atanh` 测试覆盖 `|x|≤0.9`；`linalg_vector_norm` 仅补带显式 `dim` 的 `ord=±inf`，`ord=2` 全轴无 dim 归约仍保持原有边界；`fake_quantize` 仅前向伪量化，要求 `scale>0`、合法 `qmin/qmax`、per-channel 长度与 axis 通道一致，`quantize_per_tensor`/`dequantize` 等 quantized dtype 路径未实现。
+
+报告：`docs/x59_norm_activation_quant_2026-12-20.md`。

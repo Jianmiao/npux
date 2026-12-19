@@ -87,11 +87,11 @@ def test_lowering_registry_covers_first_batch_ops():
 
 
 def test_unknown_operator_records_unsupported_lowering_and_falls_back():
-    class ErfcNet(nn.Module):
+    class I1Net(nn.Module):
         def forward(self, x):
-            return torch.erfc(x)
+            return torch.special.i1(x)
 
-    model = ErfcNet().eval()
+    model = I1Net().eval()
     x = torch.randn(2, 4)
     ep = torch.export.export(model, (x,))
     plan = partition_exported(ep)

@@ -38,7 +38,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | 能力 | 状态 |
 |---|---|
 | 原生 IR / torch.export → blob → NPU | 通；`npux.ir.Graph` 与 `torch.export` ATen 图两种前端；历史五模型回归（ONNX 清理前）计算覆盖 100% |
-| 算子类型与长尾 | PyTorch ATen lowering 注册表 **472 键**（X50–X58）；最小集 / 真实用法 / 整块结构探针均 **100%**；CPU 执行器 73 算子；If/Loop/Scan 显式拒绝 + CPU 回退（`docs/coverage_gap.md` 为旧 ONNX 口径，不代表当前覆盖率） |
+| 算子类型与长尾 | PyTorch ATen lowering 注册表 **521 键**（X50–X59）；最小集 / 真实用法 / 整块结构探针均 **100%**；CPU 执行器 73 算子；If/Loop/Scan 显式拒绝 + CPU 回退（`docs/coverage_gap.md` 为旧 ONNX 口径，不代表当前覆盖率） |
 | 原生权重加载 | `.safetensors` / `.pth` / `.gguf`；`NativeWeightSource` 直接挂载原始权重，无 `weights.bin`，NPU/CPU/XPU 共用同一份原始权重源 |
 | 双端执行 | `device="cpu" / "npu" / "auto"`；混合 plan 支持 cpu/npu 组合（原自研 OpenCL `"gpu"` 后端已删除） |
 | 通用权重包 | **WeightPack**：`pack.json + weights.bin + blobs/*.blob + ir/*.json`，与模型架构解耦；运行时不依赖 OpenVINO 等外部 runtime |
@@ -47,10 +47,10 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | SDXL + ComfyUI | SDXL 23 段整条 UNet 全 NPU；共享 5.12GB DRAM 池；界面可切换纯 GPU / NPU only / NPU+GPU 并行 |
 | 变长输入 | shape bucketing；超最大桶默认回退 CPU（可关）；Swin-T shape 链折叠通过 |
 | KV cache | llama/qwen 构造器与 WeightPack 会话支持增量解码与显式 cache 张量 |
-| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 846 项收集（0 failed / 1 skipped）为门禁 |
+| 泛化回归矩阵 | G6 历史口径 24/24 全绿（ONNX 清理前，见 `docs/g6_generalization_matrix_2026-12-18.md`）；当前回归以 `pytest tests` 874 项收集（0 failed / 1 skipped）为门禁 |
 | PyTorch 图接入 PoC | `torch.export` ATen 图自动切 NPU 子图 + PyTorch XPU/CPU 回退，TinyNet 实测 NPU→XPU→NPU cos=0.99999994（`docs/poc_torch_export_npu_2026-12-18.md`） |
 | XPU 生态接入 X1–X6 | ATen lowering 注册表 + `TorchExportRunner` 产品化（动态分桶/混合段/权重零副本）+ `torch.compile(backend="npux")` 自动接入 + ComfyUI 通用子模块节点；X6 矩阵 CPU/XPU × 四基准 × 静态/动态 **16/16** 全绿 |
-| 算子覆盖（X7–X58） | 最小集探针 82 用例 **100%** + 真实用法探针 64 用例 **100%** + 整块结构探针 12 block **100%**；ATen lowering 注册表 **472 键**；整模型扫描累计覆盖 Transformer/Decoder/MoE/SSM/视觉/音频/OCR/视频等架构，X44–X49 共 83 个架构 + X50 MobileViTV2 + X51 VideoMAE/Vivit + X52 微型 3D U-Net + X53 索引/scatter 算子组 + X54 分组卷积/MaxPool3d 膨胀 + X55 索引/scatter 长尾与 23 个真实 MoE 架构回归 + X56 卷积/池化长尾 + X57 histc/repeat_interleave 静态化与动态输出回退诊断 + X58 注意力/Transformer 长尾（真 GQA / 矩形 causal / flash CPU 变体 / einsum 省略号 / embedding_bag）均为单段全 NPU 0 回退；逐阶段明细见下文「算子覆盖演进 X7–X58」 |
+| 算子覆盖（X7–X59） | 最小集探针 82 用例 **100%** + 真实用法探针 64 用例 **100%** + 整块结构探针 12 block **100%**；ATen lowering 注册表 **521 键**；整模型扫描累计覆盖 Transformer/Decoder/MoE/SSM/视觉/音频/OCR/视频等架构，X44–X49 共 83 个架构 + X50 MobileViTV2 + X51 VideoMAE/Vivit + X52 微型 3D U-Net + X53 索引/scatter 算子组 + X54 分组卷积/MaxPool3d 膨胀 + X55 索引/scatter 长尾与 23 个真实 MoE 架构回归 + X56 卷积/池化长尾 + X57 histc/repeat_interleave 静态化与动态输出回退诊断 + X58 注意力/Transformer 长尾（真 GQA / 矩形 causal / flash CPU 变体 / einsum 省略号 / embedding_bag）+ X59 归一化/激活/数学与伪量化长尾（softshrink/hardshrink/celu/relu6、erfc/exp2/log2/log10/trunc/frac/双曲/反三角/atan2/erfinv/sinc/logaddexp/hypot、vector_norm ord=±inf、fake_quantize per-tensor/per-channel）均为单段全 NPU 0 回退；逐阶段明细见下文「算子覆盖演进 X7–X59」 |
 | blob 兼容预检 | `npux.compat.check_blob()`，按目标平台预检 `compiler/npu`；多目标平台表 `npux.targets`（3720/4000/5010/5020，`NPUX_NPU_TARGET` 可覆盖）；二代/三代离线编译 4/4 通过，实机运行时待云实例验证（`docs/n00_multi_target_2026-12-19.md`） |
 
 ### 实测结果（参考平台与软件环境）
@@ -71,7 +71,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 - 五模型 NPU 延迟（min of 7）：resnet18 3.40 ms、mobilenetv2 2.27 ms、bert 15.57 ms、
   whisper-tiny 33.73 ms、qwen2.5-0.5b prefill 39.24 ms，cos 全部 ≥0.99998。
 - G6 泛化矩阵（ONNX 清理前历史记录，`--reps 3`，62.47s）：**24/24 cells 全绿**；清理后 ONNX 入口、
-  相关资产与基准脚本已删除，当前回归以全量 pytest 846 项收集（0 failed / 1 skipped）为准。
+  相关资产与基准脚本已删除，当前回归以全量 pytest 874 项收集（0 failed / 1 skipped）为准。
 - SDXL 1080×1920，8 步（ComfyUI 0.19.3）：纯 GPU API wall 159.44 s、采样约 131 s；
   NPU+GPU 并行 API wall **134.95 s**、采样合计 **97.35 s**（稳态约 11.9 s/步），
   成图对纯 GPU PSNR 25.95 dB；10 步并行 API wall **155.56 s**、采样 117.41 s。
@@ -81,7 +81,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
   SDXL 1672 权重/5.12GB 挂载 init 4.55s（1632 权重直拷 4.48GB、40 权重转置、峰值临时 56.3MB）；
   Qwen3.5-4B GGUF（q4_k+f32）挂载子图 cos=0.99999992，NPU/XPU 共用池 maxabs=6.1e-5。
 - 多目标平台适配（N00）：新增 `npux/targets.py` 目标表（3720 MTL/ARL、4000 Lunar Lake、5010 Panther Lake、5020 Wildcat Lake），`Compiler(target=...)` / `compat.check_blob(target=...)` / `runtime_info()` / 设备打开与共享池全部去硬编码；`bench/n00_multi_target_compile.py` **4/4 目标 × 2 图全通过**（blob 兼容串 `npu=3720/4000/5010/5020` 正确、错平台被拦、QueryNetwork 正常），新增 `bench/npu_target_probe.py` 云实例诊断探针；实机只验证 3720，二代/三代为离线编译级证据，报告 `docs/n00_multi_target_2026-12-19.md`。
-- 测试：`.\.venv\Scripts\python.exe -m pytest tests -o addopts="" --disable-warnings -q` → **846 项收集：0 failed，1 skipped**。
+- 测试：`.\.venv\Scripts\python.exe -m pytest tests -o addopts="" --disable-warnings -q` → **874 项收集：0 failed，1 skipped**。
 - PyTorch 图接入 PoC：`torch.export` 抓 ATen 图，`Gemm/Relu/ReduceMean/Add` 下沉 NPU，`aten.sin` 自动回退到 PyTorch XPU（ComfyUI torch 2.13.0+xpu）或 CPU；实测 trace 为 NPU→XPU→NPU，cos=0.99999994，权重只在内存编译、不写 `weights.bin`。记录见 `docs/poc_torch_export_npu_2026-12-18.md`。
 - XPU 生态接入（X5）：`torch.compile(model, backend="npux", options={"fallback_device": "xpu"})` 在 ComfyUI embedded torch+xpu 跑通 `NPU → XPU(sin) → NPU`（cos=0.999999946，maxabs=4.12e-4，events=1，权重 host 共享、磁盘写入 0）；通用子模块 `Conv2d+ReLU` 走 NPU、cos=0.999999954。演示：`bench/x5_comfyui_npux_demo.py`。
 - XPU 生态接入（X6 矩阵）：`bench/torch_xpu_matrix.py` 在 ComfyUI embedded torch 2.13.0+xpu 跑 CPU/XPU fallback × TinyNet/TinyConvBlock/TinyResBlock/TinyDecoderBlock × 静态/动态 shape **16/16 cells 全绿**；cos 0.999999634–0.999999949，maxabs ≤0.00199，权重 host 共享/临时拷贝 0 B/磁盘写入 0 B；结果 `docs/x6_matrix_2026-12-18.json`，报告 `docs/xpu_integration_report_2026-12-18.md`。
@@ -89,9 +89,9 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
   ONNX 前端 / `.onnx` 加载分支 / Qwen3.5 ONNX 图生成链路 / 相关测试、文档与资产已移除
   （`docs/cleanup_onnx_2026-12-18.md`）；设备收敛为 CPU/NPU，SDXL 并行保留 PyTorch XPU。
 
-## 算子覆盖演进 X7–X58（每个阶段一行）
+## 算子覆盖演进 X7–X59（每个阶段一行）
 
-> 注册表规模从 X7 的 148 键增长到 X58 的 **472 键**。除另注外均为真机 NPU 数值对拍，报告见每行末列。
+> 注册表规模从 X7 的 148 键增长到 X59 的 **521 键**。除另注外均为真机 NPU 数值对拍，报告见每行末列。
 
 | 阶段 | 主题与结果 | 报告 |
 |---|---|---|
@@ -147,6 +147,7 @@ mobilenetv2 与 SDXL 的完整可复跑步骤见 [docs/usage.md](docs/usage.md)�
 | X56 | 卷积 / 池化长尾：`conv3d/conv2d/conv1d` 字符串 `same` padding（含偶核非对称、分组/膨胀组合）、`conv_transpose2d groups>1/dilation>1`、`max_pool1d/2d dilation>1`；测试 23 项全 1 段全 NPU 0 回退；注册表 446→448，全量 **790 项收集 0 failed / 1 skipped** | `docs/x56_conv_pool_longtail_2026-12-20.md` |
 | X57 | 动态输出形态静态化与诊断：`histc` 显式区间分箱下沉（含 `topk→histc` MoE 统计链）、`repeat_interleave` 编译期常量 repeats（含 buffer/标量张量/dim=None/output_size）静态推导 shape + Gather；`nonzero/masked_select/unique/bincount` 与运行时 repeats 给 `dynamic_output_shape` 显式回退诊断并进 `plan.dynamic_output_fallbacks` / `summary()`；测试 22 项；注册表 448→467，全量 **812 项收集 0 failed / 1 skipped** | `docs/x57_dynamic_output_2026-12-20.md` |
 | X58 | 注意力/Transformer 长尾：SDPA 真 GQA（`enable_gqa` + kv 头整除 → Gather 重复）、单 kv 头广播（Falcon MQA）、3D `(B,L,E)` 带 `(L,S)/(B,L,S)/bool` mask、矩形 causal、CPU flash attention 变体（仅主输出 0）、einsum `...` 省略号与广播、`embedding_bag`（sum/mean/max、padding_idx、空袋、include_last_offset、per_sample_weights、常量/运行期 offsets）；测试 34 项；注册表 467→472，全量 **846 项收集 845 passed / 1 skipped** | `docs/x58_attention_longtail_2026-12-20.md` |
+| X59 | 归一化/激活/数学与量化长尾：激活 `softshrink/hardshrink/celu/relu6`；数学一元/二元 `erfc/exp2/log2/log10/trunc/frac/双曲/反三角/atan2/erfinv/sinc/logaddexp/hypot`；`vector_norm ord=±inf`（含 `F.normalize(p=inf)`）；QAT 伪量化 `fake_quantize_per_tensor_affine`（标量 + tensor_qparams）与 `fake_quantize_per_channel_affine`（buffer/常量）；测试 28 项；注册表 472→521，全量 **874 项收集 873 passed / 1 skipped** | `docs/x59_norm_activation_quant_2026-12-20.md` |
 
 ## 通用化与产品化收尾 G1–G7（2026-12-18 全部完成）
 
@@ -182,7 +183,7 @@ cd npux
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,formats,hf]"
 .\.venv\Scripts\python.exe examples\mlp_e2e.py          # 最小端到端 + numpy 对拍
-.\.venv\Scripts\python.exe -m pytest tests               # 846 项收集（0 failed / 1 skipped）
+.\.venv\Scripts\python.exe -m pytest tests               # 874 项收集（0 failed / 1 skipped）
 ```
 
 运行时（`npux/`、`examples/`、`tests/`）不 import、不加载 OpenVINO runtime 或任何外部图推理 runtime。
@@ -321,7 +322,7 @@ NPU 输出余弦均 ≥0.999984。历史外部 runtime 对照脚本与结果已�
 .\.venv\Scripts\python.exe bench\g6_matrix.py --reps 3    # G6 泛化回归矩阵（24 cells）
 .\.venv\Scripts\python.exe bench\selfcheck.py             # 快检
 .\.venv\Scripts\python.exe bench\selfcheck.py --full      # 全量自检（发布闸）
-.\.venv\Scripts\python.exe -m pytest tests                # 846 项收集（0 failed / 1 skipped）
+.\.venv\Scripts\python.exe -m pytest tests                # 874 项收集（0 failed / 1 skipped）
 .\.venv\Scripts\python.exe bench\torch_xpu_matrix.py --fallbacks cpu --iters 5
 D:\ComfyUI_windows_portable_intel\python_embeded\python.exe bench\torch_xpu_matrix.py --fallbacks cpu,xpu --iters 5 --json docs\x6_matrix_2026-12-18.json
 D:\ComfyUI_windows_portable_intel\python_embeded\python.exe bench\x5_comfyui_npux_demo.py
@@ -346,7 +347,7 @@ comfy_plugin/
   ComfyUI-NPUX/     ComfyUI 插件：prestartup、节点、配置模板（SDXL GPU 分支走 PyTorch XPU）
 bench/              可复现脚本与结果（含 g6_matrix.py）
 docs/               usage、roadmap、goal、generalization_plan、g1–g6 验收记录、coverage_gap、performance
-tests/              846 项收集（0 failed / 1 skipped）
+tests/              874 项收集（0 failed / 1 skipped）
 ```
 
 ## 已知限制

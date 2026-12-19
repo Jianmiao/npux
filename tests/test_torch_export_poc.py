@@ -24,7 +24,7 @@ class TinyNet(nn.Module):
     def forward(self, x):
         h = torch.relu(self.fc1(x))
         y = self.fc2(h)
-        s = torch.atan(x).mean(dim=-1, keepdim=True)
+        s = torch.special.i1(x).mean(dim=-1, keepdim=True)
         return y + s
 
 
@@ -45,12 +45,12 @@ def test_partition_torch_export_plan_keeps_weights_in_memory():
     assert s0.ir_ops == ["Gemm", "Relu", "Gemm"]
     # mean 的输出是 (2,1)，bias 是 (2,4)：显式 Expand 之后再做 Add（IR 隐式广播不可靠）
     assert s1.ir_ops == ["ReduceMean", "Expand", "Add"]
-    assert sf.node_names == ["atan"]
-    assert "atan" in sf.fallback_reasons["atan"]
-    assert plan.fallback_nodes == ["atan"]
+    assert sf.node_names == ["special_i1"]
+    assert "special_i1" in sf.fallback_reasons["special_i1"]
+    assert plan.fallback_nodes == ["special_i1"]
     assert plan.npu_nodes == ["linear", "relu", "linear_1", "mean", "add"]
     assert s0.inputs == ["x"] and s0.outputs == ["linear_1"]
-    assert s1.inputs == ["atan", "linear_1"] and s1.outputs == ["add"]
+    assert s1.inputs == ["special_i1", "linear_1"] and s1.outputs == ["add"]
 
     # 权重直接来自 state_dict，只保存在 NPUX IR 的内存 dict 中，不写盘。
     total_w = sum(int(v.nbytes) for v in s0.graph.weights.values())
@@ -96,7 +96,7 @@ def test_hybrid_runner_cpu_fallback_matches_torch():
         assert tuple(out.shape) == (2, 4)
         assert [t["kind"] for t in runner.last_trace] == ["npu", "fallback", "npu"]
         assert runner.last_trace[1]["device"] == "cpu"
-        assert runner.last_trace[1]["nodes"] == ["atan"]
+        assert runner.last_trace[1]["nodes"] == ["special_i1"]
         assert set(runner.compile_ms) == {0, 2}
         assert runner.blob_bytes[0] and runner.blob_bytes[2]
 

@@ -2940,6 +2940,406 @@ def _lower_log1p(node, weights):
     return b.finish()
 
 
+@register("erfc.default", "erfc")
+def _lower_erfc(node, weights):
+    """erfc(x) = 1 − erf(x)（Erf 已有标定）。"""
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    e = b._tmp("erf")
+    b.op("Erf", [x], e)
+    one = b.const(1.0, "one")
+    b.op("Sub", [one, e], output=node.name)
+    return b.finish()
+
+
+@register("exp2.default", "exp2")
+def _lower_exp2(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    ln2 = b.const(float(np.log(2.0)), "ln2")
+    q = b._tmp("q")
+    b.op("Mul", [x, ln2], q)
+    b.op("Exp", [q], output=node.name)
+    return b.finish()
+
+
+def _emit_log_domain(b: _Builder, x: str) -> str:
+    """与 `log.default` 同口径：定义域先钳到 f16 最小正规数。"""
+    cl = b._tmp("pos")
+    b.op("Clip", [x], cl, attrs={"min": 6.103515625e-05, "max": 3.3895313892515355e38})
+    lg = b._tmp("log")
+    b.op("Log", [cl], lg)
+    return lg
+
+
+@register("log2.default", "log2")
+def _lower_log2(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    lg = _emit_log_domain(b, x)
+    ln2 = b.const(float(np.log(2.0)), "ln2")
+    b.op("Div", [lg, ln2], output=node.name)
+    return b.finish()
+
+
+@register("log10.default", "log10")
+def _lower_log10(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    lg = _emit_log_domain(b, x)
+    ln10 = b.const(float(np.log(10.0)), "ln10")
+    b.op("Div", [lg, ln10], output=node.name)
+    return b.finish()
+
+
+def _emit_trunc(b: _Builder, x: str) -> str:
+    """向零取整：正半轴 Floor、负半轴 Ceil（relu 拆符号，避免 sign 边界误差）。"""
+    pos = b._tmp("tr_pos")
+    b.op("Relu", [x], pos)
+    neg = b._tmp("tr_neg")
+    b.op("Sub", [x, pos], neg)
+    fl = b._tmp("tr_fl")
+    b.op("Floor", [pos], fl)
+    ce = b._tmp("tr_ce")
+    b.op("Ceil", [neg], ce)
+    out = b._tmp("trunc")
+    b.op("Add", [fl, ce], out)
+    return out
+
+
+@register("trunc.default", "trunc")
+def _lower_trunc(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    tr = _emit_trunc(b, x)
+    b.op("Identity", [tr], output=node.name)
+    return b.finish()
+
+
+@register("frac.default", "frac")
+def _lower_frac(node, weights):
+    """frac(x) = x − trunc(x)（保留 torch 的负数带符号小数语义）。"""
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    tr = _emit_trunc(b, x)
+    b.op("Sub", [x, tr], output=node.name)
+    return b.finish()
+
+
+def _emit_sat01(b: _Builder, v: str, big: float = 5e4) -> str:
+    """饱和 0/1 掩码：clip(clip(v, 0, 1) · BIG, 0, 1)。
+
+    先夹到 [0,1] 再做乘法，保证乘积 ≤ big 不会在 f16 上溢出成 inf
+    （vpux 的 Clip(inf) 给的不是 1，历史上会把象限/符号修正算飞）。
+    """
+    vc = b._tmp("sat_c")
+    b.op("Clip", [v], vc, attrs={"min": 0.0, "max": 1.0})
+    bi = b.const(big, "sat_big")
+    sc = b._tmp("sat_sc")
+    b.op("Mul", [vc, bi], sc)
+    m = b._tmp("sat_m")
+    b.op("Clip", [sc], m, attrs={"min": 0.0, "max": 1.0})
+    return m
+
+
+def _emit_sign_clip(b: _Builder, x: str, big: float = 5e4) -> str:
+    """快速 sign：clip(clip(x, -1, 1)·BIG, -1, 1)，|x|≥2e-5 时精确 ±1。"""
+    xc = b._tmp("sign_xc")
+    b.op("Clip", [x], xc, attrs={"min": -1.0, "max": 1.0})
+    bi = b.const(big, "sign_big")
+    sc = b._tmp("sign_sc")
+    b.op("Mul", [xc, bi], sc)
+    sg = b._tmp("sign")
+    b.op("Clip", [sc], sg, attrs={"min": -1.0, "max": 1.0})
+    return sg
+
+
+@register("sinh.default", "sinh")
+def _lower_sinh(node, weights):
+    """sinh(x) = sign(x)·(e^|x| − e^−|x|)/2（对称化，避免正负指数抵消）。"""
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    ax = b._tmp("ax")
+    b.op("Abs", [x], ax)
+    ep = b._tmp("ep")
+    b.op("Exp", [ax], ep)
+    ng = b._tmp("ng")
+    b.op("Neg", [ax], ng)
+    en = b._tmp("en")
+    b.op("Exp", [ng], en)
+    d = b._tmp("d")
+    b.op("Sub", [ep, en], d)
+    half = b.const(0.5, "half")
+    h = b._tmp("h")
+    b.op("Mul", [d, half], h)
+    s = _emit_sign_clip(b, x)
+    b.op("Mul", [s, h], output=node.name)
+    return b.finish()
+
+
+@register("cosh.default", "cosh")
+def _lower_cosh(node, weights):
+    """cosh(x) = (e^|x| + e^−|x|)/2。"""
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    ax = b._tmp("ax")
+    b.op("Abs", [x], ax)
+    ep = b._tmp("ep")
+    b.op("Exp", [ax], ep)
+    ng = b._tmp("ng")
+    b.op("Neg", [ax], ng)
+    en = b._tmp("en")
+    b.op("Exp", [ng], en)
+    s = b._tmp("s")
+    b.op("Add", [ep, en], s)
+    half = b.const(0.5, "half")
+    b.op("Mul", [s, half], output=node.name)
+    return b.finish()
+
+
+@register("asinh.default", "asinh")
+def _lower_asinh(node, weights):
+    """asinh(x) = sign(x)·log(|x| + sqrt(x² + 1))。"""
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    ax = b._tmp("ax")
+    b.op("Abs", [x], ax)
+    sq = b._tmp("sq")
+    b.op("Mul", [ax, ax], sq)
+    one = b.const(1.0, "one")
+    ad = b._tmp("ad")
+    b.op("Add", [sq, one], ad)
+    rt = b._tmp("rt")
+    b.op("Sqrt", [ad], rt)
+    sm = b._tmp("sm")
+    b.op("Add", [ax, rt], sm)
+    lg = b._tmp("lg")
+    b.op("Log", [sm], lg)
+    s = _emit_sign_clip(b, x)
+    b.op("Mul", [s, lg], output=node.name)
+    return b.finish()
+
+
+@register("atanh.default", "atanh")
+def _lower_atanh(node, weights):
+    """atanh(x) = 0.5·(log(1+x) − log(1−x))，定义域 |x|<1。"""
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    one = b.const(1.0, "one")
+    num = b._tmp("num")
+    b.op("Add", [one, x], num)
+    den = b._tmp("den")
+    b.op("Sub", [one, x], den)
+    ln = b._tmp("ln")
+    b.op("Log", [num], ln)
+    ld = b._tmp("ld")
+    b.op("Log", [den], ld)
+    df = b._tmp("df")
+    b.op("Sub", [ln, ld], df)
+    half = b.const(0.5, "half")
+    b.op("Mul", [df, half], output=node.name)
+    return b.finish()
+
+
+def _emit_atan(b: _Builder, x: str) -> str:
+    """atan(x)：|x|>1 折到 1/|x|，再用两次半角把自变量压进 |u|≤tan(π/16)。
+
+    atan(u) = 2·atan(u / (1 + sqrt(1+u²)))，两次后 |u₂|≤0.199；
+    Taylor 到 u¹¹ 的截断误差 < 1e-11，后续每步只用 Sqrt/Mul/Add/Sub/Div。
+    """
+    ax = b._tmp("atan_ax")
+    b.op("Abs", [x], ax)
+    one = b.const(1.0, "one")
+    mx = b._tmp("atan_mx")
+    b.op("Max", [ax, one], mx)
+    inv = b._tmp("atan_inv")
+    b.op("Reciprocal", [mx], inv)
+    u = b._tmp("atan_u")
+    b.op("Min", [ax, inv], u)
+    for tag in ("1", "2"):
+        uu = b._tmp(f"atan_sq{tag}")
+        b.op("Mul", [u, u], uu)
+        ad = b._tmp(f"atan_ad{tag}")
+        b.op("Add", [uu, one], ad)
+        rt = b._tmp(f"atan_rt{tag}")
+        b.op("Sqrt", [ad], rt)
+        dn = b._tmp(f"atan_dn{tag}")
+        b.op("Add", [rt, one], dn)
+        un = b._tmp(f"atan_h{tag}")
+        b.op("Div", [u, dn], un)
+        u = un
+    z2 = b._tmp("atan_z2")
+    b.op("Mul", [u, u], z2)
+    coefs = (-1.0 / 11.0, 1.0 / 9.0, -1.0 / 7.0, 1.0 / 5.0, -1.0 / 3.0, 1.0)
+    cur = b.const(coefs[0], "atan_c5")
+    for i, c in enumerate(coefs[1:]):
+        pr = b._tmp(f"atan_p{i}")
+        b.op("Mul", [cur, z2], pr)
+        add = b._tmp(f"atan_a{i}")
+        b.op("Add", [pr, b.const(c, f"atan_c{i}")], add)
+        cur = add
+    uq = b._tmp("atan_uq")
+    b.op("Mul", [u, cur], uq)
+    four = b.const(4.0, "four")
+    au = b._tmp("atan_au")
+    b.op("Mul", [uq, four], au)
+    # |x|>1 时 atan(|x|) = π/2 − atan(1/|x|)
+    dm = b._tmp("atan_dm")
+    b.op("Sub", [ax, one], dm)
+    m = _emit_sat01(b, dm)
+    two = b.const(2.0, "two")
+    tm = b._tmp("atan_2m")
+    b.op("Mul", [m, two], tm)
+    o2m = b._tmp("atan_o2m")
+    b.op("Sub", [one, tm], o2m)
+    p1 = b._tmp("atan_p1")
+    b.op("Mul", [au, o2m], p1)
+    s = _emit_sign_clip(b, x)
+    # 直接对带符号输入求：先用 |x| 求角度，再乘 sign(x)
+    pi2 = b.const(float(np.pi / 2.0), "pi2")
+    pm = b._tmp("atan_pm")
+    b.op("Mul", [m, pi2], pm)
+    ang = b._tmp("atan_ang")
+    b.op("Add", [p1, pm], ang)
+    out = b._tmp("atan_out")
+    b.op("Mul", [s, ang], out)
+    return out
+
+
+@register("atan.default", "atan")
+def _lower_atan(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    out = _emit_atan(b, x)
+    b.op("Identity", [out], output=node.name)
+    return b.finish()
+
+
+def _emit_asin(b: _Builder, x: str) -> str:
+    """asin(x) = sign(x)·(π/2 − 2·asin(u))，u = sqrt((1−|x|)/2) ≤ 0.707。
+
+    用半角公式避开 x→±1 时 sqrt(1−x²) 的微小下限：u²≤0.5，
+    1−u²∈[0.5,1] 永远不会触发 f16 Clip 下限，端点 ±1 给精确 ±π/2。
+    """
+    one = b.const(1.0, "one")
+    absx = b._tmp("as_abs")
+    b.op("Abs", [x], absx)
+    ax = b._tmp("as_ax")
+    b.op("Clip", [absx], ax, attrs={"min": 0.0, "max": 1.0})
+    dm = b._tmp("as_dm")
+    b.op("Sub", [one, ax], dm)
+    hd = b._tmp("as_hd")
+    b.op("Mul", [dm, b.const(0.5, "half")], hd)
+    u = b._tmp("as_u")
+    b.op("Sqrt", [hd], u)
+    u2 = b._tmp("as_u2")
+    b.op("Mul", [u, u], u2)
+    den0 = b._tmp("as_den0")
+    b.op("Sub", [one, u2], den0)
+    den = b._tmp("as_den")
+    b.op("Clip", [den0], den, attrs={"min": 0.25, "max": 1.0})
+    sq = b._tmp("as_sq")
+    b.op("Sqrt", [den], sq)
+    ratio = b._tmp("as_ratio")
+    b.op("Div", [u, sq], ratio)
+    au = _emit_atan(b, ratio)
+    ac = b._tmp("as_ac")
+    b.op("Mul", [au, b.const(2.0, "two")], ac)
+    pi2 = b.const(float(np.pi / 2.0), "pi2")
+    aa = b._tmp("as_ax_ang")
+    b.op("Sub", [pi2, ac], aa)
+    s = _emit_sign_clip(b, x)
+    out = b._tmp("as_out")
+    b.op("Mul", [s, aa], out)
+    return out
+
+
+@register("asin.default", "asin")
+def _lower_asin(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    out = _emit_asin(b, x)
+    b.op("Identity", [out], output=node.name)
+    return b.finish()
+
+
+@register("acos.default", "acos")
+def _lower_acos(node, weights):
+    """acos(x) = π/2 − asin(x)。"""
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    asn = _emit_asin(b, x)
+    pi2 = b.const(float(np.pi / 2.0), "pi2")
+    b.op("Sub", [pi2, asn], output=node.name)
+    return b.finish()
+
+
+@register("erfinv.default", "erfinv")
+def _lower_erfinv(node, weights):
+    """erfinv：Winitzki 初值 + 2 步 erf 牛顿迭代。
+
+    定义域 (-1,1)；f16 下 1 附近离散粒度是 0.0005，先把输入夹到 ±0.999，
+    避免 log(0) / 指数溢出。典型区间 |x|≤0.99 精度远高于 f16 分辨率。
+    """
+    b = _Builder(node, weights)
+    x_raw = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    x = b._tmp("xc")
+    b.op("Clip", [x_raw], x, attrs={"min": -0.999, "max": 0.999})
+    one = b.const(1.0, "one")
+    x2 = b._tmp("x2")
+    b.op("Mul", [x, x], x2)
+    om = b._tmp("om")
+    b.op("Sub", [one, x2], om)
+    ln = b._tmp("ln")
+    b.op("Log", [om], ln)
+    a = 0.147
+    pi = float(np.pi)
+    c0 = float(2.0 / (pi * a))
+    # t1 = c0 + ln/2
+    half_ln = b._tmp("hln")
+    b.op("Mul", [ln, b.const(0.5, "half")], half_ln)
+    t1 = b._tmp("t1")
+    b.op("Add", [b.const(c0, "c0"), half_ln], t1)
+    t2 = b._tmp("t2")
+    b.op("Div", [ln, b.const(a, "a")], t2)
+    t1s = b._tmp("t1s")
+    b.op("Mul", [t1, t1], t1s)
+    rad = b._tmp("rad")
+    b.op("Sub", [t1s, t2], rad)
+    radc = b._tmp("radc")
+    b.op("Clip", [rad], radc, attrs={"min": 0.0, "max": 1e6})
+    rt = b._tmp("rt")
+    b.op("Sqrt", [radc], rt)
+    u = b._tmp("u")
+    b.op("Sub", [rt, t1], u)
+    uc = b._tmp("uc")
+    b.op("Clip", [u], uc, attrs={"min": 0.0, "max": 1e6})
+    um = b._tmp("um")
+    b.op("Sqrt", [uc], um)
+    s = _emit_sign_clip(b, x)
+    x0 = b._tmp("x0")
+    b.op("Mul", [s, um], x0)
+    k = float(np.sqrt(pi) / 2.0)
+    for it in range(2):
+        er = b._tmp(f"er{it}")
+        b.op("Erf", [x0], er)
+        df = b._tmp(f"df{it}")
+        b.op("Sub", [er, x], df)
+        sq = b._tmp(f"sq{it}")
+        b.op("Mul", [x0, x0], sq)
+        ex = b._tmp(f"ex{it}")
+        b.op("Exp", [sq], ex)
+        fac = b._tmp(f"fac{it}")
+        b.op("Mul", [df, b.const(k, "sqpi2")], fac)
+        st = b._tmp(f"st{it}")
+        b.op("Mul", [fac, ex], st)
+        nx = b._tmp(f"nx{it}")
+        b.op("Sub", [x0, st], nx)
+        x0 = nx
+    b.op("Identity", [x0], output=node.name)
+    return b.finish()
+
+
 @register("pow.Tensor_Scalar", "pow.Tensor_Tensor", "pow.Scalar", "pow.default")
 def _lower_pow(node, weights):
     b = _Builder(node, weights)
@@ -3019,6 +3419,88 @@ def _lower_hardtanh(node, weights):
     return b.finish()
 
 
+@register("softshrink.default", "softshrink")
+def _lower_softshrink(node, weights):
+    """softshrink(x) = relu(x - λ) - relu(-x - λ)，纯 Relu/Sub/Add，无掩码近似。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    lambd = float(_arg(args, node.kwargs, 1, "lambd", 0.5))
+    if lambd < 0.0:
+        raise LoweringUnsupported(f"softshrink lambd={lambd} < 0")
+    lc = b.const(lambd, "lambd")
+    xp = b._tmp("xp")
+    b.op("Sub", [x, lc], xp)
+    rp = b._tmp("rp")
+    b.op("Relu", [xp], rp)
+    nx = b._tmp("nx")
+    b.op("Neg", [x], nx)
+    xn = b._tmp("xn")
+    b.op("Sub", [nx, lc], xn)
+    rn = b._tmp("rn")
+    b.op("Relu", [xn], rn)
+    b.op("Sub", [rp, rn], output=node.name)
+    return b.finish()
+
+
+@register("hardshrink.default", "hardshrink")
+def _lower_hardshrink(node, weights):
+    """hardshrink(x) = x·[|x| > λ]：算术门控，不在区间内恒 0。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    lambd = float(_arg(args, node.kwargs, 1, "lambd", 0.5))
+    if lambd < 0.0:
+        raise LoweringUnsupported(f"hardshrink lambd={lambd} < 0")
+    ax = b._tmp("ax")
+    b.op("Abs", [x], ax)
+    lc = b.const(lambd, "lambd")
+    d = b._tmp("d")
+    b.op("Sub", [ax, lc], d)
+    m = _emit_sat01(b, d)
+    b.op("Mul", [x, m], output=node.name)
+    return b.finish()
+
+
+@register("celu.default", "celu")
+def _lower_celu(node, weights):
+    """celu(x) = relu(x) + α·(exp(min(x,0)/α) − 1)。
+
+    只对负半轴做 exp，指数自变量恒 ≤0，f16 下不会溢出（x>0 时 relu 直接
+    给 x，负半轴修正项恰好为 0）。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    alpha = float(_arg(args, node.kwargs, 1, "alpha", 1.0))
+    if alpha == 0.0:
+        raise LoweringUnsupported("celu alpha=0 无定义")
+    pos = b._tmp("pos")
+    b.op("Relu", [x], pos)
+    neg = b._tmp("neg")
+    b.op("Sub", [x, pos], neg)
+    ac = b.const(alpha, "alpha")
+    q = b._tmp("q")
+    b.op("Div", [neg, ac], q)
+    e = b._tmp("exp")
+    b.op("Exp", [q], e)
+    one = b.const(1.0, "one")
+    em1 = b._tmp("em1")
+    b.op("Sub", [e, one], em1)
+    corr = b._tmp("corr")
+    b.op("Mul", [em1, ac], corr)
+    b.op("Add", [pos, corr], output=node.name)
+    return b.finish()
+
+
+@register("relu6.default", "relu6")
+def _lower_relu6(node, weights):
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b.op("Clip", [x], attrs={"min": 0.0, "max": 6.0})
+    return b.finish()
+
+
 @register("dropout.default", "dropout", "feature_dropout.default")
 def _lower_dropout(node, weights):
     b = _Builder(node, weights)
@@ -3079,6 +3561,148 @@ def _lower_lerp(node, weights):
     m = b._tmp("wdiff")
     b.op("Mul", [w, d], m)
     b.op("Add", [s, m], node.name)
+    return b.finish()
+
+
+@register("logaddexp.default", "logaddexp")
+def _lower_logaddexp(node, weights):
+    """logaddexp(a,b) = max(a,b) + log1p(exp(−|a−b|))（稳定形式）。"""
+    b = _Builder(node, weights)
+    args = node.args
+    a_val = _arg(args, node.kwargs, 0, "self")
+    c_val = _arg(args, node.kwargs, 1, "other")
+    a = _operand(b, a_val, "a")
+    c = _operand(b, c_val, "b")
+    try:
+        a, c = _broadcast_pair(b, a, _arg_shape(a_val, "logaddexp a"), c,
+                               _arg_shape(c_val, "logaddexp b"))
+    except LoweringUnsupported:
+        pass
+    mx = b._tmp("mx")
+    b.op("Max", [a, c], mx)
+    d = b._tmp("d")
+    b.op("Sub", [a, c], d)
+    ad = b._tmp("ad")
+    b.op("Abs", [d], ad)
+    ng = b._tmp("ng")
+    b.op("Neg", [ad], ng)
+    ex = b._tmp("ex")
+    b.op("Exp", [ng], ex)
+    one = b.const(1.0, "one")
+    add1 = b._tmp("add1")
+    b.op("Add", [ex, one], add1)
+    lg = b._tmp("lg")
+    b.op("Log", [add1], lg)
+    b.op("Add", [mx, lg], output=node.name)
+    return b.finish()
+
+
+@register("hypot.default", "hypot")
+def _lower_hypot(node, weights):
+    """hypot(a,b) = m·sqrt(1+(n/m)²)，m=max(|a|,|b|)、n=min，避免平方溢出。"""
+    b = _Builder(node, weights)
+    args = node.args
+    a_val = _arg(args, node.kwargs, 0, "self")
+    c_val = _arg(args, node.kwargs, 1, "other")
+    a = _operand(b, a_val, "a")
+    c = _operand(b, c_val, "b")
+    try:
+        a, c = _broadcast_pair(b, a, _arg_shape(a_val, "hypot a"), c,
+                               _arg_shape(c_val, "hypot b"))
+    except LoweringUnsupported:
+        pass
+    aa = b._tmp("aa")
+    b.op("Abs", [a], aa)
+    bb = b._tmp("bb")
+    b.op("Abs", [c], bb)
+    m = b._tmp("m")
+    b.op("Max", [aa, bb], m)
+    n = b._tmp("n")
+    b.op("Min", [aa, bb], n)
+    eps = b.const(1e-4, "eps")
+    den = b._tmp("den")
+    b.op("Max", [m, eps], den)
+    r = b._tmp("r")
+    b.op("Div", [n, den], r)
+    r2 = b._tmp("r2")
+    b.op("Mul", [r, r], r2)
+    one = b.const(1.0, "one")
+    ad = b._tmp("ad")
+    b.op("Add", [r2, one], ad)
+    sq = b._tmp("sq")
+    b.op("Sqrt", [ad], sq)
+    b.op("Mul", [m, sq], output=node.name)
+    return b.finish()
+
+
+@register("atan2.default", "atan2")
+def _lower_atan2(node, weights):
+    """atan2(y,x)：atan(y/x) + π·[x<0]·sign(y) + π·[x<0]·[y=0]。
+
+    x=0 时把分母替换成小正数 1e-3，让 atan(y/1e-3) 给 ±π/2（误差 <1e-3 rad）；
+    其余象限用饱和掩码修正。阈值外的极小值按掩码平滑过渡，绝对误差有限。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    y_val = _arg(args, node.kwargs, 0, "self")
+    x_val = _arg(args, node.kwargs, 1, "other")
+    y = _operand(b, y_val, "y")
+    x = _operand(b, x_val, "x")
+    try:
+        y, x = _broadcast_pair(b, y, _arg_shape(y_val, "atan2 y"), x,
+                               _arg_shape(x_val, "atan2 x"))
+    except LoweringUnsupported:
+        pass
+    ax = b._tmp("ax")
+    b.op("Abs", [x], ax)
+    ay = b._tmp("ay")
+    b.op("Abs", [y], ay)
+    caz = _emit_sat01(b, ax)
+    one = b.const(1.0, "one")
+    m_zero = b._tmp("m_zero")
+    b.op("Sub", [one, caz], m_zero)
+    tiny = b.const(1e-3, "tiny")
+    mz = b._tmp("mz")
+    b.op("Mul", [m_zero, tiny], mz)
+    xs = b._tmp("xs")
+    b.op("Add", [ax, mz], xs)
+    # 分母恒为正（|x| + [x==0]·1e-3）；实测 vpux 对「负分母」的 Divide 结果会飞
+    # （-3 / -4 被算成 -30000），改成 y/|x| 再乘 sign(x)，并把 x=0 单独补 ±π/2。
+    sx = _emit_sign_clip(b, x)
+    rpos = b._tmp("rpos")
+    b.op("Div", [y, xs], rpos)
+    ratio = b._tmp("ratio")
+    b.op("Mul", [rpos, sx], ratio)
+    at = _emit_atan(b, ratio)
+    sy = _emit_sign_clip(b, y)
+    pi_c = b.const(float(np.pi), "pi")
+    pi2_c = b.const(float(np.pi / 2.0), "pi2")
+    # x < 0 象限修正
+    nx = b._tmp("nx")
+    b.op("Neg", [x], nx)
+    m_negx = _emit_sat01(b, nx)
+    c1 = b._tmp("c1")
+    b.op("Mul", [m_negx, sy], c1)
+    c2 = b._tmp("c2")
+    b.op("Mul", [c1, pi_c], c2)
+    # x==0 → sign(y)·π/2
+    z1 = b._tmp("z1")
+    b.op("Mul", [m_zero, sy], z1)
+    z2 = b._tmp("z2")
+    b.op("Mul", [z1, pi2_c], z2)
+    # y == 0 且 x < 0 → +π
+    cay = _emit_sat01(b, ay)
+    m_yz = b._tmp("m_yz")
+    b.op("Sub", [one, cay], m_yz)
+    c3 = b._tmp("c3")
+    b.op("Mul", [m_negx, m_yz], c3)
+    c4 = b._tmp("c4")
+    b.op("Mul", [c3, pi_c], c4)
+    s0 = b._tmp("s0")
+    b.op("Add", [at, c2], s0)
+    s1 = b._tmp("s1")
+    b.op("Add", [s0, z2], s1)
+    b.op("Add", [s1, c4], output=node.name)
     return b.finish()
 
 
@@ -3159,6 +3783,20 @@ def _lower_vector_norm(node, weights):
     args = node.args
     x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
     ordv = _arg(args, node.kwargs, 1, "ord", 2)
+    # X59：ord=±inf → 绝对值 ReduceMax/ReduceMin（F.normalize p=inf 依赖）
+    if np.isinf(float(ordv)):
+        dims_i = _arg(args, node.kwargs, 2, "dim")
+        keep_i = bool(_arg(args, node.kwargs, 3, "keepdim", False))
+        attrs_i: dict = {"keepdims": int(keep_i)}
+        if dims_i is not None:
+            dli = _dims(dims_i, "norm dim")
+            if dli:
+                attrs_i["axes"] = dli
+        abi = b._tmp("abs")
+        b.op("Abs", [x], output=abi, shape=_arg_shape(_arg(args, node.kwargs, 0, "self"), "norm x"))
+        red = "ReduceMax" if float(ordv) > 0 else "ReduceMin"
+        b.op(red, [abi], attrs=attrs_i)
+        return b.finish()
     if float(ordv) == 1.0:
         # X13：ord=1 走 |x| 的 ReduceSum（Abs/ReduceSum 都已标定）
         dims1 = _arg(args, node.kwargs, 2, "dim")
@@ -8289,53 +8927,60 @@ def _quad_mask(b: _Builder, q: str, c: int, tag: str) -> str:
     return m
 
 
+def _emit_trig(b: _Builder, x: str, which: str, out: str | None = None) -> str:
+    """象限归约 + 偶次多项式求 sin/cos；返回输出节点名。"""
+    kp = b._tmp("kp")
+    b.op("Mul", [x, b.const(np.float32(2.0 / np.pi), "inv_halfpi")], output=kp)
+    ks = b._tmp("ks")
+    b.op("Add", [kp, b.const(np.float32(0.5), "half")], output=ks)
+    k = b._tmp("k")
+    b.op("Floor", [ks], output=k)
+    kh = b._tmp("kh")
+    b.op("Mul", [k, b.const(np.float32(np.pi / 2.0), "halfpi")], output=kh)
+    r = b._tmp("r")
+    b.op("Sub", [x, kh], output=r)
+    r2 = b._tmp("r2")
+    b.op("Mul", [r, r], output=r2)
+    # q = k - 4*floor(k/4)
+    kq = b._tmp("kq")
+    b.op("Mul", [k, b.const(np.float32(0.25), "qtr")], output=kq)
+    kf = b._tmp("kf")
+    b.op("Floor", [kq], output=kf)
+    k4 = b._tmp("k4")
+    b.op("Mul", [kf, b.const(np.float32(4.0), "four")], output=k4)
+    q = b._tmp("q")
+    b.op("Sub", [k, k4], output=q)
+    m0 = _quad_mask(b, q, 0, "m0")
+    m1 = _quad_mask(b, q, 1, "m1")
+    m2 = _quad_mask(b, q, 2, "m2")
+    m3 = _quad_mask(b, q, 3, "m3")
+    qa = b._tmp("qa")
+    b.op("Sub", [m0, m2], output=qa)
+    qb = b._tmp("qb")
+    b.op("Sub", [m1, m3], output=qb)
+    s_even = _trig_poly(b, r2, _TRIG_SIN_COEF, "s")
+    s_val = b._tmp("sv")
+    b.op("Mul", [s_even, r], output=s_val)
+    c_val = _trig_poly(b, r2, _TRIG_COS_COEF, "c")
+    t1 = b._tmp("t1")
+    t2 = b._tmp("t2")
+    dst = out or b._tmp("trig")
+    if which == "sin":
+        b.op("Mul", [qa, s_val], output=t1)
+        b.op("Mul", [qb, c_val], output=t2)
+        b.op("Add", [t1, t2], output=dst)
+    else:
+        b.op("Mul", [qa, c_val], output=t1)
+        b.op("Mul", [qb, s_val], output=t2)
+        b.op("Sub", [t1, t2], output=dst)
+    return dst
+
+
 def _lower_trig(which: str):
     def fn(node, weights):
         b = _Builder(node, weights)
         x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
-        kp = b._tmp("kp")
-        b.op("Mul", [x, b.const(np.float32(2.0 / np.pi), "inv_halfpi")], output=kp)
-        ks = b._tmp("ks")
-        b.op("Add", [kp, b.const(np.float32(0.5), "half")], output=ks)
-        k = b._tmp("k")
-        b.op("Floor", [ks], output=k)
-        kh = b._tmp("kh")
-        b.op("Mul", [k, b.const(np.float32(np.pi / 2.0), "halfpi")], output=kh)
-        r = b._tmp("r")
-        b.op("Sub", [x, kh], output=r)
-        r2 = b._tmp("r2")
-        b.op("Mul", [r, r], output=r2)
-        # q = k - 4*floor(k/4)
-        kq = b._tmp("kq")
-        b.op("Mul", [k, b.const(np.float32(0.25), "qtr")], output=kq)
-        kf = b._tmp("kf")
-        b.op("Floor", [kq], output=kf)
-        k4 = b._tmp("k4")
-        b.op("Mul", [kf, b.const(np.float32(4.0), "four")], output=k4)
-        q = b._tmp("q")
-        b.op("Sub", [k, k4], output=q)
-        m0 = _quad_mask(b, q, 0, "m0")
-        m1 = _quad_mask(b, q, 1, "m1")
-        m2 = _quad_mask(b, q, 2, "m2")
-        m3 = _quad_mask(b, q, 3, "m3")
-        qa = b._tmp("qa")
-        b.op("Sub", [m0, m2], output=qa)
-        qb = b._tmp("qb")
-        b.op("Sub", [m1, m3], output=qb)
-        s_even = _trig_poly(b, r2, _TRIG_SIN_COEF, "s")
-        s_val = b._tmp("sv")
-        b.op("Mul", [s_even, r], output=s_val)
-        c_val = _trig_poly(b, r2, _TRIG_COS_COEF, "c")
-        t1 = b._tmp("t1")
-        t2 = b._tmp("t2")
-        if which == "sin":
-            b.op("Mul", [qa, s_val], output=t1)
-            b.op("Mul", [qb, c_val], output=t2)
-            b.op("Add", [t1, t2], output=b.node_name)
-        else:
-            b.op("Mul", [qa, c_val], output=t1)
-            b.op("Mul", [qb, s_val], output=t2)
-            b.op("Sub", [t1, t2], output=b.node_name)
+        _emit_trig(b, x, which, out=b.node_name)
         return b.finish()
     return fn
 
@@ -8344,3 +8989,142 @@ _REGISTRY["sin.default"] = _lower_trig("sin")
 _REGISTRY["sin"] = _REGISTRY["sin.default"]
 _REGISTRY["cos.default"] = _lower_trig("cos")
 _REGISTRY["cos"] = _REGISTRY["cos.default"]
+
+
+@register("sinc.default", "sinc")
+def _lower_sinc(node, weights):
+    """归一化 sinc(x) = sin(πx)/(πx)，sinc(0)=1。
+
+    零点附近用算术掩码把分母 x 换成 1，避免 0/0 产生 NaN 污染；sin 复用
+    X21 的象限多项式。|x|>1e-6 时走正常分支，|x|≤1e-6 输出 1。
+    """
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    b = _Builder(node, weights)
+    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
+    ax = b._tmp("ax")
+    b.op("Abs", [x], ax)
+    caz = _emit_sat01(b, ax)
+    one = b.const(1.0, "one")
+    m_zero = b._tmp("m_zero")
+    b.op("Sub", [one, caz], m_zero)
+    # 零点附近把 x 平移 1e-3（该处 sinc≈1）；避免分母 0 产生 NaN，
+    # 且平滑掩码在极小区间只引入 O(1e-6) 误差。
+    tiny = b.const(1e-3, "tiny")
+    add = b._tmp("add")
+    b.op("Mul", [m_zero, tiny], add)
+    xs = b._tmp("xs")
+    b.op("Add", [x, add], xs)
+    pi_c = b.const(float(np.pi), "pi")
+    pix = b._tmp("pix")
+    b.op("Mul", [xs, pi_c], pix)
+    sp = _emit_trig(b, pix, "sin")
+    b.op("Div", [sp, pix], output=node.name)
+    return b.finish()
+
+
+# ---- X59：伪量化（QAT fake quantize，输出仍为浮点） ----
+
+def _const_param_array(val, weights, what: str) -> np.ndarray:
+    """读取量化参数（scale/zero_point）的静态常量数组：标量/缓冲区/常量节点均可。"""
+    if isinstance(val, (list, tuple, np.ndarray)):
+        return np.asarray(val)
+    cur = val
+    for _ in range(8):
+        if not _is_node(cur):
+            break
+        arr = weights.get(cur.name)
+        if arr is not None:
+            return np.asarray(arr)
+        nxt = cur.args[0] if cur.args else None
+        if not _is_node(nxt):
+            break
+        cur = nxt
+    if hasattr(val, "detach") and hasattr(val, "shape"):
+        return val.detach().cpu().numpy()
+    raise LoweringUnsupported(f"{what} 不是静态量化参数: {type(val).__name__}")
+
+
+def _emit_fake_quant(b: _Builder, x: str, scale: str, zp: str,
+                     qmin: int, qmax: int) -> None:
+    """q = clip(round_even(x/scale) + zp, qmin, qmax); y = (q − zp)·scale。"""
+    if qmax <= qmin:
+        raise LoweringUnsupported(f"fake_quantize 量化范围非法: [{qmin}, {qmax}]")
+    dv = b._tmp("fq_div")
+    b.op("Div", [x, scale], dv)
+    rd = b._tmp("fq_round")
+    b.op("Round", [dv], rd)
+    ad = b._tmp("fq_add")
+    b.op("Add", [rd, zp], ad)
+    cl = b._tmp("fq_clip")
+    b.op("Clip", [ad], cl, attrs={"min": float(qmin), "max": float(qmax)})
+    sb = b._tmp("fq_sub")
+    b.op("Sub", [cl, zp], sb)
+    b.op("Mul", [sb, scale], output=b.node_name)
+
+
+@register("fake_quantize_per_tensor_affine.default",
+          "fake_quantize_per_tensor_affine.tensor_qparams",
+          "fake_quantize_per_tensor_affine")
+def _lower_fake_quant_per_tensor(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "x")
+    key = _op_key(node)
+    scale_v = _arg(args, node.kwargs, 1, "scale")
+    zp_v = _arg(args, node.kwargs, 2, "zero_point")
+    qmin = int(_arg(args, node.kwargs, 3, "quant_min"))
+    qmax = int(_arg(args, node.kwargs, 4, "quant_max"))
+    if key.endswith(".tensor_qparams"):
+        sarr = _const_param_array(scale_v, weights, "fake_quant scale")
+        zarr = _const_param_array(zp_v, weights, "fake_quant zero_point")
+        if sarr.size != 1 or zarr.size != 1:
+            raise LoweringUnsupported("fake_quantize per_tensor tensor_qparams 需单元素 scale/zero_point")
+        sv = float(np.asarray(sarr).reshape(-1)[0])
+        if sv <= 0.0:
+            raise LoweringUnsupported("fake_quantize per_tensor scale 必须 >0")
+        scale = b.const(sv, "scale")
+        zp = b.const(float(np.asarray(zarr).reshape(-1)[0]), "zp")
+    else:
+        if not isinstance(scale_v, (int, float, np.number)) or float(scale_v) <= 0.0:
+            raise LoweringUnsupported(f"fake_quantize per_tensor scale 非法: {scale_v!r}")
+        scale = b.const(float(scale_v), "scale")
+        zp = b.const(float(int(zp_v)), "zp")
+    _emit_fake_quant(b, x, scale, zp, qmin, qmax)
+    return b.finish()
+
+
+@register("fake_quantize_per_channel_affine.default",
+          "fake_quantize_per_channel_affine")
+def _lower_fake_quant_per_channel(node, weights):
+    """per-channel fake quantize：scale/zero_point 沿 axis 广播（1D 常量参数）。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "fake_quantize per_channel x")
+    rank = len(shape)
+    axis = int(_arg(args, node.kwargs, 3, "axis"))
+    if axis < 0:
+        axis += rank
+    if axis < 0 or axis >= rank:
+        raise LoweringUnsupported(f"fake_quantize per_channel axis={axis} 越界 rank={rank}")
+    channels = shape[axis]
+    sarr = np.asarray(_const_param_array(_arg(args, node.kwargs, 1, "scale"), weights,
+                                         "fake_quant_channel scale"), dtype=np.float32).reshape(-1)
+    zarr = np.asarray(_const_param_array(_arg(args, node.kwargs, 2, "zero_point"), weights,
+                                         "fake_quant_channel zero_point"), dtype=np.float32).reshape(-1)
+    if sarr.size != channels or zarr.size != channels:
+        raise LoweringUnsupported(
+            f"fake_quantize per_channel 参数长度与通道数不符: axis={axis} C={channels} "
+            f"scale={sarr.size} zp={zarr.size}")
+    if np.any(sarr <= 0):
+        raise LoweringUnsupported("fake_quantize per_channel scale 必须 >0")
+    qmin = int(_arg(args, node.kwargs, 4, "quant_min"))
+    qmax = int(_arg(args, node.kwargs, 5, "quant_max"))
+    bshape = [1] * rank
+    bshape[axis] = channels
+    sres = b.const(sarr.reshape(bshape), "scale_ch")
+    zres = b.const(zarr.reshape(bshape), "zp_ch")
+    _emit_fake_quant(b, x, sres, zres, qmin, qmax)
+    return b.finish()
