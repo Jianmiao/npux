@@ -318,6 +318,113 @@ def _has_view_inplace_copy(ep) -> bool:
     return False
 
 
+def _has_live_view_inplace_copy(ep) -> bool:
+    """视图 copy_ 的基张量是否被图内其它节点/用户输出读取（X37）。
+
+    RWKV 的 wkv CPU 回退实现先 ``output = zeros_like(key)``，再在 Python 循环里
+    ``output[:, t] = ...``（导出为 select 视图上的 ``aten.copy_``），最后读基张量
+    ``output``。这种原地写没有 FX 数据流消费者，但它不是死写：不做功能化就会被
+    死代码清理整段误删（Rwkv 会静默丢掉整个 wkv 分支）。缓存写（如 Qwen3.5
+    full_attention 的 cache 更新）的基张量通常是 placeholder 且之后无人读取，
+    仍走原路径避免触发 VPUX 编译器问题。
+    """
+    view_targets = {
+        "aten.select.int", "aten.select",
+        "aten.slice.Tensor", "aten.slice.default",
+        "aten.view.default", "aten.reshape.default",
+        "aten.transpose.int", "aten.permute.default",
+        "aten.squeeze.default", "aten.squeeze.dim", "aten.squeeze.dims",
+        "aten.unsqueeze.default", "aten.expand.default",
+        "aten.t.default", "aten.as_strided.default",
+    }
+    graph_outputs: set[str] = set()
+    for n in ep.graph.nodes:
+        if n.op == "output":
+            refs: list = []
+            _collect_tensor_args(n.args, refs)
+            graph_outputs.update(r.name for r in refs)
+            break
+    consumers: dict[str, list] = {}
+    for n in ep.graph.nodes:
+        if n.op != "call_function":
+            continue
+        refs = []
+        _collect_tensor_args(n.args, refs)
+        _collect_tensor_args(n.kwargs, refs)
+        for r in refs:
+            consumers.setdefault(r.name, []).append(n)
+    for n in ep.graph.nodes:
+        if n.op != "call_function" or str(n.target) not in (
+            "aten.copy_.default", "aten.copy_"
+        ):
+            continue
+        dest = n.args[0] if n.args else None
+        if dest is None or getattr(dest, "op", "") != "call_function":
+            continue
+        if str(getattr(dest, "target", "")) not in view_targets:
+            continue
+        chain = {n}
+        root = dest
+        seen: set[int] = set()
+        while (getattr(root, "op", "") == "call_function"
+               and str(getattr(root, "target", "")) in view_targets
+               and root.args and id(root) not in seen):
+            seen.add(id(root))
+            chain.add(root)
+            nxt = root.args[0]
+            if hasattr(nxt, "op"):
+                root = nxt
+            else:
+                break
+        if getattr(root, "op", "") != "call_function":
+            continue
+        if root.name in graph_outputs:
+            return True
+        for user in consumers.get(root.name, []):
+            if user is n or user in chain:
+                continue
+            return True
+    return False
+
+
+def _fold_identity_inplace_param_ops(ep) -> int:
+    """折叠 ``param.div_(1)`` / ``param.mul_(1)`` 这类恒等原地写（X37）。
+
+    RWKV 在首次 eval 前向里 `_rescale_layers()` 会对特定权重做
+    `weight.div_(2 ** (layer_id // rescale_every))`；前 6 层指数为 0（除以 1），
+    但导出图里仍留下 ``aten.div_.Tensor(weight, 1)``，让下游 linear 的权重变成
+    「非 lifted parameter」而回退。除以/乘以 1 不改变参数值，直接把消费者改回
+    原参数并删掉该节点。
+    """
+    folded = 0
+    targets = {"aten.div_.Tensor", "aten.div_", "aten.mul_.Tensor", "aten.mul_"}
+    for node in list(ep.graph.nodes):
+        if node.op != "call_function" or str(node.target) not in targets:
+            continue
+        if len(node.args) < 2:
+            continue
+        base, scalar = node.args[0], node.args[1]
+        if not (hasattr(base, "op") and base.op == "placeholder"):
+            continue
+        if not isinstance(scalar, (int, float)) or float(scalar) != 1.0:
+            continue
+        users = list(node.users)
+        if not users or any(u.op == "output" for u in users):
+            continue
+        for user in users:
+            try:
+                user.replace_input_with(node, base)
+            except Exception:
+                folded = -1
+                break
+        if folded < 0:
+            folded = 0
+            continue
+        ep.graph.erase_node(node)
+        folded += 1
+    return folded
+
+
 def _has_gated_delta_module(module) -> bool:
     """模块树里是否存在 Qwen3-Next / Qwen3.5 的 GatedDeltaNet 子模块。"""
     for mod in module.modules():
@@ -410,6 +517,10 @@ _MASK_USERS = {
     "aten.select.int",
     "aten.alias.default",
     "aten.add.Tensor",
+    # X37：RecurrentGemma 的 attention mask 是 `bool_mask + (~bool_mask) * scale`
+    # （bool 与 float32 相乘再相加，PyTorch 会把 bool 提升成 0/1 数值）；mul 同样
+    # 必须是数值掩码消费者，上游 eq/bitwise_not 才会被标成 0/1 浮点。
+    "aten.mul.Tensor",
     # X22：Falcon no-vmap 掩码链里常量 True 走 lift_fresh_copy → detach_ → to；
     # 这些透传节点也必须留在白名单，否则最上游常量节点不会被标成数值掩码。
     "aten.lift_fresh_copy.default",
@@ -1751,6 +1862,12 @@ class TorchExportRunner:
             apply_complex_rope_rewrite(ep)
         except Exception:
             pass
+        # X37：Rwkv 首次 eval 前向会给权重写 div_(1)（_rescale_layers 的 2^0 因子），
+        # 折叠恒等原地写，否则 linear 的权重不是 lifted parameter 会回退。
+        try:
+            _fold_identity_inplace_param_ops(ep)
+        except Exception:
+            pass
         # X32：Qwen3-Next GatedDeltaNet 等导出图会对视图做 copy_ 原地写
         # （`attn[..., i, :i] = row`、`core_attn_out[:, :, i] = ...`）。这些 copy_
         # 没有 FX 数据流消费者，后续死代码清理会误删并丢掉整个分支；先借 torch 的
@@ -1759,7 +1876,7 @@ class TorchExportRunner:
         # 只在 GatedDeltaNet 图上做功能化：其他架构（如 Qwen3.5-MoE 的
         # full_attention 层）的 cache copy_ 是死写，功能化后反而改变图形态并
         # 触发 VPUX 编译器崩溃；保留这些图原有的死代码清理路径。
-        if _has_gated_delta_module(module) and _has_view_inplace_copy(ep):
+        if (_has_gated_delta_module(module) or _has_live_view_inplace_copy(ep)) and _has_view_inplace_copy(ep):
             try:
                 ep = ep.run_decompositions(decomp_table={})
             except Exception:

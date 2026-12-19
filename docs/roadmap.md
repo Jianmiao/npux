@@ -2603,6 +2603,60 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X37（2026-12-19）状态空间 / 线性循环第三轮 5/5 全 NPU（Mamba2、RWKV、Zamba v1、RecurrentGemma）
+
+**动机**：X36 后继续扫 transformers 5.5.4 的状态空间 / 线性循环架构；Mamba2 与
+Zamba v1 前端本已 0 回退，缺编译与数值验证；RWKV 与 RecurrentGemma 暴露出真
+bug：静默丢图、负 padding 算错、权重非 lifted、bool 掩码乘链与 bf16 标量 buffer。
+
+**前端改动**：
+- `npux/frontend/torch_export.py`：
+  - `_MASK_USERS` 增加 `aten.mul.Tensor`（RecurrentGemma `reset + (~reset) * multiplier`
+    的 bool→数值掩码链）；
+  - 新增 `_has_live_view_inplace_copy`：基张量为 call_function 产物且被图内其它
+    节点/用户输出读取的视图 `copy_` 触发 `ep.run_decompositions` 功能化，RWKV
+    wkv `output[:, t] = ...` 转为 `select_scatter` → 单条 `ScatterND`（此前
+    视图 copy_ 无 FX 消费者被 DCE 删除，整条 wkv 分支被静默丢掉，cos 0.9977、
+    maxabs 2.34e-2）；Qwen3.5 cache 死写保持原路径；
+  - 新增 `_fold_identity_inplace_param_ops`：折叠
+    `placeholder.div_(1)`/`mul_(1)` 恒等原地写，RWKV 首次 eval `_rescale_layers()`
+    留下的 `div_(1)` 不再阻断 linear lifted parameter 识别（fresh 未预热导出
+    557 节点单段全 NPU）。
+- `npux/frontend/aten_lowering.py`：
+  - `_lower_pad_common` constant 分支支持负 padding：按维计算裁剪区间多轴合并
+    为单条 `Slice`，再对剩余正 padding 发 `Pad`，全裁剪只发 `Slice`；修掉
+    RWKV `ZeroPad2d((0,0,1,-1))` 在 NPU Pad 上静默算错（单测 cos 0.466）；
+  - 无新增注册键，注册表保持 **358** 键。
+
+**结果（`bench/x37_state_space_arch_sweep.py`，hidden=64、seq=8、f16）**：
+- `mamba2_2layer`：287 节点 / 370 ops，cos 0.9999962、maxabs 6.15e-4、rel 3.648e-3
+- `rwkv_seq8`：557 / 616，cos 0.9999998、maxabs 1.97e-4、rel 6.295e-4
+- `zamba_v1_3layer`：627 / 860，cos 0.9999998、maxabs 2.48e-4、rel 1.066e-3
+- `recurrent_gemma_recurrent`：255 / 394，cos 0.9999998、maxabs 2.78e-3、rel 9.179e-4
+- `recurrent_gemma_attn`（3 层 recurrent,recurrent,attention）：368 / 550，
+  cos 0.9999998、maxabs 3.03e-3、rel 9.534e-4
+
+**5/5 单段全 NPU 0 回退**，`compile_errors={}`，数据落盘
+`docs/x37_state_space_arch_sweep.json`。
+
+**边界记录**：① `_fold_identity_inplace_param_ops` 只折叠因子 1；RWKV 层数超过
+`rescale_every=6` 时首次 eval `_rescale_layers()` 的 `div_(2^k)` 非恒等，需先跑
+一次 eager 前向或配置 `rescale_every=0`；② RecurrentGemma 的 HF `normalizer`
+buffer 硬编码 bfloat16，bench/test 先 `.float()` 无损转 f32，裸 bf16→f32 标量
+cast 仍按混合精度守卫回退；③ GraniteMoeHybrid 旧式 MoE 动态路由回退仍多。
+
+**验收**：`bench/x37_state_space_arch_sweep.py` **5/5**；
+`tests/test_xpu_x37_state_space_arch.py` 10 项（5 整模型 + RWKV fresh 未预热 +
+`_MASK_USERS` mul 键 + 3 个负 padding 形态）；全量 **492 passed**；
+`bench/selfcheck.py --full` ALL GREEN 3 项（283.0s）；注册表保持 **358** 键。
+报告 `docs/x37_state_space_arch_sweep_2026-12-19.md`。
+
+**遗留（X38 候选）**：GraniteMoeHybrid / GraniteMoe / GraniteMoeShared / JetMoe
+旧式动态路由与 `split_with_sizes`/动态 shape 分段；Gemma3n / LongcatFlash /
+NllbMoe 混合架构；RWKV 层数 > `rescale_every` 的非恒等权重缩放；RecurrentGemma
+bf16 标量 buffer 常量折叠到 f32；topk 双输出合并 pass；qwen3_next seq32/64
+VPUX 编译限制。
+
 ## X36（2026-12-19）SSM / 混合架构第二轮 9/9 全 NPU + movedim lowering
 
 **动机**：X35 后继续扫 transformers 5.5.4 的状态空间/混合架构。Bamba、FalconH1、

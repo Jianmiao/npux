@@ -1224,6 +1224,42 @@ def _lower_pad_common(node, weights, pad, value, mode: str = "constant"):
             cur_shape = new_shape
         b.op("Identity", [cur], output=b.node_name, shape=tuple(cur_shape))
         return b.finish()
+    # X37：constant pad 支持负 padding（裁剪）——RWKV 的 time_shift
+    # `ZeroPad2d((0, 0, 1, -1))` 会导出 pad=[0,0,1,-1]，直接把负数交给 NPU Pad
+    # 会静默算错。这里先 Slice 裁掉负 padding 部分（多轴合并成一条 Slice），
+    # 再对剩余的正 padding 发普通 Pad；全部是裁剪时只发 Slice。
+    if any(v < 0 for v in begins + ends):
+        crop_axes: list[int] = []
+        crop_starts: list[int] = []
+        crop_ends: list[int] = []
+        mid_shape = list(in_shape)
+        for dim in range(nd):
+            n = int(in_shape[dim])
+            cb = max(0, -int(begins[dim]))
+            ce = n - max(0, -int(ends[dim]))
+            if cb or ce != n:
+                if ce < cb:
+                    raise LoweringUnsupported(
+                        f"负 padding 裁剪过多: dim={dim} size={n} begins={begins[dim]} ends={ends[dim]}")
+                crop_axes.append(dim)
+                crop_starts.append(cb)
+                crop_ends.append(ce)
+                mid_shape[dim] = ce - cb
+        pos_begins = [max(0, int(v)) for v in begins]
+        pos_ends = [max(0, int(v)) for v in ends]
+        has_pos_pad = any(pos_begins) or any(pos_ends)
+        cur_x = x
+        slice_out = b._tmp("pad_crop") if has_pos_pad else b.node_name
+        _add_slice_op(b, cur_x, crop_starts, crop_ends, crop_axes, [1] * len(crop_axes),
+                      output=slice_out, shape=tuple(mid_shape))
+        cur_x = slice_out
+        if not has_pos_pad:
+            return b.finish()
+        full = pos_begins + pos_ends
+        pc = b.const(np.asarray(full, dtype=np.int64), "pads", dtype=np.int64)
+        fc = b.const(value, "fill", dtype=np.float32)
+        b.op("Pad", [cur_x, pc, fc], attrs={"pads": full, "mode": "constant", "value": value})
+        return b.finish()
     full = begins + ends
     pc = b.const(np.asarray(full, dtype=np.int64), "pads", dtype=np.int64)
     fc = b.const(value, "fill", dtype=np.float32)
