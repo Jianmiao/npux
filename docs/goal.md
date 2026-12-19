@@ -12,8 +12,8 @@
 
 | 维度 | 当前口径 | 现状（2026-12-19） |
 |---|---|---|
-| 算子与整模型覆盖 | PyTorch `torch.export` / ATen → 自研 IR → VCL blob；整模型单段全 NPU、0 回退，数值 cos ≥ 0.999、maxabs/rel 记录在报告 | X50 已完成：ATen lowering 注册表 **415 键**；X44–X49 共 83 个视觉/音频/OCR/文档模型 + X50 MobileViTV2 微型整模型全 NPU（逐阶段见下表） |
-| 回归门禁 | `pytest tests` 全量通过；`bench/selfcheck.py --full` 三项全部通过 | **686 项收集：0 failed（1 skipped）**；最近一次 `selfcheck --full` ALL GREEN 3 项（X49 时 742.3s；X50 后待重跑） |
+| 算子与整模型覆盖 | PyTorch `torch.export` / ATen → 自研 IR → VCL blob；整模型单段全 NPU、0 回退，数值 cos ≥ 0.999、maxabs/rel 记录在报告 | X51 已完成：ATen lowering 注册表 **415 键**；X44–X49 共 83 个视觉/音频/OCR/文档模型 + X50 MobileViTV2 + X51 VideoMAE / Vivit 微型整模型全 NPU（逐阶段见下表） |
+| 回归门禁 | `pytest tests` 全量通过；`bench/selfcheck.py --full` 三项全部通过 | **692 项收集：0 failed（1 skipped）**；最近一次 `selfcheck --full` ALL GREEN 3 项（X49 时 742.3s；X50/X51 后待重跑） |
 | 多目标平台 | 目标表 3720/4000/5010/5020；离线编译 blob 兼容串与错平台拦截 | N00 离线编译 **4/4 目标 × 2 图通过**；二代/三代实机运行时 ABI 待 B390 云实例或真机数据验证 |
 | 性能与集成 | 五模型历史基准、X6 CPU/XPU 矩阵、SDXL 1080×1920 NPU+XPU 并行 | X6 矩阵 16/16 全绿；SDXL 并行路径保留；历史五模型计算覆盖 100%（ONNX 清理前口径） |
 
@@ -27,7 +27,8 @@
 
 ## 四、进度锚点（2026-12-19）
 
-- **当前阶段：X50 已完成** —— 高频缺口算子补齐：注册表 405→**415 键**；通用 4D `im2col` / `col2im`、`argsort` / `sort`（全长度 TopK）、`scatter_.src`（one-hot 逐源覆盖）、`empty.memory_format`（零张量）；MobileViTV2 微型整模型 **1 段全 NPU 0 回退**（274 节点 / 443 IR ops，cos 0.9999999652，maxabs 6.39e-5，rel 4.20e-4）；ViT-MAE 边界收敛为仅 `rand.default`×1，Reformer LSH 收敛为仅 `randn.default`×2（RNG 无设备 IR 层，保持 CPU 回退）。验收：`tests/test_xpu_x50_gap_ops.py` 18 passed、`docs/x50_gap_ops_2026-12-19.md`；全量 pytest **686 项收集，exit 0（1 skipped，0 failed）**；负向回退样例由 `torch.sort` 改为 `grid_sample`。
+- **当前阶段：X51 已完成** —— 通用 Conv3d（按时间核拆 `kD` 个 2D Conv 求和，支持任意 kernel/stride/padding/dilation，`groups=1`；整块 patch 仍走 MatMul 快路径）；VideoMAE 微型（52 节点，输出 `[1,32,32]`，cos 0.99999986、maxabs 2.18e-3、rel 9.42e-4）与 Vivit 微型（71 节点，输出 `[1,33,32]`，cos 0.99999978、maxabs 3.20e-4、rel 8.15e-4）均 **1 段全 NPU 0 回退 0 编译错误**；注册表保持 415 键；`tests/test_xpu_x51_conv3d_video.py` 6 passed；全量 pytest **692 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x51_conv3d_video_2026-12-19.md`；`conv3d groups>1` 与 3D 池化仍待补。
+- **X50 上一阶段** —— 高频缺口算子补齐：注册表 405→**415 键**；通用 4D `im2col` / `col2im`、`argsort` / `sort`（全长度 TopK）、`scatter_.src`（one-hot 逐源覆盖）、`empty.memory_format`（零张量）；MobileViTV2 微型整模型 **1 段全 NPU 0 回退**（274 节点 / 443 IR ops，cos 0.9999999652，maxabs 6.39e-5，rel 4.20e-4）；ViT-MAE 边界收敛为仅 `rand.default`×1，Reformer LSH 收敛为仅 `randn.default`×2（RNG 无设备 IR 层，保持 CPU 回退）。验收：`tests/test_xpu_x50_gap_ops.py` 18 passed、`docs/x50_gap_ops_2026-12-19.md`；全量 pytest 686 项 0 failed；负向回退样例由 `torch.sort` 改为 `grid_sample`。
 - **X49 上一阶段** —— OCR / 文档视觉 **9/9 单段全 NPU 0 回退**（donut_swin、pix2struct_vision、pp_ocrv5_mobile_rec、pp_ocrv5_server_rec、uvdoc、got_ocr2_vision、florence2_vision、glm_ocr_vision、lighton_ocr_vision；cos ≥ 0.9999890、maxabs ≤ 1e-2 或 rel ≤ 7.962e-3、`compile_errors={}`）。新增 `prelu`、`upsample_linear1d`、`outer`、`conv3d` 整块 patch lowering、`sdpa` `enable_gqa=True` 放行、常量广播 Add/Sub 修复；注册表 396→405 键。验收：`bench/x49_ocr_document_sweep.py` 9/9、`docs/x49_ocr_document_2026-12-19.md`、`tests/test_xpu_x49_ocr_document.py` 15 项；全量 668 passed，`selfcheck --full` ALL GREEN。
 - **N00 多目标平台（2026-12-19）**：`npux/targets.py` 支持 3720（MTL/ARL）、4000（Lunar Lake）、5010（Panther Lake）、5020（Wildcat Lake）离线编译与 `compat.check_blob(target=...)` 拦截；`bench/n00_multi_target_compile.py` **4/4 目标 × 2 图通过**（共 8 blob）；`bench/npu_target_probe.py` / `.ps1` 供云实例现场探测；报告 `docs/n00_multi_target_2026-12-19.md`。实测仅验证 3720；4000/5010/5020 的 `ZE_extension_graph` 运行时 ABI 与驱动执行待二代/三代实机数据（已联系 B390 机器，等待样本）。
 - **X48 上一阶段**：torchvision 经典/现代视觉 **21/21 单段全 NPU**（cos ≥ 0.9999990）；`unflatten`/`swapaxes`/`zero` lowering、`adaptive_avg_pool2d` 输出大于输入、活视图 `zero_` 功能化；注册表 389→396。报告 `docs/x48_torchvision_2026-12-19.md`。
@@ -45,7 +46,8 @@
 | X32–X39 | 线性注意力 / SSM / 更多文本 | GatedDeltaNet（Qwen3-Next/Qwen3.5-MoE）2/2、混合层 5/5、MiniMax/Jamba 6/6、Zamba2 2/2、Mamba2/RWKV/Zamba v1/RecurrentGemma 5/5、SSM 9/9、剩余 dec/enc 16/16、FNet/Chameleon/Gemma3n 3/3；注册表 345→360 键 |
 | X40–X43 | Seq2Seq 与遗留/多模态文本 | 遗留编码器 6/6、Seq2Seq+遗留编码器 12/12、遗留文本 19/19、多模态文本 6/6；补齐掩码链浮点化、`im2col`、标量 f64 降级等；注册表 360→378 键 |
 | X44–X49 | 视觉 / 音频 / OCR 大规模扫描 | X44 视觉+xLSTM 14/14、X45 视觉骨干 15/15、X46 音频/语音编码器 12/12、X47 视觉基础 12/12、X48 torchvision 21/21、X49 OCR/文档视觉 9/9；注册表 378→405 键 |
-| X50 | 高频缺口算子补齐 | 通用 im2col/col2im、sort/argsort（全长 TopK）、scatter_.src、empty；MobileViTV2 微型整模型单段全 NPU；注册表 405→415 键；全量 686 项 0 failed |
+| X50 | 高频缺口算子补齐 | 通用 im2col/col2im、sort/argsort（全长 TopK）、scatter_.src、empty；MobileViTV2 微型整模型单段全 NPU；注册表 405→415 键 |
+| X51 | 通用 Conv3d + 视频骨干 | 时间核拆 Conv2D 求和（任意 kernel/stride/pad/dilation，groups=1）；VideoMAE / Vivit 微型整模型单段全 NPU 0 回退；全量 692 项 0 failed |
 
 ## 五、推进队列
 

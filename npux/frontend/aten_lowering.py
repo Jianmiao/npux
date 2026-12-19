@@ -900,10 +900,15 @@ def _lower_cat(node, weights):
 
 @register("conv3d.default", "conv3d")
 def _lower_conv3d(node, weights):
-    """Conv3d 整块 patch 卷积（kernel==输入空间尺寸、stride==kernel）等价 MatMul。
+    """Conv3d：整块 patch 走 MatMul；通用形态按时间核切片拆成 kD 个 Conv2D 求和。
 
-    GLM-OCR 等视觉 patch embed 把每个 patch 预先展平后做 Conv3d，输出空间维恒为
-    1x1x1；直接展平成矩阵乘 + bias + Reshape，避开 NPU 无原生 Conv3D 的限制。
+    NPU 无原生 Conv3D。对 group=1 的一般 5D 卷积：
+    - 输入先按 (pD,pH,pW) Pad，沿 D 轴用常量 Gather 取出每个 kernel 时刻对应的
+      Do 帧并折叠为批维 [N*Do, C, Hpad, Wpad]；
+    - 每个时间核位置 kd 用 2D Conv（权重 w[:,:,kd,:,:]，strides=(sH,sW)，
+      dilation=(dH,dW)）求部分输出；
+    - 各 kd 输出 Add 求和，再 [N,Do,C,Ho,Wo]→[N,C,Do,Ho,Wo] 并加 bias。
+    整块 patch（kernel==输入空间且 stride==kernel、无 pad/dil）仍走原 MatMul 快路径。
     """
     b = _Builder(node, weights)
     args = node.args
@@ -917,48 +922,133 @@ def _lower_conv3d(node, weights):
     w_shape = _arg_shape(w_val, "conv3d 权重")
     if len(in_shape) != 5 or w_arr.ndim != 5:
         raise LoweringUnsupported(f"conv3d 仅支持 5D 输入/权重: {in_shape}, {w_arr.shape}")
-    stride_raw = _arg(args, node.kwargs, 3, "stride", 1)
-    if isinstance(stride_raw, (int, np.integer)):
-        stride = [int(stride_raw)] * 3
-    else:
-        stride = [int(v) for v in stride_raw]
-        if len(stride) == 1:
-            stride = stride * 3
+
+    def _triple(raw, name, default=1):
+        if isinstance(raw, (int, np.integer)):
+            v = [int(raw)] * 3
+        else:
+            v = [int(t) for t in raw]
+            if len(v) == 1:
+                v = v * 3
+        if len(v) != 3:
+            raise LoweringUnsupported(f"conv3d {name} 不是 3 元组: {raw!r}")
+        return v
+
+    stride = _triple(_arg(args, node.kwargs, 3, "stride", 1), "stride")
     padding_raw = _arg(args, node.kwargs, 4, "padding", 0)
     if isinstance(padding_raw, str):
         if padding_raw != "valid":
             raise LoweringUnsupported(f"conv3d padding={padding_raw!r} 暂不支持")
         pad = [0, 0, 0]
-    elif isinstance(padding_raw, (int, np.integer)):
-        pad = [int(padding_raw)] * 3
     else:
-        pad = [int(v) for v in padding_raw]
-    dil_raw = _arg(args, node.kwargs, 5, "dilation", 1)
-    if isinstance(dil_raw, (int, np.integer)):
-        dil = [int(dil_raw)] * 3
-    else:
-        dil = [int(v) for v in dil_raw]
+        pad = _triple(padding_raw, "padding", 0)
+    dil = _triple(_arg(args, node.kwargs, 5, "dilation", 1), "dilation")
     groups = int(_arg(args, node.kwargs, 6, "groups", 1))
     kshape = [int(v) for v in w_shape[2:]]
-    if groups != 1 or any(pad) or any(d != 1 for d in dil):
-        raise LoweringUnsupported("conv3d 仅支持 groups=1 / padding=0 / dilation=1")
-    if kshape != [int(v) for v in in_shape[2:]] or stride != kshape:
+    if groups != 1:
+        raise LoweringUnsupported(f"conv3d 仅支持 groups=1，收到 {groups}")
+    if min(stride) <= 0 or min(dil) <= 0 or any(p < 0 for p in pad):
         raise LoweringUnsupported(
-            f"conv3d 仅支持整块 patch 卷积（kernel==输入空间={in_shape[2:]} 且 stride==kernel），"
-            f"收到 kernel={kshape} stride={stride}")
-    n = int(in_shape[0])
-    kdim = int(np.prod(in_shape[1:]))
-    o = int(w_shape[0])
-    if int(w_shape[1]) * int(np.prod(kshape)) != kdim:
-        raise LoweringUnsupported(f"conv3d 权重输入维与输入不匹配: {w_shape} vs {in_shape}")
-    xsh = b.const(np.asarray([n, kdim], dtype=np.int64), "xshape", dtype=np.int64)
-    xflat = b._tmp("xflat")
-    b.op("Reshape", [x, xsh], xflat, shape=(n, kdim))
-    wmat = np.ascontiguousarray(w_arr.reshape(o, kdim).T, dtype=np.float32)
-    wname = b.const(wmat, "wmat")
-    cur = b._tmp("mm")
-    b.op("MatMul", [xflat, wname], cur,
-         attrs={"transpose_a": False, "transpose_b": False}, shape=(n, o))
+            f"conv3d 参数非法: stride={stride} pad={pad} dilation={dil}")
+
+    is_whole_patch = (
+        kshape == [int(v) for v in in_shape[2:]] and stride == kshape
+        and not any(pad) and all(d == 1 for d in dil)
+    )
+    if is_whole_patch:
+        n = int(in_shape[0])
+        kdim = int(np.prod(in_shape[1:]))
+        o = int(w_shape[0])
+        if int(w_shape[1]) * int(np.prod(kshape)) != kdim:
+            raise LoweringUnsupported(f"conv3d 权重输入维与输入不匹配: {w_shape} vs {in_shape}")
+        xsh = b.const(np.asarray([n, kdim], dtype=np.int64), "xshape", dtype=np.int64)
+        xflat = b._tmp("xflat")
+        b.op("Reshape", [x, xsh], xflat, shape=(n, kdim))
+        wmat = np.ascontiguousarray(w_arr.reshape(o, kdim).T, dtype=np.float32)
+        wname = b.const(wmat, "wmat")
+        cur = b._tmp("mm")
+        b.op("MatMul", [xflat, wname], cur,
+             attrs={"transpose_a": False, "transpose_b": False}, shape=(n, o))
+    else:
+        n, cin, din, hin, win = (int(v) for v in in_shape)
+        cout, cin_w, kd, kh, kw = (int(v) for v in w_arr.shape)
+        if cin != cin_w:
+            raise LoweringUnsupported(f"conv3d 输入通道 {cin} 与权重 {cin_w} 不匹配")
+        sd, sh, sw = stride
+        pd, ph, pw = pad
+        dd, dh, dw = dil
+        do = (din + 2 * pd - dd * (kd - 1) - 1) // sd + 1
+        ho = (hin + 2 * ph - dh * (kh - 1) - 1) // sh + 1
+        wo = (win + 2 * pw - dw * (kw - 1) - 1) // sw + 1
+        if min(do, ho, wo) <= 0:
+            raise LoweringUnsupported(
+                f"conv3d 输出尺寸非法: in={in_shape} w={w_shape} stride={stride} pad={pad} dil={dil}")
+        out_shape = (n, cout, do, ho, wo)
+        if tuple(int(v) for v in b.out_shape) != out_shape:
+            raise LoweringUnsupported(
+                f"conv3d 导出形状 {tuple(b.out_shape)} 与推算 {out_shape} 不一致")
+        cur = x
+        if any(pad):
+            dpad, hpad, wpad = din + 2 * pd, hin + 2 * ph, win + 2 * pw
+            pads = [0, 0, pd, ph, pw, 0, 0, pd, ph, pw]
+            pc = b.const(np.asarray(pads, dtype=np.int64), "pads", dtype=np.int64)
+            fc = b.const(0.0, "fill", dtype=np.float32)
+            padded = b._tmp("pad")
+            b.op("Pad", [cur, pc, fc], padded,
+                 attrs={"pads": pads, "mode": "constant", "value": 0.0},
+                 shape=(n, cin, dpad, hpad, wpad))
+            cur = padded
+        else:
+            dpad, hpad, wpad = din, hin, win
+        ndo = n * do
+        acc = None
+        for ki in range(kd):
+            d_idx = np.asarray([ki * dd + t * sd for t in range(do)], dtype=np.int32)
+            sel = _gather_index(b, cur, 2, d_idx, "dsel",
+                                shape=(n, cin, do, hpad, wpad))
+            tr = b._tmp("trd")
+            b.op("Transpose", [sel], tr, attrs={"perm": [0, 2, 1, 3, 4]},
+                 shape=(n, do, cin, hpad, wpad))
+            folded = _reshape_to(b, tr, (ndo, cin, hpad, wpad), "fold")
+            w_slice = np.ascontiguousarray(w_arr[:, :, ki, :, :], dtype=np.float32)
+            wn = b.const(w_slice, "w2d")
+            part = b._tmp("c2d")
+            b.op("Conv", [folded, wn], part, attrs={
+                "strides": [sh, sw],
+                "pads": [0, 0, 0, 0],
+                "dilations": [dh, dw],
+                "group": 1,
+                "kernel_shape": [kh, kw],
+                "auto_pad": "NOTSET",
+            }, shape=(ndo, cout, ho, wo))
+            if acc is None:
+                acc = part
+            else:
+                nxt = b._tmp("cacc")
+                b.op("Add", [acc, part], nxt, shape=(ndo, cout, ho, wo))
+                acc = nxt
+        acc5 = _reshape_to(b, acc, (n, do, cout, ho, wo), "acc5")
+        out5 = b._tmp("out5")
+        b.op("Transpose", [acc5], out5, attrs={"perm": [0, 2, 1, 3, 4]}, shape=out_shape)
+        cur = out5
+        bias = _arg(args, node.kwargs, 2, "bias")
+        if bias is not None:
+            if _is_node(bias):
+                b_arr = _lifted_weight_array(bias, weights)
+                if b_arr is None:
+                    raise LoweringUnsupported("conv3d bias 不是 lifted parameter/buffer")
+            elif hasattr(bias, "detach"):
+                b_arr = bias.detach().cpu().numpy()
+            else:
+                b_arr = np.asarray(bias, dtype=np.float32)
+            bn = b.const(np.asarray(b_arr, dtype=np.float32).reshape(1, cout, 1, 1, 1), "bias")
+            with_bias = b._tmp("biasa")
+            b.op("Add", [cur, bn], with_bias, shape=out_shape)
+            cur = with_bias
+        b.op("Identity", [cur], output=b.node_name, shape=out_shape)
+        return b.finish()
+
+    # 整块 patch 的尾部：bias + reshape 到原始输出形状
     bias = _arg(args, node.kwargs, 2, "bias")
     if bias is not None:
         if _is_node(bias):

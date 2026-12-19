@@ -3489,3 +3489,30 @@ CPU 回退并留档；下一批通用算子为 3D 卷积/池化、conv_transpose
 index_add/index_put/scatter_add、nonzero/unique。
 
 报告：`docs/x50_gap_ops_2026-12-19.md`。
+
+## X51（2026-12-19）：通用 Conv3d + VideoMAE / Vivit 微型整模型
+
+**改动**：
+- `conv3d.default` 保留整块 patch 的 MatMul 快路径；新增通用 `groups=1` 拆解：
+  输入按 (pD,pH,pW) 做 5D Pad；每个时间核位置 kd 沿 D 轴用常量索引 Gather 取
+  Do 帧 → transpose/reshape 折叠为 [N*Do,C,Hpad,Wpad] → 权重切片
+  w[:,:,kd,:,:] 做 2D Conv → 所有 kd 输出 Add 求和 → 转回
+  [N,Cout,Do,Ho,Wo] → 加 bias。支持任意 kernel/stride/padding/dilation。
+- 未新增 IR 算子，注册表保持 **415 键**；`conv3d groups>1`、`padding="same"`
+  仍显式回退；`F.fold` 已由 `col2im` 承接，无需单独 lowering。
+
+**结果（NPU f16，单段 0 回退 0 编译错误）**：
+- 4 个 Conv3d 形态（k2s2、k3p1s1、k3p2d2s2、k2s122）cos 0.99999986~0.99999994，
+  rel 2.33e-4~6.58e-4；整块 patch X49 回归通过（仍走 MatMul）
+- VideoMAE 微型（image16/patch4/frames4/tubelet2/hidden32/2 层）：
+  52 节点，输出 [1,32,32]，cos 0.99999986，maxabs 2.18e-3，rel 9.42e-4
+- Vivit 微型（image16/frames4/tubelet[2,4,4]/hidden32/2 层）：
+  71 节点，输出 [1,33,32]，cos 0.99999978，maxabs 3.20e-4，rel 8.15e-4
+- 新增 `tests/test_xpu_x51_conv3d_video.py` **6 passed**；
+  全量 pytest **692 项收集，exit 0（1 skipped，0 failed）**
+
+**边界**：Conv3d `groups>1` 与字符串 `padding="same"` 未覆盖；3D 池化
+（max_pool3d / avg_pool3d / adaptive_avg_pool3d）与 conv_transpose1d/3d
+是下一批 3D/视频缺口。
+
+报告：`docs/x51_conv3d_video_2026-12-19.md`。
