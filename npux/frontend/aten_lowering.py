@@ -684,7 +684,8 @@ def _lower_squeeze_dim(node, weights):
     return _lower_squeeze(node, weights)
 
 
-@register("cat.default", "cat", "concat.default", "concat")
+@register("cat.default", "cat", "concat.default", "concat",
+          "concatenate.default", "concatenate")
 def _lower_cat(node, weights):
     b = _Builder(node, weights)
     args = node.args
@@ -3736,10 +3737,12 @@ def _lower_sign(node, weights):
 
 @register("cumsum.default", "cumsum")
 def _lower_cumsum(node, weights):
-    """cumsum（只支持最后一维）= x @ triu(ones) 矩阵乘。
+    """cumsum = 目标维挪到最后一维后乘 triu(ones)。
 
     注意方向：cumsum[j] = Σ_{i≤j} x_i，需要**上三角**权重；用 tril 得到的是
     后缀和（x·L 的第 j 项 = Σ_{i≥j} x_i），X13 首版就栽在这里。
+    X35：非最后一维（Zamba2 的 mamba 块对 dim=2/3 求前缀和）先 Transpose 到
+    最后一维，MatMul 后再 Transpose 回去。
     """
     b = _Builder(node, weights)
     args = node.args
@@ -3748,12 +3751,24 @@ def _lower_cumsum(node, weights):
     shape = _arg_shape(x_val, "cumsum 输入")
     dim = _arg(args, node.kwargs, 1, "dim")
     dim = 0 if dim is None else int(dim) % len(shape)
-    if dim != len(shape) - 1:
-        raise LoweringUnsupported(f"cumsum 仅支持最后一维，收到 dim={dim}")
-    n = int(shape[-1])
+    n = int(shape[dim])
     mat = np.triu(np.ones((n, n), dtype=np.float32))
     w = b.const(mat, "tri", dtype=np.float32)
-    b.op("MatMul", [x, w])
+    if dim == len(shape) - 1:
+        b.op("MatMul", [x, w])
+        return b.finish()
+    nd = len(shape)
+    perm = [i for i in range(nd) if i != dim] + [dim]
+    perm_shape = tuple(shape[i] for i in perm)
+    xp = b.op("Transpose", [x], output=b._tmp("cumsum_perm"),
+              attrs={"perm": perm}, shape=perm_shape, dtype=b.out_dtype)
+    mm = b.op("MatMul", [xp, w], output=b._tmp("cumsum_mm"),
+              shape=perm_shape, dtype=b.out_dtype)
+    inv = [0] * nd
+    for i, p in enumerate(perm):
+        inv[p] = i
+    b.op("Transpose", [mm], attrs={"perm": inv}, shape=tuple(shape),
+         dtype=b.out_dtype)
     return b.finish()
 
 

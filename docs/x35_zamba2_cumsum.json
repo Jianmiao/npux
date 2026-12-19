@@ -1,0 +1,110 @@
+{
+  "cases": 2,
+  "all_npu": 2,
+  "rows": [
+    {
+      "name": "zamba2_mamba_hybrid",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          375
+        ]
+      ],
+      "graph_ops": 497,
+      "ir_types": {
+        "Cast": 4,
+        "Gather": 7,
+        "Reshape": 66,
+        "Identity": 20,
+        "Add": 44,
+        "Unsqueeze": 50,
+        "Slice": 35,
+        "Sub": 24,
+        "Concat": 4,
+        "Abs": 4,
+        "Mul": 76,
+        "Clip": 5,
+        "MatMul": 9,
+        "Expand": 11,
+        "Pow": 7,
+        "ReduceMean": 7,
+        "Sqrt": 7,
+        "Div": 7,
+        "Gemm": 13,
+        "Transpose": 35,
+        "Pad": 14,
+        "Sigmoid": 4,
+        "Exp": 12,
+        "Neg": 4,
+        "Log": 2,
+        "Relu": 2,
+        "Trilu": 8,
+        "ReduceSum": 12,
+        "Squeeze": 2,
+        "Softmax": 1,
+        "Erf": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999955983071198,
+      "maxabs": 0.0009583234786987305,
+      "rel": 0.0031628176341935246,
+      "compile_run_ms": 9259.3
+    },
+    {
+      "name": "zamba2_hybrid2",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          422
+        ]
+      ],
+      "graph_ops": 560,
+      "ir_types": {
+        "Cast": 4,
+        "Gather": 7,
+        "Reshape": 76,
+        "Identity": 20,
+        "Add": 51,
+        "Unsqueeze": 52,
+        "Slice": 37,
+        "Sub": 24,
+        "Concat": 5,
+        "Abs": 4,
+        "Mul": 89,
+        "Clip": 5,
+        "MatMul": 11,
+        "Expand": 13,
+        "Pow": 9,
+        "ReduceMean": 9,
+        "Sqrt": 9,
+        "Div": 9,
+        "Gemm": 22,
+        "Transpose": 40,
+        "Softmax": 2,
+        "Erf": 2,
+        "Pad": 14,
+        "Sigmoid": 4,
+        "Exp": 12,
+        "Neg": 4,
+        "Log": 2,
+        "Relu": 2,
+        "Trilu": 8,
+        "ReduceSum": 12,
+        "Squeeze": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999957507844011,
+      "maxabs": 0.000637054443359375,
+      "rel": 0.0023070034975235004,
+      "compile_run_ms": 5050.8
+    }
+  ]
+}

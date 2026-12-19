@@ -2603,6 +2603,40 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X35（2026-12-19）Zamba2 混合架构全 NPU + cumsum 任意维 / concatenate 别名
+
+**动机**：X34 后继续扫混合架构；Zamba2 探查只剩 5 个回退节点——mamba 块对
+非末维求 `cumsum`（dim=2/3），以及 `torch.concatenate` 导出为
+`aten.concatenate.default` 未注册。
+
+**前端改动（`npux/frontend/aten_lowering.py`）**：
+- `_lower_cumsum` 支持任意维：把目标维 Transpose 到最后一维，复用
+  `MatMul(triu(ones))`，再 Transpose 回原布局；末维路径保持不变。
+- `_lower_cat` 注册 `concatenate.default` / `concatenate` 别名（+2 键，注册表
+  354→**356**）。
+
+**结果（`bench/x35_zamba2_cumsum.py`，hidden=64、seq=8、f16）**：
+- `zamba2_mamba_hybrid`：`layers_block_type=['mamba','hybrid']`，375 节点，
+  497 IR ops，1 段全 NPU，0 回退，cos 0.9999956，maxabs 9.58e-4，rel 3.16e-3
+- `zamba2_hybrid2`：`layers_block_type=['hybrid','hybrid']`，422 节点，
+  560 IR ops，1 段全 NPU，0 回退，cos 0.9999958，maxabs 6.37e-4，rel 2.31e-3
+
+**2/2 单段全 NPU 0 回退**，`compile_errors={}`，数据落盘 `docs/x35_zamba2_cumsum.json`。
+
+**额外探针（边界记录）**：`qwen3_next_linear` seq32/seq64 前端 0 回退
+（705/1217 节点），但 VPUX 编译触发 `TileActShaveKernelTask`；记编译器限制。
+
+**验收**：`bench/x35_zamba2_cumsum.py` **2/2**；`tests/test_xpu_x35_zamba2.py`
+7 项（2 个整模型 + cumsum dim=0/1/2/3 + concatenate 别名）；全量 **469 passed**；
+`bench/selfcheck.py --full` ALL GREEN 3 项；注册表 354→**356** 键。
+报告 `docs/x35_zamba2_cumsum_2026-12-19.md`。
+
+**遗留（X36 候选）**：① GraniteMoeHybrid mamba+attention：`sort`/`index_add`/`item`
+旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe /
+GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；
+③ Gemma3n / LongcatFlash / NllbMoe 混合架构（配置校验/双输入形态待解）；
+④ topk 双输出合并 pass；⑤ qwen3_next seq32/64 VPUX `TileActShaveKernelTask` 限制。
+
 ## X34（2026-12-19）MiniMax / Jamba 混合架构整模型全 NPU
 
 **动机**：X33 打通 Qwen 系列与 Lfm2 的混合层后，继续扫 transformers 5.5.4
