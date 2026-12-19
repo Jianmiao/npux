@@ -621,11 +621,29 @@ _INDEX_CONSUMERS = {
     # X57：repeat_interleave 的编译期常量 repeats 会由 lowering 直接内联成
     # Gather 索引，前面的 lift_fresh_copy / detach_ 常量链不再需要单独下沉
     "aten.repeat_interleave.self_Tensor",
+    # X58：embedding_bag 的 indices/offsets 常量链由 lowering 直接内联成 i32 权重
+    "aten.embedding_bag.padding_idx",
+    "aten.embedding_bag.default",
+    "aten.embedding_bag",
 }
 # 多输出算子：只取 values（getitem 0）时可以吸收，取 indices 不行
 _MULTI_OUT_ABSORB = {"aten.max.dim", "aten.min.dim", "aten.adaptive_max_pool2d.default",
                      "aten.topk.default", "aten.sort.default", "aten.sort.stable",
-                     "aten.meshgrid.indexing"}
+                     "aten.meshgrid.indexing",
+                     # X58：多输出算子主输出（getitem 0）直通下游 lowering
+                     "aten.embedding_bag.padding_idx", "aten.embedding_bag.default",
+                     "aten.embedding_bag",
+                     "aten._scaled_dot_product_flash_attention_for_cpu.default",
+                     "aten._scaled_dot_product_flash_attention_for_cpu"}
+# X58：embedding_bag / flash_attention_for_cpu 辅助输出暂不支持，但所有 getitem
+# 消费都应吸收掉 producer：取 0 走 lowering，取 1/2/3 由 getitem 明确回退，
+# 回退段缺 producer 时按需用原 ATen 算子物化完整 tuple，避免把 tuple 生产者错下沉成单张量。
+_MULTI_OUT_ABSORB_ANY = {
+    "aten.embedding_bag.padding_idx", "aten.embedding_bag.default",
+    "aten.embedding_bag",
+    "aten._scaled_dot_product_flash_attention_for_cpu.default",
+    "aten._scaled_dot_product_flash_attention_for_cpu",
+}
 # 索引常量链上允许出现的「原样传递」算子（导出器会插 lift_fresh_copy / detach_）
 _INDEX_PASSTHROUGH = {
     "aten.lift_fresh_copy.default",
@@ -704,7 +722,7 @@ def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
             ok = True
             allow_indices = tgt in ("aten.topk.default", "aten.max.dim", "aten.min.dim",
                                     "aten.sort.default", "aten.sort.stable")
-            allow_any = tgt == "aten.meshgrid.indexing"
+            allow_any = (tgt == "aten.meshgrid.indexing" or tgt in _MULTI_OUT_ABSORB_ANY)
             for u in users:
                 if targets.get(u) != "<built-in function getitem>":
                     ok = False

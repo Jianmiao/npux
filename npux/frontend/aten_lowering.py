@@ -2143,6 +2143,258 @@ for _nm, _desc, _detail in (
     _REGISTRY[_nm] = _register_dynamic_output_stub(_desc, _detail)
 
 
+def _embedding_bag_index_operand(b: _Builder, val, weights, shape, what: str):
+    """embedding_bag 的 indices / offsets：常量链内联 i32，运行时 Cast 到 i32。"""
+    arr = _const_index_array(val, weights)
+    if arr is None:
+        t = _const_eval_torch(val, weights)
+        if t is not None:
+            try:
+                arr = t.detach().cpu().numpy()
+            except Exception:
+                arr = None
+    if arr is not None:
+        arr = np.asarray(arr).reshape(-1)
+        if tuple(arr.shape) != tuple(shape):
+            raise LoweringUnsupported(f"embedding_bag {what} 常 shape 不符: {arr.shape} vs {shape}")
+        return b.const(np.ascontiguousarray(arr.astype(np.int32)), what, dtype=np.int32)
+    if not _is_node(val):
+        raise LoweringUnsupported(f"embedding_bag {what} 不是张量节点")
+    dt = _dtype_name(getattr(val, "meta", {}).get("val"))
+    if dt not in ("int64", "int32", "int16", "int8", "uint8", "long", "int"):
+        raise LoweringUnsupported(f"embedding_bag {what} dtype={dt} 不是整型")
+    x = _operand(b, val, what)
+    out = b._tmp(f"{what}32")
+    b.op("Cast", [x], out, attrs={"to": 6}, shape=tuple(shape), dtype="int32")
+    return out
+
+
+def _lower_embedding_bag_impl(out_node, weights, producer, out_shape):
+    """X58：embedding_bag → Gather(weight, indices) + 按 offset 袋掩码归约。
+
+    支持 mode=sum(0)/mean(1)/max(2)、padding_idx、include_last_offset、
+    per_sample_weights（仅 sum）、空袋与运行期/常量 offsets。每袋用
+    [pos >= start] * [pos < end] 生成 mask 后对 N 行归约，输出 [B, D]。
+    """
+    b = _Builder(out_node, weights, out_shape=tuple(out_shape))
+    pa = producer.args
+    pk = producer.kwargs or {}
+    w_val = _arg(pa, pk, 0, "weight")
+    idx_val = _arg(pa, pk, 1, "indices")
+    off_val = _arg(pa, pk, 2, "offsets")
+    mode = int(_arg(pa, pk, 4, "mode", 0))
+    psw = _arg(pa, pk, 6, "per_sample_weights", None)
+    include_last = bool(_arg(pa, pk, 7, "include_last_offset", False))
+    pidx = _arg(pa, pk, 8, "padding_idx", None)
+    if mode not in (0, 1, 2):
+        raise LoweringUnsupported(f"embedding_bag mode={mode} 非法（仅支持 sum/mean/max）")
+    w_shape = _arg_shape(w_val, "embedding_bag weight")
+    if len(w_shape) != 2:
+        raise LoweringUnsupported(f"embedding_bag 权重不是 2D: {w_shape}")
+    idx_shape = _arg_shape(idx_val, "embedding_bag indices")
+    off_shape = _arg_shape(off_val, "embedding_bag offsets")
+    if len(idx_shape) != 1 or len(off_shape) != 1:
+        raise LoweringUnsupported(
+            f"embedding_bag 仅支持 1D indices/offsets，收到 {idx_shape} / {off_shape}")
+    n, d = int(idx_shape[0]), int(w_shape[1])
+    m = int(off_shape[0])
+    bags = m - 1 if include_last else m
+    if bags <= 0:
+        raise LoweringUnsupported(f"embedding_bag bags={bags} 非法（offsets 长度 {m}）")
+    want_shape = (bags, d)
+    if tuple(out_shape) != want_shape:
+        raise LoweringUnsupported(
+            f"embedding_bag 导出形状 {tuple(out_shape)} 与 {want_shape} 不一致")
+    dt = b.out_dtype
+    if dt not in ("float16", "float32"):
+        raise LoweringUnsupported(f"embedding_bag 输出 dtype={dt} 暂不支持")
+    if psw is not None and mode != 0:
+        raise LoweringUnsupported("embedding_bag per_sample_weights 仅支持 mode='sum'")
+
+    if n == 0:
+        zarr = np.zeros((bags, d), dtype=np.float16 if dt == "float16" else np.float32)
+        z = b.const(zarr, "zeros", dtype=dt)
+        b.op("Identity", [z], output=b.node_name, shape=want_shape, dtype=dt)
+        return b.finish()
+
+    w = _operand(b, w_val, "weight")
+    idx32 = _embedding_bag_index_operand(b, idx_val, weights, (n,), "idx")
+    emb = b._tmp("emb")
+    b.op("Gather", [w, idx32], emb, attrs={"axis": 0, "batch_dims": 0},
+         shape=(n, d), dtype=dt)
+
+    off32 = _embedding_bag_index_operand(b, off_val, weights, (m,), "off")
+    BIG = b.const(np.asarray([1024.0], dtype=np.float32), "big", dtype=np.float32)
+    ONE = b.const(np.asarray([1.0], dtype=np.float32), "one", dtype=np.float32)
+    POS = b.const(np.arange(n, dtype=np.float32), "pos", dtype=np.float32)
+
+    def _off_at(j: int, tag: str) -> str:
+        ci = b.const(np.asarray([int(j)], dtype=np.int32), f"{tag}_i", dtype=np.int32)
+        o = b._tmp(tag)
+        b.op("Gather", [off32, ci], o, attrs={"axis": 0, "batch_dims": 0},
+             shape=(1,), dtype="int32")
+        of = b._tmp(f"{tag}f")
+        b.op("Cast", [o], of, attrs={"to": 1}, shape=(1,), dtype="float32")
+        return of
+
+    valid_f32 = None
+    if pidx is not None:
+        if not isinstance(pidx, (int, np.integer)):
+            raise LoweringUnsupported(f"embedding_bag padding_idx={pidx!r} 不是整数")
+        if int(pidx) < 0 or int(pidx) >= int(w_shape[0]):
+            raise LoweringUnsupported(f"embedding_bag padding_idx={pidx} 越界")
+        idxf = b._tmp("idxf")
+        b.op("Cast", [idx32], idxf, attrs={"to": 1}, shape=(n,), dtype="float32")
+        pconst = b.const(np.asarray([float(int(pidx))], dtype=np.float32), "pad", dtype=np.float32)
+        diff = b._tmp("padd")
+        b.op("Sub", [idxf, pconst], diff, shape=(n,), dtype="float32")
+        ad = b._tmp("padabs")
+        b.op("Abs", [diff], ad, shape=(n,), dtype="float32")
+        sc = b._tmp("padsc")
+        b.op("Mul", [ad, BIG], sc, shape=(n,), dtype="float32")
+        valid_f32 = b._tmp("padok")
+        b.op("Clip", [sc], valid_f32, attrs={"min": 0.0, "max": 1.0},
+             shape=(n,), dtype="float32")
+
+    psw_f32 = None
+    if psw is not None:
+        ps = _operand(b, psw, "per_sample_weights")
+        pdt = _dtype_name(getattr(psw, "meta", {}).get("val")) if _is_node(psw) else "float32"
+        if pdt != "float32":
+            psf = b._tmp("pswf")
+            b.op("Cast", [ps], psf, attrs={"to": 1}, shape=(n,), dtype="float32")
+            ps = psf
+        psw_f32 = ps
+
+    neg_val = float(np.finfo(np.float16).min) if dt == "float16" else -1.0e30
+    NEG = b.const(np.asarray([neg_val], dtype=np.float16 if dt == "float16" else np.float32),
+                  "neg", dtype=dt)
+    ONE_DT = b.const(np.asarray([1.0], dtype=np.float16 if dt == "float16" else np.float32),
+                     "one_dt", dtype=dt)
+
+    rows: list[str] = []
+    for bi in range(bags):
+        s_f = _off_at(bi, f"st{bi}")
+        if include_last or bi < bags - 1:
+            e_f = _off_at(bi + 1, f"en{bi}")
+        else:
+            e_f = b.const(np.asarray([float(n)], dtype=np.float32), f"en{bi}", dtype=np.float32)
+        # ge = pos >= start, lt = pos < end（整数差先 Clip 到 [-1,1] 防 f32 溢出）
+        dp = b._tmp("dp")
+        b.op("Sub", [POS, s_f], dp, shape=(n,), dtype="float32")
+        cp = b._tmp("cp")
+        b.op("Clip", [dp], cp, attrs={"min": -1.0, "max": 1.0}, shape=(n,), dtype="float32")
+        mp = b._tmp("mp")
+        b.op("Mul", [cp, BIG], mp, shape=(n,), dtype="float32")
+        ap = b._tmp("ap")
+        b.op("Add", [mp, ONE], ap, shape=(n,), dtype="float32")
+        ge = b._tmp("ge")
+        b.op("Clip", [ap], ge, attrs={"min": 0.0, "max": 1.0}, shape=(n,), dtype="float32")
+
+        de = b._tmp("de")
+        b.op("Sub", [e_f, POS], de, shape=(n,), dtype="float32")
+        ce = b._tmp("ce")
+        b.op("Clip", [de], ce, attrs={"min": -1.0, "max": 1.0}, shape=(n,), dtype="float32")
+        me = b._tmp("me")
+        b.op("Mul", [ce, BIG], me, shape=(n,), dtype="float32")
+        lt = b._tmp("lt")
+        b.op("Clip", [me], lt, attrs={"min": 0.0, "max": 1.0}, shape=(n,), dtype="float32")
+
+        mf = b._tmp("mf")
+        b.op("Mul", [ge, lt], mf, shape=(n,), dtype="float32")
+        if valid_f32 is not None:
+            mf2 = b._tmp("mf2")
+            b.op("Mul", [mf, valid_f32], mf2, shape=(n,), dtype="float32")
+            mf = mf2
+        if psw_f32 is not None:
+            mf3 = b._tmp("mf3")
+            b.op("Mul", [mf, psw_f32], mf3, shape=(n,), dtype="float32")
+            mf = mf3
+
+        if dt == "float32":
+            mask_dt = mf
+        else:
+            mask_dt = b._tmp("maskdt")
+            b.op("Cast", [mf], mask_dt, attrs={"to": 10}, shape=(n,), dtype="float16")
+        mcol = _reshape_to(b, mask_dt, (n, 1), f"mc{bi}", dtype=dt)
+        wemb = b._tmp(f"wemb{bi}")
+        b.op("Mul", [emb, mcol], wemb, shape=(n, d), dtype=dt)
+
+        if mode == 0:
+            row = b._tmp(f"row{bi}")
+            b.op("ReduceSum", [wemb], row, attrs={"axes": [0], "keepdims": 1},
+                 shape=(1, d), dtype=dt)
+        elif mode == 1:
+            sm = b._tmp(f"sm{bi}")
+            b.op("ReduceSum", [wemb], sm, attrs={"axes": [0], "keepdims": 1},
+                 shape=(1, d), dtype=dt)
+            cnt = b._tmp("cntf")
+            b.op("ReduceSum", [mf], cnt, attrs={"axes": [0], "keepdims": 1},
+                 shape=(1,), dtype="float32")
+            cntc = b._tmp("cntc")
+            b.op("Clip", [cnt], cntc, attrs={"min": 1.0, "max": float(n) + 1.0},
+                 shape=(1,), dtype="float32")
+            if dt == "float32":
+                cnt_dt = cntc
+            else:
+                cnt_dt = b._tmp("cntdt")
+                b.op("Cast", [cntc], cnt_dt, attrs={"to": 10}, shape=(1,), dtype="float16")
+            cnt_r = _reshape_to(b, cnt_dt, (1, 1), "cntr", dtype=dt)
+            cnt_e = _expand_to(b, cnt_r, (1, 1), (1, d), dtype=dt, tag="cntx")
+            row = b._tmp(f"row{bi}")
+            b.op("Div", [sm, cnt_e], row, shape=(1, d), dtype=dt)
+        else:
+            inv = b._tmp("inv")
+            b.op("Sub", [ONE_DT, mask_dt], inv, shape=(n,), dtype=dt)
+            inv_col = _reshape_to(b, inv, (n, 1), "invr", dtype=dt)
+            nb = b._tmp("nb")
+            b.op("Mul", [inv_col, NEG], nb, shape=(n, 1), dtype=dt)
+            nbx = _expand_to(b, nb, (n, 1), (n, d), dtype=dt, tag="nbx")
+            masked = b._tmp(f"masked{bi}")
+            b.op("Add", [wemb, nbx], masked, shape=(n, d), dtype=dt)
+            rmax = b._tmp(f"rmax{bi}")
+            b.op("ReduceMax", [masked], rmax, attrs={"axes": [0], "keepdims": 1},
+                 shape=(1, d), dtype=dt)
+            cnt = b._tmp("cntf")
+            b.op("ReduceSum", [mf], cnt, attrs={"axes": [0], "keepdims": 1},
+                 shape=(1,), dtype="float32")
+            has = b._tmp("has")
+            b.op("Clip", [cnt], has, attrs={"min": 0.0, "max": 1.0},
+                 shape=(1,), dtype="float32")
+            if dt == "float32":
+                has_dt = has
+            else:
+                has_dt = b._tmp("hasdt")
+                b.op("Cast", [has], has_dt, attrs={"to": 10}, shape=(1,), dtype="float16")
+            has_r = _reshape_to(b, has_dt, (1, 1), "hasr", dtype=dt)
+            has_e = _expand_to(b, has_r, (1, 1), (1, d), dtype=dt, tag="hasx")
+            row = b._tmp(f"row{bi}")
+            b.op("Mul", [rmax, has_e], row, shape=(1, d), dtype=dt)
+        rows.append(row)
+
+    if len(rows) == 1:
+        b.op("Identity", [rows[0]], output=b.node_name, shape=want_shape, dtype=dt)
+    else:
+        b.op("Concat", rows, output=b.node_name, attrs={"axis": 0},
+             shape=want_shape, dtype=dt)
+    return b.finish()
+
+
+@register("embedding_bag.padding_idx", "embedding_bag.default", "embedding_bag")
+def _lower_embedding_bag(node, weights):
+    pa = node.args
+    pk = node.kwargs or {}
+    w_val = _arg(pa, pk, 0, "weight")
+    off_val = _arg(pa, pk, 2, "offsets")
+    include_last = bool(_arg(pa, pk, 7, "include_last_offset", False))
+    w_shape = _arg_shape(w_val, "embedding_bag weight")
+    off_shape = _arg_shape(off_val, "embedding_bag offsets")
+    if len(w_shape) != 2 or len(off_shape) != 1:
+        raise LoweringUnsupported(f"embedding_bag 形状不支持: w{w_shape} off{off_shape}")
+    bags = int(off_shape[0]) - (1 if include_last else 0)
+    return _lower_embedding_bag_impl(node, weights, node, (bags, int(w_shape[1])))
+
+
 @register("<built-in function getitem>", "operator.getitem", "getitem")
 def _lower_getitem_split(node, weights):
     """torch.split/chunk 的 getitem：直接对原输入做一段 Slice。"""
@@ -2157,6 +2409,17 @@ def _lower_getitem_split(node, weights):
     pa = producer.args
     if pkey in _DYNAMIC_OUTPUT_PRODUCERS:
         raise _dynamic_output_unsupported(f"{pkey} 的唯一值/索引输出")
+    if pkey in ("embedding_bag.padding_idx", "embedding_bag.default", "embedding_bag"):
+        if idx != 0:
+            raise LoweringUnsupported(f"embedding_bag 输出下标 {idx} 暂不支持（仅主输出 0）")
+        return _lower_embedding_bag_impl(node, weights, producer,
+                                         _arg_shape(node, "embedding_bag 输出"))
+    if pkey in ("_scaled_dot_product_flash_attention_for_cpu.default",
+                "_scaled_dot_product_flash_attention_for_cpu"):
+        if idx != 0:
+            raise LoweringUnsupported(
+                f"flash_attention_for_cpu 输出下标 {idx} 暂不支持（仅主输出 0）")
+        return _lower_sdpa_flash_cpu_impl(node, weights, producer)
     sq_dim = None  # unbind 切完还要把这维 Squeeze 掉（unbind 的本义就是降维）
     if pkey in ("split.Tensor", "split"):
         base = pa[0]
@@ -3009,8 +3272,11 @@ def _lower_rms_norm(node, weights):
 def _lower_einsum(node, weights):
     """双操作数 einsum → Transpose + Reshape + MatMul。
 
-    覆盖 attention/低秩分解的常见形式（bnd,bmd->bnm、ij,jk->ik、bhqd,bhkd->bhqk …）。
-    单输入重复下标（对角）、三操作数、省略号一律回退，不猜语义。
+    覆盖 attention/低秩分解的常见形式（bnd,bmd->bnm、ij,jk->ik、bhqd,bhkd->bhqk …），
+    以及 ``...`` 省略号形式（``...qc,...kc->...qk``、``...hqk,...hkc->...qhc`` 等
+    attention/RoPE/感知机里的常见写法）。省略号维按右对齐展开成显式下标，单边
+    省略号与 1 维广播显式 Expand 对齐。
+    单输入重复下标（对角）、三操作数一律回退，不猜语义。
     """
     b = _Builder(node, weights)
     args = node.args
@@ -3020,20 +3286,32 @@ def _lower_einsum(node, weights):
     ops = _arg(args, node.kwargs, 1, "operands")
     if not isinstance(ops, (list, tuple)) or len(ops) != 2:
         raise LoweringUnsupported("einsum 仅支持双操作数")
-    sa, sb, so = _parse_einsum(eq)
     a_val, b_val = ops[0], ops[1]
     sa_shape = _arg_shape(a_val, "einsum A")
     sb_shape = _arg_shape(b_val, "einsum B")
+    sa, sb, so = _parse_einsum(eq, (sa_shape, sb_shape))
     if len(sa) != len(sa_shape) or len(sb) != len(sb_shape):
         raise LoweringUnsupported(f"einsum 下标数与维度不符: {eq}")
 
     dims: dict[str, int] = {}
     for ch, d in zip(sa, sa_shape):
-        dims[ch] = int(d)
+        d = int(d)
+        if ch in dims and dims[ch] != d:
+            if dims[ch] == 1:
+                dims[ch] = d
+            elif d != 1:
+                raise LoweringUnsupported(f"einsum 下标 {ch} 两输入维度不一致")
+        else:
+            dims[ch] = d
     for ch, d in zip(sb, sb_shape):
-        if ch in dims and dims[ch] != int(d):
-            raise LoweringUnsupported(f"einsum 下标 {ch} 两输入维度不一致")
-        dims[ch] = int(d)
+        d = int(d)
+        if ch in dims and dims[ch] != d:
+            if dims[ch] == 1:
+                dims[ch] = d
+            elif d != 1:
+                raise LoweringUnsupported(f"einsum 下标 {ch} 两输入维度不一致")
+        else:
+            dims[ch] = d
 
     batch = [c for c in sa if c in sb and c in so]
     contracted = [c for c in sa if c in sb and c not in so]
@@ -3056,8 +3334,15 @@ def _lower_einsum(node, weights):
     perm_a = [sa.index(c) for c in names_a]
     perm_b = [sb.index(c) for c in names_b]
 
-    def _prep(val, perm, src_names, tag):
+    def _prep(val, actual_shape, orig_names, perm, src_names, tag):
         cur = _operand(b, val, tag)
+        # X58：省略号 / 1 维广播：先把操作数显式 Expand 到统一 dims，再做 Transpose。
+        full = tuple(dims[c] for c in orig_names)
+        actual = tuple(int(d) for d in actual_shape)
+        if actual != full:
+            if len(actual) != len(full) or any(a != t and a != 1 for a, t in zip(actual, full)):
+                raise LoweringUnsupported(f"einsum 省略号广播形状不兼容: {actual} vs {full}")
+            cur = _expand_to(b, cur, actual, full, tag=f"{tag}_bc")
         shape = [dims[c] for c in src_names]
         if perm != list(range(len(perm))):
             tp = b._tmp(f"{tag}_perm")
@@ -3068,8 +3353,8 @@ def _lower_einsum(node, weights):
         b.op("Reshape", [cur], rs, attrs={"shape": target}, shape=tuple(target))
         return rs
 
-    a3 = _prep(a_val, perm_a, names_a, "A")
-    b3 = _prep(b_val, perm_b, names_b, "B")
+    a3 = _prep(a_val, sa_shape, sa, perm_a, names_a, "A")
+    b3 = _prep(b_val, sb_shape, sb, perm_b, names_b, "B")
     c3 = b._tmp("mm")
     b.op("MatMul", [a3, b3], c3, attrs={"transpose_a": False, "transpose_b": False},
          shape=(bt, m, n))
@@ -3101,26 +3386,91 @@ def _lower_einsum(node, weights):
     return b.finish()
 
 
-def _parse_einsum(eq: str):
+_EINSUM_LABELS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _parse_einsum(eq: str, shapes=None):
+    """解析双操作数 einsum，展开 ``...`` 为显式唯一字母。"""
     eq = eq.replace(" ", "")
-    if "..." in eq:
-        raise LoweringUnsupported("einsum 省略号暂不展开")
     if "->" in eq:
-        lhs, rhs = eq.split("->")
+        lhs, rhs = eq.split("->", 1)
     else:
-        lhs, rhs = eq, ""
+        lhs, rhs = eq, None
     subs = lhs.split(",")
     if len(subs) != 2:
         raise LoweringUnsupported(f"einsum 仅支持双输入，收到 {len(subs)} 个")
-    a, b = subs
-    if not rhs:
+
+    used: set[str] = set()
+    parsed: list[tuple[bool, str]] = []
+    ell_ranks: list[int] = []
+    for i, sub in enumerate(subs):
+        if sub.count("...") > 1:
+            raise LoweringUnsupported(f"einsum 省略号在单个输入内重复: {eq}")
+        has_ell = "..." in sub
+        ex = sub.replace("...", "")
+        if any(ch in ".->," for ch in ex):
+            raise LoweringUnsupported(f"einsum 方程字符非法: {eq}")
+        if len(set(ex)) != len(ex):
+            raise LoweringUnsupported(f"einsum 单输入内重复下标暂不展开: {eq}")
+        used.update(ex)
+        parsed.append((has_ell, ex))
+        if shapes is not None:
+            shape_i = shapes[i]
+            if has_ell:
+                r = len(shape_i) - len(ex)
+                if r < 0:
+                    raise LoweringUnsupported(f"einsum 省略号与输入维度不符: {eq}")
+            else:
+                if len(shape_i) != len(ex):
+                    raise LoweringUnsupported(f"einsum 下标数与维度不符: {eq}")
+                r = 0
+            ell_ranks.append(r)
+        else:
+            # 兼容直接调用（无 shape）：没有省略号时照旧；省略号无法展开
+            if has_ell:
+                raise LoweringUnsupported("einsum 省略号需要输入 shape 才能展开")
+            ell_ranks.append(0)
+
+    n_ell = max(ell_ranks) if any(h for h, _ in parsed) else 0
+    ell_labels = ""
+    if n_ell:
+        pool = [c for c in _EINSUM_LABELS if c not in used]
+        if len(pool) < n_ell:
+            raise LoweringUnsupported(f"einsum 省略号维数过多: {n_ell}")
+        ell_labels = "".join(pool[:n_ell])
+
+    expanded: list[str] = []
+    for (has_ell, ex), r in zip(parsed, ell_ranks):
+        if has_ell:
+            expanded.append((ell_labels[n_ell - r:] if r else "") + ex)
+        else:
+            expanded.append(ex)
+    a, b = expanded
+
+    if rhs is None:
         seen: dict[str, int] = {}
         for ch in a + b:
             seen[ch] = seen.get(ch, 0) + 1
-        rhs = "".join(sorted(ch for ch, cnt in seen.items() if cnt == 1))
-    for s in (a, b):
+        if n_ell:
+            # PyTorch 隐式输出：省略号维永远排最前，其余只出现一次的显式下标排序
+            singles = sorted(
+                ch for ch, cnt in seen.items() if cnt == 1 and ch not in ell_labels
+            )
+            rhs = ell_labels + "".join(singles)
+        else:
+            rhs = "".join(sorted(ch for ch, cnt in seen.items() if cnt == 1))
+    else:
+        if rhs.count("...") > 1:
+            raise LoweringUnsupported(f"einsum 输出省略号重复: {eq}")
+        if "..." in rhs:
+            rhs = rhs.replace("...", ell_labels)
+        elif n_ell:
+            raise LoweringUnsupported(f"einsum 显式输出缺少省略号: {eq}")
+        if any(ch in ".->," for ch in rhs):
+            raise LoweringUnsupported(f"einsum 输出字符非法: {eq}")
+    for s in (a, b, rhs):
         if len(set(s)) != len(s):
-            raise LoweringUnsupported(f"einsum 单输入内重复下标暂不展开: {eq}")
+            raise LoweringUnsupported(f"einsum 下标重复暂不展开: {eq}")
     return a, b, rhs
 
 
@@ -3128,9 +3478,22 @@ _SDPA_MASK_FLOOR = -1.0e4
 _SDPA_CASUAL_MAX = 4_000_000  # causal 常量掩码元素上限（f32 约 16MB）
 
 
-def _sdpa_align_mask(b: _Builder, name: str, mshape: tuple, rank: int = 4):
-    """把掩码显式 Unsqueeze 到和 scores 同秩，避免 (L,S) 对 4D 的隐式广播出错。"""
-    cur, cur_shape = name, tuple(mshape)
+def _sdpa_align_mask(b: _Builder, name: str, mshape: tuple, rank: int = 4,
+                     scores_shape: tuple | None = None):
+    """把掩码显式 Unsqueeze 到和 scores 同秩，避免 (L,S) 对 4D 的隐式广播出错。
+
+    X58：3D query 的 (B,L,S) 掩码需要插在 head 维（轴 1）而不是前面补 1，
+    否则 (1,B,L,S) 对 (B,1,L,S) 无法广播。
+    """
+    cur, cur_shape = name, tuple(int(d) for d in mshape)
+    if scores_shape is not None and len(cur_shape) == 3 and len(scores_shape) == 4:
+        target = tuple(int(d) for d in scores_shape)
+        if (cur_shape[0] == target[0] and target[1] == 1
+                and cur_shape[1:] == target[2:]):
+            out = b._tmp("mup")
+            b.op("Unsqueeze", [cur], out, attrs={"axes": [1]},
+                 shape=(cur_shape[0], 1, cur_shape[1], cur_shape[2]))
+            return out, (cur_shape[0], 1, cur_shape[1], cur_shape[2])
     while len(cur_shape) < rank:
         out = b._tmp("mup")
         b.op("Unsqueeze", [cur], out, attrs={"axes": [0]}, shape=(1,) + cur_shape)
@@ -3154,8 +3517,7 @@ def _sdpa_bias(b: _Builder, scaled: str, mask, causal: bool,
         return scaled
     if causal:
         L, S = qs[2], ks[2]
-        if L != S:
-            raise LoweringUnsupported(f"sdpa causal 要求 L==S，收到 {L} vs {S}")
+        # X58：PyTorch 允许 L != S 的矩形 causal（左上对齐：row i 只可见 j<=i）。
         if L * S > _SDPA_CASUAL_MAX:
             raise LoweringUnsupported(f"sdpa causal 掩码过大: {L}x{S}")
         arr = np.triu(np.full((L, S), _SDPA_MASK_FLOOR, np.float32), k=1)
@@ -3166,7 +3528,8 @@ def _sdpa_bias(b: _Builder, scaled: str, mask, causal: bool,
         dt = _dtype_name(val)
         if dt == "bool":
             m = _mask_operand(b, mask, "sdpa attn_mask")
-            m, mshape = _sdpa_align_mask(b, m, _arg_shape(mask, "sdpa attn_mask"))
+            m, mshape = _sdpa_align_mask(b, m, _arg_shape(mask, "sdpa attn_mask"),
+                                         scores_shape=shape)
             inv = b._tmp("minv")
             b.op("Mul", [m, b.const(-1.0, "neg_one")], inv, shape=mshape)
             keep = b._tmp("mkeep")
@@ -3176,7 +3539,8 @@ def _sdpa_bias(b: _Builder, scaled: str, mask, causal: bool,
             return _sdpa_add_bias(b, scaled, bias, mshape, shape)
         if dt not in ("float16", "float32"):
             raise LoweringUnsupported(f"sdpa attn_mask dtype 不支持: {dt}")
-        m, mshape = _sdpa_align_mask(b, mask.name, _arg_shape(mask, "sdpa attn_mask"))
+        m, mshape = _sdpa_align_mask(b, mask.name, _arg_shape(mask, "sdpa attn_mask"),
+                                     scores_shape=shape)
         return _sdpa_add_bias(b, scaled, m, mshape, shape)
     if hasattr(mask, "detach") and hasattr(mask, "shape"):
         arr = mask.detach().cpu().numpy()
@@ -3191,19 +3555,16 @@ def _sdpa_bias(b: _Builder, scaled: str, mask, causal: bool,
     raise LoweringUnsupported(f"sdpa attn_mask 类型不认识: {type(mask).__name__}")
 
 
-@register("scaled_dot_product_attention.default")
-def _lower_sdpa(node, weights):
-    """SDPA → MatMul/Softmax/MatMul；支持 causal 与 bool/float attn_mask。"""
-    b = _Builder(node, weights)
-    args = node.args
-    q_val = _arg(args, node.kwargs, 0, "query")
-    k_val = _arg(args, node.kwargs, 1, "key")
-    v_val = _arg(args, node.kwargs, 2, "value")
-    mask = _arg(args, node.kwargs, 3, "attn_mask")
-    dropout = _arg(args, node.kwargs, 4, "dropout_p", 0.0)
-    causal = _arg(args, node.kwargs, 5, "is_causal", False)
-    scale = _arg(args, node.kwargs, 6, "scale")
-    gqa = _arg(args, node.kwargs, 7, "enable_gqa", False)
+def _build_sdpa(b: _Builder, node, q_val, k_val, v_val, mask, dropout,
+                causal, scale, gqa):
+    """SDPA 公共下沉：MatMul/Softmax/MatMul，支持 GQA、causal、bool/float mask。
+
+    X58 扩展：
+    - 真 GQA：``enable_gqa=True`` 且 kv head 数整除 q head 数时，把 k/v 沿 head 轴
+      按 ``repeat_interleave`` 语义 Gather 重复，再走普通 4D SDPA；
+    - 3D 输入 (B,L,E) 允许携带 (L,S)/(B,L,S) mask；
+    - 矩形 causal（L!=S，左上对齐）与 PyTorch 一致。
+    """
     if float(dropout or 0.0) != 0.0:
         raise LoweringUnsupported("sdpa dropout_p != 0（训练态）")
     if causal and mask is not None:
@@ -3214,8 +3575,6 @@ def _lower_sdpa(node, weights):
     # SDXL/DiT 里常见 3D 形式 (B,L,E)：补一个 head 维当 1 头处理，算完再 Squeeze 回去。
     rank3 = len(qs) == 3 and len(ks) == 3 and len(vs) == 3
     if rank3:
-        if mask is not None:
-            raise LoweringUnsupported("sdpa 3D 形式暂不接 attn_mask（请先 unsqueeze 成 4D）")
         qs = (qs[0], 1, qs[1], qs[2])
         ks = (ks[0], 1, ks[1], ks[2])
         vs = (vs[0], 1, vs[1], vs[2])
@@ -3223,10 +3582,17 @@ def _lower_sdpa(node, weights):
         raise LoweringUnsupported(f"sdpa 仅支持 3D/4D，收到 {qs},{ks},{vs}")
     if qs[3] != ks[3] or ks[2] != vs[2]:
         raise LoweringUnsupported(f"sdpa 维度不自洽: q{qs} k{ks} v{vs}")
-    if bool(gqa) and (ks[1] != qs[1] or vs[1] != qs[1]):
-        # transformers 的 sdpa wrapper 即便没有真实 GQA 也会透传 enable_gqa=True；
-        # q/k/v head 数一致时是 no-op，只有确实需要重复 kv 头才拒绝。
-        raise LoweringUnsupported("sdpa enable_gqa=True 且 kv head 数不同暂不展开")
+    if qs[0] != ks[0] or ks[0] != vs[0]:
+        raise LoweringUnsupported(f"sdpa batch 维不一致: q{qs} k{ks} v{vs}")
+    heads_ok = (ks[1] == qs[1] and vs[1] == qs[1])
+    if ks[1] != vs[1]:
+        raise LoweringUnsupported(f"sdpa k/v head 数不一致: k{ks} v{vs}")
+    # PyTorch SDPA 支持 kv 只有 1 个头时自动广播到 q 的所有头（Falcon MQA 等
+    # 不传 enable_gqa）；保留旧 MatMul 的 numpy 广播路径，不走显式 Gather。
+    kv_broadcast = (not bool(gqa)) and ks[1] == 1 and vs[1] == 1
+    if not heads_ok and not kv_broadcast and not bool(gqa):
+        raise LoweringUnsupported(
+            f"sdpa k/v head 数与 q 不一致且未开启 enable_gqa: q{qs} k{ks} v{vs}")
     sc = float(scale) if scale is not None else 1.0 / float(qs[3]) ** 0.5
 
     q = _operand(b, q_val, "q")
@@ -3240,6 +3606,20 @@ def _lower_sdpa(node, weights):
         q = _unsq(q, qs, "q4")
         k = _unsq(k, ks, "k4")
         v = _unsq(v, vs, "v4")
+    if bool(gqa) and ks[1] != qs[1]:
+        # transformers 的 sdpa wrapper 即便没有真实 GQA 也会透传 enable_gqa=True；
+        # q/k/v head 数一致时是 no-op，只有确实需要重复 kv 头才展开。
+        if qs[1] % ks[1] != 0:
+            raise LoweringUnsupported(
+                f"sdpa enable_gqa=True 要求 q head 数能被 kv head 数整除: q{qs} k{ks}")
+        reps = qs[1] // ks[1]
+        gidx = np.repeat(np.arange(int(ks[1]), dtype=np.int32), reps)
+        k = _gather_index(b, k, 1, gidx, "kgqa",
+                          shape=(ks[0], qs[1], ks[2], ks[3]))
+        v = _gather_index(b, v, 1, gidx, "vgqa",
+                          shape=(vs[0], qs[1], vs[2], vs[3]))
+        ks = (ks[0], qs[1], ks[2], ks[3])
+        vs = (vs[0], qs[1], vs[2], vs[3])
     kt = b._tmp("kT")
     b.op("Transpose", [k], kt, attrs={"perm": [0, 1, 3, 2]},
          shape=(ks[0], ks[1], ks[3], ks[2]))
@@ -3266,6 +3646,58 @@ def _lower_sdpa(node, weights):
         b.op("MatMul", [probs, v], node.name, attrs={"transpose_a": False, "transpose_b": False},
              shape=out_shape)
     return b.finish()
+
+
+@register("scaled_dot_product_attention.default")
+def _lower_sdpa(node, weights):
+    """SDPA → MatMul/Softmax/MatMul；支持 causal、bool/float attn_mask、GQA、3D 输入。"""
+    b = _Builder(node, weights)
+    args = node.args
+    q_val = _arg(args, node.kwargs, 0, "query")
+    k_val = _arg(args, node.kwargs, 1, "key")
+    v_val = _arg(args, node.kwargs, 2, "value")
+    mask = _arg(args, node.kwargs, 3, "attn_mask")
+    dropout = _arg(args, node.kwargs, 4, "dropout_p", 0.0)
+    causal = _arg(args, node.kwargs, 5, "is_causal", False)
+    scale = _arg(args, node.kwargs, 6, "scale")
+    gqa = _arg(args, node.kwargs, 7, "enable_gqa", False)
+    return _build_sdpa(b, node, q_val, k_val, v_val, mask, dropout, causal, scale, gqa)
+
+
+def _parse_flash_attention_cpu_args(producer):
+    pa = producer.args
+    pk = producer.kwargs or {}
+    q_val = _arg(pa, pk, 0, "query")
+    k_val = _arg(pa, pk, 1, "key")
+    v_val = _arg(pa, pk, 2, "value")
+    dropout = _arg(pa, pk, 3, "dropout_p", 0.0)
+    causal = _arg(pa, pk, 4, "is_causal", False)
+    mask = _arg(pa, pk, 5, "attn_mask", None)
+    scale = _arg(pa, pk, 6, "scale", None)
+    return q_val, k_val, v_val, mask, dropout, causal, scale
+
+
+def _lower_sdpa_flash_cpu_impl(out_node, weights, producer):
+    b = _Builder(out_node, weights)
+    q_val, k_val, v_val, mask, dropout, causal, scale = _parse_flash_attention_cpu_args(producer)
+    return _build_sdpa(b, out_node, q_val, k_val, v_val, mask, dropout, causal, scale, False)
+
+
+@register("_scaled_dot_product_flash_attention_for_cpu.default",
+          "_scaled_dot_product_flash_attention_for_cpu")
+def _lower_sdpa_flash_cpu(node, weights):
+    """CPU flash attention 变体：经 getitem 0 取主输出时与普通 SDPA 等价下沉。
+
+    该 ATen 算子返回 (output, logsumexp)；推理主路径只需要 output。
+    logsumexp 由下游 getitem 1 单独取用，目前不做下沉。
+    """
+    q_val = _arg(node.args, node.kwargs, 0, "query")
+    out_shape = _arg_shape(q_val, "flash_attention query")
+    b = _Builder(node, weights, out_shape=out_shape)
+    qdt = _dtype_name(getattr(q_val, "meta", {}).get("val"))
+    b.out_dtype = qdt if qdt in ("float16", "float32") else "float32"
+    q_val, k_val, v_val, mask, dropout, causal, scale = _parse_flash_attention_cpu_args(node)
+    return _build_sdpa(b, node, q_val, k_val, v_val, mask, dropout, causal, scale, False)
 
 
 # ---- 卷积 / 池化 ----

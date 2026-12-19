@@ -1,7 +1,7 @@
 # NPUX 技术原理与功能说明
 
 > 面向读者：第一次了解 NPUX 的开发者、评估者与使用者。  
-> 版本基准：2026-12-20，`main` 分支 X57 阶段。
+> 版本基准：2026-12-20，`main` 分支 X58 阶段。
 
 ## 1. NPUX 是什么
 
@@ -58,7 +58,7 @@ Intel 官方推理栈大致分为两层：
                             ▼
 ┌──────────────────────────────────────────────────────────────────────┐
 │ 自研 IR 与编译层                                                      │
-│   467 个 ATen lowering 键 → 归一化 IR → VCL 编译 → blob(ELF64)        │
+│   472 个 ATen lowering 键 → 归一化 IR → VCL 编译 → blob(ELF64)        │
 │   多目标平台表 3720 / 4000 / 5010 / 5020；兼容串与错平台预检           │
 └───────────────────────────┬──────────────────────────────────────────┘
                             │ Level Zero（ZE_extension_graph）
@@ -102,7 +102,7 @@ NPUX 不要求用户改写模型 forward。面对一个 PyTorch 模型，主线�
    - 对确实有下游读取的视图原地写（如 `output[:, t] = ...`、`param.div_(1)`、`mask[..., -1] = v`）做活性检测与功能化/常量折叠，保证语义等价；
    - 折叠静态形状链、常量 subgraph、静态 sin/cos 表（RoPE / 位置编码）；
    - 处理空 tensor、标量 f64 常量链、0-D shape 等导出边界。
-3. **算子 lowering**：把 ATen 算子转换成 NPUX 内部 IR 的通用算子序列。当前注册表有 **467 个 ATen 键**，覆盖数学、归约、索引、形状、卷积、归一化、注意力、scatter、排序、直方图统计、RNN/状态空间分解等。
+3. **算子 lowering**：把 ATen 算子转换成 NPUX 内部 IR 的通用算子序列。当前注册表有 **472 个 ATen 键**，覆盖数学、归约、索引、形状、卷积、归一化、注意力、scatter、排序、直方图统计、RNN/状态空间分解等。
 4. **切分**：支持下沉的连续算子合并成 NPU 子图；不能下沉的节点留给 PyTorch XPU 或 CPU。切分以“能合成一段就不切碎”为原则，目标整模型单段全 NPU、0 回退。
 5. **编译与缓存**：按 shape 编译并缓存 blob；对动态 shape 使用分桶策略（见 4.4）。
 
@@ -129,6 +129,7 @@ NPUX 的算子实现遵循一个原则：**按算子语义与图模式做通用 
 | 索引 / scatter 长尾 | X55 新增 `scatter_reduce`（sum/mean/amax/amin/prod × include_self）、`index_fill`（`W@ones` 取并集掩码）、`index_copy`（逐位置覆盖写）、`take`（展平 Gather + 负索引归一）；`scatter_add` 源维上限提到 256（64 一块累加）；`index_put` 多索引 values 支持 trailing 维右对齐广播；`masked_scatter` 大 N 按 256 一块前缀和 |
 | 卷积 / 池化长尾 | X56 支持 `conv3d/conv2d/conv1d` 字符串 `padding="same"`（仅 stride=1；显式 Pad 按 `total=dilation*(k-1)` 做左 `total//2`、右 `total-total//2` 的非对称补齐）与 `valid`；`conv2d groups>1` 走原生 `Conv.group`；`conv1d` 任意 dilation 与分组/深度组合（im2col Slice 起点 `off*d`）；`conv_transpose2d` 按组 Slice + `group=1` ConvTranspose + Concat，dilation 用核零插值展开；`max_pool1d/2d` 膨胀用显式 Pad（-30000 哨兵） + 逐 tap Gather + Max |
 | 动态输出形态（X57） | `histc` 显式区间用「分箱号 Floor + 区间掩码 + one-hot + ReduceSum」全 NPU 下沉（覆盖 Aria MoE `topk→histc` 链）；`repeat_interleave` 编译期常量 repeats/buffer/标量张量用 `_const_eval_torch` 求值并推导静态输出 shape，展开 Gather（绕过 torch.export 未绑定符号 `u0`）；`nonzero`/`masked_select`/`unique`/`bincount`/运行时 repeats 以 `LoweringDynamicOutput` 给 `dynamic_output_shape` 显式回退诊断，`plan.dynamic_output_fallbacks` 与 `summary()` 可查 |
+| 注意力 / Transformer 长尾（X58） | SDPA 共用 `_build_sdpa`：真 GQA（`enable_gqa=True` 且 kv head 整除）按 `repeat_interleave` 生成 `np.repeat(arange(Hkv), reps)` 索引 `Gather(axis=1)` 重复 k/v 头；单 kv 头不传 `enable_gqa` 时保留 MatMul 广播（Falcon MQA）；3D `(B,L,E)` 支持 `(L,S)` / `(B,L,S)` / bool mask；矩形 causal 左上对齐；CPU flash attention 变体仅下沉主输出；einsum 双操作数 `...` 省略号右对齐展开/广播；`embedding_bag` 逐袋掩码 + sum/mean/max（padding_idx、空袋、include_last_offset、per_sample_weights、常量/运行期 offsets） |
 | `cumsum` 任意维 | 非末维先 Transpose 到末维，乘上/下三角矩阵（等价矩阵乘）再转回 |
 | FNet 的 `fft_fftn().real` | 改写成实数 2D DFT 的两路矩阵乘：`C·x·C − S·x·S`，DFT 表静态折叠 |
 | 复数 RoPE（DeepSeek MLA 等） | `complex_rope.py` 把 `polar/view_as_complex/复数 mul/view_as_real` 改写为 real/imag 实节点对 |
@@ -227,7 +228,7 @@ Meteor Lake NPU 的硬件/编译器约束是不支持动态 shape，因此 NPUX 
 | 真实模型用法探针（64 用例） | **64/64 = 100%**（X16 补完任意输出 `adaptive_avg_pool2d` 后） |
 | 整块结构探针（12 个真实 block） | **12/12 = 100%** |
 
-**整模型 / 架构扫描（X17–X57 重点结果）：**
+**整模型 / 架构扫描（X17–X58 重点结果）：**
 
 - **X17–X20**：torchvision ResNet18、MobileNetV3-Small、transformers BERT-tiny 3/3 单段全 NPU 0 回退；padding `attention_mask` 3/3；BERT token_type / DistilBERT / GPT-2 / ViT 4/4；六架构压力扫 5/6（T5 卡 vpux 编译器 pass，前端 0 回退）。
 - **X21–X31**：多轮 decoder 扫描累计 52 个配置（Llama / Qwen / Mistral / Gemma / GPT-NeoX / Phi / Falcon / BLOOM / MPT / Gemma2 / Phi3 / Cohere2 / OLMo / DeepSeek-V2 等）；MoE 稀疏路由累计 23 个架构；每轮均为单段全 NPU 0 回退。
@@ -242,10 +243,11 @@ Meteor Lake NPU 的硬件/编译器约束是不支持动态 shape，因此 NPUX 
 - **X55**：索引/scatter 长尾：新增 `scatter_reduce`（sum/mean/amax/amin/prod）、`index_fill`、`index_copy`、`take`；`scatter_add` 源维 >64 分块（上限 256）、`index_put` 多索引 trailing 广播、`masked_scatter` N>1024 分块；23 项新测试 + 23 个真实 MoE 稀疏层架构整层回归全通过（全部 1 段全 NPU 0 回退）；注册表 434→446 键。
 - **X56**：卷积/池化长尾：`conv3d/conv2d/conv1d` 字符串 `same` padding（含偶有效核非对称、groups/dilation 组合）、`conv_transpose2d groups>1/dilation>1`、`max_pool1d/2d dilation>1`（显式 Pad + Gather tap + Max，含 ceil）；23 项新测试全 1 段全 NPU 0 回退；注册表 446→448 键。
 - **X57**：动态输出形态静态化与诊断：`histc` 显式区间分箱下沉（含 Aria 式 `topk→histc` MoE 统计链）；`repeat_interleave` 常量 repeats（含 buffer/标量张量/dim=None/output_size）静态推导 shape + Gather；`nonzero/masked_select/unique/bincount` 与运行时 repeats 给 `dynamic_output_shape` 诊断并进 `plan.dynamic_output_fallbacks` / `summary()`；22 项新测试（全 NPU 项精确对拍）；注册表 448→467 键。
-- **注册表规模**：从 X7 的 148 键增长到 **467 个 ATen lowering 键**（X50/X51 保持 415，X52 +11，X53 +8，X54 保持 434，X55 +12，X56 +2，X57 +19）。
-- **回归门禁**：全量 `pytest tests` 收集 **812 项**，0 failed，1 skipped（exit 0）。阶段 `bench/selfcheck.py --full` 最近一次全绿在 X49（3 项，742.3s），X50–X57 后待重跑。
+- **X58**：注意力 / Transformer 长尾：SDPA 真 GQA（`enable_gqa=True` + kv head 整除 → Gather 重复）、单 kv 头广播（Falcon MQA/ALiBi）、3D `(B,L,E)` 带 `(L,S)/(B,L,S)/bool` mask、矩形 causal、CPU flash attention 变体（仅主输出 0）；einsum `...` 省略号与广播；`embedding_bag` sum/mean/max + padding/空袋/include_last_offset/per_sample_weights/常量与运行期 offsets；34 项新测试全单段全 NPU 0 回退（含 mini GQA block）；注册表 467→472 键。
+- **注册表规模**：从 X7 的 148 键增长到 **472 个 ATen lowering 键**（X50/X51 保持 415，X52 +11，X53 +8，X54 保持 434，X55 +12，X56 +2，X57 +19，X58 +5）。
+- **回归门禁**：全量 `pytest tests` 收集 **846 项**，0 failed，1 skipped（exit 0）。阶段 `bench/selfcheck.py --full` 最近一次全绿在 X49（3 项，742.3s），X50–X58 后待重跑。
 
-> 注：以上数字来自各阶段真机 NPU 数值对拍，阈值与逐模型明细见 `docs/x7_…` 至 `docs/x57_…` 报告。
+> 注：以上数字来自各阶段真机 NPU 数值对拍，阈值与逐模型明细见 `docs/x7_…` 至 `docs/x58_…` 报告。
 
 ### 5.4 性能与集成实测（参考平台）
 
@@ -298,7 +300,7 @@ Meteor Lake NPU 的硬件/编译器约束是不支持动态 shape，因此 NPUX 
 |---|---|
 | 动态 shape | Meteor Lake NPU 不支持动态 shape，必须分桶；超最大桶默认 CPU 完成（可关）；If/Loop/Scan 走 CPU 回退 |
 | 算子硬限制 | `GridSample` / `NonMaxSuppression` 在 NPU3720/vpux 上无可用层或真值不可得，明确回退；`rand` / `randn` 属于非确定性 RNG，不伪造静态值，保持回退；`nonzero` / `unique` / `masked_select` / `bincount` 等运行时长度输出保留回退并给 `dynamic_output_shape` 诊断 |
-| 当前 X 系列未覆盖（截至 X57） | 字符串 `padding="same"` 仅支持 `stride=1`（PyTorch 语义）；`conv_transpose2d` 仍要求输出形状与导出形状一致且不改无效 padding/output_padding 组合；`max_pool1d/2d` 膨胀路径以 `-30000` 作填充哨兵且图规模随 `kH*kW` 个 tap 增长；`max_pool3d` 核体积 >125；索引/scatter 剩余边界（`index_add` 非 dim 维需与 self 完全一致、`scatter_add` 源维 >256、`scatter_reduce` 源维 >128/index-src 不同形、`index_put` 非 1D 索引/逐项 K>64、`masked_scatter` 外部 bool placeholder、`index_copy` K>64、`take` 超出单次 `+N` 范围的越界负索引）；`histc` 默认 `min==max==0` 自动量程与非有限输入未下沉，显式区间 one-hot 中间张量 `[N,bins]`；`repeat_interleave` 仅常量 repeats，运行时 repeats 即使给 `output_size` 也未展开索引；通用复数/FFT/STFT 长尾、动态 expert 循环与未绑定符号形状 |
+| 当前 X 系列未覆盖（截至 X58） | 字符串 `padding="same"` 仅支持 `stride=1`（PyTorch 语义）；`conv_transpose2d` 仍要求输出形状与导出形状一致且不改无效 padding/output_padding 组合；`max_pool1d/2d` 膨胀路径以 `-30000` 作填充哨兵且图规模随 `kH*kW` 个 tap 增长；`max_pool3d` 核体积 >125；索引/scatter 剩余边界（`index_add` 非 dim 维需与 self 完全一致、`scatter_add` 源维 >256、`scatter_reduce` 源维 >128/index-src 不同形、`index_put` 非 1D 索引/逐项 K>64、`masked_scatter` 外部 bool placeholder、`index_copy` K>64、`take` 超出单次 `+N` 范围的越界负索引）；`histc` 默认 `min==max==0` 自动量程与非有限输入未下沉，显式区间 one-hot 中间张量 `[N,bins]`；`repeat_interleave` 仅常量 repeats，运行时 repeats 即使给 `output_size` 也未展开索引；SDPA GQA 仅 `enable_gqa=True` 且 kv 头整除、`dropout_p!=0` 不支持、矩形 causal 常量掩码上限 4M；CPU flash attention 仅主输出 0（logsumexp 辅助输出回退）；einsum 仍限双操作数，单输入重复下标与显式输出缺失省略号拒绝；`embedding_bag` 仅 2D 权重 + 1D indices/offsets、`per_sample_weights` 仅 sum、辅助输出 1/2/3 未下沉；通用复数/FFT/STFT 长尾、动态 expert 循环与未绑定符号形状 |
 | 编译器边界 | T5 等个别结构前端已 0 回退但卡在 vpux `TileActShaveKernelTask` / `UnrollPermuteDMA`；遇到时记录为编译器限制，不伪装成全 NPU |
 | 多代 NPU | 二代/三代（4000/5010/5020）目前只有离线编译级证据；实机 ABI、驱动与数值验证仍待对应设备/云实例 |
 | 线程安全 | 单个 `Model` 非线程安全（命令列表与 IO 槽位复用），多线程请各自 `nf.load()` |

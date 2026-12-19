@@ -378,8 +378,8 @@ def test_x7_index_select_numeric():
         runner.close()
 
 
-def test_x7_sdpa_gqa_rejected():
-    """X11 起 attn_mask 已支持；enable_gqa 仅放行 head 数一致的 no-op，真 GQA 仍拒绝。"""
+def test_x7_sdpa_gqa_lowered_x58():
+    """X58 起真 GQA 已下沉（Gather 重复 kv 头）；head 数不整除才拒绝。"""
     class _M(nn.Module):
         def forward(self, q, k, v):
             mask = torch.zeros(6, 6)
@@ -392,8 +392,9 @@ def test_x7_sdpa_gqa_rejected():
     )
     sdpa = next(n for n in ep.graph.nodes
                 if n.op == "call_function" and "scaled_dot_product" in str(n.target))
-    with pytest.raises(LoweringUnsupported):
-        lower_aten(sdpa, {})
+    low = lower_aten(sdpa, {})
+    ir_types = [op.ir_type for op in low.ops]
+    assert "Gather" in ir_types and "MatMul" in ir_types
 
 def test_x7_same_operand_matmul_rejected():
     """x @ x 会被 vpux 折成 xᵀx（实测 cos 0.31），必须拒绝而不是给出错值。"""

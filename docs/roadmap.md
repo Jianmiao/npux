@@ -3659,3 +3659,21 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 **边界**：`nonzero` / `masked_select` / `unique` / `bincount` 与运行时 repeats 仍回退 PyTorch（提供 `dynamic_output_fallbacks` 诊断）；`histc` 默认自动量程与非有限输入未下沉，显式区间路径未单独过滤 NaN；`histc` one-hot 中间张量规模 `[N,bins]`；`repeat_interleave` 运行期 repeats 即使给 `output_size` 也未展开索引。
 
 报告：`docs/x57_dynamic_output_2026-12-20.md`。
+
+---
+
+## X58（2026-12-20）：注意力 / Transformer 长尾
+
+- 注册表新增 5 个键（**467 → 472 键**）：`embedding_bag.padding_idx`、`embedding_bag.default`、`embedding_bag`、`_scaled_dot_product_flash_attention_for_cpu.default`、`_scaled_dot_product_flash_attention_for_cpu`。
+- **SDPA 真 GQA**：抽公共 `_build_sdpa`（普通 SDPA 与 flash CPU 变体共用）；`enable_gqa=True` 且 kv head 整除 q head 时按 `repeat_interleave` 生成 `np.repeat(arange(Hkv), ratio)` 的 Gather 索引重复 k/v 头；校验 batch / k-v head 一致；保留单 kv 头自动广播（Falcon MQA/ALiBi 不传 `enable_gqa`，走 MatMul 广播）；未开 GQA 的多 kv 头不一致或不整除明确拒绝；原有同名 head no-op 路径保留。
+- **SDPA 导出变体**：3D `(B,L,E)` 查询支持带 `attn_mask`（`(L,S)` / `(B,L,S)` / bool 位置掩码，`_sdpa_align_mask` 按 `scores_shape` 在 axis=1 插 head 维）；causal 去掉 `L==S` 限制，按左上对齐 `np.triu(full((L,S)), k=1)` 支持矩形 causal；新增 CPU flash attention 变体 lowering（`getitem 0` 主输出走 `_build_sdpa`，`logsumexp` 输出 1 明确 `flash_attention_for_cpu 输出下标 1 暂不支持（仅主输出 0）`）。
+- **einsum 省略号**：`_parse_einsum(eq, shapes)` 支持双操作数 `...` 展开为未占用标签、右对齐广播（含单边省略号 / 1 维广播）；隐式输出省略号维排最前，显式输出带 `...`；显式输出缺失省略号仍拒绝；`_lower_einsum` 聚合维度允许 1 维广播并按需 `_expand_to`。
+- **embedding_bag**：支持 `mode=sum/mean/max`、`padding_idx`、空袋 / 全 padding 袋（全 0）、`include_last_offset`、`per_sample_weights`（仅 sum）、常量 offsets / 运行时 offsets / `arange` offsets、`N==0` 零输出；逐袋 `[pos>=start]*[pos<end]`（差值 Clip×1024）与 padding 掩码走 RemoveSum / ReduceMax / Clip / Gather / Cast / Concat；辅助输出 1/2/3 明确回退诊断。
+- **torch_export 吸收**：`_INDEX_CONSUMERS` 纳入 `embedding_bag*`（常量 offsets 链 `lift_fresh_copy→detach_` 内联）；`_MULTI_OUT_ABSORB` + `_MULTI_OUT_ABSORB_ANY` 吸收 `embedding_bag*` / `flash_attention_for_cpu*` 多输出 producer，getitem 1/2/3 回退时按需物化原 tuple。
+- 新增 `tests/test_xpu_x58_attention_longtail.py` **34 passed**（全部单段全 NPU 0 回退、0 编译错误；含 `_MiniGQA` 微型自注意力块端到端与 Falcon 式单 kv 头广播回归）；`tests/test_xpu_x7_coverage.py::test_x7_sdpa_gqa_rejected` 改为 `test_x7_sdpa_gqa_lowered_x58`。
+- 真机实测（NPU3720 f16）：SDPA GQA 2× maxabs 9.06e-4 / cos 0.9999998754；矩形 causal maxabs 1.60e-3 / cos 0.9999998798；flash CPU causal maxabs 1.60e-3 / cos 0.9999998798；einsum `...qc,...kc->...qk` maxabs 3.70e-3 / cos 0.9999999384；embedding_bag mean+padding maxabs 8.01e-4 / cos 0.9999999824；max+padding maxabs 8.01e-4 / cos 0.9999999904；sum+per_sample_weights maxabs 2.80e-3 / cos 0.9999999935。
+- 回归：X57/X56/X7 coverage/X11/X18/X49 **160 passed**；首轮全量 2 failed（X23 Falcon MQA/ALiBi，因单 kv 头广播被误拒，已修复并加回归用例）；修复后全量复跑 **846 项收集，845 passed / 1 skipped，exit 0**（786.65s）。
+
+**边界**：SDPA GQA 仅 `enable_gqa=True` 且 kv 头整除（单 kv 头无 enable_gqa 走广播）；`dropout_p!=0` 不支持；矩形 causal 常量掩码上限 4M；flash CPU 仅主输出 0；einsum 仍限双操作数，单输入重复下标与显式输出缺失省略号拒绝；embedding_bag 仅 2D 权重 + 1D indices/offsets，`per_sample_weights` 仅 sum，辅助输出 1/2/3 未下沉，每袋掩码 IR 随袋数线性增长。
+
+报告：`docs/x58_attention_longtail_2026-12-20.md`。
