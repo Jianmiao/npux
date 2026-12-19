@@ -1,7 +1,7 @@
 # NPUX 技术原理与功能说明
 
 > 面向读者：第一次了解 NPUX 的开发者、评估者与使用者。  
-> 版本基准：2026-12-19，`main` 分支 X51 阶段（`afc3db0`）。
+> 版本基准：2026-12-19，`main` 分支 X52 阶段。
 
 ## 1. NPUX 是什么
 
@@ -58,7 +58,7 @@ Intel 官方推理栈大致分为两层：
                             ▼
 ┌──────────────────────────────────────────────────────────────────────┐
 │ 自研 IR 与编译层                                                      │
-│   415 个 ATen lowering 键 → 归一化 IR → VCL 编译 → blob(ELF64)        │
+│   426 个 ATen lowering 键 → 归一化 IR → VCL 编译 → blob(ELF64)        │
 │   多目标平台表 3720 / 4000 / 5010 / 5020；兼容串与错平台预检           │
 └───────────────────────────┬──────────────────────────────────────────┘
                             │ Level Zero（ZE_extension_graph）
@@ -102,7 +102,7 @@ NPUX 不要求用户改写模型 forward。面对一个 PyTorch 模型，主线�
    - 对确实有下游读取的视图原地写（如 `output[:, t] = ...`、`param.div_(1)`、`mask[..., -1] = v`）做活性检测与功能化/常量折叠，保证语义等价；
    - 折叠静态形状链、常量 subgraph、静态 sin/cos 表（RoPE / 位置编码）；
    - 处理空 tensor、标量 f64 常量链、0-D shape 等导出边界。
-3. **算子 lowering**：把 ATen 算子转换成 NPUX 内部 IR 的通用算子序列。当前注册表有 **415 个 ATen 键**，覆盖数学、归约、索引、形状、卷积、归一化、注意力、scatter、排序、RNN/状态空间分解等。
+3. **算子 lowering**：把 ATen 算子转换成 NPUX 内部 IR 的通用算子序列。当前注册表有 **426 个 ATen 键**，覆盖数学、归约、索引、形状、卷积、归一化、注意力、scatter、排序、RNN/状态空间分解等。
 4. **切分**：支持下沉的连续算子合并成 NPU 子图；不能下沉的节点留给 PyTorch XPU 或 CPU。切分以“能合成一段就不切碎”为原则，目标整模型单段全 NPU、0 回退。
 5. **编译与缓存**：按 shape 编译并缓存 blob；对动态 shape 使用分桶策略（见 4.4）。
 
@@ -123,6 +123,7 @@ NPUX 的算子实现遵循一个原则：**按算子语义与图模式做通用 
 | GQA `Expand`/重复输入触发 `UnrollPermuteDMA` 等编译器断言 | 简化单侧 `Expand`、必要时拆成等价的逐元素/转置组合；`Concat` 重复端口时插入恒等 Mul |
 | `conv1d/2d` 没有原生等价层 | 通用 `im2col` 滑窗（Pad + Gather + Concat + Reshape）后用 `MatMul`/2D Conv 执行 |
 | `conv3d` 形态长尾 | X49 起支持“整块 patch 等价 MatMul”快路径；X51 新增 `groups=1` 通用形态：按时间核位置 `kd` 拆成 `kD` 个 2D Conv 累加，支持任意 kernel / stride / padding / dilation |
+| `3D 池化 / ConvTranspose3d` | X52 把 `max_pool3d` / `avg_pool3d` / `adaptive_avg_pool3d` 的时间核折叠成 2D 池化（avg 支持 ceil_mode / count_include_pad / divisor_override；adaptive 非整除走平铺 Gather）；`conv_transpose1d` 复用原生层，`conv_transpose3d` 用“零插值 + 翻转核 Conv3D 拆 2D”等价实现 |
 | `cumsum` 任意维 | 非末维先 Transpose 到末维，乘上/下三角矩阵（等价矩阵乘）再转回 |
 | FNet 的 `fft_fftn().real` | 改写成实数 2D DFT 的两路矩阵乘：`C·x·C − S·x·S`，DFT 表静态折叠 |
 | 复数 RoPE（DeepSeek MLA 等） | `complex_rope.py` 把 `polar/view_as_complex/复数 mul/view_as_real` 改写为 real/imag 实节点对 |
@@ -221,7 +222,7 @@ Meteor Lake NPU 的硬件/编译器约束是不支持动态 shape，因此 NPUX 
 | 真实模型用法探针（64 用例） | **64/64 = 100%**（X16 补完任意输出 `adaptive_avg_pool2d` 后） |
 | 整块结构探针（12 个真实 block） | **12/12 = 100%** |
 
-**整模型 / 架构扫描（X17–X51 重点结果）：**
+**整模型 / 架构扫描（X17–X52 重点结果）：**
 
 - **X17–X20**：torchvision ResNet18、MobileNetV3-Small、transformers BERT-tiny 3/3 单段全 NPU 0 回退；padding `attention_mask` 3/3；BERT token_type / DistilBERT / GPT-2 / ViT 4/4；六架构压力扫 5/6（T5 卡 vpux 编译器 pass，前端 0 回退）。
 - **X21–X31**：多轮 decoder 扫描累计 52 个配置（Llama / Qwen / Mistral / Gemma / GPT-NeoX / Phi / Falcon / BLOOM / MPT / Gemma2 / Phi3 / Cohere2 / OLMo / DeepSeek-V2 等）；MoE 稀疏路由累计 23 个架构；每轮均为单段全 NPU 0 回退。
@@ -230,10 +231,11 @@ Meteor Lake NPU 的硬件/编译器约束是不支持动态 shape，因此 NPUX 
 - **X44–X49**：视觉 / 音频 / OCR 大规模扫描共 **83 个架构**——X44 视觉 + xLSTM 14/14、X45 视觉骨干 15/15、X46 音频/语音编码器 12/12、X47 视觉基础/深度/超分/视频 12/12、X48 torchvision 21/21、X49 OCR/文档视觉 9/9。
 - **X50**：通用 4D `im2col`/`col2im`、`argsort`/`sort`、`scatter_.src`、`empty` 等高频缺口算子；MobileViTV2 微型整模型单段全 NPU 0 回退。
 - **X51**：通用 Conv3d（时间核拆 2D Conv 求和，`groups=1`）；VideoMAE 微型、Vivit 微型整模型单段全 NPU 0 回退（52 / 71 节点）。
-- **注册表规模**：从 X7 的 148 键增长到 **415 个 ATen lowering 键**（X50/X51 保持 415）。
-- **回归门禁**：全量 `pytest tests` 收集 **692 项**，0 failed，1 skipped（exit 0）。阶段 `bench/selfcheck.py --full` 最近一次全绿在 X49（3 项，742.3s），X50/X51 后待重跑。
+- **X52**：3D 池化（`max_pool3d` / `avg_pool3d` / `adaptive_avg_pool3d`）与 `conv_transpose1d` / `conv_transpose3d`；微型 3D U-Net（5 节点 / 81 IR ops）单段全 NPU 0 回退，cos 1.0000000000，maxabs 4.87e-5。
+- **注册表规模**：从 X7 的 148 键增长到 **426 个 ATen lowering 键**（X50/X51 保持 415，X52 +11）。
+- **回归门禁**：全量 `pytest tests` 收集 **716 项**，0 failed，1 skipped（exit 0）。阶段 `bench/selfcheck.py --full` 最近一次全绿在 X49（3 项，742.3s），X50–X52 后待重跑。
 
-> 注：以上数字来自各阶段真机 NPU 数值对拍，阈值与逐模型明细见 `docs/x7_…` 至 `docs/x51_…` 报告。
+> 注：以上数字来自各阶段真机 NPU 数值对拍，阈值与逐模型明细见 `docs/x7_…` 至 `docs/x52_…` 报告。
 
 ### 5.4 性能与集成实测（参考平台）
 
@@ -286,7 +288,7 @@ Meteor Lake NPU 的硬件/编译器约束是不支持动态 shape，因此 NPUX 
 |---|---|
 | 动态 shape | Meteor Lake NPU 不支持动态 shape，必须分桶；超最大桶默认 CPU 完成（可关）；If/Loop/Scan 走 CPU 回退 |
 | 算子硬限制 | `GridSample` / `NonZero` / `NonMaxSuppression` 在 NPU3720/vpux 上无可用层或真值不可得，明确回退；`rand` / `randn` 属于非确定性 RNG，不伪造静态值，保持回退 |
-| 当前 X 系列未覆盖（截至 X51） | 3D 池化（`max_pool3d`/`avg_pool3d`/`adaptive_avg_pool3d`）、`conv_transpose1d/3d`、`conv3d groups>1` 与字符串 `padding="same"`、部分 `scatter_add`/`index_add`/`index_put`/`masked_scatter` 变体、通用复数/FFT/STFT 长尾（FNet 实数 DFT 路径已支持）；动态 expert 循环与未绑定符号形状 |
+| 当前 X 系列未覆盖（截至 X52） | `conv3d groups>1` 与字符串 `padding="same"`、`conv_transpose1d/3d groups>1`、`conv_transpose1d dilation≠1`、`max_pool3d dilation≠1`、部分 `scatter_add`/`index_add`/`index_put`/`masked_scatter` 变体、`nonzero`/`unique`、通用复数/FFT/STFT 长尾（FNet 实数 DFT 路径已支持）；动态 expert 循环与未绑定符号形状 |
 | 编译器边界 | T5 等个别结构前端已 0 回退但卡在 vpux `TileActShaveKernelTask` / `UnrollPermuteDMA`；遇到时记录为编译器限制，不伪装成全 NPU |
 | 多代 NPU | 二代/三代（4000/5010/5020）目前只有离线编译级证据；实机 ABI、驱动与数值验证仍待对应设备/云实例 |
 | 线程安全 | 单个 `Model` 非线程安全（命令列表与 IO 槽位复用），多线程请各自 `nf.load()` |
@@ -320,7 +322,7 @@ cm = torch.compile(model, backend="npux", options={"fallback_device": "cpu"})
 y = cm(x)
 ```
 
-更完整的安装、WeightPack CLI、SDXL/ComfyUI 配置与支持范围见 `docs/usage.md`；底层接口实测记录见 `docs/architecture.md`；各阶段实现与验收数据见 `docs/roadmap.md` 以及各阶段报告（`docs/x7_…` 至 `docs/x51_…`）。
+更完整的安装、WeightPack CLI、SDXL/ComfyUI 配置与支持范围见 `docs/usage.md`；底层接口实测记录见 `docs/architecture.md`；各阶段实现与验收数据见 `docs/roadmap.md` 以及各阶段报告（`docs/x7_…` 至 `docs/x52_…`）。
 
 ---
 

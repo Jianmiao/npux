@@ -3516,3 +3516,42 @@ index_add/index_put/scatter_add、nonzero/unique。
 是下一批 3D/视频缺口。
 
 报告：`docs/x51_conv3d_video_2026-12-19.md`。
+
+## X52（2026-12-19）：3D 池化 + ConvTranspose1d/3d 通用算子
+
+**改动**：
+- `max_pool3d.default`：显式 5D Pad（ceil 尾垫 -30000 模拟 -inf）→ 沿 D 轴按 kD 常量
+  Gather 取 Do 帧并折叠 [N*Do,C,Hpad,Wpad] → 2D MaxPool → 跨 kd Max 累加 → 还原
+  [N,C,Do,Ho,Wo]；支持任意 kernel/stride/padding/ceil_mode，dilation≠1 回退。
+- `avg_pool3d.default`：同样折叠 2D AveragePool 跨 kd Add；支持 ceil_mode /
+  count_include_pad / divisor_override。round 走 0/1 有效像素 mask（padded 域构造、
+  同套池化求有效元素均值再 Div）；注意能力表登记外部名 Div/Mul，lowering 必须发
+  `Div`/`Mul`（IR 导出再映射 Divide/Multiply），否则误判回退。
+- `adaptive_avg_pool3d.default`：1×1×1 走 ReduceMean；整除走折叠等分箱；
+  任意分箱先把空间三维压平 [N,C,D*H*W]，逐箱常量 Gather 下标 + ReduceMean +
+  Concat + Reshape（5D 多轴 Slice 会触发 vpux `Max striding levels exceeded`）。
+- `conv_transpose1d`：Reshape 输入 [N,C,1,L]、权重 [Cin,Cout,1,kL] 复用原生
+  ConvolutionBackpropData；bias Reshape→Expand→Add；groups≠1 / dilation≠1 回退
+  （实测 VCL group 属性会把输出通道压成 Cout/groups）。
+- `conv_transpose3d`：等价变换 ConvTranspose(x,w)=Conv(zero_insert(x,s), flip(w^T))，
+  pad'=d*(k-1)-p；`_zero_insert_3d` 全程 ≤5D（D 插零后把 D 折进批维再插 H/W）；
+  标准 5D 卷积复用 `_conv3d_general_2d` 按 kD 拆 2D Conv 求和；末尾多余帧用单轴
+  Slice 裁到目标 shape；支持 dilation 与 output_padding≤stride-1，groups≠1 /
+  pad'<0 / output_padding>stride-1 回退。
+- 注册表 **415 → 426 键**（+11：3D 池化 6、ConvTranspose1d 2、ConvTranspose3d 3）。
+
+**结果（NPU f16，单段 0 回退 0 编译错误）**：
+- `tests/test_xpu_x52_pool3d_convt.py` **24 passed**：max_pool3d 4、avg_pool3d 6、
+  adaptive_avg_pool3d 4、conv_transpose1d 4、conv_transpose3d 4、整模块 2。
+- 微型 3D U-Net（Conv3d→MaxPool3d→Conv3d→ConvTranspose3d→AdaptiveAvgPool3d）：
+  5 节点 / 81 IR ops，1 段全 NPU、0 回退、compile_errors={}，输出 (1,2,1,1,1)，
+  cos 1.0000000000，maxabs 4.86523e-5，rel 3.16468e-4，编译 0.86s。
+- 额外分支 sanity：ConvTranspose3d stride=(1,2,2) cos 0.99999993，maxabs 3.31e-4。
+- 全量 pytest **716 项收集，exit 0（1 skipped，0 failed）**；`selfcheck --full`
+  最近全绿仍为 X49（3 项 742.3s），X50–X52 后尚未重跑。
+
+**边界**：conv3d groups>1 与字符串 padding="same"；conv_transpose1d/3d groups>1；
+conv_transpose1d dilation≠1；max_pool3d dilation≠1；其余 scatter_add/index_add 等
+变体、nonzero/unique、grid_sample 硬限制、复数/FFT/STFT 长尾、动态 expert 循环。
+
+报告：`docs/x52_pool3d_convt_2026-12-19.md`。

@@ -3244,6 +3244,563 @@ def _lower_adaptive_avg_pool2d(node, weights):
     return b.finish()
 
 
+# ---- X52：3D 池化（沿时间核折叠成 2D 池化）与 ConvTranspose1D ----
+
+def _triple(v, what: str, default=1) -> list[int]:
+    if v is None:
+        return [int(default)] * 3
+    if isinstance(v, (int, np.integer)):
+        return [int(v)] * 3
+    if isinstance(v, (list, tuple)):
+        vals = [int(x) for x in v]
+        if len(vals) == 1:
+            return vals * 3
+        if len(vals) == 3:
+            return vals
+    raise LoweringUnsupported(f"{what} 不是 1/3 元组: {v!r}")
+
+
+def _pad5d_pool(b: _Builder, x: str, in_shape, begins, ends, fill: float, tag: str):
+    """对 5D 输入做显式常量 Pad；begins/ends 都是 (d,h,w) 尾端长度（含 ceil_mode 尾垫）。"""
+    n, c, d, h, w = (int(v) for v in in_shape)
+    bd, bh, bw = (int(v) for v in begins)
+    ed, eh, ew = (int(v) for v in ends)
+    new_shape = (n, c, d + bd + ed, h + bh + eh, w + bw + ew)
+    if not (bd or bh or bw or ed or eh or ew):
+        return x, new_shape
+    pads = [0, 0, bd, bh, bw, 0, 0, ed, eh, ew]
+    pc = b.const(np.asarray(pads, dtype=np.int64), tag + "_pads", dtype=np.int64)
+    fc = b.const(np.float32(fill), tag + "_fill")
+    out = b._tmp(tag + "_pad")
+    b.op("Pad", [x, pc, fc], out,
+         attrs={"pads": pads, "mode": "constant", "value": float(fill)}, shape=new_shape)
+    return out, new_shape
+
+
+def _pool3d_fold_frame(b: _Builder, cur: str, n: int, c: int, do: int,
+                       hpad: int, wpad: int, d_idx, tag: str) -> str:
+    """沿 D 轴 Gather 出 do 帧，把 N*Do 折到批维：返回 [N*Do, C, Hpad, Wpad]。"""
+    sel = _gather_index(b, cur, 2, np.asarray(d_idx, dtype=np.int32), "dsel",
+                        shape=(n, c, do, hpad, wpad))
+    tr = b._tmp(tag + "_tr")
+    b.op("Transpose", [sel], tr, attrs={"perm": [0, 2, 1, 3, 4]},
+         shape=(n, do, c, hpad, wpad))
+    return _reshape_to(b, tr, (n * do, c, hpad, wpad), tag + "_fold")
+
+
+def _pool3d_sum2d_frames(b: _Builder, cur: str, n: int, c: int, do: int,
+                         hpad: int, wpad: int, kd: int, dd: int, sd: int,
+                         kh: int, kw: int, sh: int, sw: int, ho: int, wo: int,
+                         tag: str) -> str:
+    """对每个时间核位置做 2D AveragePool（无 pad），跨 kd 用 Add 求和。
+
+    返回 [N*Do, C, Ho, Wo]；其值是「窗口总和 / (kh*kw)」。
+    """
+    acc = None
+    for ki in range(kd):
+        d_idx = [ki * dd + t * sd for t in range(do)]
+        frame = _pool3d_fold_frame(b, cur, n, c, do, hpad, wpad, d_idx, tag + f"_k{ki}")
+        part = b._tmp(tag + "_ap")
+        b.op("AveragePool", [frame], part, attrs={
+            "kernel_shape": [kh, kw], "strides": [sh, sw], "pads": [0, 0, 0, 0],
+            "count_include_pad": 1, "auto_pad": "NOTSET",
+        }, shape=(n * do, c, ho, wo))
+        if acc is None:
+            acc = part
+        else:
+            nxt = b._tmp(tag + "_sum")
+            b.op("Add", [acc, part], nxt, shape=(n * do, c, ho, wo))
+            acc = nxt
+    return acc
+
+
+def _pool3d_restore(b: _Builder, acc: str, n: int, c: int, do: int,
+                    ho: int, wo: int, out_shape) -> str:
+    """[N*Do, C, Ho, Wo] → [N, Do, C, Ho, Wo] → [N, C, Do, Ho, Wo]。"""
+    acc5 = _reshape_to(b, acc, (n, do, c, ho, wo), "acc5")
+    out5 = b._tmp("out5")
+    b.op("Transpose", [acc5], out5, attrs={"perm": [0, 2, 1, 3, 4]}, shape=out_shape)
+    return out5
+
+
+@register("max_pool3d.default", "max_pool3d")
+def _lower_max_pool3d(node, weights):
+    """MaxPool3D：显式 Pad（ceil_mode 尾垫用 -30000 模拟 -inf）→ 时间核折叠 → 2D MaxPool → Max 求和。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "max_pool3d 输入")
+    if len(in_shape) != 5:
+        raise LoweringUnsupported(f"max_pool3d 输入不是 5D: {in_shape}")
+    n, c, din, hin, win = (int(v) for v in in_shape)
+    k = _triple(_arg(args, node.kwargs, 1, "kernel_size"), "max_pool3d kernel_size")
+    st_raw = _arg(args, node.kwargs, 2, "stride", None)
+    s = _triple(st_raw, "max_pool3d stride") if st_raw is not None else list(k)
+    p = _triple(_arg(args, node.kwargs, 3, "padding", 0), "max_pool3d padding", 0)
+    dil = _triple(_arg(args, node.kwargs, 4, "dilation", 1), "max_pool3d dilation")
+    ceil_mode = bool(_arg(args, node.kwargs, 5, "ceil_mode", False))
+    if dil != [1, 1, 1]:
+        raise LoweringUnsupported(f"max_pool3d dilation={dil} 暂不展开")
+    if min(k) <= 0 or min(s) <= 0 or any(v < 0 for v in p):
+        raise LoweringUnsupported(f"max_pool3d 参数非法: k={k} s={s} p={p}")
+    out_shape = tuple(int(v) for v in b.out_shape)
+    if len(out_shape) != 5 or out_shape[0] != n or out_shape[1] != c:
+        raise LoweringUnsupported(f"max_pool3d 输出形状异常: {out_shape}")
+    do, ho, wo = (int(v) for v in out_shape[2:])
+    kd, kh, kw = k
+    sd, sh, sw = s
+    pd, ph, pw = p
+    if ceil_mode:
+        tails = [max(0, (o - 1) * st + kk - (L + 2 * pp))
+                 for o, st, kk, L, pp in ((do, sd, kd, din, pd),
+                                          (ho, sh, kh, hin, ph),
+                                          (wo, sw, kw, win, pw))]
+    else:
+        formulas = [(din + 2 * pd - kd) // sd + 1,
+                    (hin + 2 * ph - kh) // sh + 1,
+                    (win + 2 * pw - kw) // sw + 1]
+        if [do, ho, wo] != formulas:
+            raise LoweringUnsupported(
+                f"max_pool3d 输出形状 {out_shape} 与公式 {formulas} 不一致")
+        tails = [0, 0, 0]
+    cur, (n2, c2, dp, hp, wp) = _pad5d_pool(
+        b, x, in_shape, (pd, ph, pw),
+        (pd + tails[0], ph + tails[1], pw + tails[2]), -30000.0, "mp3")
+    acc = None
+    for ki in range(kd):
+        d_idx = [ki + t * sd for t in range(do)]
+        frame = _pool3d_fold_frame(b, cur, n, c, do, hp, wp, d_idx, f"mp3_k{ki}")
+        part = b._tmp("mp3_part")
+        b.op("MaxPool", [frame], part, attrs={
+            "kernel_shape": [kh, kw], "strides": [sh, sw], "pads": [0, 0, 0, 0],
+            "auto_pad": "NOTSET",
+        }, shape=(n * do, c, ho, wo))
+        if acc is None:
+            acc = part
+        else:
+            nxt = b._tmp("mp3_max")
+            b.op("Max", [acc, part], nxt, shape=(n * do, c, ho, wo))
+            acc = nxt
+    out5 = _pool3d_restore(b, acc, n, c, do, ho, wo, out_shape)
+    b.op("Identity", [out5], output=node.name, shape=out_shape)
+    return b.finish()
+
+
+@register("avg_pool3d.default", "avg_pool3d")
+def _lower_avg_pool3d(node, weights):
+    """AvgPool3D：显式 Pad + 时间核折叠成 2D AveragePool 求和；
+
+    支持 ceil_mode / count_include_pad / divisor_override：
+    - 有 divisor_override：按 override 固定除数；
+    - 无 ceil 且 count_include_pad=True：直接除以 kd；
+    - 其余（含 count_include_pad=False，或 ceil_mode 的尾垫）：构造有效像素 0/1 mask，
+      用同样的折叠池化求「有效元素比例」再相除（acc_raw / acc_mask 恰好等于 sum/count）。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "avg_pool3d 输入")
+    if len(in_shape) != 5:
+        raise LoweringUnsupported(f"avg_pool3d 输入不是 5D: {in_shape}")
+    n, c, din, hin, win = (int(v) for v in in_shape)
+    k = _triple(_arg(args, node.kwargs, 1, "kernel_size"), "avg_pool3d kernel_size")
+    st_raw = _arg(args, node.kwargs, 2, "stride", None)
+    s = _triple(st_raw, "avg_pool3d stride") if st_raw is not None else list(k)
+    p = _triple(_arg(args, node.kwargs, 3, "padding", 0), "avg_pool3d padding", 0)
+    ceil_mode = bool(_arg(args, node.kwargs, 4, "ceil_mode", False))
+    count_include_pad = bool(_arg(args, node.kwargs, 5, "count_include_pad", True))
+    divisor_override = _arg(args, node.kwargs, 6, "divisor_override", None)
+    if min(k) <= 0 or min(s) <= 0 or any(v < 0 for v in p):
+        raise LoweringUnsupported(f"avg_pool3d 参数非法: k={k} s={s} p={p}")
+    out_shape = tuple(int(v) for v in b.out_shape)
+    if len(out_shape) != 5 or out_shape[0] != n or out_shape[1] != c:
+        raise LoweringUnsupported(f"avg_pool3d 输出形状异常: {out_shape}")
+    do, ho, wo = (int(v) for v in out_shape[2:])
+    kd, kh, kw = k
+    sd, sh, sw = s
+    pd, ph, pw = p
+    if ceil_mode:
+        tails = [max(0, (o - 1) * st + kk - (L + 2 * pp))
+                 for o, st, kk, L, pp in ((do, sd, kd, din, pd),
+                                          (ho, sh, kh, hin, ph),
+                                          (wo, sw, kw, win, pw))]
+    else:
+        formulas = [(din + 2 * pd - kd) // sd + 1,
+                    (hin + 2 * ph - kh) // sh + 1,
+                    (win + 2 * pw - kw) // sw + 1]
+        if [do, ho, wo] != formulas:
+            raise LoweringUnsupported(
+                f"avg_pool3d 输出形状 {out_shape} 与公式 {formulas} 不一致")
+        tails = [0, 0, 0]
+    cur, (_, _, dp, hp, wp) = _pad5d_pool(
+        b, x, in_shape, (pd, ph, pw),
+        (pd + tails[0], ph + tails[1], pw + tails[2]), 0.0, "ap3")
+    acc = _pool3d_sum2d_frames(
+        b, cur, n, c, do, hp, wp, kd, 1, sd, kh, kw, sh, sw, ho, wo, "ap3")
+
+    if divisor_override is not None:
+        factor = float(kh * kw) / float(divisor_override)
+        one = b.const(np.float32(factor), "divscale")
+        res = b._tmp("ap3_div")
+        b.op("Mul", [acc, one], res, shape=(n * do, c, ho, wo))
+    elif (not ceil_mode) and count_include_pad:
+        inv = b.const(np.float32(1.0 / kd), "invkd")
+        res = b._tmp("ap3_avg")
+        b.op("Mul", [acc, inv], res, shape=(n * do, c, ho, wo))
+    else:
+        # 有效元素 mask 直接画在 padded 域里：ceil 尾垫永远无效；count_include_pad
+        # 决定显式 padding 位是否有贡献。
+        def _axis_mask(length: int, pad0: int, pad1: int, orig: int) -> np.ndarray:
+            idx = np.arange(length)
+            if count_include_pad:
+                ok = idx < orig + 2 * pad0
+            else:
+                ok = (idx >= pad0) & (idx < pad0 + orig)
+            return ok.astype(np.float32)
+        md = _axis_mask(dp, pd, pd + tails[0], din)
+        mh = _axis_mask(hp, ph, ph + tails[1], hin)
+        mw = _axis_mask(wp, pw, pw + tails[2], win)
+        mask = (md[:, None, None] * mh[None, :, None] * mw[None, None, :])[None, None, ...]
+        mn = b.const(np.asarray(mask, dtype=np.float32), "mask")
+        mask_acc = _pool3d_sum2d_frames(
+            b, mn, 1, 1, do, hp, wp, kd, 1, sd, kh, kw, sh, sw, ho, wo, "ap3m")
+        res = b._tmp("ap3_corr")
+        b.op("Div", [acc, mask_acc], res, shape=(n * do, c, ho, wo))
+
+    out5 = _pool3d_restore(b, res, n, c, do, ho, wo, out_shape)
+    b.op("Identity", [out5], output=node.name, shape=out_shape)
+    return b.finish()
+
+
+@register("adaptive_avg_pool3d.default", "adaptive_avg_pool3d")
+def _lower_adaptive_avg_pool3d(node, weights):
+    """AdaptiveAvgPool3D：1×1×1 → ReduceMean；整除 → 折叠等分箱；其余逐箱 Slice+ReduceMean。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "adaptive_avg_pool3d 输入")
+    if len(in_shape) != 5:
+        raise LoweringUnsupported(f"adaptive_avg_pool3d 输入不是 5D: {in_shape}")
+    n, c, din, hin, win = (int(v) for v in in_shape)
+    raw = _arg(args, node.kwargs, 1, "output_size")
+    if isinstance(raw, (int, np.integer)):
+        size = [int(raw)] * 3
+    else:
+        size = [int(v) if v is not None else None for v in raw]
+        if len(size) != 3:
+            raise LoweringUnsupported(f"adaptive_avg_pool3d output_size 非 3 元: {raw!r}")
+        size = [size[i] if size[i] is not None else (din, hin, win)[i] for i in range(3)]
+    od, oh, ow = size
+    if min(od, oh, ow) <= 0:
+        raise LoweringUnsupported(f"adaptive_avg_pool3d 输出尺寸非法: {size}")
+    out_shape = tuple(int(v) for v in b.out_shape)
+    if out_shape != (n, c, od, oh, ow):
+        raise LoweringUnsupported(
+            f"adaptive_avg_pool3d 输出形状 {out_shape} 与 {(n, c, od, oh, ow)} 不一致")
+    if od == 1 and oh == 1 and ow == 1:
+        b.op("ReduceMean", [x], attrs={"axes": [2, 3, 4], "keepdims": 1}, shape=out_shape)
+        return b.finish()
+    if din % od == 0 and hin % oh == 0 and win % ow == 0:
+        kd, kh, kw = din // od, hin // oh, win // ow
+        acc = _pool3d_sum2d_frames(
+            b, x, n, c, od, hin, win, kd, 1, kd, kh, kw, kh, kw, oh, ow, "aap3")
+        inv = b.const(np.float32(1.0 / kd), "invkd")
+        avg = b._tmp("aap3_avg")
+        b.op("Mul", [acc, inv], avg, shape=(n * od, c, oh, ow))
+        grid = _pool3d_restore(b, avg, n, c, od, oh, ow, out_shape)
+        b.op("Identity", [grid], output=node.name, shape=out_shape)
+        return b.finish()
+    # 任意分箱：5D 多轴 Slice 会撞 vpux "Max striding levels exceeded"，
+    # 先把空间三维压平成 [N,C,D*H*W]，每个箱用常量 Gather 取下标集合再 ReduceMean。
+    xflat = _reshape_to(b, x, (n, c, din * hin * win), "aap3_flat")
+    boxes = []
+    for i in range(od):
+        d0 = (i * din) // od
+        d1 = -(-((i + 1) * din) // od)
+        for j in range(oh):
+            h0 = (j * hin) // oh
+            h1 = -(-((j + 1) * hin) // oh)
+            for kk in range(ow):
+                w0 = (kk * win) // ow
+                w1 = -(-((kk + 1) * win) // ow)
+                idx = [((d * hin + h) * win + w)
+                       for d in range(d0, d1) for h in range(h0, h1)
+                       for w in range(w0, w1)]
+                g = _gather_index(b, xflat, 2, np.asarray(idx, dtype=np.int32), "box",
+                                  shape=(n, c, len(idx)))
+                cell = b._tmp("cell")
+                b.op("ReduceMean", [g], output=cell,
+                     attrs={"axes": [2], "keepdims": 1}, shape=(n, c, 1))
+                boxes.append(cell)
+    total = od * oh * ow
+    flat = b._tmp("flat")
+    b.op("Concat", boxes, output=flat, attrs={"axis": 2}, shape=(n, c, total))
+    grid = _reshape_to(b, flat, out_shape, "aap3_grid")
+    b.op("Identity", [grid], output=node.name, shape=out_shape)
+    return b.finish()
+
+
+@register("conv_transpose1d.default", "conv_transpose1d")
+def _lower_conv_transpose1d(node, weights):
+    """ConvTranspose1D：把 L 当 2D 的 W（H=1），复用原生 ConvolutionBackpropData。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "input")
+    x = _operand(b, x_val, "x")
+    w_val = _tensor_node(_arg(args, node.kwargs, 1, "weight"), "conv_transpose1d weight")
+    w_arr = _lifted_weight_array(w_val, weights)
+    if w_arr is None:
+        raise LoweringUnsupported("conv_transpose1d 权重不是 lifted parameter/buffer")
+    in_shape = _arg_shape(x_val, "conv_transpose1d 输入")
+    if len(in_shape) != 3 or w_arr.ndim != 3:
+        raise LoweringUnsupported(f"conv_transpose1d 仅支持 3D: {in_shape}, {w_arr.shape}")
+    n, cin, lin = (int(v) for v in in_shape)
+    cin_w, cout_g, kl = (int(v) for v in w_arr.shape)
+    stride = _triple(_arg(args, node.kwargs, 3, "stride", 1), "conv_transpose1d stride")
+    pad = _triple(_arg(args, node.kwargs, 4, "padding", 0), "conv_transpose1d padding", 0)
+    out_pad = _triple(_arg(args, node.kwargs, 5, "output_padding", 0), "output_padding", 0)
+    groups = int(_arg(args, node.kwargs, 6, "groups", 1))
+    if groups != 1:
+        raise LoweringUnsupported(f"conv_transpose1d 仅支持 groups=1，收到 {groups}")
+    dil = _triple(_arg(args, node.kwargs, 7, "dilation", 1), "conv_transpose1d dilation")
+    if stride[1] != stride[2] or pad[1] != pad[2] or out_pad[1] != out_pad[2] or dil[1] != dil[2]:
+        raise LoweringUnsupported("conv_transpose1d 参数不是 1D 一致的三元组")
+    s, p, op, d = stride[0], pad[0], out_pad[0], dil[0]
+    if d != 1:
+        raise LoweringUnsupported(f"conv_transpose1d dilation={d} 暂不展开")
+    if cin != cin_w:
+        raise LoweringUnsupported(f"conv_transpose1d 输入通道 {cin} 与权重 {cin_w} 不匹配")
+    cout = cout_g * groups
+    lout = (lin - 1) * s - 2 * p + d * (kl - 1) + op + 1
+    out_shape = tuple(int(v) for v in b.out_shape)
+    if out_shape != (n, cout, lout):
+        raise LoweringUnsupported(
+            f"conv_transpose1d 输出形状 {out_shape} 与 {(n, cout, lout)} 不一致")
+    x4 = _reshape_to(b, x, (n, cin, 1, lin), "x4")
+    w2d = np.ascontiguousarray(w_arr.reshape(cin, cout_g, 1, kl), dtype=np.float32)
+    wn = b.const(w2d, "w2d")
+    attrs = {
+        "strides": [1, s], "pads_begin": [0, p], "pads_end": [0, p],
+        "dilations": [1, d], "group": groups, "auto_pad": "explicit",
+    }
+    if op != 0:
+        attrs["output_padding"] = [0, op]
+    mid_shape = (n, cout, 1, lout)
+    conv_out = b._tmp("ct1")
+    b.op("ConvTranspose", [x4, wn], conv_out, attrs=attrs, shape=mid_shape)
+    bias = _arg(args, node.kwargs, 2, "bias")
+    cur = conv_out
+    if bias is not None:
+        if _is_node(bias):
+            b_arr = _lifted_weight_array(bias, weights)
+            if b_arr is None:
+                raise LoweringUnsupported("conv_transpose1d bias 不是 lifted parameter/buffer")
+        elif hasattr(bias, "detach"):
+            b_arr = bias.detach().cpu().numpy()
+        else:
+            b_arr = np.asarray(bias, dtype=np.float32)
+        bn = b.const(np.asarray(b_arr, dtype=np.float32).reshape(1, cout, 1, 1), "bias")
+        be = _expand_to(b, bn, (1, cout, 1, 1), mid_shape)
+        summed = b._tmp("ct1b")
+        b.op("Add", [cur, be], summed, shape=mid_shape)
+        cur = summed
+    out = _reshape_to(b, cur, out_shape, "ct1_out", out=node.name)
+    return b.finish()
+
+
+def _zero_insert_3d(b: _Builder, x: str, shape, stride, tag: str) -> tuple[str, tuple]:
+    """沿 D/H/W 每格插入 stride-1 个零，得到 [N,C,D*sD,H*sH,W*sW]。
+
+    全程保持张量 ≤5D（vpux 不接受 8D reshape）：先 D 维插零，再把 D 折进
+    批维处理 H/W，最后折回 5D。
+    """
+    n, c, din, hin, win = (int(v) for v in shape)
+    sd, sh, sw = (int(v) for v in stride)
+    cur = x
+    if sd > 1:
+        r = _reshape_to(b, cur, (n, c, din, 1, hin * win), tag + "_d0")
+        pc = b.const(np.asarray([0, 0, 0, 0, 0, 0, 0, 0, sd - 1, 0], dtype=np.int64),
+                     tag + "_dp", dtype=np.int64)
+        fc = b.const(np.float32(0.0), tag + "_df")
+        pd = b._tmp(tag + "_dpad")
+        b.op("Pad", [r, pc, fc], pd,
+             attrs={"pads": [0, 0, 0, 0, 0, 0, 0, 0, sd - 1, 0],
+                    "mode": "constant", "value": 0.0},
+             shape=(n, c, din, sd, hin * win))
+        cur = _reshape_to(b, pd, (n, c, din * sd, hin, win), tag + "_d1")
+    dp = din * sd
+    if sh > 1 or sw > 1:
+        tr = b._tmp(tag + "_tr")
+        b.op("Transpose", [cur], tr, attrs={"perm": [0, 2, 1, 3, 4]},
+             shape=(n, dp, c, hin, win))
+        cur4 = _reshape_to(b, tr, (n * dp, c, hin, win), tag + "_flat")
+        if sh > 1:
+            r = _reshape_to(b, cur4, (n * dp, c, hin, 1, win), tag + "_h0")
+            pc = b.const(np.asarray([0, 0, 0, 0, 0, 0, 0, 0, sh - 1, 0], dtype=np.int64),
+                         tag + "_hp", dtype=np.int64)
+            fc = b.const(np.float32(0.0), tag + "_hf")
+            ph = b._tmp(tag + "_hpad")
+            b.op("Pad", [r, pc, fc], ph,
+                 attrs={"pads": [0, 0, 0, 0, 0, 0, 0, 0, sh - 1, 0],
+                        "mode": "constant", "value": 0.0},
+                 shape=(n * dp, c, hin, sh, win))
+            cur4 = _reshape_to(b, ph, (n * dp, c, hin * sh, win), tag + "_h1")
+        hp = hin * sh
+        if sw > 1:
+            r = _reshape_to(b, cur4, (n * dp, c, hp, win, 1), tag + "_w0")
+            pc = b.const(np.asarray([0, 0, 0, 0, 0, 0, 0, 0, 0, sw - 1], dtype=np.int64),
+                         tag + "_wp", dtype=np.int64)
+            fc = b.const(np.float32(0.0), tag + "_wf")
+            pw = b._tmp(tag + "_wpad")
+            b.op("Pad", [r, pc, fc], pw,
+                 attrs={"pads": [0, 0, 0, 0, 0, 0, 0, 0, 0, sw - 1],
+                        "mode": "constant", "value": 0.0},
+                 shape=(n * dp, c, hp, win, sw))
+            cur4 = _reshape_to(b, pw, (n * dp, c, hp, win * sw), tag + "_w1")
+        wp = win * sw
+        tr2 = _reshape_to(b, cur4, (n, dp, c, hp, wp), tag + "_back0")
+        back = b._tmp(tag + "_back")
+        b.op("Transpose", [tr2], back, attrs={"perm": [0, 2, 1, 3, 4]},
+             shape=(n, c, dp, hp, wp))
+        cur = back
+    else:
+        hp, wp = hin, win
+    return cur, (n, c, dp, hp, wp)
+
+
+def _conv3d_general_2d(b: _Builder, cur: str, in_shape, w_arr: np.ndarray,
+                       pad, dil, tag: str) -> str:
+    """group=1 的 5D 卷积（stride=1，pad 已显式给出）：按 kD 折成 2D Conv 求和。"""
+    n, cin, din, hin, win = (int(v) for v in in_shape)
+    cout, cin_w, kd, kh, kw = (int(v) for v in w_arr.shape)
+    pd, ph, pw = (int(v) for v in pad)
+    dd, dh, dw = (int(v) for v in dil)
+    do = (din + 2 * pd - dd * (kd - 1) - 1) + 1
+    ho = (hin + 2 * ph - dh * (kh - 1) - 1) + 1
+    wo = (win + 2 * pw - dw * (kw - 1) - 1) + 1
+    if min(do, ho, wo) <= 0:
+        raise LoweringUnsupported(
+            f"conv_transpose3d 中间卷积输出非法: in={in_shape} pad={pad} dil={dil}")
+    pad_x, (_, _, dp, hp, wp) = _pad5d_pool(
+        b, cur, in_shape, (pd, ph, pw), (pd, ph, pw), 0.0, tag + "_p")
+    acc = None
+    for ki in range(kd):
+        d_idx = [ki * dd + t for t in range(do)]
+        frame = _pool3d_fold_frame(b, pad_x, n, cin, do, hp, wp, d_idx, tag + f"_k{ki}")
+        w_slice = np.ascontiguousarray(w_arr[:, :, ki, :, :], dtype=np.float32)
+        wn = b.const(w_slice, tag + f"_w2d{ki}")
+        part = b._tmp(tag + "_c2d")
+        b.op("Conv", [frame, wn], part, attrs={
+            "strides": [1, 1], "pads": [0, 0, 0, 0], "dilations": [dh, dw],
+            "group": 1, "kernel_shape": [kh, kw], "auto_pad": "NOTSET",
+        }, shape=(n * do, cout, ho, wo))
+        if acc is None:
+            acc = part
+        else:
+            nxt = b._tmp(tag + "_csum")
+            b.op("Add", [acc, part], nxt, shape=(n * do, cout, ho, wo))
+            acc = nxt
+    acc5 = _reshape_to(b, acc, (n, do, cout, ho, wo), tag + "_acc5")
+    out5 = b._tmp(tag + "_out5")
+    b.op("Transpose", [acc5], out5, attrs={"perm": [0, 2, 1, 3, 4]},
+         shape=(n, cout, do, ho, wo))
+    return out5
+
+
+@register("conv_transpose3d.input", "conv_transpose3d.default", "conv_transpose3d")
+def _lower_conv_transpose3d(node, weights):
+    """ConvTranspose3D（groups=1）：零插值 + 翻转核的 Conv3D 拆 2D，最后裁到目标尺寸。
+
+    标准等价关系：ConvTranspose(x,w) = Conv(zero_insert(x, stride), flip(w^T))，
+    其中 conv 的 pad' = dilation*(k-1) - padding；零插值在末尾多出的 sd-1 帧
+    用切片裁掉，output_padding 只要满足 op <= stride-1 就落在该范围内。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "input")
+    x = _operand(b, x_val, "x")
+    w_val = _tensor_node(_arg(args, node.kwargs, 1, "weight"), "conv_transpose3d weight")
+    w_arr = _lifted_weight_array(w_val, weights)
+    if w_arr is None:
+        raise LoweringUnsupported("conv_transpose3d 权重不是 lifted parameter/buffer")
+    in_shape = _arg_shape(x_val, "conv_transpose3d 输入")
+    if len(in_shape) != 5 or w_arr.ndim != 5:
+        raise LoweringUnsupported(f"conv_transpose3d 仅支持 5D: {in_shape}, {w_arr.shape}")
+    n, cin, din, hin, win = (int(v) for v in in_shape)
+    cin_w, cout_g, kd, kh, kw = (int(v) for v in w_arr.shape)
+    s = _triple(_arg(args, node.kwargs, 3, "stride", 1), "conv_transpose3d stride")
+    p = _triple(_arg(args, node.kwargs, 4, "padding", 0), "conv_transpose3d padding", 0)
+    op = _triple(_arg(args, node.kwargs, 5, "output_padding", 0), "output_padding", 0)
+    groups = int(_arg(args, node.kwargs, 6, "groups", 1))
+    dil = _triple(_arg(args, node.kwargs, 7, "dilation", 1), "conv_transpose3d dilation")
+    if groups != 1:
+        raise LoweringUnsupported(f"conv_transpose3d 仅支持 groups=1，收到 {groups}")
+    if cin != cin_w:
+        raise LoweringUnsupported(f"conv_transpose3d 输入通道 {cin} 与权重 {cin_w} 不匹配")
+    if min(s) <= 0 or min(dil) <= 0 or any(v < 0 for v in p) or any(v < 0 for v in op):
+        raise LoweringUnsupported(f"conv_transpose3d 参数非法: s={s} p={p} op={op} dil={dil}")
+    for i in range(3):
+        if op[i] > s[i] - 1:
+            raise LoweringUnsupported(
+                f"conv_transpose3d output_padding={op} 需 <= stride-1（stride={s}）")
+    cout = cout_g
+    od = (din - 1) * s[0] - 2 * p[0] + dil[0] * (kd - 1) + op[0] + 1
+    oh = (hin - 1) * s[1] - 2 * p[1] + dil[1] * (kh - 1) + op[1] + 1
+    ow = (win - 1) * s[2] - 2 * p[2] + dil[2] * (kw - 1) + op[2] + 1
+    out_shape = tuple(int(v) for v in b.out_shape)
+    if out_shape != (n, cout, od, oh, ow):
+        raise LoweringUnsupported(
+            f"conv_transpose3d 输出形状 {out_shape} 与 {(n, cout, od, oh, ow)} 不一致")
+    pad_conv = [dil[i] * ((kd, kh, kw)[i] - 1) - p[i] for i in range(3)]
+    if any(v < 0 for v in pad_conv):
+        raise LoweringUnsupported(
+            f"conv_transpose3d padding={p} 过大（kernel={(kd, kh, kw)}），暂不展开")
+    z, zshape = _zero_insert_3d(b, x, in_shape, s, "ct3")
+    # Conv3D 标准权重 [Cout,Cin,kD,kH,kW]：交换输入/输出通道并翻转空间核。
+    w_conv = np.ascontiguousarray(
+        w_arr.transpose(1, 0, 2, 3, 4)[:, :, ::-1, ::-1, ::-1], dtype=np.float32)
+    full = _conv3d_general_2d(b, z, zshape, w_conv, pad_conv, dil, "ct3")
+    full_d = zshape[2] + 2 * pad_conv[0] - dil[0] * (kd - 1)
+    full_h = zshape[3] + 2 * pad_conv[1] - dil[1] * (kh - 1)
+    full_w = zshape[4] + 2 * pad_conv[2] - dil[2] * (kw - 1)
+    cur = full
+    cur_shape = (n, cout, full_d, full_h, full_w)
+    # 按轴逐个切片（单轴 Slice 避免 vpux 多轴 striding 限制）。
+    if full_d != od:
+        sl = b._tmp("ct3_sd")
+        _add_slice_op(b, cur, [0], [od], [2], [1], output=sl, shape=(n, cout, od, full_h, full_w))
+        cur, cur_shape = sl, (n, cout, od, full_h, full_w)
+    if full_h != oh:
+        sl = b._tmp("ct3_sh")
+        _add_slice_op(b, cur, [0], [oh], [3], [1], output=sl,
+                      shape=(n, cout, cur_shape[2], oh, full_w))
+        cur, cur_shape = sl, (n, cout, cur_shape[2], oh, full_w)
+    if full_w != ow:
+        sl = b._tmp("ct3_sw")
+        _add_slice_op(b, cur, [0], [ow], [4], [1], output=sl,
+                      shape=(n, cout, cur_shape[2], cur_shape[3], ow))
+        cur, cur_shape = sl, (n, cout, cur_shape[2], cur_shape[3], ow)
+    bias = _arg(args, node.kwargs, 2, "bias")
+    if bias is not None:
+        if _is_node(bias):
+            b_arr = _lifted_weight_array(bias, weights)
+            if b_arr is None:
+                raise LoweringUnsupported("conv_transpose3d bias 不是 lifted parameter/buffer")
+        elif hasattr(bias, "detach"):
+            b_arr = bias.detach().cpu().numpy()
+        else:
+            b_arr = np.asarray(bias, dtype=np.float32)
+        bn = b.const(np.asarray(b_arr, dtype=np.float32).reshape(1, cout, 1, 1, 1), "bias")
+        summed = b._tmp("ct3b")
+        b.op("Add", [cur, bn], summed, shape=out_shape)
+        cur = summed
+    b.op("Identity", [cur], output=node.name, shape=out_shape)
+    return b.finish()
+
+
 # ---- 形状 / 索引 ----
 
 @register("stack.default", "stack")
