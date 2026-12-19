@@ -1,0 +1,247 @@
+{
+  "total": 6,
+  "passed": 6,
+  "rows": [
+    {
+      "name": "reformer",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          98
+        ]
+      ],
+      "graph_ops": 112,
+      "ir_types": {
+        "Identity": 3,
+        "Unsqueeze": 1,
+        "Expand": 1,
+        "Cast": 2,
+        "Gather": 2,
+        "Reshape": 27,
+        "Add": 7,
+        "Concat": 10,
+        "Slice": 10,
+        "LayerNormalization": 5,
+        "Gemm": 12,
+        "Transpose": 10,
+        "Div": 2,
+        "MatMul": 4,
+        "ReduceMax": 2,
+        "Sub": 4,
+        "Exp": 4,
+        "ReduceSum": 2,
+        "Log": 2,
+        "Relu": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998581167314,
+      "maxabs": 0.0003909170627593994,
+      "rel": 0.0013796266057472697,
+      "compile_run_ms": 5755.3
+    },
+    {
+      "name": "roformer",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          118
+        ]
+      ],
+      "graph_ops": 145,
+      "ir_types": {
+        "Identity": 3,
+        "Unsqueeze": 20,
+        "Reshape": 26,
+        "Sub": 1,
+        "Mul": 15,
+        "Cast": 3,
+        "Gather": 3,
+        "Add": 13,
+        "LayerNormalization": 5,
+        "Gemm": 12,
+        "Transpose": 10,
+        "Slice": 12,
+        "Concat": 8,
+        "Neg": 4,
+        "MatMul": 4,
+        "Div": 2,
+        "Softmax": 2,
+        "Erf": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998839219679,
+      "maxabs": 0.0002040266990661621,
+      "rel": 0.0011249900786917907,
+      "compile_run_ms": 1532.4
+    },
+    {
+      "name": "deberta_v2",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          104
+        ]
+      ],
+      "graph_ops": 123,
+      "ir_types": {
+        "Identity": 1,
+        "Cast": 1,
+        "Gather": 1,
+        "LayerNormalization": 5,
+        "Unsqueeze": 4,
+        "Reshape": 42,
+        "Mul": 14,
+        "Squeeze": 1,
+        "Gemm": 12,
+        "Transpose": 10,
+        "Sqrt": 2,
+        "Div": 2,
+        "MatMul": 4,
+        "Add": 10,
+        "Sub": 6,
+        "Abs": 2,
+        "Clip": 2,
+        "Softmax": 2,
+        "Erf": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998355925256,
+      "maxabs": 0.000252649188041687,
+      "rel": 0.0013597532603202105,
+      "compile_run_ms": 1124.6
+    },
+    {
+      "name": "mpnet",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          107
+        ]
+      ],
+      "graph_ops": 134,
+      "ir_types": {
+        "Identity": 4,
+        "Unsqueeze": 5,
+        "Reshape": 22,
+        "Sub": 7,
+        "Mul": 15,
+        "Cast": 9,
+        "Abs": 2,
+        "Clip": 4,
+        "MatMul": 5,
+        "Add": 16,
+        "Gather": 3,
+        "LayerNormalization": 5,
+        "Neg": 1,
+        "Div": 4,
+        "Log": 1,
+        "Mod": 1,
+        "Expand": 2,
+        "Min": 1,
+        "Transpose": 11,
+        "Gemm": 12,
+        "Softmax": 2,
+        "Erf": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998729149645,
+      "maxabs": 0.00023902952671051025,
+      "rel": 0.0010312618733979953,
+      "compile_run_ms": 1120.0
+    },
+    {
+      "name": "roberta_prelayernorm",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          70
+        ]
+      ],
+      "graph_ops": 109,
+      "ir_types": {
+        "Cast": 9,
+        "Sub": 2,
+        "Abs": 1,
+        "Mul": 15,
+        "Clip": 2,
+        "Identity": 2,
+        "MatMul": 5,
+        "Reshape": 15,
+        "Add": 16,
+        "Expand": 3,
+        "GatherElements": 1,
+        "Gather": 3,
+        "LayerNormalization": 6,
+        "Unsqueeze": 3,
+        "Gemm": 12,
+        "Transpose": 10,
+        "Softmax": 2,
+        "Erf": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998323173226,
+      "maxabs": 0.00018642842769622803,
+      "rel": 0.0008383887844206979,
+      "compile_run_ms": 1449.0
+    },
+    {
+      "name": "electra",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          62
+        ]
+      ],
+      "graph_ops": 96,
+      "ir_types": {
+        "Slice": 1,
+        "Expand": 3,
+        "Cast": 7,
+        "GatherElements": 1,
+        "Gather": 3,
+        "Add": 14,
+        "LayerNormalization": 5,
+        "Reshape": 13,
+        "Identity": 1,
+        "Unsqueeze": 3,
+        "Sub": 1,
+        "Mul": 13,
+        "Clip": 1,
+        "Gemm": 12,
+        "Transpose": 10,
+        "MatMul": 4,
+        "Softmax": 2,
+        "Erf": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998724972866,
+      "maxabs": 0.00014358758926391602,
+      "rel": 0.0009319756432866127,
+      "compile_run_ms": 1133.5
+    }
+  ]
+}

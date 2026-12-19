@@ -491,6 +491,12 @@ def _lower_binary(ir_type: str):
                 raise LoweringUnsupported(f"div rounding_mode={rounding} 暂不展开")
         a_val = _arg(args, node.kwargs, 0, "self")
         c_val = _arg(args, node.kwargs, 1, "other")
+        # X40：MPNet 的整数位置 id 链（ne→to(int32)→cumsum→to(int64)→+1）
+        # 上游实际是 0/1 掩码浮点。先按输入 meta 继承浮点端口，再生成标量常量，
+        # 否则这里按 int_mode 落 i32 常量与 f16 激活撞型（VCL INVALID_ARGUMENT）。
+        for _v in (a_val, c_val):
+            if _is_node(_v):
+                _adopt_float_input(b, getattr(_v, "name", ""), source=_v)
         a = _operand(b, a_val, "a")
         c = _operand(b, c_val, "b")
         shapes = None
@@ -556,7 +562,8 @@ def _lower_softmax(node, weights):
 # ---------------------------------------------------------------------------
 
 @register("view.default", "view", "_unsafe_view.default", "_unsafe_view",
-          "reshape.default", "reshape")
+          "reshape.default", "reshape",
+          "reshape_as.default", "reshape_as")
 def _lower_reshape(node, weights):
     b = _Builder(node, weights)
     x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
@@ -1145,6 +1152,19 @@ def _lower_gather(node, weights):
     if dim < 0:
         dim += len(data_shape)
     x = _operand(b, data_val, "data")
+    # X40：vpux 的 GatherElements 对整数 data 会产错值（i32 输出变成 f16 位模式垃圾，
+    # RoBERTa-PreLayerNorm 的 token_type_ids 全 0 gather 后变成 inf）。整数数据先 Cast
+    # 到浮点再 GatherElements，出来后 Cast 回 i32；浮点 data 路径不变。
+    dval = getattr(data_val, "meta", {}).get("val") if hasattr(data_val, "meta") else None
+    data_dt = _dtype_name(dval) or b.dtypes.get(x)
+    int_data = data_dt in ("int64", "int32", "int16", "int8", "uint8", "long", "int")
+    fcast_to = _float_cast_to(b)
+    fdt = "float16" if fcast_to == 10 else "float32"
+    if int_data:
+        xf = b._tmp("dataf")
+        b.op("Cast", [x], output=xf, attrs={"to": fcast_to},
+             shape=data_shape, dtype=fdt)
+        x = xf
     arr = _const_index_array(idx_val, weights)
     if arr is not None:
         # torch.export 把字面量索引放成 lift_fresh_copy/常量链，直接内联成 i32 权重
@@ -1168,7 +1188,13 @@ def _lower_gather(node, weights):
                 idx = c
     else:
         raise LoweringUnsupported(f"gather index 类型不认识: {type(idx_val).__name__}")
-    b.op("GatherElements", [x, idx], attrs={"axis": dim})
+    if int_data:
+        gf = b._tmp("gf")
+        b.op("GatherElements", [x, idx], output=gf, attrs={"axis": dim},
+             shape=b.out_shape, dtype=fdt)
+        b.op("Cast", [gf], attrs={"to": 6}, dtype="int32")
+    else:
+        b.op("GatherElements", [x, idx], attrs={"axis": dim})
     return b.finish()
 
 
@@ -1657,13 +1683,13 @@ def _adopt_float_input(b: _Builder, x: str, source=None) -> bool:
     return False
 
 
-def _same_shape_copy(b: _Builder, x: str) -> str:
+def _same_shape_copy(b: _Builder, x: str, source=None) -> str:
     """同 shape 的 Reshape：承载 clone/contiguous/detach 这类纯别名语义。
 
     不用 Identity —— 导出器里的 Identity 只是把输出名改成生产者名，
     跨段时生产者未必在本段内；Reshape 是真实 DMA 层，边界行为可预期。
     """
-    _adopt_float_input(b, x)
+    _adopt_float_input(b, x, source=source)
     return b.op("Reshape", [x], attrs={"shape": list(b.out_shape)})
 
 
@@ -1672,8 +1698,9 @@ def _same_shape_copy(b: _Builder, x: str) -> str:
           "_assert_tensor_metadata.default", "alias.default", "alias")
 def _lower_alias_copy(node, weights):
     b = _Builder(node, weights)
-    x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
-    _same_shape_copy(b, x)
+    x_val = _arg(node.args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    _same_shape_copy(b, x, source=x_val)
     return b.finish()
 
 
@@ -3888,6 +3915,7 @@ def _lower_cumsum(node, weights):
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
     x = _operand(b, x_val, "x")
+    _adopt_float_input(b, x, source=x_val)
     shape = _arg_shape(x_val, "cumsum 输入")
     dim = _arg(args, node.kwargs, 1, "dim")
     dim = 0 if dim is None else int(dim) % len(shape)
@@ -4185,6 +4213,7 @@ def _lower_to_layout(node, weights):
             to_type = _float_cast_to(b)
             md = "float16" if to_type == 10 else "float32"
         b.op("Cast", [x], attrs={"to": 10 if md == "float16" else 1}, dtype=md)
+        b.node.meta["npux_float_dtype"] = md
         return b.finish()
     ints = {"int8", "int16", "int32", "int64", "uint8", "long", "int"}
     if src in ("float16", "float32") and dst in ints:
@@ -4229,7 +4258,7 @@ def _lower_type_as(node, weights):
     other = _arg(node.args, node.kwargs, 1, "other")
     od = _dtype_name(getattr(other, "meta", {}).get("val"))
     if od in ("int64", "int32", "int16", "int8", "uint8", "long", "int"):
-        _same_shape_copy(b, x)
+        _same_shape_copy(b, x, source=x_val)
         return b.finish()
     md = od if od in ("float16", "float32") else (
         getattr(x_val, "meta", {}).get("npux_mask_dtype") or b.mask_dtype)
@@ -4237,6 +4266,7 @@ def _lower_type_as(node, weights):
         to_type = _float_cast_to(b)
         md = "float16" if to_type == 10 else "float32"
     b.op("Cast", [x], attrs={"to": 10 if md == "float16" else 1}, dtype=md)
+    b.node.meta["npux_float_dtype"] = md
     return b.finish()
 
 

@@ -2603,6 +2603,59 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X40（2026-12-19）编码器 / 遗留架构 6/6 单段全 NPU（Reformer、RoFormer、DeBERTa-v2、MPNet、RoBERTa-PreLayerNorm、ELECTRA）
+
+**动机**：X39 后继续清理 transformers 5.5.4 的编码器与遗留架构。统一配置
+hidden=64、seq=8、2 层、4 头、f16、weights `normal_(0, 0.05)`，本轮纳入 6 例：
+Reformer 导出期输出规格未同步导致 DCE 误删 dropout 节点；RoFormer 缺
+`reshape_as` 别名；MPNet 整数掩码链把 i32 常量与 f16 激活相加导致 vpux 编译失败；
+RoBERTa-PreLayerNorm 的 token_type_ids gather 在 vpux 上产错值；DeBERTa-v2 /
+ELECTRA 直接通过。
+
+**改动**：
+- `npux/frontend/torch_export.py`：`_inline_grad_enabled_hops` 末尾按节点名建立
+  `by_name` 映射，同步 `graph_signature.output_specs[].arg`（torch 2.14 的
+  `TensorArgument(name=...)` 包装按名找到内联后新节点并更新 `arg.name`，
+  `fx.Node` 仍走原 `mapping` 替换），修 Reformer `dropout_11` 擦除错误。
+- `npux/frontend/aten_lowering.py`：
+  - `_lower_reshape` 注册 `reshape_as.default` / `reshape_as` 别名，ATen 注册表
+    360→**362** 键；
+  - `_lower_binary` 在 `_operand` 前对两侧 `_adopt_float_input`；`_lower_cumsum`
+    调 `_adopt_float_input`；`_same_shape_copy` 增 `source` 并在 `_lower_type_as` /
+    `_lower_alias_copy` 传入；`_lower_to_layout` bool 分支与 `_lower_type_as`
+    浮点分支写 `npux_float_dtype`（修 MPNet `f16[1,8] + i32[1]` 编译失败）；
+  - `_lower_gather` 检测 data 端口整型时先 Cast 到当前图浮点精度，执行
+    `GatherElements` 后 Cast 回 i32；实测 vpux 直接对 i32 data 做 GatherElements
+    输出位模式错误（Cast 后 inf），浮点中转后数值正确（修 RoBERTa-PreLayerNorm
+    token_type_ids 路径）。
+- **结果（`bench/x40_encoder_arch_sweep.py`）**：
+  - `reformer`（`attn_layers=['local','local']`）：98 节点 / 112 ops，cos 0.9999999、maxabs 3.91e-4、rel 1.380e-3
+  - `roformer`：118 / 145，0.9999999、2.04e-4、1.125e-3
+  - `deberta_v2`：104 / 123，0.9999998、2.53e-4、1.360e-3
+  - `mpnet`：107 / 134，0.9999999、2.39e-4、1.031e-3
+  - `roberta_prelayernorm`：70 / 109，0.9999998、1.86e-4、8.384e-4
+  - `electra`：62 / 96，0.9999999、1.44e-4、9.320e-4
+
+**6/6 单段全 NPU 0 回退**，`compile_errors={}`，数据落盘
+`docs/x40_encoder_arch_sweep.json`。
+
+**边界记录**：
+- Reformer 只覆盖 `attn_layers=['local','local']`；LSH 路径仍有
+  `randn` / `argsort` / `empty` int64 / `scatter_` 4 个回退节点；
+- LongcatFlash 需 `num_key_value_heads == num_attention_heads` 绕过
+  `sdpa_attention_forward` 对 K/V 再 `repeat_kv`；即使注意力通过，
+  `LongcatFlashExperts.forward` 的 `for expert_idx_tensor in expert_hit` 动态循环
+  仍触发 `GuardOnDataDependentSymNode`；NllbMoe 同样是 `for expert_idx in expert_hit`；
+- GraniteMoeHybrid / GraniteMoe / GraniteMoeShared / JetMoe 旧式 MoE 路由仍有
+  约 90/90/176 回退节点；Nystromformer 小配置导出报
+  `shape '[-1,4,4,16,16]' invalid for input size 512`；
+- 整数 GatherElements 浮点中转要求整数 data 在 f16 精确范围内（±2048），
+  更大整数域后续可改走 `Gather` 展平路径。
+
+**验收**：`bench/x40_encoder_arch_sweep.py` **6/6**（`docs/x40_encoder_arch_sweep.json`）；
+`tests/test_xpu_x40_encoder_arch.py` 8 项；全量 **523 passed**；注册表 360→**362** 键。
+报告 `docs/x40_encoder_arch_sweep_2026-12-19.md`。
+
 ## X39（2026-12-19）杂项剩余架构 3/3 单段全 NPU（FNet、Chameleon、Gemma3n-Text）
 
 **动机**：X38 后继续清理 transformers 5.5.4 剩余的杂项架构。本轮选出 3 个

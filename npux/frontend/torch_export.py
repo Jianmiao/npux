@@ -1596,10 +1596,34 @@ def _inline_grad_enabled_hops(ep) -> int:
     if mapping:
         try:
             sig = ep.graph_signature
+            by_name = {
+                getattr(k, "name", None): v
+                for k, v in mapping.items()
+                if getattr(k, "name", None)
+            }
             for spec in getattr(sig, "output_specs", []) or []:
                 arg = getattr(spec, "arg", None)
                 if isinstance(arg, fx.Node) and arg in mapping:
                     spec.arg = mapping[arg]
+                    continue
+                # Torch 2.14 的 output_specs.arg 是 TensorArgument(name=...) 包装，
+                # 不是 fx.Node；按名字把旧的 getitem 映射到内联出的新节点，
+                # 否则 DCE 认不出图输出，会尝试 erase 仍被 output 使用的节点
+                # （Reformer 导出期的 dropout_11 错误）。
+                nm = getattr(arg, "name", None)
+                if nm and nm in by_name:
+                    new_node = by_name[nm]
+                    new_name = getattr(new_node, "name", nm)
+                    if hasattr(arg, "name"):
+                        try:
+                            arg.name = new_name
+                            continue
+                        except Exception:
+                            pass
+                    try:
+                        spec.arg = type(arg)(name=new_name)
+                    except Exception:
+                        pass
         except Exception:
             pass
     return inlined
