@@ -3454,3 +3454,38 @@ seq16 例外单层 linear_attention）**：
 `split_with_sizes` 动态分段；③ Lfm2/Lfm2Moe 混合 conv+full_attention 2 层；④ Gemma3n /
 Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；⑤ topk 双输出合并 pass；
 `t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
+
+## X50（2026-12-19）：高频缺口算子补齐（通用 im2col/col2im、sort/argsort、scatter.src、empty）
+
+**改动**：
+- `im2col.default` 从「宽度维为 1」扩为通用 4D 滑窗：Pad 后用常量索引 Gather 取
+  H/W 滑窗，支持任意 kernel/dilation/padding/stride；H+W 双轴 Gather 规避了 vpux
+  `Slice` 的 `Max striding levels exceeded`。
+- 新增 `col2im.default`：按 kernel 位置取列块，Unsqueeze+Pad 插零对齐网格，
+  按偏移平移后逐位置 Add 累加，覆盖 stride/dilation/padding 与重叠求和，不用 ScatterND。
+- 新增 `argsort.default`、`sort.default`、`sort.stable`：全长度 TopK（升序 mode=min，
+  降序 mode=max），sort 的 values/indices 复用双输出 getitem；`_MULTI_OUT_ABSORB`
+  放行 sort，`TopK` values dtype 改为跟随输入（支持 int64 排序）。
+- 新增 `scatter_.src` / `scatter.src`：one-hot 掩码逐源切片覆盖（后写覆盖先写，
+  重复索引与 PyTorch 一致；整数先转浮点再 Cast 回 i32）；要求 self/index/src 同形、
+  源维 ≤ 64，超出显式回退。
+- 新增 `empty.memory_format` / `empty`：未定义内容统一为零张量（Expand 零常量），
+  Reformer LSH 的 undo-sort buffer 随后被 scatter_.src 全量覆盖。
+
+**结果（NPU f16，单段 0 回退）**：
+- 注册表 **405 → 415 键**；`tests/test_xpu_x50_gap_ops.py` **18 passed**
+- im2col k2s2/k3p1s1/k3d2p2s2、col2im k2s2/k3p1s1/k3d2p2s2 全过，cos ≥ 0.9999
+- argsort float 升/降序、dim=0、int64；sort 升/降序/stable/int64；scatter_.src
+  float/int64/重复索引；empty+scatter 全过（indices 完全一致）
+- MobileViTV2 微型（image 64、hidden 64、2 层）：274 节点 / 443 IR ops，
+  **1 段全 NPU、0 回退、compile_errors={}**，cos 0.9999999652，maxabs 6.39e-5，
+  rel 4.20e-4，编译约 6.94s
+- 边界收窄：ViT-MAE 从 `rand`+`argsort` 收敛到仅 `rand.default`×1；Reformer LSH 从
+  `randn`+`argsort`+`empty`+`scatter_`（4 节点）收敛到仅 `randn.default`×2
+- 回归：ConvBERT（旧宽度 1 im2col 形态）与既有 unfold 测试通过
+
+**边界**：`rand`/`randn` 不伪造静态常量（非确定性 RNG，无设备 RNG IR 层），保持
+CPU 回退并留档；下一批通用算子为 3D 卷积/池化、conv_transpose1d/3d、fold、
+index_add/index_put/scatter_add、nonzero/unique。
+
+报告：`docs/x50_gap_ops_2026-12-19.md`。

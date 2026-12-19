@@ -326,7 +326,7 @@ class IrExporter:
         out_shape[axis] = k
         # 直接绑到层端口 —— vpux 的 opset1 里没有 Identity 这个层名
         vname = op.outputs[0] if op.outputs and op.outputs[0] else f"{op.name}/values"
-        self._bind_out(lay, vname, tuple(out_shape), self.weight_dtype)
+        self._bind_out(lay, vname, tuple(out_shape), self._dtype_of(op.inputs[0]))
         if len(op.outputs) > 1:
             iname = op.outputs[1] if op.outputs[1] else f"{op.name}/indices"
             self._bind_out(lay, iname, tuple(out_shape), "int32")

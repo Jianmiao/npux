@@ -94,14 +94,18 @@ class _CumsumNet(nn.Module):
 
 
 class _UnsupportedNet(nn.Module):
-    """仍是已知回退：sort.default 没有 NPU lowering（X48 前用的是 adaptive_avg_pool2d）。"""
+    """仍是已知回退：grid_sample.default 没有 NPU lowering（sort 已于 X50 支持）。"""
 
     def __init__(self):
         super().__init__()
         self.fc = nn.Linear(8, 8)
 
     def forward(self, x):
-        return torch.sort(self.fc(x), dim=-1).values.flatten(1)
+        feat = self.fc(x).reshape(2, 1, 2, 4)
+        grid = torch.zeros(2, 2, 2, 2, dtype=feat.dtype, device=feat.device)
+        return torch.nn.functional.grid_sample(
+            feat, grid, align_corners=False
+        ).reshape(2, 4)
 
 
 class _InplaceNet(nn.Module):

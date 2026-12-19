@@ -590,7 +590,8 @@ _ASSERT_OPS = {
 _INDEX_CONSUMERS = {"aten.index_select.default", "aten.gather.default"}
 # 多输出算子：只取 values（getitem 0）时可以吸收，取 indices 不行
 _MULTI_OUT_ABSORB = {"aten.max.dim", "aten.min.dim", "aten.adaptive_max_pool2d.default",
-                     "aten.topk.default", "aten.meshgrid.indexing"}
+                     "aten.topk.default", "aten.sort.default", "aten.sort.stable",
+                     "aten.meshgrid.indexing"}
 # 索引常量链上允许出现的「原样传递」算子（导出器会插 lift_fresh_copy / detach_）
 _INDEX_PASSTHROUGH = {
     "aten.lift_fresh_copy.default",
@@ -667,7 +668,8 @@ def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
             # topk：values(0) 与 indices(1) 都已支持，两者都吸收；其余多输出算子
             # 仍只吸收 values(0)，取 indices 的留给回退。
             ok = True
-            allow_indices = tgt in ("aten.topk.default", "aten.max.dim", "aten.min.dim")
+            allow_indices = tgt in ("aten.topk.default", "aten.max.dim", "aten.min.dim",
+                                    "aten.sort.default", "aten.sort.stable")
             allow_any = tgt == "aten.meshgrid.indexing"
             for u in users:
                 if targets.get(u) != "<built-in function getitem>":

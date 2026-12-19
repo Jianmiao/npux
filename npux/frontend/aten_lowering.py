@@ -2003,6 +2003,34 @@ def _lower_getitem_split(node, weights):
         else:
             raise LoweringUnsupported(f"topk 输出下标 {idx} 非法")
         return b.finish()
+    elif pkey in ("sort.default", "sort.stable"):
+        # sort(values, indices)：同样用全长度 TopK，idx=0 取 values，idx=1 取 indices。
+        base = pa[0]
+        kw = getattr(producer, "kwargs", {}) or {}
+        dim = int(_arg(pa, kw, 1, "dim", -1))
+        desc = bool(_arg(pa, kw, 2, "descending", False))
+        b = _Builder(node, weights)
+        x = _operand(b, base, "x")
+        in_shape = _arg_shape(base, "sort 输入")
+        if not in_shape:
+            raise LoweringUnsupported("sort 不支持 0 维输入")
+        dim %= len(in_shape)
+        kk = b.const(np.asarray(int(in_shape[dim]), dtype=np.int64), "k", dtype=np.int64)
+        attrs = {"axis": dim, "largest": 1 if desc else 0, "sorted": 1}
+        if idx == 0:
+            b.op("TopK", [x, kk], attrs=attrs)
+        elif idx == 1:
+            vals = b._tmp("vals")
+            out_shape = b.out_shape
+            b.ops.append(LoweredOp("TopK", [x, kk], [vals, b.node_name], dict(attrs)))
+            in_dt = _dtype_name(getattr(base, "meta", {}).get("val"))
+            b.shapes[vals] = out_shape
+            b.dtypes[vals] = in_dt if in_dt in ("float32", "float16") else "float32"
+            b.shapes[b.node_name] = out_shape
+            b.dtypes[b.node_name] = "int32"
+        else:
+            raise LoweringUnsupported(f"sort 输出下标 {idx} 非法")
+        return b.finish()
     elif pkey in ("adaptive_max_pool2d.default", "adaptive_max_pool2d"):
         if idx != 0:
             raise LoweringUnsupported("adaptive_max_pool2d 的 indices 输出暂不支持")
@@ -2196,6 +2224,19 @@ def _lower_like_fill(node, weights, fill: float) -> LoweredNode:
 @register("zeros_like.default", "zeros_like")
 def _lower_zeros_like(node, weights):
     return _lower_like_fill(node, weights, 0.0)
+
+
+@register("empty.memory_format", "empty")
+def _lower_empty(node, weights):
+    """empty：内容未定义，统一产出零张量（整数索引 buffer 走 i32 常量）。"""
+    b = _Builder(node, weights)
+    if b.int_mode:
+        v = b.const(np.asarray(0, dtype=np.int32), "fill", dtype=np.int32)
+    else:
+        v = b.const(0.0, "fill")
+    shape = b.const(np.asarray(list(b.out_shape), dtype=np.int64), "shape", dtype=np.int64)
+    b.op("Expand", [v, shape])
+    return b.finish()
 
 
 @register("ones_like.default", "ones_like")
@@ -3736,6 +3777,107 @@ def _lower_scatter_value(node, weights):
     return b.finish()
 
 
+@register("scatter_.src", "scatter.src")
+def _lower_scatter_src(node, weights):
+    """scatter_(dim, index, src)：按 index 的逐位置源张量写回（后写覆盖先写）。
+
+    用「one-hot 掩码 + 逐源切片覆盖」实现：对源 dim 上每个位置 j 取
+    index[...,j] 与 src[...,j]，构造目标位置 one-hot mask，执行
+    ``out = out * (1-mask) + src_j * mask``；后写的 j 会覆盖先前的重复索引，
+    与 PyTorch scatter 的确定性语义一致。要求 self/index/src 同形（Reformer
+    LSH 的 undo-sort 正好是该形态），源维长度静态且 ≤ 64；整数张量先转浮点
+    计算掩码，再 Cast 回 i32。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    dim = int(_arg(args, node.kwargs, 1, "dim"))
+    idx_val = _arg(args, node.kwargs, 2, "index")
+    src_val = _arg(args, node.kwargs, 3, "src")
+    self_shape = _arg_shape(self_val, "scatter src self")
+    idx_shape = _arg_shape(idx_val, "scatter src index")
+    src_shape = _arg_shape(src_val, "scatter src src")
+    if len(self_shape) == 0:
+        raise LoweringUnsupported("scatter src 不支持 0 维")
+    if tuple(idx_shape) != tuple(self_shape) or tuple(src_shape) != tuple(self_shape):
+        raise LoweringUnsupported(
+            f"scatter src 暂只支持 self/index/src 同形: self={self_shape} index={idx_shape} src={src_shape}"
+        )
+    rank = len(self_shape)
+    dim %= rank
+    s_len = int(self_shape[dim])
+    if s_len <= 0:
+        raise LoweringUnsupported("scatter src 的 scatter 维为空")
+    if s_len > 64:
+        raise LoweringUnsupported(f"scatter src 源维长度 {s_len} > 64，暂不展开")
+    op_dt = "float32" if b.int_mode else b.out_dtype
+    self_x = _operand(b, self_val, "x")
+    idx_x = _operand(b, idx_val, "idx")
+    src_x = _operand(b, src_val, "src")
+
+    def _to_float(name, dt_name, tag):
+        if dt_name in ("float16", "float32"):
+            return name
+        out = b._tmp(tag)
+        b.op("Cast", [name], out, attrs={"to": 10 if op_dt == "float16" else 1},
+             dtype=op_dt, shape=tuple(self_shape))
+        return out
+
+    self_dt = _dtype_name(getattr(self_val, "meta", {}).get("val"))
+    idx_dt = _dtype_name(getattr(idx_val, "meta", {}).get("val"))
+    src_dt = _dtype_name(getattr(src_val, "meta", {}).get("val"))
+    cur = _to_float(self_x, self_dt, "xf")
+    idx_f = _to_float(idx_x, idx_dt, "idxf")
+    src_f = _to_float(src_x, src_dt, "srcf")
+    rshape = [1] * rank
+    rshape[dim] = int(self_shape[dim])
+    rng_arr = np.arange(int(self_shape[dim]), dtype=np.float32).reshape(rshape)
+    rng = b.const(rng_arr, "rng", dtype=np.float32)
+    big = b.const(np.float32(4096.0), "big", dtype=np.float32)
+    one = b.const(np.float32(1.0), "one", dtype=np.float32)
+    for j in range(s_len):
+        sl_shape = list(self_shape)
+        sl_shape[dim] = 1
+        ij = b._tmp("ij")
+        _add_slice_op(b, idx_f, [j], [j + 1], [dim], [1], output=ij,
+                      shape=tuple(sl_shape))
+        sj = b._tmp("sj")
+        _add_slice_op(b, src_f, [j], [j + 1], [dim], [1], output=sj,
+                      shape=tuple(sl_shape))
+        # 把索引切片显式 Expand 到目标 dim 长度；rng 也 Expand 到完整形状
+        ij_shape_full = list(self_shape)
+        ij_shape_full[dim] = int(self_shape[dim])
+        a = _expand_to(b, ij, tuple(sl_shape), tuple(ij_shape_full), op_dt)
+        r = _expand_to(b, rng, tuple(rshape), tuple(ij_shape_full), op_dt)
+        d = b._tmp("d")
+        b.op("Sub", [a, r], d, shape=tuple(self_shape), dtype=op_dt)
+        ad = b._tmp("absd")
+        b.op("Abs", [d], ad, shape=tuple(self_shape), dtype=op_dt)
+        sc = b._tmp("sc")
+        b.op("Mul", [ad, big], sc, shape=tuple(self_shape), dtype=op_dt)
+        cl = b._tmp("cl")
+        b.op("Clip", [sc], cl, attrs={"min": 0.0, "max": 1.0},
+             shape=tuple(self_shape), dtype=op_dt)
+        mask = b._tmp("mask")
+        b.op("Sub", [one, cl], mask, shape=tuple(self_shape), dtype=op_dt)
+        keep = b._tmp("keep")
+        b.op("Sub", [one, mask], keep, shape=tuple(self_shape), dtype=op_dt)
+        o1 = b._tmp("o1")
+        b.op("Mul", [cur, keep], o1, shape=tuple(self_shape), dtype=op_dt)
+        s_exp = _expand_to(b, sj, tuple(sl_shape), tuple(self_shape), op_dt)
+        term = b._tmp("term")
+        b.op("Mul", [s_exp, mask], term, shape=tuple(self_shape), dtype=op_dt)
+        nxt = b._tmp("nxt")
+        b.op("Add", [o1, term], nxt, shape=tuple(self_shape), dtype=op_dt)
+        cur = nxt
+    if b.int_mode:
+        b.op("Cast", [cur], output=b.node_name, attrs={"to": 6},
+             dtype="int32", shape=tuple(self_shape))
+    else:
+        b.op("Identity", [cur], output=b.node_name, shape=tuple(self_shape))
+    return b.finish()
+
+
 @register("masked_fill_.Scalar", "masked_fill_.Tensor", "masked_fill.Scalar", "masked_fill.Tensor")
 def _lower_masked_fill(node, weights):
     b = _Builder(node, weights)
@@ -4083,6 +4225,47 @@ def _lower_topk(node, weights):
     return b.finish()
 
 
+@register("argsort.default", "argsort")
+def _lower_argsort(node, weights):
+    """argsort = 全长度 TopK 取 indices（升序用 mode=min，降序用 mode=max）。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "argsort 输入")
+    if not in_shape:
+        raise LoweringUnsupported("argsort 不支持 0 维输入")
+    dim = int(_arg(args, node.kwargs, 1, "dim", -1)) % len(in_shape)
+    desc = bool(_arg(args, node.kwargs, 2, "descending", False))
+    kk = b.const(np.asarray(int(in_shape[dim]), dtype=np.int64), "k", dtype=np.int64)
+    vals = b._tmp("vals")
+    attrs = {"axis": dim, "largest": 1 if desc else 0, "sorted": 1}
+    b.ops.append(LoweredOp("TopK", [x, kk], [vals, b.node_name], dict(attrs)))
+    in_dt = _dtype_name(getattr(x_val, "meta", {}).get("val"))
+    b.shapes[vals] = b.out_shape
+    b.dtypes[vals] = in_dt if in_dt in ("float32", "float16") else "float32"
+    b.shapes[b.node_name] = b.out_shape
+    b.dtypes[b.node_name] = "int32"
+    return b.finish()
+
+
+@register("sort.default", "sort.stable")
+def _lower_sort(node, weights):
+    """sort 的 values 输出走全长度 TopK；indices 由下游 getitem 分支取第二输出。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "sort 输入")
+    if not in_shape:
+        raise LoweringUnsupported("sort 不支持 0 维输入")
+    dim = int(_arg(args, node.kwargs, 1, "dim", -1)) % len(in_shape)
+    desc = bool(_arg(args, node.kwargs, 2, "descending", False))
+    kk = b.const(np.asarray(int(in_shape[dim]), dtype=np.int64), "k", dtype=np.int64)
+    b.op("TopK", [x, kk], attrs={"axis": dim, "largest": 1 if desc else 0, "sorted": 1})
+    return b.finish()
+
+
 @register("triu.default", "tril.default")
 def _lower_triu(node, weights):
     key = _op_key(node)
@@ -4255,13 +4438,13 @@ def _lower_pixel_shuffle(node, weights):
 
 @register("im2col.default", "im2col")
 def _lower_im2col(node, weights):
-    """im2col（4D，宽度维为 1 的卷积窗）：Pad + 滑窗 Slice + Reshape。
+    """im2col（4D 通用滑窗）：Pad + 按 kernel 偏移滑窗 Slice + Concat + Reshape。
 
-    ConvBERT 的 ``nn.Unfold(kernel=[k,1], padding=[(k-1)//2, 0])`` 导出为
-    ``aten.im2col.default``；vpux 没有 im2col 层，这里把 [N,C,H,1] 展成
-    [N,C,H]，按 kernel 逐个偏移 Slice 后沿新 kernel 维拼接，再 flatten 成
-    [N, C*kH, H_out]。只接受 kW=1 / W=1 / pW=0 / sW=1 / dW=1 的形态，
-    其余宽度方向卷积继续显式回退。
+    ``aten.im2col(self, kernel, dilation, padding, stride)`` 输出
+    ``[N, C * kH * kW, L]``，通道内按 kernel 行优先展开，``L = out_h * out_w``。
+    vpux 没有 im2col 层，这里对每个 kernel 偏移沿 H/W 做带步长 Slice，得到
+    ``[N,C,out_h,out_w]``，沿新 kernel 轴拼接后再 flatten。覆盖 MobileViTV2
+    等真正的正方形/矩形窗口，不再只限宽度维为 1 的 ConvBERT 形态。
     """
     b = _Builder(node, weights)
     args = node.args
@@ -4272,46 +4455,166 @@ def _lower_im2col(node, weights):
         raise LoweringUnsupported(f"im2col 仅支持 4D，收到 {in_shape}")
     n, c, h, w = (int(v) for v in in_shape)
     kernel = [int(v) for v in _arg(args, node.kwargs, 1, "kernel_size")]
-    dilation = [int(v) for v in _arg(args, node.kwargs, 2, "dilation")]
-    padding = [int(v) for v in _arg(args, node.kwargs, 3, "padding")]
-    stride = [int(v) for v in _arg(args, node.kwargs, 4, "stride")]
+    dilation = [int(v) for v in _arg(args, node.kwargs, 2, "dilation", [1, 1])]
+    padding = [int(v) for v in _arg(args, node.kwargs, 3, "padding", [0, 0])]
+    stride = [int(v) for v in _arg(args, node.kwargs, 4, "stride", [1, 1])]
     if not (len(kernel) == len(dilation) == len(padding) == len(stride) == 2):
         raise LoweringUnsupported("im2col 参数不是 2D 核")
     kh, kw = kernel
     dh, dw = dilation
     ph, pw = padding
     sh, sw = stride
-    if kw != 1 or w != 1 or pw != 0 or sw != 1 or dw != 1 or kh <= 0 or sh <= 0 or dh <= 0:
+    if min(kh, kw, dh, dw, sh, sw) <= 0 or ph < 0 or pw < 0:
         raise LoweringUnsupported(
-            f"im2col 仅支持宽度维为 1 的形态: kernel={kernel} pad={padding} stride={stride} dilation={dilation} W={w}"
+            f"im2col 参数非法: kernel={kernel} dilation={dilation} pad={padding} stride={stride}"
         )
     oh = (h + 2 * ph - dh * (kh - 1) - 1) // sh + 1
-    if oh <= 0:
-        raise LoweringUnsupported(f"im2col 输出长度非法: H={h} k={kh} pad={ph} stride={sh}")
-    cur = _reshape_to(b, x, (n, c, h), "sq")
-    if ph:
-        begins = [0, 0, ph]
-        ends = [0, 0, ph]
-        full = begins + ends
-        pc = b.const(np.asarray(full, dtype=np.int64), "pads", dtype=np.int64)
+    ow = (w + 2 * pw - dw * (kw - 1) - 1) // sw + 1
+    if oh <= 0 or ow <= 0:
+        raise LoweringUnsupported(
+            f"im2col 输出尺寸非法: input={in_shape} kernel={kernel} pad={padding} stride={stride}"
+        )
+    cur = x
+    if ph or pw:
+        pads = [0, 0, ph, pw, 0, 0, ph, pw]
+        pc = b.const(np.asarray(pads, dtype=np.int64), "pads", dtype=np.int64)
         fc = b.const(0.0, "fill", dtype=np.float32)
         padded = b._tmp("pad")
         b.op("Pad", [cur, pc, fc], padded,
-             attrs={"pads": full, "mode": "constant", "value": 0.0},
-             shape=(n, c, h + 2 * ph))
+             attrs={"pads": pads, "mode": "constant", "value": 0.0},
+             shape=(n, c, h + 2 * ph, w + 2 * pw))
         cur = padded
+    L = oh * ow
     pieces = []
-    for i in range(kh):
-        st = i * dh
-        en = st + (oh - 1) * sh + 1
-        sl = b._tmp("sl")
-        _add_slice_op(b, cur, [st], [en], [2], [sh], output=sl, shape=(n, c, oh))
-        piece = _reshape_to(b, sl, (n, c, 1, oh), "kw")
-        pieces.append(piece)
-    stacked = pieces[0] if len(pieces) == 1 else b._tmp("cat")
-    if len(pieces) > 1:
-        b.op("Concat", pieces, stacked, attrs={"axis": 2}, shape=(n, c, kh, oh))
-    _reshape_to(b, stacked, (n, c * kh, oh), "im2col", out=b.node_name)
+    wpad = w + 2 * pw
+    for ki in range(kh):
+        h_idx = np.asarray([ki * dh + p * sh for p in range(oh)], dtype=np.int32)
+        h_sel = _gather_index(b, cur, 2, h_idx, "hsel", shape=(n, c, oh, wpad))
+        for kj in range(kw):
+            w_idx = np.asarray([kj * dw + q * sw for q in range(ow)], dtype=np.int32)
+            sl = _gather_index(b, h_sel, 3, w_idx, "wsel", shape=(n, c, oh, ow))
+            pieces.append(_reshape_to(b, sl, (n, c, L), "col"))
+    if len(pieces) == 1:
+        _reshape_to(b, pieces[0], (n, c * kh * kw, L), "im2col", out=b.node_name)
+        return b.finish()
+    ups = []
+    for piece in pieces:
+        u = b._tmp("uk")
+        b.op("Unsqueeze", [piece], u, attrs={"axes": [2]}, shape=(n, c, 1, L))
+        ups.append(u)
+    stacked = b._tmp("cat")
+    b.op("Concat", ups, stacked, attrs={"axis": 2}, shape=(n, c, kh * kw, L))
+    _reshape_to(b, stacked, (n, c * kh * kw, L), "im2col", out=b.node_name)
+    return b.finish()
+
+
+@register("col2im.default", "col2im")
+def _lower_col2im(node, weights):
+    """col2im（im2col 的逆折叠）：按 kernel 偏移把列块铺回输出网格并求和。
+
+    对每个 kernel 位置 (ki,kj) 取 ``col[:, c*kH*kW + ki*kW + kj, :]``（通道步长
+    ``kH*kW``），reshape 成 ``[N,C,out_h,out_w]``；用 unsqueeze 插入 size=1 的
+    H/W 间隙后 Pad 成 ``[N,C,out_h*sH,out_w*sW]``（等价于在采样点之间插零），
+    裁剪到有效网格，再按 ``(ki*dH-pH, kj*dW-pW)`` 平移并 Pad 回 ``[N,C,H,W]``，
+    最后逐 kernel 偏移相加。全程只有 Slice/Reshape/Pad/Add，不依赖 ScatterND。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "col2im 输入")
+    if len(in_shape) != 3:
+        raise LoweringUnsupported(f"col2im 仅支持 3D，收到 {in_shape}")
+    n, ck, L = (int(v) for v in in_shape)
+    output_size = [int(v) for v in _arg(args, node.kwargs, 1, "output_size")]
+    kernel = [int(v) for v in _arg(args, node.kwargs, 2, "kernel_size")]
+    dilation = [int(v) for v in _arg(args, node.kwargs, 3, "dilation", [1, 1])]
+    padding = [int(v) for v in _arg(args, node.kwargs, 4, "padding", [0, 0])]
+    stride = [int(v) for v in _arg(args, node.kwargs, 5, "stride", [1, 1])]
+    if len(output_size) != 2 or not (len(kernel) == len(dilation) == len(padding) == len(stride) == 2):
+        raise LoweringUnsupported("col2im 参数不是 2D 核/2D 输出")
+    H, W = output_size
+    kh, kw = kernel
+    dh, dw = dilation
+    ph, pw = padding
+    sh, sw = stride
+    if H <= 0 or W <= 0 or min(kh, kw, dh, dw, sh, sw) <= 0 or ph < 0 or pw < 0:
+        raise LoweringUnsupported(
+            f"col2im 参数非法: output_size={output_size} kernel={kernel} pad={padding} stride={stride}"
+        )
+    kk = kh * kw
+    if ck % kk:
+        raise LoweringUnsupported(f"col2im 输入通道 {ck} 不能被 kH*kW={kk} 整除")
+    c = ck // kk
+    oh = (H + 2 * ph - dh * (kh - 1) - 1) // sh + 1
+    ow = (W + 2 * pw - dw * (kw - 1) - 1) // sw + 1
+    if oh <= 0 or ow <= 0 or oh * ow != L:
+        raise LoweringUnsupported(
+            f"col2im L={L} 与输出网格 {oh}x{ow} 不一致（H={H} W={W}）"
+        )
+    gh = (oh - 1) * sh + 1
+    gw = (ow - 1) * sw + 1
+    acc = None
+    for ki in range(kh):
+        for kj in range(kw):
+            k = ki * kw + kj
+            sl_ch = b._tmp("ch")
+            _add_slice_op(b, x, [k], [ck], [1], [kk], output=sl_ch, shape=(n, c, L))
+            plane = _reshape_to(b, sl_ch, (n, c, oh, ow), "grid")
+            u1 = b._tmp("u1")
+            b.op("Unsqueeze", [plane], u1, attrs={"axes": [3]}, shape=(n, c, oh, 1, ow))
+            u2 = b._tmp("u2")
+            b.op("Unsqueeze", [u1], u2, attrs={"axes": [-1]}, shape=(n, c, oh, 1, ow, 1))
+            if sh > 1 or sw > 1:
+                pads = [0, 0, 0, 0, 0, 0, 0, 0, 0, sh - 1, 0, sw - 1]
+                pc = b.const(np.asarray(pads, dtype=np.int64), "pads", dtype=np.int64)
+                fc = b.const(0.0, "fill", dtype=np.float32)
+                padded = b._tmp("pad")
+                b.op("Pad", [u2, pc, fc], padded,
+                     attrs={"pads": pads, "mode": "constant", "value": 0.0},
+                     shape=(n, c, oh, sh, ow, sw))
+                wide = _reshape_to(b, padded, (n, c, oh * sh, ow * sw), "wide")
+            else:
+                wide = _reshape_to(b, u2, (n, c, oh, ow), "wide")
+            grid = wide if (gh == oh * sh and gw == ow * sw) else None
+            if grid is None:
+                grid = b._tmp("crop")
+                _add_slice_op(b, wide, [0, 0], [gh, gw], [2, 3], [1, 1],
+                              output=grid, shape=(n, c, gh, gw))
+            oh0 = ki * dh - ph
+            ow0 = kj * dw - pw
+            sr0, sc0 = max(0, -oh0), max(0, -ow0)
+            sr1 = min(gh, H - oh0)
+            sc1 = min(gw, W - ow0)
+            if sr1 <= sr0 or sc1 <= sc0:
+                continue
+            vh, vw = sr1 - sr0, sc1 - sc0
+            dr0, dc0 = oh0 + sr0, ow0 + sc0
+            if (sr0, sc0, sr1, sc1) == (0, 0, gh, gw):
+                part = grid
+            else:
+                part = b._tmp("part")
+                _add_slice_op(b, grid, [sr0, sc0], [sr1, sc1], [2, 3], [1, 1],
+                              output=part, shape=(n, c, vh, vw))
+            pads = [0, 0, dr0, dc0, 0, 0, H - dr0 - vh, W - dc0 - vw]
+            pc = b.const(np.asarray(pads, dtype=np.int64), "pads", dtype=np.int64)
+            fc = b.const(0.0, "fill", dtype=np.float32)
+            shifted = b._tmp("shift")
+            b.op("Pad", [part, pc, fc], shifted,
+                 attrs={"pads": pads, "mode": "constant", "value": 0.0},
+                 shape=(n, c, H, W))
+            if acc is None:
+                acc = shifted
+            else:
+                nxt = b._tmp("acc")
+                b.op("Add", [acc, shifted], nxt, shape=(n, c, H, W))
+                acc = nxt
+    if acc is None:
+        v = b.const(np.asarray(0.0, dtype=np.float32), "zero", dtype=np.float32)
+        shape = b.const(np.asarray([n, c, H, W], dtype=np.int64), "shape", dtype=np.int64)
+        acc = b._tmp("zeroout")
+        b.op("Expand", [v, shape], acc, shape=(n, c, H, W))
+    b.op("Identity", [acc], output=b.node_name, shape=(n, c, H, W))
     return b.finish()
 
 
