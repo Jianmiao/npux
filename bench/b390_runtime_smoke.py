@@ -88,12 +88,18 @@ def main() -> int:
         print("runtime_device_handle:", hex(rt.device.value) if rt.device else None)
     except Exception:  # noqa: BLE001
         pass
-    # Print a few DDI table slots for cross-generation ABI diagnosis.
+    try:
+        import json as _json
+        print("runtime_abi_report:", _json.dumps(rt.abi_report(), ensure_ascii=False))
+    except Exception as exc:  # noqa: BLE001
+        print("runtime_abi_report_error:", type(exc).__name__, exc)
+    # 只读当前 graph 扩展版本声明存在的槽位，避免老驱动（1.3 表到 slot 14）越界读
     try:
         import ctypes
         entries = ctypes.cast(rt._graph_ddi_table.value, ctypes.POINTER(ctypes.c_void_p))
-        slots = {i: (hex(entries[i]) if entries[i] else None) for i in range(26)}
-        print("ddi_slots_0_25:", slots)
+        max_slot = int(getattr(rt, "ddi_max_slot", 8))
+        slots = {i: (hex(entries[i]) if entries[i] else None) for i in range(max_slot + 1)}
+        print("ddi_slots:", slots)
     except Exception as exc:  # noqa: BLE001
         print("ddi_slots_error:", type(exc).__name__, exc)
 

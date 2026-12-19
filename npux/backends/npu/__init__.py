@@ -28,8 +28,12 @@ _CAP_PATH = Path(__file__).resolve().parents[3] / "bench" / "s2_op_capability.js
 _QN_PATH = Path(__file__).resolve().parents[3] / "bench" / "s2_query_network.json"
 _PROBE_PATH = Path(__file__).resolve().parents[3] / "bench" / "s3_op_probe.json"
 _X7_PATH = Path(__file__).resolve().parents[3] / "bench" / "x7_op_calib.json"
+# X60：四目标（3720/4000/5010/5020）统一探针集 QueryNetwork+真编译标定
+_TARGET_CAP_PATH = Path(__file__).resolve().parents[3] / "docs" / "x60_target_capability.json"
 _CAP = None
 _QN = None
+_TARGET_CAP = None
+_TARGET_CAP_LOADED = False
 
 
 def _extra_options() -> list | None:
@@ -86,6 +90,38 @@ def capability_table() -> dict:
         except Exception:
             _CAP = {}
     return _CAP
+
+
+def target_capability_doc() -> dict:
+    """X60 四目标能力表文档（docs/x60_target_capability.json），缺失返回空 dict。"""
+    global _TARGET_CAP, _TARGET_CAP_LOADED
+    if not _TARGET_CAP_LOADED:
+        try:
+            _TARGET_CAP = json.loads(_TARGET_CAP_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            _TARGET_CAP = {}
+        _TARGET_CAP_LOADED = True
+    return _TARGET_CAP or {}
+
+
+def target_capability_table(platform: str | None) -> dict:
+    """返回某目标平台（3720/4000/5010/5020）的 IR 算子记录表；没有该目标返回 {}。"""
+    if not platform:
+        return {}
+    doc = target_capability_doc()
+    rec = (doc.get("targets") or {}).get(str(platform))
+    if not isinstance(rec, dict):
+        return {}
+    return rec.get("ops") or {}
+
+
+def target_capability_summary(platform: str | None) -> dict:
+    """某目标的标定元数据（编译器版本、支持/失败数量等）。"""
+    doc = target_capability_doc()
+    rec = (doc.get("targets") or {}).get(str(platform)) if platform else None
+    if not isinstance(rec, dict):
+        return {}
+    return {k: v for k, v in rec.items() if k != "ops"}
 
 
 class NpuCompiled(CompiledGraph):
@@ -150,6 +186,7 @@ class NpuBackend(Backend):
     def __init__(self):
         self._rt = None
         self._err = None
+        self._cap_platform = None
 
     def available(self) -> bool:
         if self._rt is not None:
@@ -188,12 +225,31 @@ class NpuBackend(Backend):
         except Exception:  # noqa: BLE001
             return ""
 
+    def _target_platform(self) -> str:
+        """当前能力查询所用的目标平台：显式 compiler.target 优先，否则按环境/本机解析。"""
+        comp = getattr(self, "_compiler", None)
+        t = getattr(comp, "target", None) if comp is not None else None
+        if t is not None:
+            return t.platform
+        if self._cap_platform is None:
+            try:
+                from ...targets import resolve_target
+                self._cap_platform = resolve_target().platform
+            except Exception:  # noqa: BLE001
+                self._cap_platform = "3720"
+        return self._cap_platform
+
     def supports(self, op) -> bool:
         # 判据优先级：
-        #   1. 官方 QueryNetwork（bench/s2_query_network.json）——直接问编译器，不编译
-        #   2. VCL 真编译标定（bench/s2_op_capability.json）——QueryNetwork 缺项时的兜底
-        #   3. 都没有 -> False
+        #   1. X60 分目标能力表（同探针集四目标真编译；按 compiler.target 或本机目标选表）
+        #   2. 官方 QueryNetwork（bench/s2_query_network.json）——直接问编译器，不编译
+        #   3. VCL 真编译标定（bench/s2_op_capability.json）——旧 3720 兜底
+        #   4. 都没有 -> False
         # 刻意不设手写白名单：回落到人工名单会让 coverage 变成照着自己写的表打勾。
+        platform = self._target_platform()
+        rec = target_capability_table(platform).get(op.type)
+        if rec is not None:
+            return bool(rec.get("ok"))
         qn = query_table().get(op.type)
         if qn is not None:
             return bool(qn.get("query_ok"))
@@ -201,10 +257,11 @@ class NpuBackend(Backend):
         return bool(rec and rec.get("ok"))
 
     def uncalibrated(self, graph) -> list:
-        """列出图里两个能力表都没覆盖的算子，便于接入新算子时先补标。"""
+        """列出图里分目标表与旧能力表都没覆盖的算子，便于接入新算子时先补标。"""
         qn, cap = query_table(), capability_table()
+        tcap = target_capability_table(self._target_platform())
         return sorted({op.type for op in graph.ops
-                       if op.type not in qn and op.type not in cap})
+                       if op.type not in tcap and op.type not in qn and op.type not in cap})
 
     def compile_blob(self, graph, shapes: dict = None, dtype: str = "float32"):
         """NPGraph 段 -> VCL blob，返回 ``(blob, meta, port_names)``。

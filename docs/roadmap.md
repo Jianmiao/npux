@@ -3696,3 +3696,23 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 **边界**：`lgamma` / `digamma` / `polygamma` / `logaddexp2` / Bessel `i0/i1` 等特殊函数仍无 lowering；`atan`/`asin`/`acos`/`erfinv`/`sinc` 为多项式或迭代近似（f16 abs 误差约 1e-3~3e-3），`atanh` 测试覆盖 `|x|≤0.9`；`linalg_vector_norm` 仅补带显式 `dim` 的 `ord=±inf`，`ord=2` 全轴无 dim 归约仍保持原有边界；`fake_quantize` 仅前向伪量化，要求 `scale>0`、合法 `qmin/qmax`、per-channel 长度与 axis 通道一致，`quantize_per_tensor`/`dequantize` 等 quantized dtype 路径未实现。
 
 报告：`docs/x59_norm_activation_quant_2026-12-20.md`。
+
+---
+
+## X60（2026-12-20）：多目标平台（4000 / 5010 / 5020）运行时 ABI 适配与能力表重标定
+
+- **能力标定**：新增 `bench/x60_target_capability.py`（68 个统一 IR 探针 = X7 26 个 + 自建 42 个，`Shape` 因常量折叠无独立层未纳入），对 3720/4000/5010/5020 逐目标跑 `vcl.Compiler(target=...).query_network` + 真 `compile`，两者都过才记 `ok=True`；输出 `docs/x60_target_capability.json`。四目标均 **67 supported / 1 failed**，唯一失败 `ReduceL2`（`Opset opset1 doesn't contain the operation with type: ReduceL2`）；`3720->4000/5010/5020` 差异集合均为空。四目标编译器均为 2026.5.0，compiler version `[8,4]`，VCL API `[7,10]`，opsets 11。耗时 3720 6.02s / 4000 5.03s / 5010 7.08s / 5020 4.93s。
+- **ABI 根因**：参考 `intel/level-zero-npu-extensions` 的 `ze_graph_ext.h`（提交 `017d962e01f49855d612922e092dbbcb77030f8c`）：`ze_graph_dditable_ext_t` append-only；graph 1.0 槽 0–8、1.1 加 9–10、1.2 加 11（`GraphGetArgumentProperties3`）、1.3 加 12–14、1.4 加 15、1.5 加 16–18、1.6 加 19、1.7 加 20、1.8 加 21–22（`GraphGetProperties2`、`GraphInitialize`）。3720 驱动 graph 扩展版本 `(1,20)`（带 `_1_1`…`_1_8`）有完整 22 槽；B390（5010）只有基础 + `_1_1/_1_2/_1_3`（表到 slot 14）。旧 `zero.py` 盲读 `entries[21]/[22]` 并要求 `_getprops2/_init` 绑定，必然在 1.3 表上越界失败。
+- **运行时适配（`npux/zero.py`）**：新增 `_GraphProps`（0x3）/`_DeviceGraphProps`（0x1）/`_GraphArgProps`（0x4）/`_GraphArgProps2`（0xC）；`Runtime(target=None)` 枚举设备按显式目标 / `NPUX_NPU_TARGET` / deviceId 匹配，显式目标不在本机抛 `RuntimeError`；`_graph_version_from_extensions()` + `_max_slot_for_graph_version()` 仅读 `0..max_slot`；DDI token 依次尝试环境变量、`ZE_extension_graph`、`ZE_extension_graph::`、`_1_22`…`_1_0`；按可用函数自动选档：
+  - `graph-1.8+`：`_getprops2` + `_argprops3` + 可选 `_init`（3720）；
+  - `graph-1.2+`：旧 `_getprops` + `_argprops3`（**B390 5010 的 1.3 路径**）；
+  - `graph-1.1`：旧 `_getprops` + `_argprops2`；`graph-1.0`：旧 `_getprops` + `_argprops`。
+  必需槽位 `0/1/4/6` + 任一 getprops + 任一 argprops 缺失抛 `ZeroAbiError`（带 `abi_report()`）；`GraphInitialize(22)` 仅 `initStageRequired==2` 且缺 `_init` 时抛 `ZeroAbiError`。`_query_graph_props()` 优先 `GraphGetProperties2` 回退旧 `GraphGetProperties`；`_query_arg_props()` 优先 `GraphGetArgumentProperties3`（`dims_count` 精确判 rank，0-D 标量保留 `()`），回退 ArgProps2 / ArgProps（dims[5] 截尾部 1 启发式）。`Runtime.abi_report()` 输出目标/设备/扩展/版本/档位/槽位存在性/`missing_required`。本机 3720 实测：`target=3720`、`device_id=0x7d1d`、`graph_ext_version=[1,20]`、`abi_profile="graph-1.8+"`、`missing_required=[]`。
+- **分目标能力表接入**：`npux/backends/npu/__init__.py` 新增 `target_capability_doc()` / `target_capability_table(platform)` / `target_capability_summary(platform)`；`NpuBackend.supports()` 优先分目标表 `ok`；`_target_platform()` 按显式 `compiler.target` → `resolve_target()` → 3720；`uncalibrated()` 覆盖 target 表 ∪ qn ∪ cap。
+- **B390 冒烟包**：`bench/b390_runtime_smoke.py` 输出 `runtime_abi_report` 并按 `rt.ddi_max_slot` 安全打印槽位；重新 PyInstaller 打包 `dist\b390_smoke_kit\b390_runtime_smoke.exe`（约 68 MB）并重压 `dist\b390_smoke_kit.zip`；3720 本机自检新 exe：`RESULT: PASS`（relu/mlp maxabs=0、cos=1.0），`abi_report` 字段完整。
+- **测试**：新增 `tests/test_xpu_x60_multi_target_abi.py` **24 passed**：四目标能力表 67/68 + `ReduceL2` 失败 + 差异为空；`NpuBackend.supports`/`_target_platform`/`uncalibrated`；`_max_slot_for_graph_version` 全映射（1.0–1.8/1.20/None）；旧 graph 1.3 回调模拟（无 `_getprops2`、argprops3 正常解析 `(1,8)` 与 0-D 标量）；1.1/1.0 argprops2/argprops 回退与 trailing-1 裁剪；`GraphGetProperties2` 优先与失败回退；`Graph.initialize()` stage=2 缺 `_init` 抛 `ZeroAbiError`；扩展版本解析（1.3 与 1.20）；3720 真机 `abi_report` + Add 小图编译/加载/运行对拍；显式目标不在本机拒绝。
+- **全量回归**：全量 `pytest tests` 898 项收集，897 passed / 1 skipped，exit 0（0 failed）。
+
+**边界**：4000/5010/5020 当前是离线编译侧能力标定（QueryNetwork + compile），运行时兼容性靠官方头文件 slot 布局 + 回调模拟测试，尚无实机运行证据；5010 B390 等朋友回传新版 `smoke_out.txt`。graph 1.0/1.1 旧 API 无 `dims_count`，shape 推断为截尾部 1 启发式，尾维为真实 1 时可能被截（待真机确认）。`DeviceGetGraphProperties` 在本机 3720 返回 `graphExtensionVersion=[0,0]`（已做 0 值忽略，改用驱动扩展属性版本）。`ReduceL2` 是 opset1 编译器限制，前端已有 `Sqrt(ReduceSum(x²))` 绕开。
+
+报告：`docs/x60_multi_target_abi_2026-12-20.md`。

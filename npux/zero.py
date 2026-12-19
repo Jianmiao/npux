@@ -16,10 +16,13 @@ import ctypes
 import os
 import time
 from ctypes import (POINTER, c_char, c_char_p, c_float, c_size_t, c_uint8,
-                    c_uint32, c_uint64, c_void_p, byref)
+                    c_uint16, c_uint32, c_uint64, c_void_p, byref)
 from dataclasses import dataclass
 
 import numpy as np
+
+from .targets import (NpuTarget, _DeviceProperties, parse_target,
+                      resolve_target, target_by_device_id)
 
 ZE_RESULT = {
     0: "SUCCESS", 0x1: "NOT_READY", 0x2: "ERROR_DEVICE_LOST",
@@ -38,6 +41,14 @@ class ZeroError(RuntimeError):
     def __init__(self, where: str, code: int):
         super().__init__(f"{where} failed: {result_name(code)}")
         self.code = code
+
+
+class ZeroAbiError(RuntimeError):
+    """Level Zero graph 扩展 ABI 与本运行时所需槽位不兼容。"""
+
+    def __init__(self, message: str, report: dict | None = None):
+        super().__init__(message)
+        self.report = report or {}
 
 
 # ---------------------------------------------------------------- 结构
@@ -64,12 +75,52 @@ class _GraphDesc(ctypes.Structure):
                 ("pBuildFlags", c_char_p)]
 
 
+class _GraphProps(ctypes.Structure):
+    """ze_graph_properties_t（graph ext 1.0–1.7，stype=0x3）。"""
+    _fields_ = [("stype", c_uint32), ("pNext", c_void_p),
+                ("numGraphArgs", c_uint32)]
+
+
 class _GraphProps2(ctypes.Structure):
+    """ze_graph_properties_2_t（graph ext 1.8+，stype=0x10）。"""
     _fields_ = [("stype", c_uint32), ("pNext", c_void_p),
                 ("numGraphArgs", c_uint32), ("initStageRequired", c_uint32)]
 
 
+class _DeviceGraphProps(ctypes.Structure):
+    """ze_device_graph_properties_t（graph ext 1.0+，stype=0x1）。"""
+    _fields_ = [("stype", c_uint32), ("pNext", c_void_p),
+                ("graphExtensionVersion", c_uint32),
+                ("compilerVersionMajor", c_uint16), ("compilerVersionMinor", c_uint16),
+                ("graphFormatsSupported", c_uint32),
+                ("maxOVOpsetVersionSupported", c_uint32)]
+
+
+class _GraphArgProps(ctypes.Structure):
+    """ze_graph_argument_properties_t（ext 1.0，stype=0x4）。"""
+    _fields_ = [
+        ("stype", c_uint32), ("pNext", c_void_p),
+        ("name", c_char * 256), ("type", c_uint32),
+        ("dims", c_uint32 * 5),
+        ("networkPrecision", c_uint32), ("networkLayout", c_uint32),
+        ("devicePrecision", c_uint32), ("deviceLayout", c_uint32),
+    ]
+
+
+class _GraphArgProps2(ctypes.Structure):
+    """ze_graph_argument_properties_2_t（ext 1.1，stype=0xC）。"""
+    _fields_ = [
+        ("stype", c_uint32), ("pNext", c_void_p),
+        ("name", c_char * 256), ("type", c_uint32),
+        ("dims", c_uint32 * 5),
+        ("networkPrecision", c_uint32), ("networkLayout", c_uint32),
+        ("devicePrecision", c_uint32), ("deviceLayout", c_uint32),
+        ("quantReverseScale", c_float), ("quantZeroPoint", c_uint8),
+    ]
+
+
 class _GraphArgProps3(ctypes.Structure):
+    """ze_graph_argument_properties_3_t（ext 1.2+，stype=0xD）。"""
     _fields_ = [
         ("stype", c_uint32), ("pNext", c_void_p),
         ("name", c_char * 256), ("type", c_uint32),
@@ -117,7 +168,21 @@ STYPE_CMD_LIST_DESC = 0xF
 STYPE_HOST_MEM_ALLOC = 0x16
 FORMAT_NATIVE = 0x1
 
-# ze_graph_dditable_ext_t 字段序号
+# ze_graph_dditable_ext_t 字段序号（append-only；跨代只需保证用到的槽位非空）
+DDI_SLOT_NAMES = {
+    0: "GraphCreate",
+    1: "GraphDestroy",
+    2: "GraphGetProperties",
+    4: "GraphSetArgumentValue",
+    6: "CommandListAppendGraphExecute",
+    11: "GraphGetArgumentProperties3",
+    21: "GraphGetProperties2",
+    22: "GraphInitialize",
+}
+# 实际链路必需槽位；GraphInitialize 仅在 initStageRequired==2 时必需
+DDI_REQUIRED_SLOTS = (0, 1, 4, 6, 11, 21)
+DDI_OPTIONAL_SLOTS = (22,)
+
 IDX_CREATE = 0
 IDX_DESTROY = 1
 IDX_GET_PROPERTIES = 2
@@ -202,34 +267,21 @@ class Graph:
             self.initialize()
 
     def _discover(self):
-        props = _GraphProps2(stype=STYPE_GRAPH_PROPS_2, pNext=None,
-                             numGraphArgs=0, initStageRequired=0)
-        st = self.rt._getprops2(self.handle, byref(props))
-        if st != 0:
-            raise ZeroError("zeGraphGetProperties2", st)
-        self.init_stage = props.initStageRequired
+        num_args, init_stage = self.rt._query_graph_props(self.handle)
+        self.init_stage = init_stage
 
-        for i in range(props.numGraphArgs):
-            ap = _GraphArgProps3()
-            ap.stype = STYPE_ARG_PROPS_3
-            st = self.rt._argprops3(self.handle, i, byref(ap))
-            if st != 0:
-                raise ZeroError(f"zeGraphGetArgumentProperties3(arg {i})", st)
-            # dims_count==0 表示**0 维标量**（Size 的输出就是），不能当成"未知→5 维"。
-            # 旧写法 `ap.dims_count or 5` 会造出 (0,0,0,0,0)，reshape 直接崩。
-            cnt = int(ap.dims_count)
-            shape = tuple(int(ap.dims[k]) for k in range(cnt)) if cnt else ()
-            prec_code = int(ap.networkPrecision)
-            dt = NPU_DTYPE.get(prec_code, np.float16)
+        for i in range(num_args):
+            ap = self.rt._query_arg_props(self.handle, i)
             self.args.append(ArgInfo(
                 index=i,
-                name=bytes(ap.name).split(b"\0")[0].decode(errors="replace"),
-                is_input=(ap.type == ARG_TYPE_INPUT),
-                shape=shape,
-                precision=PRECISION.get(prec_code, hex(prec_code)),
-                dtype=np.dtype(dt),
-                layout=LAYOUT_NAME.get(int(ap.networkLayout), hex(int(ap.networkLayout))),
-                nbytes=int(np.prod(shape)) * np.dtype(dt).itemsize,
+                name=ap["name"],
+                is_input=ap["is_input"],
+                shape=ap["shape"],
+                precision=PRECISION.get(ap["precision_code"], hex(ap["precision_code"])),
+                dtype=np.dtype(NPU_DTYPE.get(ap["precision_code"], np.float16)),
+                layout=LAYOUT_NAME.get(ap["layout_code"], hex(ap["layout_code"])),
+                nbytes=int(np.prod(ap["shape"])) * np.dtype(
+                    NPU_DTYPE.get(ap["precision_code"], np.float16)).itemsize,
             ))
 
         # 预分配所有 IO 槽位
@@ -256,7 +308,12 @@ class Graph:
         return [a for a in self.args if not a.is_input]
 
     def initialize(self):
-        if self.init_stage == 2 and self.rt._init:
+        if self.init_stage == 2:
+            if not self.rt._init:
+                raise ZeroAbiError(
+                    "该设备 graph initStageRequired=2，但 ZE_extension_graph DDI 表缺少 "
+                    f"GraphInitialize(slot {IDX_GRAPH_INITIALIZE})；"
+                    f"graph 扩展 {self.rt.graph_ext_version_text} / token {self.rt.ddi_token}")
             st = self.rt._init(self.handle)
             if st != 0:
                 raise ZeroError("zeGraphInitialize", st)
@@ -398,8 +455,41 @@ class Graph:
         self._blob_bytes = None
 
 
+def _max_slot_for_graph_version(version: tuple[int, int] | None) -> int:
+    """按 graph 扩展版本号给出 append-only DDI 表的最大已知槽位（见 ze_graph_ext.h）。"""
+    if version is None:
+        return 22
+    if version >= (1, 8):
+        return 22
+    if version >= (1, 7):
+        return 20
+    if version >= (1, 6):
+        return 19
+    if version >= (1, 5):
+        return 18
+    if version >= (1, 4):
+        return 15
+    if version >= (1, 3):
+        return 14
+    if version >= (1, 2):
+        return 11
+    if version >= (1, 1):
+        return 10
+    return 8
+
+
 class Runtime:
-    def __init__(self):
+    """Level Zero NPU 运行时。
+
+    ``target`` 可传平台号 / NpuTarget / PCI device id；缺省按
+    ``NPUX_NPU_TARGET`` → 本机枚举到的已知 NPU device id → 首个 NPU 设备 选择。
+    运行时会按驱动实际 graph 扩展版本自动选择 ABI 档位：
+      * graph 1.8+：``GraphGetProperties2`` + ``GraphInitialize``（3720 等新驱动）
+      * graph 1.2–1.7：旧 ``GraphGetProperties`` + ``GraphGetArgumentProperties3``（如 5010 B390 的 1.3）
+      * graph 1.1 / 1.0：再退到 ``GraphGetArgumentProperties2`` / ``GraphGetArgumentProperties``
+    """
+
+    def __init__(self, target=None):
         ze = ctypes.CDLL("ze_loader.dll")
         self._ze = ze
 
@@ -413,6 +503,8 @@ class Runtime:
         self._zeDriverExtProps = b("zeDriverGetExtensionProperties",
                                    [c_void_p, POINTER(c_uint32), POINTER(_DriverExtProps)])
         self._zeDeviceGet = b("zeDeviceGet", [c_void_p, POINTER(c_uint32), POINTER(c_void_p)])
+        self._zeDeviceGetProperties = b("zeDeviceGetProperties",
+                                        [c_void_p, POINTER(_DeviceProperties)])
         self._zeContextCreate = b("zeContextCreate",
                                   [c_void_p, POINTER(_ContextDesc), POINTER(c_void_p)])
         self._zeDriverExtFunc = b("zeDriverGetExtensionFunctionAddress",
@@ -438,7 +530,8 @@ class Runtime:
         if st != 0:
             raise ZeroError("zeInit", st)
 
-        self.driver, self.extensions = self._find_npu_driver()
+        (self.driver, self.extensions,
+         self.driver_ext_versions) = self._find_npu_driver()
         if not self.driver:
             raise RuntimeError("没有找到带 ZE_extension_graph 的 NPU 驱动")
 
@@ -448,7 +541,58 @@ class Runtime:
         self._zeDeviceGet(self.driver, byref(n), devs)
         if not n.value:
             raise RuntimeError("NPU 驱动下没有设备")
-        self.device = devs[0]
+
+        infos = []
+        for dev in devs:
+            props = _DeviceProperties()
+            props.stype = 0x3  # ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES
+            st = self._zeDeviceGetProperties(dev, byref(props))
+            if st == 0:
+                infos.append({
+                    "handle": dev,
+                    "device_id": int(props.deviceId),
+                    "name": bytes(props.name).split(b"\0")[0].decode(errors="replace"),
+                })
+            else:
+                infos.append({"handle": dev, "device_id": None, "name": ""})
+
+        requested = parse_target(target) if target is not None else None
+        if requested is None:
+            env = os.environ.get("NPUX_NPU_TARGET", "").strip()
+            if env:
+                requested = parse_target(env)
+
+        if requested is not None:
+            matches = [i for i in infos if i["device_id"] in requested.device_ids]
+            if not matches:
+                seen = ", ".join(
+                    f"0x{i['device_id']:04x}" if i["device_id"] is not None else "unknown"
+                    for i in infos)
+                raise RuntimeError(
+                    f"目标 NPU {requested.platform}（{requested.name}，device id "
+                    f"{', '.join(hex(d) for d in requested.device_ids)}）不在本机 NPU 设备列表中："
+                    f"[{seen}]。请检查设备或 NPUX_NPU_TARGET。")
+            chosen = matches[0]
+            self.target = requested
+        else:
+            detected = None
+            chosen = None
+            for i in infos:
+                t = target_by_device_id(i["device_id"]) if i["device_id"] is not None else None
+                if t is not None:
+                    detected, chosen = t, i
+                    break
+            if chosen is None:
+                chosen = infos[0]
+                detected = (target_by_device_id(chosen["device_id"])
+                            if chosen["device_id"] is not None else None)
+            self.target = detected
+
+        self.devices = infos
+        self.device_index = infos.index(chosen)
+        self.device = chosen["handle"]
+        self.device_id = chosen["device_id"]
+        self.device_name = chosen["name"]
 
         ctx = c_void_p()
         cdesc = _ContextDesc(stype=STYPE_CONTEXT_DESC, pNext=None, flags=0)
@@ -459,6 +603,7 @@ class Runtime:
 
         self._load_graph_ddi()
 
+    # ------------------------------------------------------------ 驱动/设备
     def _find_npu_driver(self):
         n = c_uint32(0)
         self._zeDriverGet(byref(n), None)
@@ -471,24 +616,79 @@ class Runtime:
             arr = (_DriverExtProps * cn.value)()
             if self._zeDriverExtProps(d, byref(cn), arr) != 0:
                 continue
-            names = {bytes(e.name).split(b"\0")[0].decode() for e in arr}
-            if "ZE_extension_graph" in names:
-                return d, names
-        return None, set()
+            names = set()
+            versions = {}
+            for e in arr:
+                name = bytes(e.name).split(b"\0")[0].decode(errors="replace")
+                names.add(name)
+                raw = int(e.version)
+                versions[name] = (raw >> 16, raw & 0xFFFF)
+            if any(nm == "ZE_extension_graph" or nm.startswith("ZE_extension_graph_")
+                   for nm in names):
+                return d, names, versions
+        return None, set(), {}
+
+    def _graph_version_from_extensions(self):
+        vers = []
+        for name, v in self.driver_ext_versions.items():
+            if name == "ZE_extension_graph":
+                vers.append(v if v != (0, 0) else (1, 0))
+            elif name.startswith("ZE_extension_graph_"):
+                tail = name[len("ZE_extension_graph_"):]
+                parts = tail.split("_")
+                if len(parts) == 2 and all(p.isdigit() for p in parts):
+                    vers.append((int(parts[0]), int(parts[1])))
+                elif v != (0, 0):
+                    vers.append(v)
+        return max(vers) if vers else None
 
     def _load_graph_ddi(self):
         table = c_void_p()
-        for token in (b"ZE_extension_graph", b"ZE_extension_graph::"):
+        env_tok = os.environ.get("NPUX_GRAPH_DDI_TOKEN", "").strip()
+        tokens = []
+        if env_tok:
+            tokens.append(env_tok.encode())
+        tokens += [b"ZE_extension_graph", b"ZE_extension_graph::"]
+        # 某些 UMD 只按带版本号的名字暴露函数地址；从高版本往低版本试
+        tokens += [f"ZE_extension_graph_1_{m}".encode() for m in range(22, -1, -1)]
+        self.ddi_token = None
+        for token in tokens:
             st = self._zeDriverExtFunc(self.driver, token, byref(table))
             if st == 0 and table.value:
+                self.ddi_token = token.decode(errors="replace")
                 break
         if not table.value:
             raise RuntimeError("拿不到 ZE_extension_graph 的 DDI 表")
-
         self._graph_ddi_table = table          # 供能力探测/诊断读取
+
+        # 表 layout 是 append-only：先按槽位 8（v1.0 就有）读驱动真实版本
         entries = ctypes.cast(table.value, POINTER(c_void_p))
+        P_DEVGP = ctypes.CFUNCTYPE(c_uint32, c_void_p, POINTER(_DeviceGraphProps))
+        dev_props = {}
+        version = self._graph_version_from_extensions()
+        p_slot8 = entries[8]
+        if p_slot8:
+            dgp = _DeviceGraphProps(stype=0x1, pNext=None)
+            st = P_DEVGP(p_slot8)(self.device, byref(dgp))
+            if st == 0:
+                raw = int(dgp.graphExtensionVersion)
+                dev_props = {
+                    "graph_extension_version": [raw >> 16, raw & 0xFFFF],
+                    "compiler_version": [int(dgp.compilerVersionMajor),
+                                         int(dgp.compilerVersionMinor)],
+                    "max_opset": int(dgp.maxOVOpsetVersionSupported),
+                }
+                if raw:
+                    dv = (raw >> 16, raw & 0xFFFF)
+                    version = dv if version is None else max(version, dv)
+        self.graph_ext_version = version
+        self.device_graph_props = dev_props
+        max_slot = _max_slot_for_graph_version(version)
+        self.ddi_max_slot = max_slot
 
         def fn(idx, proto):
+            if idx > max_slot:
+                return None
             p = entries[idx]
             if not p:
                 return None
@@ -496,7 +696,10 @@ class Runtime:
 
         P_CREATE = ctypes.CFUNCTYPE(c_uint32, c_void_p, c_void_p, POINTER(_GraphDesc), POINTER(c_void_p))
         P_DESTROY = ctypes.CFUNCTYPE(c_uint32, c_void_p)
+        P_PROPS = ctypes.CFUNCTYPE(c_uint32, c_void_p, POINTER(_GraphProps))
         P_PROPS2 = ctypes.CFUNCTYPE(c_uint32, c_void_p, POINTER(_GraphProps2))
+        P_ARG = ctypes.CFUNCTYPE(c_uint32, c_void_p, c_uint32, POINTER(_GraphArgProps))
+        P_ARG2 = ctypes.CFUNCTYPE(c_uint32, c_void_p, c_uint32, POINTER(_GraphArgProps2))
         P_ARG3 = ctypes.CFUNCTYPE(c_uint32, c_void_p, c_uint32, POINTER(_GraphArgProps3))
         P_SETARG = ctypes.CFUNCTYPE(c_uint32, c_void_p, c_uint32, c_void_p)
         P_INIT = ctypes.CFUNCTYPE(c_uint32, c_void_p)
@@ -505,11 +708,141 @@ class Runtime:
 
         self._create = fn(IDX_CREATE, P_CREATE)
         self._destroy = fn(IDX_DESTROY, P_DESTROY)
-        self._getprops2 = fn(IDX_GET_PROPERTIES2, P_PROPS2)
+        self._getprops = fn(IDX_GET_PROPERTIES, P_PROPS)
+        self._argprops = fn(3, P_ARG)
+        self._argprops2 = fn(10, P_ARG2)
         self._argprops3 = fn(IDX_GET_ARG_PROPS3, P_ARG3)
         self._setarg = fn(IDX_SET_ARG, P_SETARG)
+        self._getprops2 = fn(IDX_GET_PROPERTIES2, P_PROPS2)
         self._init = fn(IDX_GRAPH_INITIALIZE, P_INIT)
         self._append_exec = fn(IDX_APPEND_EXEC, P_EXEC)
+
+        self.ddi_slots_present = {idx: bool(entries[idx]) for idx in range(max_slot + 1)}
+        missing = []
+        if not self._create:
+            missing.append("GraphCreate(0)")
+        if not self._destroy:
+            missing.append("GraphDestroy(1)")
+        if not self._setarg:
+            missing.append("GraphSetArgumentValue(4)")
+        if not self._append_exec:
+            missing.append("CommandListAppendGraphExecute(6)")
+        if not (self._getprops2 or self._getprops):
+            missing.append("GraphGetProperties(2)/GraphGetProperties2(21)")
+        if not (self._argprops3 or self._argprops2 or self._argprops):
+            missing.append("GraphGetArgumentProperties(3/10/11)")
+        self.ddi_missing_required = missing
+        if missing:
+            dev_txt = f"0x{self.device_id:04x}" if self.device_id is not None else "unknown"
+            raise ZeroAbiError(
+                "ZE_extension_graph DDI 不满足最小 ABI 要求，缺少:" + ", ".join(missing)
+                + f"；graph 扩展版本={self.graph_ext_version_text}，token={self.ddi_token}，"
+                + f"目标={self.target.platform if self.target else 'unknown'}，设备={dev_txt}",
+                report=self.abi_report(),
+            )
+
+        if self._getprops2 and self._argprops3:
+            self.abi_profile = "graph-1.8+"
+        elif self._argprops3:
+            self.abi_profile = "graph-1.2+"
+        elif self._argprops2:
+            self.abi_profile = "graph-1.1"
+        else:
+            self.abi_profile = "graph-1.0"
+
+    @property
+    def graph_ext_version_text(self) -> str:
+        if self.graph_ext_version is None:
+            return "unknown"
+        return f"{self.graph_ext_version[0]}.{self.graph_ext_version[1]}"
+
+    def abi_report(self) -> dict:
+        return {
+            "target": self.target.platform if self.target else None,
+            "target_name": self.target.name if self.target else None,
+            "device_id": f"0x{self.device_id:04x}" if self.device_id is not None else None,
+            "device_name": self.device_name,
+            "driver_graph_extensions": sorted(
+                n for n in self.driver_ext_versions if n == "ZE_extension_graph"
+                or n.startswith("ZE_extension_graph_")
+            ),
+            "graph_ext_version": list(self.graph_ext_version) if self.graph_ext_version else None,
+            "graph_ext_version_text": self.graph_ext_version_text,
+            "device_graph_props": getattr(self, "device_graph_props", {}),
+            "ddi_token": getattr(self, "ddi_token", None),
+            "abi_profile": getattr(self, "abi_profile", None),
+            "ddi_slots_present": {DDI_SLOT_NAMES.get(k, f"slot_{k}"): v
+                                  for k, v in getattr(self, "ddi_slots_present", {}).items()},
+            "missing_required": list(getattr(self, "ddi_missing_required", [])),
+        }
+
+    # ------------------------------------------------------------ 图属性/参数属性（跨 ABI）
+    def _query_graph_props(self, hgraph):
+        if self._getprops2:
+            p = _GraphProps2(stype=STYPE_GRAPH_PROPS_2, pNext=None,
+                             numGraphArgs=0, initStageRequired=0)
+            st = self._getprops2(hgraph, byref(p))
+            if st == 0:
+                return int(p.numGraphArgs), int(p.initStageRequired)
+            if not self._getprops:
+                raise ZeroError("zeGraphGetProperties2", st)
+        if self._getprops:
+            p = _GraphProps(stype=0x3, pNext=None, numGraphArgs=0)
+            st = self._getprops(hgraph, byref(p))
+            if st != 0:
+                raise ZeroError("zeGraphGetProperties", st)
+            return int(p.numGraphArgs), 0
+        raise ZeroAbiError("无可用的 GraphGetProperties ABI")
+
+    def _query_arg_props(self, hgraph, index: int):
+        if self._argprops3:
+            ap = _GraphArgProps3()
+            ap.stype = STYPE_ARG_PROPS_3
+            st = self._argprops3(hgraph, index, byref(ap))
+            if st != 0:
+                raise ZeroError(f"zeGraphGetArgumentProperties3(arg {index})", st)
+            cnt = int(ap.dims_count)
+            shape = tuple(int(ap.dims[k]) for k in range(min(cnt, 5))) if cnt else ()
+            return {
+                "name": bytes(ap.name).split(b"\0")[0].decode(errors="replace"),
+                "is_input": ap.type == ARG_TYPE_INPUT,
+                "shape": shape,
+                "precision_code": int(ap.networkPrecision),
+                "layout_code": int(ap.networkLayout),
+            }
+        if self._argprops2:
+            ap = _GraphArgProps2()
+            ap.stype = 0xC
+            st = self._argprops2(hgraph, index, byref(ap))
+            if st != 0:
+                raise ZeroError(f"zeGraphGetArgumentProperties2(arg {index})", st)
+            dims = [int(ap.dims[k]) for k in range(5)]
+            while len(dims) > 1 and dims[-1] == 1:
+                dims.pop()
+            return {
+                "name": bytes(ap.name).split(b"\0")[0].decode(errors="replace"),
+                "is_input": ap.type == ARG_TYPE_INPUT,
+                "shape": tuple(dims),
+                "precision_code": int(ap.networkPrecision),
+                "layout_code": int(ap.networkLayout),
+            }
+        if self._argprops:
+            ap = _GraphArgProps()
+            ap.stype = 0x4
+            st = self._argprops(hgraph, index, byref(ap))
+            if st != 0:
+                raise ZeroError(f"zeGraphGetArgumentProperties(arg {index})", st)
+            dims = [int(ap.dims[k]) for k in range(5)]
+            while len(dims) > 1 and dims[-1] == 1:
+                dims.pop()
+            return {
+                "name": bytes(ap.name).split(b"\0")[0].decode(errors="replace"),
+                "is_input": ap.type == ARG_TYPE_INPUT,
+                "shape": tuple(dims),
+                "precision_code": int(ap.networkPrecision),
+                "layout_code": int(ap.networkLayout),
+            }
+        raise ZeroAbiError("无可用的 GraphGetArgumentProperties ABI")
 
     def load(self, blob: bytes, bindings: dict[str, int] | None = None) -> Graph:
         return Graph(self, blob, bindings=bindings)

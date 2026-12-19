@@ -1,7 +1,7 @@
 # NPUX 技术原理与功能说明
 
 > 面向读者：第一次了解 NPUX 的开发者、评估者与使用者。  
-> 版本基准：2026-12-20，`main` 分支 X59 阶段。
+> 版本基准：2026-12-20，`main` 分支 X60 阶段。
 
 ## 1. NPUX 是什么
 
@@ -13,7 +13,7 @@ NPUX 是一个面向 **Intel NPU** 的自研推理后端（Engine / Compiler / R
 
 一句话概括：**NPUX = 自研图前端 + 自研 ATen→IR lowering + 直接驱动 VCL 编译器 + 直接驱动 Level Zero 的 NPU 运行时**。
 
-当前实机验证平台是 Intel **Meteor Lake NPU3720**；同时已经建立 3720 / 4000 / 5010 / 5020 多目标平台表，能离线编译第二、三代 NPU（Lunar Lake / Panther Lake / Wildcat Lake）对应的 blob，实机运行时 ABI 仍待对应设备验证。
+当前实机验证平台是 Intel **Meteor Lake NPU3720**；同时已经建立 3720 / 4000 / 5010 / 5020 多目标平台表，能离线编译第二、三代 NPU（Lunar Lake / Panther Lake / Wildcat Lake）对应的 blob。X60 已完成四目标编译侧能力标定（68 探针 × 67 ok）与运行时 `ZE_extension_graph` DDI ABI 的跨代自动适配（graph 1.0–1.8+ 自动选档，B390 1.3 走旧属性 API 回退）；4000/5010/5020 的实机运行验证仍待对应设备（5010 已备好免 Python 冒烟包）。
 
 ---
 
@@ -131,6 +131,7 @@ NPUX 的算子实现遵循一个原则：**按算子语义与图模式做通用 
 | 动态输出形态（X57） | `histc` 显式区间用「分箱号 Floor + 区间掩码 + one-hot + ReduceSum」全 NPU 下沉（覆盖 Aria MoE `topk→histc` 链）；`repeat_interleave` 编译期常量 repeats/buffer/标量张量用 `_const_eval_torch` 求值并推导静态输出 shape，展开 Gather（绕过 torch.export 未绑定符号 `u0`）；`nonzero`/`masked_select`/`unique`/`bincount`/运行时 repeats 以 `LoweringDynamicOutput` 给 `dynamic_output_shape` 显式回退诊断，`plan.dynamic_output_fallbacks` 与 `summary()` 可查 |
 | 注意力 / Transformer 长尾（X58） | SDPA 共用 `_build_sdpa`：真 GQA（`enable_gqa=True` 且 kv head 整除）按 `repeat_interleave` 生成 `np.repeat(arange(Hkv), reps)` 索引 `Gather(axis=1)` 重复 k/v 头；单 kv 头不传 `enable_gqa` 时保留 MatMul 广播（Falcon MQA）；3D `(B,L,E)` 支持 `(L,S)` / `(B,L,S)` / bool mask；矩形 causal 左上对齐；CPU flash attention 变体仅下沉主输出；einsum 双操作数 `...` 省略号右对齐展开/广播；`embedding_bag` 逐袋掩码 + sum/mean/max（padding_idx、空袋、include_last_offset、per_sample_weights、常量/运行期 offsets） |
 | 归一化 / 激活 / 数学与量化长尾（X59） | 激活 `softshrink`/`hardshrink`/`celu`/`relu6`；数学一元 `erfc`/`exp2`/`log2`/`log10`/`trunc`/`frac`/双曲/反三角/`atan`/`erfinv`/`sinc` 与二元 `logaddexp`/`hypot`/`atan2`；`linalg_vector_norm` 补 `ord=±inf`（`F.normalize(p=inf)`）；`fake_quantize_per_tensor_affine`（标量 + tensor_qparams）与 `fake_quantize_per_channel_affine` 按 `q=Clip(Round(x/scale)+zp,qmin,qmax)`、`y=(q-zp)*scale` 下沉；`_emit_sat01`/`_emit_sign_clip` 先归一化再乘安全增益避免 f16 掩码溢出，`atan2` 用恒正分母规避 vpux 负分母 Divide 异常 |
+| 多目标平台与跨代 runtime ABI（X60） | 68 个统一 IR 探针在 3720/4000/5010/5020 四目标做 QueryNetwork + compile，均 67 ok / 1 fail（唯一 `ReduceL2`，四目标差异为空）；`Runtime` 按 `ZE_extension_graph` 版本限制只读 0..max_slot 槽位，1.8+ 用 `GraphGetProperties2 + GraphInitialize`，1.2–1.7（含 5010 B390 的 1.3）回退旧 `GraphGetProperties + GraphGetArgumentProperties3`，1.1/1.0 再退 argprops2/argprops；`ZeroAbiError` 与 `abi_report()` 给诊断；`NpuBackend.supports()` 接分目标表 |
 | `cumsum` 任意维 | 非末维先 Transpose 到末维，乘上/下三角矩阵（等价矩阵乘）再转回 |
 | FNet 的 `fft_fftn().real` | 改写成实数 2D DFT 的两路矩阵乘：`C·x·C − S·x·S`，DFT 表静态折叠 |
 | 复数 RoPE（DeepSeek MLA 等） | `complex_rope.py` 把 `polar/view_as_complex/复数 mul/view_as_real` 改写为 real/imag 实节点对 |
@@ -145,7 +146,7 @@ NPUX 的算子实现遵循一个原则：**按算子语义与图模式做通用 
 - **IR 打包**：NPUX 自己生成 VCL 需要的 IR（XML + weights），只借格式，不通过 `ov::Model` / `opset13` / `ov.save_model`。打包头、输入输出 precision/layout、opset 版本等细节都按照实测 VCL 8.4 的约束处理。
 - **调用 VCL**：使用 `openvino_intel_npu_compiler_loader.dll` 的 `vclExecutableCreate` 等 C 接口生成 **ELF64 blob**。它包含 `.metadata`、DMA/DPU 任务、MappedInference、常量数据等 section。
 - **兼容性**：blob 内含 `compatibility_string`（如 `compiler=8.4;npu=3720;t=2;elf=1.2.0;mi=7.0.4`），NPUX 的 `npux.compat.check_blob()` 可以在加载前按目标平台校验 compiler / npu 字段，避免把错误代际的 blob 拿到实机上才失败。
-- **多目标平台表**：`npux/targets.py` 支持 3720（Meteor Lake / Arrow Lake）、4000（Lunar Lake）、5010（Panther Lake）、5020（Wildcat Lake）四个目标；`Compiler(target=...)` 与 `compat.check_blob(target=...)` 不再硬编码 3720。N00 阶段 4/4 目标 × 2 图离线编译通过（共 8 blob），但**实机运行目前只验证过 3720**，二代/三代运行时 ABI 还需要对应设备样本确认。
+- **多目标平台表**：`npux/targets.py` 支持 3720（Meteor Lake / Arrow Lake）、4000（Lunar Lake）、5010（Panther Lake）、5020（Wildcat Lake）四个目标；`Compiler(target=...)` 与 `compat.check_blob(target=...)` 不再硬编码 3720。N00 阶段 4/4 目标 × 2 图离线编译通过（共 8 blob）；X60 用 68 个统一 IR 探针对四目标做编译侧能力标定，均 67 supported / 1 failed（仅 `ReduceL2`，四目标差异为空），结果 `docs/x60_target_capability.json`。**实机运行目前只验证过 3720**；4000/5010/5020 的运行时 ABI 已按官方头文件 slot 布局实现回退并用回调模拟测试覆盖，真机数值仍需对应设备确认。
 - **编译缓存与内存编译**：同一 shape/图的编译结果可复用；编译过程权重以 host 共享视图读取，不生成额外的 `weights.bin`。小图（如 1×64×512 @ 512×512 f16 MLP）的 VCL 编译约百毫秒级，稳定单次执行约 0.85 ms，说明 NPU 调度地板低，但大型模型耗时主要在权重搬运、分段调度与计算本身。
 
 ### 4.4 运行时：Level Zero + `ZE_extension_graph`
@@ -154,18 +155,23 @@ NPUX 的 NPU 运行时直接操作 Level Zero：
 
 ```
 zeInit(0)
-  → 找到带 ZE_extension_graph 扩展的 driver（Intel AI Boost, deviceID 0x7D1D）
+  → 枚举 driver/设备，按 deviceId + 目标表（3720/4000/5010/5020）选择 NPU
+  → 读取 ZE_extension_graph 版本，按 append-only DDI 表安全读 0..max_slot 槽位
   → zeDeviceGet / zeContextCreate
-  → zeGraphCreate(NATIVE, blob) + 查询参数属性
+  → zeGraphCreate(NATIVE, blob)
+  → 属性查询：1.8+ 用 GraphGetProperties2；1.2–1.7 回退旧 GraphGetProperties
+     参数属性：1.2+ 用 GraphGetArgumentProperties3（dims_count 精确 rank）
+              1.1/1.0 回退 ArgProps2 / ArgProps（截尾部 1 启发式）
   → zeMemAllocHost(64 对齐) 绑定每个 IO 参数
-  → zeGraphInitialize
+  → GraphInitialize（仅 initStageRequired==2 且驱动提供 slot 22 时）
   → zeCommandListCreate → AppendGraphExecute → 命令队列提交并同步
 ```
 
 几个实测确定的工程要点：
 
+- **跨代 graph ABI 是 append-only，不能盲读高槽位**：3720 驱动暴露 graph 扩展 `(1,20)` 并带 `_1_8`（表到 slot 22，有 `GraphGetProperties2`/`GraphInitialize`）；B390（5010）驱动只有 `ZE_extension_graph` + `_1_1/_1_2/_1_3`（表只到 slot 14）。X60 的 `Runtime` 按扩展版本限制读取范围，并自动选择 `graph-1.8+` / `graph-1.2+` / `graph-1.1` / `graph-1.0` 四档；1.3 路径不依赖 slot 21/22，`abi_report()` 可打印设备号、扩展版本、档位、槽位存在性与 `missing_required`。
 - **IO 内存必须来自 `zeMemAllocHost`**：普通 numpy/malloc 指针传给参数绑定接口会返回 `ERROR_INVALID_ARGUMENT`。NPUX 统一管理 IO 槽位和复用，并支持 `copy_output=False` 返回 NPU 输出视图以减少一次拷贝。
-- **设备判定靠扩展而非厂商字符串**：枚举 Level Zero driver，扩展列表包含 `ZE_extension_graph` 的即 NPU（NPU3720 是 `0x7D1D`，Arc iGPU 是 `0x7D55`）。
+- **设备判定靠扩展而非厂商字符串**：枚举 Level Zero driver，扩展列表包含 `ZE_extension_graph` 的即 NPU（NPU3720 是 `0x7D1D`，Arc iGPU 是 `0x7D55`）；同驱动下多设备时再按 deviceId 匹配目标平台。
 - **精度与 layout 枚举按实测表绑定**：FP16/FP32/BF16/I32 等 precision 与 NCHW/CHW/NC 等 layout 都有固定编码，错误猜测会静默算错或绑定失败。
 - **blob 加载很轻**：加载 `zeGraphCreate` 是亚毫秒级，首次执行有初始化开销，之后是稳定态执行；NPU 子图被切得越碎，段边界的调度与同步固定开销越多，因此 NPUX 优先“合段”。
 
@@ -229,7 +235,7 @@ Meteor Lake NPU 的硬件/编译器约束是不支持动态 shape，因此 NPUX 
 | 真实模型用法探针（64 用例） | **64/64 = 100%**（X16 补完任意输出 `adaptive_avg_pool2d` 后） |
 | 整块结构探针（12 个真实 block） | **12/12 = 100%** |
 
-**整模型 / 架构扫描（X17–X59 重点结果）：**
+**整模型 / 架构扫描（X17–X60 重点结果）：**
 
 - **X17–X20**：torchvision ResNet18、MobileNetV3-Small、transformers BERT-tiny 3/3 单段全 NPU 0 回退；padding `attention_mask` 3/3；BERT token_type / DistilBERT / GPT-2 / ViT 4/4；六架构压力扫 5/6（T5 卡 vpux 编译器 pass，前端 0 回退）。
 - **X21–X31**：多轮 decoder 扫描累计 52 个配置（Llama / Qwen / Mistral / Gemma / GPT-NeoX / Phi / Falcon / BLOOM / MPT / Gemma2 / Phi3 / Cohere2 / OLMo / DeepSeek-V2 等）；MoE 稀疏路由累计 23 个架构；每轮均为单段全 NPU 0 回退。
@@ -246,10 +252,11 @@ Meteor Lake NPU 的硬件/编译器约束是不支持动态 shape，因此 NPUX 
 - **X57**：动态输出形态静态化与诊断：`histc` 显式区间分箱下沉（含 Aria 式 `topk→histc` MoE 统计链）；`repeat_interleave` 常量 repeats（含 buffer/标量张量/dim=None/output_size）静态推导 shape + Gather；`nonzero/masked_select/unique/bincount` 与运行时 repeats 给 `dynamic_output_shape` 诊断并进 `plan.dynamic_output_fallbacks` / `summary()`；22 项新测试（全 NPU 项精确对拍）；注册表 448→467 键。
 - **X58**：注意力 / Transformer 长尾：SDPA 真 GQA（`enable_gqa=True` + kv head 整除 → Gather 重复）、单 kv 头广播（Falcon MQA/ALiBi）、3D `(B,L,E)` 带 `(L,S)/(B,L,S)/bool` mask、矩形 causal、CPU flash attention 变体（仅主输出 0）；einsum `...` 省略号与广播；`embedding_bag` sum/mean/max + padding/空袋/include_last_offset/per_sample_weights/常量与运行期 offsets；34 项新测试全单段全 NPU 0 回退（含 mini GQA block）；注册表 467→472 键。
 - **X59**：归一化 / 激活 / 数学与量化长尾：激活 `softshrink`/`hardshrink`/`celu`/`relu6`；数学一元/二元 `erfc`/`exp2`/`log2`/`log10`/`trunc`/`frac`/`sinh`/`cosh`/`asinh`/`atanh`/`atan`/`asin`/`acos`/`erfinv`/`sinc`/`logaddexp`/`hypot`/`atan2`；`linalg_vector_norm ord=±inf`（含 `F.normalize(p=inf)`）；QAT 伪量化 `fake_quantize_per_tensor_affine`（标量 + tensor_qparams）与 `fake_quantize_per_channel_affine`（buffer/内联常量）；28 项新测试全部单段全 NPU 0 回退（含 Linear→ReLU6→normalize p=inf→fake_quant 混合块，maxabs 9.28e-5 / cos 0.9999999979）；注册表 472→521 键。
-- **注册表规模**：从 X7 的 148 键增长到 **521 个 ATen lowering 键**（X50/X51 保持 415，X52 +11，X53 +8，X54 保持 434，X55 +12，X56 +2，X57 +19，X58 +5，X59 +49）。
-- **回归门禁**：全量 `pytest tests` 收集 **874 项**，0 failed，1 skipped（exit 0）。阶段 `bench/selfcheck.py --full` 最近一次全绿在 X49（3 项，742.3s），X50–X59 后待重跑。
+- **X60**：多目标平台（4000/5010/5020）运行时 ABI 适配与能力表重标定：68 探针 × 4 目标编译侧标定均 **67 supported / 1 failed**（唯一 `ReduceL2`，四目标差异为空）；`Runtime` 按 graph 1.0–1.8+ 自动选 DDI 档位（1.3 走旧 props + argprops3），新增 `ZeroAbiError` 与 `abi_report()`；`NpuBackend.supports()` 接入分目标表；B390 冒烟包重建并在 3720 自检 PASS；24 项新测试通过（含 1.3/1.1/1.0 回调模拟与真机 Add 小图；不增 lowering 键，仍 521 键）。
+- **注册表规模**：从 X7 的 148 键增长到 **521 个 ATen lowering 键**（X50/X51 保持 415，X52 +11，X53 +8，X54 保持 434，X55 +12，X56 +2，X57 +19，X58 +5，X59 +49，X60 不增）。
+- **回归门禁**：全量 `pytest tests` 收集 **898 项**，897 passed，0 failed，1 skipped（exit 0）。阶段 `bench/selfcheck.py --full` 最近一次全绿在 X49（3 项，742.3s），X50–X60 后待重跑。
 
-> 注：以上数字来自各阶段真机 NPU 数值对拍，阈值与逐模型明细见 `docs/x7_…` 至 `docs/x58_…` 报告。
+> 注：以上数字来自各阶段真机 NPU 数值对拍（X60 为编译侧能力标定 + 回调模拟/真机 3720 ABI 验证），阈值与逐模型明细见 `docs/x7_…` 至 `docs/x60_…` 报告。
 
 ### 5.4 性能与集成实测（参考平台）
 
@@ -302,9 +309,9 @@ Meteor Lake NPU 的硬件/编译器约束是不支持动态 shape，因此 NPUX 
 |---|---|
 | 动态 shape | Meteor Lake NPU 不支持动态 shape，必须分桶；超最大桶默认 CPU 完成（可关）；If/Loop/Scan 走 CPU 回退 |
 | 算子硬限制 | `GridSample` / `NonMaxSuppression` 在 NPU3720/vpux 上无可用层或真值不可得，明确回退；`rand` / `randn` 属于非确定性 RNG，不伪造静态值，保持回退；`nonzero` / `unique` / `masked_select` / `bincount` 等运行时长度输出保留回退并给 `dynamic_output_shape` 诊断 |
-| 当前 X 系列未覆盖（截至 X59） | 字符串 `padding="same"` 仅支持 `stride=1`（PyTorch 语义）；`conv_transpose2d` 仍要求输出形状与导出形状一致且不改无效 padding/output_padding 组合；`max_pool1d/2d` 膨胀路径以 `-30000` 作填充哨兵且图规模随 `kH*kW` 个 tap 增长；`max_pool3d` 核体积 >125；索引/scatter 剩余边界（`index_add` 非 dim 维需与 self 完全一致、`scatter_add` 源维 >256、`scatter_reduce` 源维 >128/index-src 不同形、`index_put` 非 1D 索引/逐项 K>64、`masked_scatter` 外部 bool placeholder、`index_copy` K>64、`take` 超出单次 `+N` 范围的越界负索引）；`histc` 默认 `min==max==0` 自动量程与非有限输入未下沉，显式区间 one-hot 中间张量 `[N,bins]`；`repeat_interleave` 仅常量 repeats，运行时 repeats 即使给 `output_size` 也未展开索引；SDPA GQA 仅 `enable_gqa=True` 且 kv 头整除、`dropout_p!=0` 不支持、矩形 causal 常量掩码上限 4M；CPU flash attention 仅主输出 0（logsumexp 辅助输出回退）；einsum 仍限双操作数，单输入重复下标与显式输出缺失省略号拒绝；`embedding_bag` 仅 2D 权重 + 1D indices/offsets、`per_sample_weights` 仅 sum、辅助输出 1/2/3 未下沉；X59 新增边界：`lgamma`/`digamma`/`polygamma`/`logaddexp2`/Bessel `i0/i1` 等特殊函数未覆盖，`atan`/`asin`/`acos`/`erfinv`/`sinc` 为多项式或迭代近似（f16 abs 误差 1e-3~3e-3），`atanh` 仅验证 `|x|≤0.9`，`linalg_vector_norm` 仅补带显式 dim 的 `ord=±inf`（`ord=2` 全轴无 dim 仍保持原边界），`fake_quantize` 仅前向伪量化且要求 `scale>0`/通道数一致，`quantize_per_tensor`/`dequantize` 等 quantized dtype 未实现；通用复数/FFT/STFT 长尾、动态 expert 循环与未绑定符号形状 |
+| 当前 X 系列未覆盖（截至 X60） | 字符串 `padding="same"` 仅支持 `stride=1`（PyTorch 语义）；`conv_transpose2d` 仍要求输出形状与导出形状一致且不改无效 padding/output_padding 组合；`max_pool1d/2d` 膨胀路径以 `-30000` 作填充哨兵且图规模随 `kH*kW` 个 tap 增长；`max_pool3d` 核体积 >125；索引/scatter 剩余边界（`index_add` 非 dim 维需与 self 完全一致、`scatter_add` 源维 >256、`scatter_reduce` 源维 >128/index-src 不同形、`index_put` 非 1D 索引/逐项 K>64、`masked_scatter` 外部 bool placeholder、`index_copy` K>64、`take` 超出单次 `+N` 范围的越界负索引）；`histc` 默认 `min==max==0` 自动量程与非有限输入未下沉，显式区间 one-hot 中间张量 `[N,bins]`；`repeat_interleave` 仅常量 repeats，运行时 repeats 即使给 `output_size` 也未展开索引；SDPA GQA 仅 `enable_gqa=True` 且 kv 头整除、`dropout_p!=0` 不支持、矩形 causal 常量掩码上限 4M；CPU flash attention 仅主输出 0（logsumexp 辅助输出回退）；einsum 仍限双操作数，单输入重复下标与显式输出缺失省略号拒绝；`embedding_bag` 仅 2D 权重 + 1D indices/offsets、`per_sample_weights` 仅 sum、辅助输出 1/2/3 未下沉；X59 新增边界：`lgamma`/`digamma`/`polygamma`/`logaddexp2`/Bessel `i0/i1` 等特殊函数未覆盖，`atan`/`asin`/`acos`/`erfinv`/`sinc` 为多项式或迭代近似（f16 abs 误差 1e-3~3e-3），`atanh` 仅验证 `|x|≤0.9`，`linalg_vector_norm` 仅补带显式 dim 的 `ord=±inf`（`ord=2` 全轴无 dim 仍保持原边界），`fake_quantize` 仅前向伪量化且要求 `scale>0`/通道数一致，`quantize_per_tensor`/`dequantize` 等 quantized dtype 未实现；通用复数/FFT/STFT 长尾、动态 expert 循环与未绑定符号形状 |
 | 编译器边界 | T5 等个别结构前端已 0 回退但卡在 vpux `TileActShaveKernelTask` / `UnrollPermuteDMA`；遇到时记录为编译器限制，不伪装成全 NPU |
-| 多代 NPU | 二代/三代（4000/5010/5020）目前只有离线编译级证据；实机 ABI、驱动与数值验证仍待对应设备/云实例 |
+| 多代 NPU | 二代/三代（4000/5010/5020）目前只有离线编译级证据（X60 四目标 68 探针标定 + 运行时 ABI 回调模拟），实机驱动与数值验证仍待对应设备（5010 等 B390 `smoke_out.txt` 回传，4000/5020 无实机）；graph 1.0/1.1 旧 API 的 shape 推断用截尾部 1 启发式 |
 | 线程安全 | 单个 `Model` 非线程安全（命令列表与 IO 槽位复用），多线程请各自 `nf.load()` |
 | 已移除实验 | 自研 OpenCL GPU 后端、离线 QDQ、ONNX 前端/加载均已移除；SDXL GPU 并行使用 PyTorch XPU，不是 NPUX 自研 GPU 后端 |
 | 不做什么 | 不重写 vpux 编译器，不修改 NPU 驱动/固件；兼容性以 `compatibility_string` 预检为准 |

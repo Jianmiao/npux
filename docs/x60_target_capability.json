@@ -1,0 +1,4902 @@
+{
+  "schema": 1,
+  "targets": {
+    "3720": {
+      "name": "Meteor Lake / Arrow Lake (NPU 3720)",
+      "device_id": "0x7d1d",
+      "tiles": 2,
+      "compiler": {
+        "id": "2026.5.0-1-a4b1ef7632b-0922.132427-DCI-f45de310cbf.7.10",
+        "version": [
+          8,
+          4
+        ],
+        "vcl_api": [
+          7,
+          10
+        ],
+        "supported_opsets": 11
+      },
+      "mode": "query+compile",
+      "elapsed_s": 6.02,
+      "op_count": 68,
+      "supported_count": 67,
+      "failed_count": 1,
+      "supported": [
+        "Abs",
+        "Add",
+        "ArgMax",
+        "AveragePool",
+        "BatchNormalization",
+        "Cast",
+        "Ceil",
+        "Clip",
+        "Concat",
+        "Conv",
+        "ConvTranspose",
+        "Div",
+        "Elu",
+        "Erf",
+        "Exp",
+        "Expand",
+        "Flatten",
+        "Floor",
+        "Gather",
+        "GatherElements",
+        "Gemm",
+        "GlobalAveragePool",
+        "GroupNormalization",
+        "HardSigmoid",
+        "HardSwish",
+        "Identity",
+        "InstanceNormalization",
+        "LayerNormalization",
+        "LeakyRelu",
+        "Log",
+        "LogSoftmax",
+        "MatMul",
+        "Max",
+        "MaxPool",
+        "Min",
+        "Mod",
+        "Mul",
+        "Neg",
+        "Pad",
+        "Pow",
+        "Reciprocal",
+        "ReduceMax",
+        "ReduceMean",
+        "ReduceMin",
+        "ReduceProd",
+        "ReduceSum",
+        "Relu",
+        "Reshape",
+        "Resize",
+        "Round",
+        "ScatterND",
+        "Selu",
+        "Sigmoid",
+        "Silu",
+        "Slice",
+        "Softmax",
+        "Softplus",
+        "Softsign",
+        "Sqrt",
+        "Squeeze",
+        "Sub",
+        "Tanh",
+        "Tile",
+        "TopK",
+        "Transpose",
+        "Trilu",
+        "Unsqueeze"
+      ],
+      "failed": [
+        "ReduceL2"
+      ],
+      "ops": {
+        "Abs": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Abs"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "abs_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 41072,
+          "ok": true
+        },
+        "Add": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Add"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "add_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26072,
+          "ok": true
+        },
+        "ArgMax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ArgMax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "indices/sink",
+            "topk_0",
+            "topk_0/k",
+            "x"
+          ],
+          "blob_bytes": 69616,
+          "ok": true
+        },
+        "AveragePool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "AveragePool"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "averagepool_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 33816,
+          "ok": true
+        },
+        "BatchNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "BatchNormalization"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "batchnormalization_0",
+            "batchnormalization_0/mul",
+            "batchnormalization_0/offset",
+            "batchnormalization_0/scale",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 23416,
+          "ok": true
+        },
+        "Cast": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Cast"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "cast_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 23416,
+          "ok": true
+        },
+        "Ceil": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Ceil"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "ceil_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35144,
+          "ok": true
+        },
+        "Clip": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Clip"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "clip_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 43080,
+          "ok": true
+        },
+        "Concat": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Concat"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "concat_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 24032,
+          "ok": true
+        },
+        "Conv": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Conv"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "conv_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36128,
+          "ok": true
+        },
+        "ConvTranspose": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ConvTranspose"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "convtranspose_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 37960,
+          "ok": true
+        },
+        "Div": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Div"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "div_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26680,
+          "ok": true
+        },
+        "Elu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Elu"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "elu_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35776,
+          "ok": true
+        },
+        "Erf": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Erf"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "erf_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35776,
+          "ok": true
+        },
+        "Exp": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Exp"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "exp_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 38000,
+          "ok": true
+        },
+        "Expand": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Expand"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "Constant_79125",
+            "expand_0",
+            "shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 23912,
+          "ok": true
+        },
+        "Flatten": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Flatten"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "flatten_0",
+            "flatten_0/shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 23416,
+          "ok": true
+        },
+        "Floor": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Floor"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "floor_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35952,
+          "ok": true
+        },
+        "Gather": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Gather"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "gather_0",
+            "gather_0/axis",
+            "idx",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 49264,
+          "ok": true
+        },
+        "GatherElements": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GatherElements"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "gatherelements_0",
+            "idx",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 38128,
+          "ok": true
+        },
+        "Gemm": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Gemm"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "gemm_0/MatMul",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26944,
+          "ok": true
+        },
+        "GlobalAveragePool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GlobalAveragePool"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "globalaveragepool_0",
+            "globalaveragepool_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 33256,
+          "ok": true
+        },
+        "GroupNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GroupNormalization"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "bias",
+            "groupnormalization_0",
+            "scale",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 43000,
+          "ok": true
+        },
+        "HardSigmoid": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "HardSigmoid"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "hardsigmoid_0",
+            "hardsigmoid_0/p1",
+            "hardsigmoid_0/p2",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35208,
+          "ok": true
+        },
+        "HardSwish": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "HardSwish"
+          ],
+          "n_layers": 8,
+          "layers": [
+            "hardswish_0",
+            "hardswish_0/add",
+            "hardswish_0/c16",
+            "hardswish_0/c3",
+            "hardswish_0/clip",
+            "hardswish_0/mul",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36976,
+          "ok": true
+        },
+        "Identity": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Identity"
+          ],
+          "n_layers": 2,
+          "layers": [
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 23416,
+          "ok": true
+        },
+        "InstanceNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "InstanceNormalization"
+          ],
+          "n_layers": 15,
+          "layers": [
+            "instancenormalization_0/aff",
+            "instancenormalization_0/axes",
+            "instancenormalization_0/bias",
+            "instancenormalization_0/bias_add",
+            "instancenormalization_0/eps",
+            "instancenormalization_0/mean",
+            "instancenormalization_0/nrm",
+            "instancenormalization_0/scale",
+            "instancenormalization_0/sq",
+            "instancenormalization_0/std",
+            "instancenormalization_0/var",
+            "instancenormalization_0/ve"
+          ],
+          "blob_bytes": 44184,
+          "ok": true
+        },
+        "LayerNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LayerNormalization"
+          ],
+          "n_layers": 15,
+          "layers": [
+            "bias",
+            "layernormalization_0",
+            "layernormalization_0/axes",
+            "layernormalization_0/center",
+            "layernormalization_0/eps",
+            "layernormalization_0/mean",
+            "layernormalization_0/norm",
+            "layernormalization_0/scale",
+            "layernormalization_0/sqrt",
+            "layernormalization_0/square",
+            "layernormalization_0/var",
+            "layernormalization_0/var_eps"
+          ],
+          "blob_bytes": 43072,
+          "ok": true
+        },
+        "LeakyRelu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LeakyRelu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "leakyrelu_0",
+            "leakyrelu_0/slope",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25784,
+          "ok": true
+        },
+        "Log": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Log"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "log_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 38000,
+          "ok": true
+        },
+        "LogSoftmax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LogSoftmax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "logsoftmax_0/log",
+            "logsoftmax_0/sm",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 50616,
+          "ok": true
+        },
+        "MatMul": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "MatMul"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "matmul_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26944,
+          "ok": true
+        },
+        "Max": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Max"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "max_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 53928,
+          "ok": true
+        },
+        "MaxPool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "MaxPool"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "maxpool_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 33816,
+          "ok": true
+        },
+        "Min": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Min"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "min_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 41640,
+          "ok": true
+        },
+        "Mod": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Mod"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "mod_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 39488,
+          "ok": true
+        },
+        "Mul": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Mul"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "mul_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26680,
+          "ok": true
+        },
+        "Neg": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Neg"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "neg_0",
+            "neg_0/neg_one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26680,
+          "ok": true
+        },
+        "Pad": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Pad"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "pad_0",
+            "pad_0/fill",
+            "pad_0/pb",
+            "pad_0/pe",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 24272,
+          "ok": true
+        },
+        "Pow": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Pow"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "other",
+            "pow_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 27888,
+          "ok": true
+        },
+        "Reciprocal": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Reciprocal"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reciprocal_0",
+            "reciprocal_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 43680,
+          "ok": true
+        },
+        "ReduceL2": {
+          "query_ok": false,
+          "compile_ok": false,
+          "ir_ops": [
+            "ReduceL2"
+          ],
+          "error": "query: VclError: vclQueryNetworkCreate failed: UNKNOWN\n[NPU_VCL] Compiler returned msg:\nException from src\\inference\\src\\cpp\\core.cpp:105:\nException from src\\core\\xml_util\\src\\xml_deserialize_util.cpp:1286:\nOpset opset1 doesn't contain the operation with type: ReduceL2\n\n\n[NPU_VCL] Failed to query network!\n"
+        },
+        "ReduceMax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemax_0",
+            "reducemax_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25344,
+          "ok": true
+        },
+        "ReduceMean": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMean"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemean_0",
+            "reducemean_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25344,
+          "ok": true
+        },
+        "ReduceMin": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMin"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemin_0",
+            "reducemin_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 41680,
+          "ok": true
+        },
+        "ReduceProd": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceProd"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reduceprod_0",
+            "reduceprod_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 51264,
+          "ok": true
+        },
+        "ReduceSum": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceSum"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducesum_0",
+            "reducesum_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26456,
+          "ok": true
+        },
+        "Relu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Relu"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "relu_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25784,
+          "ok": true
+        },
+        "Reshape": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Reshape"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reshape_0",
+            "shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 23416,
+          "ok": true
+        },
+        "Resize": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Resize"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "resize_0",
+            "resize_0/scales",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 24640,
+          "ok": true
+        },
+        "Round": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Round"
+          ],
+          "n_layers": 30,
+          "layers": [
+            "round_0/a0",
+            "round_0/a1",
+            "round_0/am",
+            "round_0/ap",
+            "round_0/big1",
+            "round_0/big2",
+            "round_0/d2",
+            "round_0/eq",
+            "round_0/fl2",
+            "round_0/floor",
+            "round_0/frac",
+            "round_0/gt"
+          ],
+          "blob_bytes": 111048,
+          "ok": true
+        },
+        "ScatterND": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ScatterND"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "idx",
+            "scatternd_0",
+            "upd",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 39120,
+          "ok": true
+        },
+        "Selu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Selu"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "selu_0",
+            "selu_0/p1",
+            "selu_0/p2",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35208,
+          "ok": true
+        },
+        "Sigmoid": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sigmoid"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "sigmoid_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35776,
+          "ok": true
+        },
+        "Silu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Silu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "silu_0",
+            "silu_0/sig",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36976,
+          "ok": true
+        },
+        "Slice": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Slice"
+          ],
+          "n_layers": 7,
+          "layers": [
+            "slice_0",
+            "slice_0/ax",
+            "slice_0/en",
+            "slice_0/sp",
+            "slice_0/st",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 23416,
+          "ok": true
+        },
+        "Softmax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softmax"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "softmax_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 45120,
+          "ok": true
+        },
+        "Softplus": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softplus"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "softplus_0",
+            "softplus_0/add",
+            "softplus_0/exp",
+            "softplus_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36976,
+          "ok": true
+        },
+        "Softsign": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softsign"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "softsign_0",
+            "softsign_0/abs",
+            "softsign_0/add",
+            "softsign_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 66304,
+          "ok": true
+        },
+        "Sqrt": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sqrt"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "sqrt_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 38000,
+          "ok": true
+        },
+        "Squeeze": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Squeeze"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "squeeze_0",
+            "squeeze_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 23416,
+          "ok": true
+        },
+        "Sub": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sub"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "other",
+            "sub_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26072,
+          "ok": true
+        },
+        "Tanh": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Tanh"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "tanh_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36976,
+          "ok": true
+        },
+        "Tile": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Tile"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reps",
+            "tile_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 23912,
+          "ok": true
+        },
+        "TopK": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "TopK"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "topk_0",
+            "topk_0/k",
+            "values/sink",
+            "x"
+          ],
+          "blob_bytes": 69616,
+          "ok": true
+        },
+        "Transpose": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Transpose"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "transpose_0",
+            "transpose_0/order",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 24040,
+          "ok": true
+        },
+        "Trilu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Trilu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "trilu_0",
+            "trilu_0/mask",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 62064,
+          "ok": true
+        },
+        "Unsqueeze": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Unsqueeze"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "unsqueeze_0",
+            "unsqueeze_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 23416,
+          "ok": true
+        }
+      }
+    },
+    "4000": {
+      "name": "Lunar Lake (NPU 4000)",
+      "device_id": "0x643e",
+      "tiles": 6,
+      "compiler": {
+        "id": "2026.5.0-1-a4b1ef7632b-0922.132427-DCI-f45de310cbf.7.10",
+        "version": [
+          8,
+          4
+        ],
+        "vcl_api": [
+          7,
+          10
+        ],
+        "supported_opsets": 11
+      },
+      "mode": "query+compile",
+      "elapsed_s": 5.03,
+      "op_count": 68,
+      "supported_count": 67,
+      "failed_count": 1,
+      "supported": [
+        "Abs",
+        "Add",
+        "ArgMax",
+        "AveragePool",
+        "BatchNormalization",
+        "Cast",
+        "Ceil",
+        "Clip",
+        "Concat",
+        "Conv",
+        "ConvTranspose",
+        "Div",
+        "Elu",
+        "Erf",
+        "Exp",
+        "Expand",
+        "Flatten",
+        "Floor",
+        "Gather",
+        "GatherElements",
+        "Gemm",
+        "GlobalAveragePool",
+        "GroupNormalization",
+        "HardSigmoid",
+        "HardSwish",
+        "Identity",
+        "InstanceNormalization",
+        "LayerNormalization",
+        "LeakyRelu",
+        "Log",
+        "LogSoftmax",
+        "MatMul",
+        "Max",
+        "MaxPool",
+        "Min",
+        "Mod",
+        "Mul",
+        "Neg",
+        "Pad",
+        "Pow",
+        "Reciprocal",
+        "ReduceMax",
+        "ReduceMean",
+        "ReduceMin",
+        "ReduceProd",
+        "ReduceSum",
+        "Relu",
+        "Reshape",
+        "Resize",
+        "Round",
+        "ScatterND",
+        "Selu",
+        "Sigmoid",
+        "Silu",
+        "Slice",
+        "Softmax",
+        "Softplus",
+        "Softsign",
+        "Sqrt",
+        "Squeeze",
+        "Sub",
+        "Tanh",
+        "Tile",
+        "TopK",
+        "Transpose",
+        "Trilu",
+        "Unsqueeze"
+      ],
+      "failed": [
+        "ReduceL2"
+      ],
+      "ops": {
+        "Abs": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Abs"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "abs_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 52896,
+          "ok": true
+        },
+        "Add": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Add"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "add_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35656,
+          "ok": true
+        },
+        "ArgMax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ArgMax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "indices/sink",
+            "topk_0",
+            "topk_0/k",
+            "x"
+          ],
+          "blob_bytes": 95552,
+          "ok": true
+        },
+        "AveragePool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "AveragePool"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "averagepool_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 58600,
+          "ok": true
+        },
+        "BatchNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "BatchNormalization"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "batchnormalization_0",
+            "batchnormalization_0/mul",
+            "batchnormalization_0/offset",
+            "batchnormalization_0/scale",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26888,
+          "ok": true
+        },
+        "Cast": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Cast"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "cast_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26888,
+          "ok": true
+        },
+        "Ceil": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Ceil"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "ceil_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 42432,
+          "ok": true
+        },
+        "Clip": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Clip"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "clip_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 58296,
+          "ok": true
+        },
+        "Concat": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Concat"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "concat_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28280,
+          "ok": true
+        },
+        "Conv": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Conv"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "conv_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 62520,
+          "ok": true
+        },
+        "ConvTranspose": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ConvTranspose"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "convtranspose_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 66944,
+          "ok": true
+        },
+        "Div": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Div"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "div_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36168,
+          "ok": true
+        },
+        "Elu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Elu"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "elu_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 47872,
+          "ok": true
+        },
+        "Erf": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Erf"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "erf_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 47872,
+          "ok": true
+        },
+        "Exp": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Exp"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "exp_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 51872,
+          "ok": true
+        },
+        "Expand": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Expand"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "Constant_434284",
+            "expand_0",
+            "shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 27928,
+          "ok": true
+        },
+        "Flatten": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Flatten"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "flatten_0",
+            "flatten_0/shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26888,
+          "ok": true
+        },
+        "Floor": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Floor"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "floor_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 48800,
+          "ok": true
+        },
+        "Gather": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Gather"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "gather_0",
+            "gather_0/axis",
+            "idx",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28232,
+          "ok": true
+        },
+        "GatherElements": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GatherElements"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "gatherelements_0",
+            "idx",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 52344,
+          "ok": true
+        },
+        "Gemm": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Gemm"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "gemm_0/MatMul",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36408,
+          "ok": true
+        },
+        "GlobalAveragePool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GlobalAveragePool"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "globalaveragepool_0",
+            "globalaveragepool_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 58600,
+          "ok": true
+        },
+        "GroupNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GroupNormalization"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "bias",
+            "groupnormalization_0",
+            "scale",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 52896,
+          "ok": true
+        },
+        "HardSigmoid": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "HardSigmoid"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "hardsigmoid_0",
+            "hardsigmoid_0/p1",
+            "hardsigmoid_0/p2",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 42432,
+          "ok": true
+        },
+        "HardSwish": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "HardSwish"
+          ],
+          "n_layers": 8,
+          "layers": [
+            "hardswish_0",
+            "hardswish_0/add",
+            "hardswish_0/c16",
+            "hardswish_0/c3",
+            "hardswish_0/clip",
+            "hardswish_0/mul",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 49824,
+          "ok": true
+        },
+        "Identity": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Identity"
+          ],
+          "n_layers": 2,
+          "layers": [
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26888,
+          "ok": true
+        },
+        "InstanceNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "InstanceNormalization"
+          ],
+          "n_layers": 15,
+          "layers": [
+            "instancenormalization_0/aff",
+            "instancenormalization_0/axes",
+            "instancenormalization_0/bias",
+            "instancenormalization_0/bias_add",
+            "instancenormalization_0/eps",
+            "instancenormalization_0/mean",
+            "instancenormalization_0/nrm",
+            "instancenormalization_0/scale",
+            "instancenormalization_0/sq",
+            "instancenormalization_0/std",
+            "instancenormalization_0/var",
+            "instancenormalization_0/ve"
+          ],
+          "blob_bytes": 63648,
+          "ok": true
+        },
+        "LayerNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LayerNormalization"
+          ],
+          "n_layers": 15,
+          "layers": [
+            "bias",
+            "layernormalization_0",
+            "layernormalization_0/axes",
+            "layernormalization_0/center",
+            "layernormalization_0/eps",
+            "layernormalization_0/mean",
+            "layernormalization_0/norm",
+            "layernormalization_0/scale",
+            "layernormalization_0/sqrt",
+            "layernormalization_0/square",
+            "layernormalization_0/var",
+            "layernormalization_0/var_eps"
+          ],
+          "blob_bytes": 58112,
+          "ok": true
+        },
+        "LeakyRelu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LeakyRelu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "leakyrelu_0",
+            "leakyrelu_0/slope",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35464,
+          "ok": true
+        },
+        "Log": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Log"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "log_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 50848,
+          "ok": true
+        },
+        "LogSoftmax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LogSoftmax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "logsoftmax_0/log",
+            "logsoftmax_0/sm",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 72000,
+          "ok": true
+        },
+        "MatMul": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "MatMul"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "matmul_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36408,
+          "ok": true
+        },
+        "Max": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Max"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "max_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 67800,
+          "ok": true
+        },
+        "MaxPool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "MaxPool"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "maxpool_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 58600,
+          "ok": true
+        },
+        "Min": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Min"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "min_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 57560,
+          "ok": true
+        },
+        "Mod": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Mod"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "mod_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 48808,
+          "ok": true
+        },
+        "Mul": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Mul"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "mul_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36168,
+          "ok": true
+        },
+        "Neg": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Neg"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "neg_0",
+            "neg_0/neg_one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36168,
+          "ok": true
+        },
+        "Pad": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Pad"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "pad_0",
+            "pad_0/fill",
+            "pad_0/pb",
+            "pad_0/pe",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28544,
+          "ok": true
+        },
+        "Pow": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Pow"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "other",
+            "pow_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 37392,
+          "ok": true
+        },
+        "Reciprocal": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Reciprocal"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reciprocal_0",
+            "reciprocal_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 60632,
+          "ok": true
+        },
+        "ReduceL2": {
+          "query_ok": false,
+          "compile_ok": false,
+          "ir_ops": [
+            "ReduceL2"
+          ],
+          "error": "query: VclError: vclQueryNetworkCreate failed: UNKNOWN\n[NPU_VCL] Compiler returned msg:\nException from src\\inference\\src\\cpp\\core.cpp:105:\nException from src\\core\\xml_util\\src\\xml_deserialize_util.cpp:1286:\nOpset opset1 doesn't contain the operation with type: ReduceL2\n\n\n[NPU_VCL] Failed to query network!\n"
+        },
+        "ReduceMax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemax_0",
+            "reducemax_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 34640,
+          "ok": true
+        },
+        "ReduceMean": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMean"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemean_0",
+            "reducemean_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 34640,
+          "ok": true
+        },
+        "ReduceMin": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMin"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemin_0",
+            "reducemin_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 59736,
+          "ok": true
+        },
+        "ReduceProd": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceProd"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reduceprod_0",
+            "reduceprod_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 62208,
+          "ok": true
+        },
+        "ReduceSum": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceSum"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducesum_0",
+            "reducesum_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35976,
+          "ok": true
+        },
+        "Relu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Relu"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "relu_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35464,
+          "ok": true
+        },
+        "Reshape": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Reshape"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reshape_0",
+            "shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26888,
+          "ok": true
+        },
+        "Resize": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Resize"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "resize_0",
+            "resize_0/scales",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 63968,
+          "ok": true
+        },
+        "Round": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Round"
+          ],
+          "n_layers": 30,
+          "layers": [
+            "round_0/a0",
+            "round_0/a1",
+            "round_0/am",
+            "round_0/ap",
+            "round_0/big1",
+            "round_0/big2",
+            "round_0/d2",
+            "round_0/eq",
+            "round_0/fl2",
+            "round_0/floor",
+            "round_0/frac",
+            "round_0/gt"
+          ],
+          "blob_bytes": 152808,
+          "ok": true
+        },
+        "ScatterND": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ScatterND"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "idx",
+            "scatternd_0",
+            "upd",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 46856,
+          "ok": true
+        },
+        "Selu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Selu"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "selu_0",
+            "selu_0/p1",
+            "selu_0/p2",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 42432,
+          "ok": true
+        },
+        "Sigmoid": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sigmoid"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "sigmoid_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 47872,
+          "ok": true
+        },
+        "Silu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Silu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "silu_0",
+            "silu_0/sig",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 50848,
+          "ok": true
+        },
+        "Slice": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Slice"
+          ],
+          "n_layers": 7,
+          "layers": [
+            "slice_0",
+            "slice_0/ax",
+            "slice_0/en",
+            "slice_0/sp",
+            "slice_0/st",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26888,
+          "ok": true
+        },
+        "Softmax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softmax"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "softmax_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 64256,
+          "ok": true
+        },
+        "Softplus": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softplus"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "softplus_0",
+            "softplus_0/add",
+            "softplus_0/exp",
+            "softplus_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 49824,
+          "ok": true
+        },
+        "Softsign": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softsign"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "softsign_0",
+            "softsign_0/abs",
+            "softsign_0/add",
+            "softsign_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 90128,
+          "ok": true
+        },
+        "Sqrt": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sqrt"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "sqrt_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 51872,
+          "ok": true
+        },
+        "Squeeze": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Squeeze"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "squeeze_0",
+            "squeeze_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26888,
+          "ok": true
+        },
+        "Sub": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sub"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "other",
+            "sub_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35656,
+          "ok": true
+        },
+        "Tanh": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Tanh"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "tanh_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 49824,
+          "ok": true
+        },
+        "Tile": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Tile"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reps",
+            "tile_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 27928,
+          "ok": true
+        },
+        "TopK": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "TopK"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "topk_0",
+            "topk_0/k",
+            "values/sink",
+            "x"
+          ],
+          "blob_bytes": 95552,
+          "ok": true
+        },
+        "Transpose": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Transpose"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "transpose_0",
+            "transpose_0/order",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28208,
+          "ok": true
+        },
+        "Trilu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Trilu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "trilu_0",
+            "trilu_0/mask",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 76440,
+          "ok": true
+        },
+        "Unsqueeze": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Unsqueeze"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "unsqueeze_0",
+            "unsqueeze_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26888,
+          "ok": true
+        }
+      }
+    },
+    "5010": {
+      "name": "Panther Lake (NPU 5010)",
+      "device_id": "0xb03e",
+      "tiles": 3,
+      "compiler": {
+        "id": "2026.5.0-1-a4b1ef7632b-0922.132427-DCI-f45de310cbf.7.10",
+        "version": [
+          8,
+          4
+        ],
+        "vcl_api": [
+          7,
+          10
+        ],
+        "supported_opsets": 11
+      },
+      "mode": "query+compile",
+      "elapsed_s": 7.08,
+      "op_count": 68,
+      "supported_count": 67,
+      "failed_count": 1,
+      "supported": [
+        "Abs",
+        "Add",
+        "ArgMax",
+        "AveragePool",
+        "BatchNormalization",
+        "Cast",
+        "Ceil",
+        "Clip",
+        "Concat",
+        "Conv",
+        "ConvTranspose",
+        "Div",
+        "Elu",
+        "Erf",
+        "Exp",
+        "Expand",
+        "Flatten",
+        "Floor",
+        "Gather",
+        "GatherElements",
+        "Gemm",
+        "GlobalAveragePool",
+        "GroupNormalization",
+        "HardSigmoid",
+        "HardSwish",
+        "Identity",
+        "InstanceNormalization",
+        "LayerNormalization",
+        "LeakyRelu",
+        "Log",
+        "LogSoftmax",
+        "MatMul",
+        "Max",
+        "MaxPool",
+        "Min",
+        "Mod",
+        "Mul",
+        "Neg",
+        "Pad",
+        "Pow",
+        "Reciprocal",
+        "ReduceMax",
+        "ReduceMean",
+        "ReduceMin",
+        "ReduceProd",
+        "ReduceSum",
+        "Relu",
+        "Reshape",
+        "Resize",
+        "Round",
+        "ScatterND",
+        "Selu",
+        "Sigmoid",
+        "Silu",
+        "Slice",
+        "Softmax",
+        "Softplus",
+        "Softsign",
+        "Sqrt",
+        "Squeeze",
+        "Sub",
+        "Tanh",
+        "Tile",
+        "TopK",
+        "Transpose",
+        "Trilu",
+        "Unsqueeze"
+      ],
+      "failed": [
+        "ReduceL2"
+      ],
+      "ops": {
+        "Abs": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Abs"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "abs_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 56760,
+          "ok": true
+        },
+        "Add": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Add"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "add_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36056,
+          "ok": true
+        },
+        "ArgMax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ArgMax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "indices/sink",
+            "topk_0",
+            "topk_0/k",
+            "x"
+          ],
+          "blob_bytes": 101168,
+          "ok": true
+        },
+        "AveragePool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "AveragePool"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "averagepool_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 47240,
+          "ok": true
+        },
+        "BatchNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "BatchNormalization"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "batchnormalization_0",
+            "batchnormalization_0/mul",
+            "batchnormalization_0/offset",
+            "batchnormalization_0/scale",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28024,
+          "ok": true
+        },
+        "Cast": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Cast"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "cast_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28024,
+          "ok": true
+        },
+        "Ceil": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Ceil"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "ceil_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 44576,
+          "ok": true
+        },
+        "Clip": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Clip"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "clip_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35608,
+          "ok": true
+        },
+        "Concat": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Concat"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "concat_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29176,
+          "ok": true
+        },
+        "Conv": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Conv"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "conv_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 39688,
+          "ok": true
+        },
+        "ConvTranspose": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ConvTranspose"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "convtranspose_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 55456,
+          "ok": true
+        },
+        "Div": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Div"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "div_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35864,
+          "ok": true
+        },
+        "Elu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Elu"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "elu_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 48512,
+          "ok": true
+        },
+        "Erf": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Erf"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "erf_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 48512,
+          "ok": true
+        },
+        "Exp": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Exp"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "exp_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 55736,
+          "ok": true
+        },
+        "Expand": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Expand"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "Constant_789394",
+            "expand_0",
+            "shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29216,
+          "ok": true
+        },
+        "Flatten": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Flatten"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "flatten_0",
+            "flatten_0/shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28024,
+          "ok": true
+        },
+        "Floor": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Floor"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "floor_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 52664,
+          "ok": true
+        },
+        "Gather": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Gather"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "gather_0",
+            "gather_0/axis",
+            "idx",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29304,
+          "ok": true
+        },
+        "GatherElements": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GatherElements"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "gatherelements_0",
+            "idx",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 51888,
+          "ok": true
+        },
+        "Gemm": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Gemm"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "gemm_0/MatMul",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36056,
+          "ok": true
+        },
+        "GlobalAveragePool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GlobalAveragePool"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "globalaveragepool_0",
+            "globalaveragepool_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 47240,
+          "ok": true
+        },
+        "GroupNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GroupNormalization"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "bias",
+            "groupnormalization_0",
+            "scale",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 55736,
+          "ok": true
+        },
+        "HardSigmoid": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "HardSigmoid"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "hardsigmoid_0",
+            "hardsigmoid_0/p1",
+            "hardsigmoid_0/p2",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 44576,
+          "ok": true
+        },
+        "HardSwish": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "HardSwish"
+          ],
+          "n_layers": 8,
+          "layers": [
+            "hardswish_0",
+            "hardswish_0/add",
+            "hardswish_0/c16",
+            "hardswish_0/c3",
+            "hardswish_0/clip",
+            "hardswish_0/mul",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 53688,
+          "ok": true
+        },
+        "Identity": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Identity"
+          ],
+          "n_layers": 2,
+          "layers": [
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28024,
+          "ok": true
+        },
+        "InstanceNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "InstanceNormalization"
+          ],
+          "n_layers": 15,
+          "layers": [
+            "instancenormalization_0/aff",
+            "instancenormalization_0/axes",
+            "instancenormalization_0/bias",
+            "instancenormalization_0/bias_add",
+            "instancenormalization_0/eps",
+            "instancenormalization_0/mean",
+            "instancenormalization_0/nrm",
+            "instancenormalization_0/scale",
+            "instancenormalization_0/sq",
+            "instancenormalization_0/std",
+            "instancenormalization_0/var",
+            "instancenormalization_0/ve"
+          ],
+          "blob_bytes": 66392,
+          "ok": true
+        },
+        "LayerNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LayerNormalization"
+          ],
+          "n_layers": 15,
+          "layers": [
+            "bias",
+            "layernormalization_0",
+            "layernormalization_0/axes",
+            "layernormalization_0/center",
+            "layernormalization_0/eps",
+            "layernormalization_0/mean",
+            "layernormalization_0/norm",
+            "layernormalization_0/scale",
+            "layernormalization_0/sqrt",
+            "layernormalization_0/square",
+            "layernormalization_0/var",
+            "layernormalization_0/var_eps"
+          ],
+          "blob_bytes": 58752,
+          "ok": true
+        },
+        "LeakyRelu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LeakyRelu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "leakyrelu_0",
+            "leakyrelu_0/slope",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35608,
+          "ok": true
+        },
+        "Log": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Log"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "log_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 54712,
+          "ok": true
+        },
+        "LogSoftmax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LogSoftmax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "logsoftmax_0/log",
+            "logsoftmax_0/sm",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 74672,
+          "ok": true
+        },
+        "MatMul": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "MatMul"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "matmul_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36056,
+          "ok": true
+        },
+        "Max": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Max"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "max_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 71544,
+          "ok": true
+        },
+        "MaxPool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "MaxPool"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "maxpool_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 47240,
+          "ok": true
+        },
+        "Min": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Min"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "min_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 61304,
+          "ok": true
+        },
+        "Mod": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Mod"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "mod_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 48880,
+          "ok": true
+        },
+        "Mul": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Mul"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "mul_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35864,
+          "ok": true
+        },
+        "Neg": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Neg"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "neg_0",
+            "neg_0/neg_one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35864,
+          "ok": true
+        },
+        "Pad": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Pad"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "pad_0",
+            "pad_0/fill",
+            "pad_0/pb",
+            "pad_0/pe",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29312,
+          "ok": true
+        },
+        "Pow": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Pow"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "other",
+            "pow_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 37536,
+          "ok": true
+        },
+        "Reciprocal": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Reciprocal"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reciprocal_0",
+            "reciprocal_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 63352,
+          "ok": true
+        },
+        "ReduceL2": {
+          "query_ok": false,
+          "compile_ok": false,
+          "ir_ops": [
+            "ReduceL2"
+          ],
+          "error": "query: VclError: vclQueryNetworkCreate failed: UNKNOWN\n[NPU_VCL] Compiler returned msg:\nException from src\\inference\\src\\cpp\\core.cpp:105:\nException from src\\core\\xml_util\\src\\xml_deserialize_util.cpp:1286:\nOpset opset1 doesn't contain the operation with type: ReduceL2\n\n\n[NPU_VCL] Failed to query network!\n"
+        },
+        "ReduceMax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemax_0",
+            "reducemax_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 34936,
+          "ok": true
+        },
+        "ReduceMean": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMean"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemean_0",
+            "reducemean_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 34936,
+          "ok": true
+        },
+        "ReduceMin": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMin"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemin_0",
+            "reducemin_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 57416,
+          "ok": true
+        },
+        "ReduceProd": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceProd"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reduceprod_0",
+            "reduceprod_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 61824,
+          "ok": true
+        },
+        "ReduceSum": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceSum"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducesum_0",
+            "reducesum_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35864,
+          "ok": true
+        },
+        "Relu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Relu"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "relu_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35608,
+          "ok": true
+        },
+        "Reshape": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Reshape"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reshape_0",
+            "shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28024,
+          "ok": true
+        },
+        "Resize": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Resize"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "resize_0",
+            "resize_0/scales",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 52576,
+          "ok": true
+        },
+        "Round": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Round"
+          ],
+          "n_layers": 30,
+          "layers": [
+            "round_0/a0",
+            "round_0/a1",
+            "round_0/am",
+            "round_0/ap",
+            "round_0/big1",
+            "round_0/big2",
+            "round_0/d2",
+            "round_0/eq",
+            "round_0/fl2",
+            "round_0/floor",
+            "round_0/frac",
+            "round_0/gt"
+          ],
+          "blob_bytes": 102528,
+          "ok": true
+        },
+        "ScatterND": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ScatterND"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "idx",
+            "scatternd_0",
+            "upd",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 47952,
+          "ok": true
+        },
+        "Selu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Selu"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "selu_0",
+            "selu_0/p1",
+            "selu_0/p2",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 44576,
+          "ok": true
+        },
+        "Sigmoid": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sigmoid"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "sigmoid_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 48512,
+          "ok": true
+        },
+        "Silu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Silu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "silu_0",
+            "silu_0/sig",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 54712,
+          "ok": true
+        },
+        "Slice": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Slice"
+          ],
+          "n_layers": 7,
+          "layers": [
+            "slice_0",
+            "slice_0/ax",
+            "slice_0/en",
+            "slice_0/sp",
+            "slice_0/st",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28024,
+          "ok": true
+        },
+        "Softmax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softmax"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "softmax_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 64896,
+          "ok": true
+        },
+        "Softplus": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softplus"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "softplus_0",
+            "softplus_0/add",
+            "softplus_0/exp",
+            "softplus_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 53688,
+          "ok": true
+        },
+        "Softsign": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softsign"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "softsign_0",
+            "softsign_0/abs",
+            "softsign_0/add",
+            "softsign_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 77464,
+          "ok": true
+        },
+        "Sqrt": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sqrt"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "sqrt_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 55736,
+          "ok": true
+        },
+        "Squeeze": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Squeeze"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "squeeze_0",
+            "squeeze_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28024,
+          "ok": true
+        },
+        "Sub": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sub"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "other",
+            "sub_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35864,
+          "ok": true
+        },
+        "Tanh": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Tanh"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "tanh_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 53688,
+          "ok": true
+        },
+        "Tile": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Tile"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reps",
+            "tile_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29216,
+          "ok": true
+        },
+        "TopK": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "TopK"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "topk_0",
+            "topk_0/k",
+            "values/sink",
+            "x"
+          ],
+          "blob_bytes": 101168,
+          "ok": true
+        },
+        "Transpose": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Transpose"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "transpose_0",
+            "transpose_0/order",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29496,
+          "ok": true
+        },
+        "Trilu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Trilu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "trilu_0",
+            "trilu_0/mask",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 35608,
+          "ok": true
+        },
+        "Unsqueeze": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Unsqueeze"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "unsqueeze_0",
+            "unsqueeze_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28024,
+          "ok": true
+        }
+      }
+    },
+    "5020": {
+      "name": "Wildcat Lake (NPU 5020)",
+      "device_id": "0xfd3e",
+      "tiles": 1,
+      "compiler": {
+        "id": "2026.5.0-1-a4b1ef7632b-0922.132427-DCI-f45de310cbf.7.10",
+        "version": [
+          8,
+          4
+        ],
+        "vcl_api": [
+          7,
+          10
+        ],
+        "supported_opsets": 11
+      },
+      "mode": "query+compile",
+      "elapsed_s": 4.93,
+      "op_count": 68,
+      "supported_count": 67,
+      "failed_count": 1,
+      "supported": [
+        "Abs",
+        "Add",
+        "ArgMax",
+        "AveragePool",
+        "BatchNormalization",
+        "Cast",
+        "Ceil",
+        "Clip",
+        "Concat",
+        "Conv",
+        "ConvTranspose",
+        "Div",
+        "Elu",
+        "Erf",
+        "Exp",
+        "Expand",
+        "Flatten",
+        "Floor",
+        "Gather",
+        "GatherElements",
+        "Gemm",
+        "GlobalAveragePool",
+        "GroupNormalization",
+        "HardSigmoid",
+        "HardSwish",
+        "Identity",
+        "InstanceNormalization",
+        "LayerNormalization",
+        "LeakyRelu",
+        "Log",
+        "LogSoftmax",
+        "MatMul",
+        "Max",
+        "MaxPool",
+        "Min",
+        "Mod",
+        "Mul",
+        "Neg",
+        "Pad",
+        "Pow",
+        "Reciprocal",
+        "ReduceMax",
+        "ReduceMean",
+        "ReduceMin",
+        "ReduceProd",
+        "ReduceSum",
+        "Relu",
+        "Reshape",
+        "Resize",
+        "Round",
+        "ScatterND",
+        "Selu",
+        "Sigmoid",
+        "Silu",
+        "Slice",
+        "Softmax",
+        "Softplus",
+        "Softsign",
+        "Sqrt",
+        "Squeeze",
+        "Sub",
+        "Tanh",
+        "Tile",
+        "TopK",
+        "Transpose",
+        "Trilu",
+        "Unsqueeze"
+      ],
+      "failed": [
+        "ReduceL2"
+      ],
+      "ops": {
+        "Abs": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Abs"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "abs_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 47136,
+          "ok": true
+        },
+        "Add": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Add"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "add_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29728,
+          "ok": true
+        },
+        "ArgMax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ArgMax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "indices/sink",
+            "topk_0",
+            "topk_0/k",
+            "x"
+          ],
+          "blob_bytes": 93000,
+          "ok": true
+        },
+        "AveragePool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "AveragePool"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "averagepool_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 33016,
+          "ok": true
+        },
+        "BatchNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "BatchNormalization"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "batchnormalization_0",
+            "batchnormalization_0/mul",
+            "batchnormalization_0/offset",
+            "batchnormalization_0/scale",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25712,
+          "ok": true
+        },
+        "Cast": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Cast"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "cast_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25712,
+          "ok": true
+        },
+        "Ceil": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Ceil"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "ceil_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 41656,
+          "ok": true
+        },
+        "Clip": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Clip"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "clip_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29280,
+          "ok": true
+        },
+        "Concat": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Concat"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "concat_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26840,
+          "ok": true
+        },
+        "Conv": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Conv"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "conv_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 31264,
+          "ok": true
+        },
+        "ConvTranspose": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ConvTranspose"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "convtranspose_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 38000,
+          "ok": true
+        },
+        "Div": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Div"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "div_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29536,
+          "ok": true
+        },
+        "Elu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Elu"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "elu_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 41656,
+          "ok": true
+        },
+        "Erf": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Erf"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "erf_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 41656,
+          "ok": true
+        },
+        "Exp": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Exp"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "exp_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 46112,
+          "ok": true
+        },
+        "Expand": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Expand"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "Constant_1144510",
+            "expand_0",
+            "shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26856,
+          "ok": true
+        },
+        "Flatten": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Flatten"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "flatten_0",
+            "flatten_0/shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25712,
+          "ok": true
+        },
+        "Floor": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Floor"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "floor_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 43040,
+          "ok": true
+        },
+        "Gather": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Gather"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "gather_0",
+            "gather_0/axis",
+            "idx",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26944,
+          "ok": true
+        },
+        "GatherElements": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GatherElements"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "gatherelements_0",
+            "idx",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 44912,
+          "ok": true
+        },
+        "Gemm": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Gemm"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "gemm_0/MatMul",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29728,
+          "ok": true
+        },
+        "GlobalAveragePool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GlobalAveragePool"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "globalaveragepool_0",
+            "globalaveragepool_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 33016,
+          "ok": true
+        },
+        "GroupNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "GroupNormalization"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "bias",
+            "groupnormalization_0",
+            "scale",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 46112,
+          "ok": true
+        },
+        "HardSigmoid": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "HardSigmoid"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "hardsigmoid_0",
+            "hardsigmoid_0/p1",
+            "hardsigmoid_0/p2",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 41656,
+          "ok": true
+        },
+        "HardSwish": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "HardSwish"
+          ],
+          "n_layers": 8,
+          "layers": [
+            "hardswish_0",
+            "hardswish_0/add",
+            "hardswish_0/c16",
+            "hardswish_0/c3",
+            "hardswish_0/clip",
+            "hardswish_0/mul",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 44064,
+          "ok": true
+        },
+        "Identity": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Identity"
+          ],
+          "n_layers": 2,
+          "layers": [
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25712,
+          "ok": true
+        },
+        "InstanceNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "InstanceNormalization"
+          ],
+          "n_layers": 15,
+          "layers": [
+            "instancenormalization_0/aff",
+            "instancenormalization_0/axes",
+            "instancenormalization_0/bias",
+            "instancenormalization_0/bias_add",
+            "instancenormalization_0/eps",
+            "instancenormalization_0/mean",
+            "instancenormalization_0/nrm",
+            "instancenormalization_0/scale",
+            "instancenormalization_0/sq",
+            "instancenormalization_0/std",
+            "instancenormalization_0/var",
+            "instancenormalization_0/ve"
+          ],
+          "blob_bytes": 54304,
+          "ok": true
+        },
+        "LayerNormalization": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LayerNormalization"
+          ],
+          "n_layers": 15,
+          "layers": [
+            "bias",
+            "layernormalization_0",
+            "layernormalization_0/axes",
+            "layernormalization_0/center",
+            "layernormalization_0/eps",
+            "layernormalization_0/mean",
+            "layernormalization_0/norm",
+            "layernormalization_0/scale",
+            "layernormalization_0/sqrt",
+            "layernormalization_0/square",
+            "layernormalization_0/var",
+            "layernormalization_0/var_eps"
+          ],
+          "blob_bytes": 51896,
+          "ok": true
+        },
+        "LeakyRelu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LeakyRelu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "leakyrelu_0",
+            "leakyrelu_0/slope",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29280,
+          "ok": true
+        },
+        "Log": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Log"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "log_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 45088,
+          "ok": true
+        },
+        "LogSoftmax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "LogSoftmax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "logsoftmax_0/log",
+            "logsoftmax_0/sm",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 63688,
+          "ok": true
+        },
+        "MatMul": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "MatMul"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "matmul_0",
+            "w",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29728,
+          "ok": true
+        },
+        "Max": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Max"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "max_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 59656,
+          "ok": true
+        },
+        "MaxPool": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "MaxPool"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "maxpool_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 33016,
+          "ok": true
+        },
+        "Min": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Min"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "min_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 49416,
+          "ok": true
+        },
+        "Mod": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Mod"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "mod_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 46960,
+          "ok": true
+        },
+        "Mul": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Mul"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "mul_0",
+            "other",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29536,
+          "ok": true
+        },
+        "Neg": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Neg"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "neg_0",
+            "neg_0/neg_one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29536,
+          "ok": true
+        },
+        "Pad": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Pad"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "pad_0",
+            "pad_0/fill",
+            "pad_0/pb",
+            "pad_0/pe",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26976,
+          "ok": true
+        },
+        "Pow": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Pow"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "other",
+            "pow_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 31208,
+          "ok": true
+        },
+        "Reciprocal": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Reciprocal"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reciprocal_0",
+            "reciprocal_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 51464,
+          "ok": true
+        },
+        "ReduceL2": {
+          "query_ok": false,
+          "compile_ok": false,
+          "ir_ops": [
+            "ReduceL2"
+          ],
+          "error": "query: VclError: vclQueryNetworkCreate failed: UNKNOWN\n[NPU_VCL] Compiler returned msg:\nException from src\\inference\\src\\cpp\\core.cpp:105:\nException from src\\core\\xml_util\\src\\xml_deserialize_util.cpp:1286:\nOpset opset1 doesn't contain the operation with type: ReduceL2\n\n\n[NPU_VCL] Failed to query network!\n"
+        },
+        "ReduceMax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMax"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemax_0",
+            "reducemax_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28632,
+          "ok": true
+        },
+        "ReduceMean": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMean"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemean_0",
+            "reducemean_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 28632,
+          "ok": true
+        },
+        "ReduceMin": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceMin"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducemin_0",
+            "reducemin_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 46568,
+          "ok": true
+        },
+        "ReduceProd": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceProd"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reduceprod_0",
+            "reduceprod_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 54968,
+          "ok": true
+        },
+        "ReduceSum": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ReduceSum"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reducesum_0",
+            "reducesum_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29536,
+          "ok": true
+        },
+        "Relu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Relu"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "relu_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29280,
+          "ok": true
+        },
+        "Reshape": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Reshape"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reshape_0",
+            "shape",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25712,
+          "ok": true
+        },
+        "Resize": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Resize"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "resize_0",
+            "resize_0/scales",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 36288,
+          "ok": true
+        },
+        "Round": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Round"
+          ],
+          "n_layers": 30,
+          "layers": [
+            "round_0/a0",
+            "round_0/a1",
+            "round_0/am",
+            "round_0/ap",
+            "round_0/big1",
+            "round_0/big2",
+            "round_0/d2",
+            "round_0/eq",
+            "round_0/fl2",
+            "round_0/floor",
+            "round_0/frac",
+            "round_0/gt"
+          ],
+          "blob_bytes": 71240,
+          "ok": true
+        },
+        "ScatterND": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "ScatterND"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "idx",
+            "scatternd_0",
+            "upd",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 46032,
+          "ok": true
+        },
+        "Selu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Selu"
+          ],
+          "n_layers": 5,
+          "layers": [
+            "selu_0",
+            "selu_0/p1",
+            "selu_0/p2",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 41656,
+          "ok": true
+        },
+        "Sigmoid": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sigmoid"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "sigmoid_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 41656,
+          "ok": true
+        },
+        "Silu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Silu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "silu_0",
+            "silu_0/sig",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 45088,
+          "ok": true
+        },
+        "Slice": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Slice"
+          ],
+          "n_layers": 7,
+          "layers": [
+            "slice_0",
+            "slice_0/ax",
+            "slice_0/en",
+            "slice_0/sp",
+            "slice_0/st",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25712,
+          "ok": true
+        },
+        "Softmax": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softmax"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "softmax_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 58040,
+          "ok": true
+        },
+        "Softplus": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softplus"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "softplus_0",
+            "softplus_0/add",
+            "softplus_0/exp",
+            "softplus_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 44064,
+          "ok": true
+        },
+        "Softsign": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Softsign"
+          ],
+          "n_layers": 6,
+          "layers": [
+            "softsign_0",
+            "softsign_0/abs",
+            "softsign_0/add",
+            "softsign_0/one",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 61304,
+          "ok": true
+        },
+        "Sqrt": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sqrt"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "sqrt_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 46112,
+          "ok": true
+        },
+        "Squeeze": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Squeeze"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "squeeze_0",
+            "squeeze_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25712,
+          "ok": true
+        },
+        "Sub": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Sub"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "other",
+            "sub_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29536,
+          "ok": true
+        },
+        "Tanh": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Tanh"
+          ],
+          "n_layers": 3,
+          "layers": [
+            "tanh_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 44064,
+          "ok": true
+        },
+        "Tile": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Tile"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "reps",
+            "tile_0",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 26856,
+          "ok": true
+        },
+        "TopK": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "TopK"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "topk_0",
+            "topk_0/k",
+            "values/sink",
+            "x"
+          ],
+          "blob_bytes": 93000,
+          "ok": true
+        },
+        "Transpose": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Transpose"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "transpose_0",
+            "transpose_0/order",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 27136,
+          "ok": true
+        },
+        "Trilu": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Trilu"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "trilu_0",
+            "trilu_0/mask",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 29280,
+          "ok": true
+        },
+        "Unsqueeze": {
+          "query_ok": true,
+          "compile_ok": true,
+          "ir_ops": [
+            "Unsqueeze"
+          ],
+          "n_layers": 4,
+          "layers": [
+            "unsqueeze_0",
+            "unsqueeze_0/axes",
+            "x",
+            "y/sink"
+          ],
+          "blob_bytes": 25712,
+          "ok": true
+        }
+      }
+    }
+  },
+  "op_set": [
+    "Abs",
+    "Add",
+    "ArgMax",
+    "AveragePool",
+    "BatchNormalization",
+    "Cast",
+    "Ceil",
+    "Clip",
+    "Concat",
+    "Conv",
+    "ConvTranspose",
+    "Div",
+    "Elu",
+    "Erf",
+    "Exp",
+    "Expand",
+    "Flatten",
+    "Floor",
+    "Gather",
+    "GatherElements",
+    "Gemm",
+    "GlobalAveragePool",
+    "GroupNormalization",
+    "HardSigmoid",
+    "HardSwish",
+    "Identity",
+    "InstanceNormalization",
+    "LayerNormalization",
+    "LeakyRelu",
+    "Log",
+    "LogSoftmax",
+    "MatMul",
+    "Max",
+    "MaxPool",
+    "Min",
+    "Mod",
+    "Mul",
+    "Neg",
+    "Pad",
+    "Pow",
+    "Reciprocal",
+    "ReduceL2",
+    "ReduceMax",
+    "ReduceMean",
+    "ReduceMin",
+    "ReduceProd",
+    "ReduceSum",
+    "Relu",
+    "Reshape",
+    "Resize",
+    "Round",
+    "ScatterND",
+    "Selu",
+    "Sigmoid",
+    "Silu",
+    "Slice",
+    "Softmax",
+    "Softplus",
+    "Softsign",
+    "Sqrt",
+    "Squeeze",
+    "Sub",
+    "Tanh",
+    "Tile",
+    "TopK",
+    "Transpose",
+    "Trilu",
+    "Unsqueeze"
+  ],
+  "updated": "2026-12-20T03:56:43",
+  "diffs_vs_3720": {
+    "3720->4000": {
+      "only_in_base": [],
+      "only_in_target": []
+    },
+    "3720->5010": {
+      "only_in_base": [],
+      "only_in_target": []
+    },
+    "3720->5020": {
+      "only_in_base": [],
+      "only_in_target": []
+    }
+  }
+}
