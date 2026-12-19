@@ -621,6 +621,36 @@ def _lower_permute(node, weights):
     return b.finish()
 
 
+@register("movedim.int", "movedim.intlist")
+def _lower_movedim(node, weights):
+    """X36：`torch.movedim`（单维与维度列表）统一折叠成一条 Transpose。
+
+    movedim 只是「把 source 维抽出、按 destination 位置插回」的置换；
+    负维按 rank 归一化，目的位置升序逐个插入即可还原 ATen 语义
+    （与 torch.movedim 对拍覆盖 2D–5D 的单/多维多目标组合）。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "movedim 输入")
+    nd = len(in_shape)
+    srcs = [d % nd for d in _dims(_arg(args, node.kwargs, 1, "source"), "movedim source")]
+    dsts = [d % nd for d in _dims(_arg(args, node.kwargs, 2, "destination"), "movedim destination")]
+    if len(srcs) != len(dsts):
+        raise LoweringUnsupported(f"movedim source/destination 长度不一致: {srcs} vs {dsts}")
+    if len(set(srcs)) != len(srcs) or len(set(dsts)) != len(dsts):
+        raise LoweringUnsupported(f"movedim 维度重复: {srcs} -> {dsts}")
+    perm = [d for d in range(nd) if d not in srcs]
+    for dst, src in sorted(zip(dsts, srcs)):
+        perm.insert(dst, src)
+    if perm == list(range(nd)):
+        _same_shape_copy(b, x)
+        return b.finish()
+    b.op("Transpose", [x], attrs={"perm": perm})
+    return b.finish()
+
+
 @register("numpy_T.default", "numpy_T")
 def _lower_numpy_t(node, weights):
     """`x.T`：dim >= 2 时等价于按维逆序的 permute（1D/0D 是恒等）。

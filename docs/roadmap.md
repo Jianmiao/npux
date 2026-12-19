@@ -2603,6 +2603,46 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X36（2026-12-19）SSM / 混合架构第二轮 9/9 全 NPU + movedim lowering
+
+**动机**：X35 后继续扫 transformers 5.5.4 的状态空间/混合架构。Bamba、FalconH1、
+NemotronH、OlmoHybrid 前端探查即 0 回退，需要编译+数值收口；纯 Mamba/FalconMamba
+默认 `use_associative_scan=True` 导出会留下 `torch.associative_scan(..., "generic")`
+展开的 functorch vmap 包装 `_add_batch_dim`/`_remove_batch_dim`（及 `movedim.int`），
+设置 `use_associative_scan=False` 走静态展开 sequential scan 后前端 0 回退。
+
+**前端改动（`npux/frontend/aten_lowering.py`）**：
+- 新增 `_lower_movedim`，注册 `movedim.int` / `movedim.intlist`：把 source 维抽出、
+  按 destination 位置升序插回构造 perm，折叠为单条 `Transpose`（identity 退化为
+  同形 `Reshape` copy），负维按 rank 归一化；注册表 356→**358** 键。
+
+**结果（`bench/x36_ssm_arch_sweep.py`，hidden=64、seq=8、f16）**：
+- Bamba：`bamba_attn_mamba` / `bamba_mamba_attn`（274 节点 / 354 ops，cos
+  0.9999988 / 0.9999969）、`bamba_mamba_only`（311 / 400，cos 0.9999970）
+- FalconH1：`falcon_h1`（432 / 554，cos 0.9999997，maxabs 2.96e-4）
+- NemotronH：`nemotron_mamba_attn`（214 / 290，cos 0.9999990）、
+  `nemotron_mamba_only`（297 / 380，cos 0.9999972）
+- OlmoHybrid：`olmo_hybrid_linear_full`（376 / 504，cos 0.9999877，maxabs 1.90e-3）
+- Mamba：`mamba_seq8`（132 / 198，cos 0.9999999，maxabs 1.60e-4）
+- FalconMamba：`falcon_mamba_seq8`（155 / 227，cos 0.9999998，maxabs 2.08e-4）
+
+**9/9 单段全 NPU 0 回退**，`compile_errors={}`，数据落盘
+`docs/x36_ssm_arch_sweep.json`。
+
+**边界记录**：OlmoHybrid 的 HF 架构校验要求 linear 与 full attention 混合，全 linear /
+全 full 配置构造期被拒；Mamba/FalconMamba 默认 associative_scan 的 functorch
+`_add_batch_dim`/`_remove_batch_dim` 未伪装成普通 ATen lowering，按配置
+`use_associative_scan=False` 覆盖；Mamba2Config/ZambaConfig 的 HF 配置校验错误未解。
+
+**验收**：`bench/x36_ssm_arch_sweep.py` **9/9**；`tests/test_xpu_x36_ssm_arch.py`
+13 项（9 个整模型 + movedim single/negative/intlist + 注册键）；全量 **482 passed**；
+`bench/selfcheck.py --full` ALL GREEN 3 项；注册表 356→**358** 键。
+报告 `docs/x36_ssm_arch_sweep_2026-12-19.md`。
+
+**遗留（X37 候选）**：GraniteMoeHybrid / GraniteMoe / GraniteMoeShared / JetMoe 旧式路由与
+动态分段；Gemma3n / LongcatFlash / NllbMoe 混合架构；Zamba v1 / Mamba2 的 HF 架构校验；
+topk 双输出合并 pass；qwen3_next seq32/64 VPUX 编译限制。
+
 ## X35（2026-12-19）Zamba2 混合架构全 NPU + cumsum 任意维 / concatenate 别名
 
 **动机**：X34 后继续扫混合架构；Zamba2 探查只剩 5 个回退节点——mamba 块对
