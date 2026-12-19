@@ -60,6 +60,7 @@ max tiles 编译）；因此 `compat` 预检只比对 `compiler` 与 `npu`，`t`
 | `npux/__init__.py` | 导出 `NpuTarget/list_targets/resolve_target/target_by_platform` |
 | `bench/n00_multi_target_compile.py`（新增） | 四目标 × 两图离线编译 + 兼容预检 + QueryNetwork，产出 `docs/n00_multi_target_compile.json` |
 | `bench/npu_target_probe.py`（新增） | 可单拷到云 AI PC 的标准库探针：枚举 Level Zero 驱动/扩展/设备属性、识别平台、探测 `ZE_extension_graph`、可选跑 npux Runtime/Compiler/最小图 |
+| `bench/npu_target_probe.ps1`（新增） | 无 Python 依赖的 Windows PowerShell 5.1 探针：P/Invoke `ze_loader.dll` 枚举驱动/扩展/设备 ID、检查 `ZE_extension_graph`、附带 Windows PnP 设备与驱动版本；本机 3720 实测通过 |
 | `tests/test_npu_targets.py`（新增） | 16 项：目标表/解析/环境覆盖/Compiler 设备描述/四目标离线编译与 compat/后端 meta 与缓存标签 |
 
 ## 关键发现与边界
