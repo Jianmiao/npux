@@ -898,7 +898,7 @@ def _lower_cat(node, weights):
 # 卷积 / 归一化 / 池化
 # ---------------------------------------------------------------------------
 
-@register("conv3d.default", "conv3d")
+@register("conv3d.default", "conv3d", "conv3d.padding")
 def _lower_conv3d(node, weights):
     """Conv3d：整块 patch 走 MatMul；通用形态按时间核切片拆成 kD 个 Conv2D 求和。
 
@@ -936,25 +936,35 @@ def _lower_conv3d(node, weights):
 
     stride = _triple(_arg(args, node.kwargs, 3, "stride", 1), "stride")
     padding_raw = _arg(args, node.kwargs, 4, "padding", 0)
-    if isinstance(padding_raw, str):
-        if padding_raw != "valid":
-            raise LoweringUnsupported(f"conv3d padding={padding_raw!r} 暂不支持")
-        pad = [0, 0, 0]
-    else:
-        pad = _triple(padding_raw, "padding", 0)
     dil = _triple(_arg(args, node.kwargs, 5, "dilation", 1), "dilation")
     groups = int(_arg(args, node.kwargs, 6, "groups", 1))
     kshape = [int(v) for v in w_shape[2:]]
     if groups < 1:
         raise LoweringUnsupported(f"conv3d groups 非法: {groups}")
-    if min(stride) <= 0 or min(dil) <= 0 or any(p < 0 for p in pad):
+    if isinstance(padding_raw, str):
+        if padding_raw == "valid":
+            pad_b = [0, 0, 0]
+            pad_e = [0, 0, 0]
+        elif padding_raw == "same":
+            if stride != [1, 1, 1]:
+                raise LoweringUnsupported(
+                    f"conv3d padding='same' 不支持 stride={stride}")
+            total = [dil[i] * (kshape[i] - 1) for i in range(3)]
+            pad_b = [t // 2 for t in total]
+            pad_e = [t - b for t, b in zip(total, pad_b)]
+        else:
+            raise LoweringUnsupported(f"conv3d padding={padding_raw!r} 暂不支持")
+    else:
+        pad_b = _triple(padding_raw, "padding", 0)
+        pad_e = list(pad_b)
+    if min(stride) <= 0 or min(dil) <= 0 or any(p < 0 for p in pad_b + pad_e):
         raise LoweringUnsupported(
-            f"conv3d 参数非法: stride={stride} pad={pad} dilation={dil}")
+            f"conv3d 参数非法: stride={stride} pad_b={pad_b} pad_e={pad_e} dilation={dil}")
 
     is_whole_patch = (
         groups == 1
         and kshape == [int(v) for v in in_shape[2:]] and stride == kshape
-        and not any(pad) and all(d == 1 for d in dil)
+        and not any(pad_b) and not any(pad_e) and all(d == 1 for d in dil)
     )
     if is_whole_patch:
         n = int(in_shape[0])
@@ -977,22 +987,25 @@ def _lower_conv3d(node, weights):
             raise LoweringUnsupported(
                 f"conv3d 分组通道不匹配: in={cin} weight={w_shape} groups={groups}")
         sd, sh, sw = stride
-        pd, ph, pw = pad
+        pbd, pbh, pbw = pad_b
+        ped, peh, pew = pad_e
         dd, dh, dw = dil
-        do = (din + 2 * pd - dd * (kd - 1) - 1) // sd + 1
-        ho = (hin + 2 * ph - dh * (kh - 1) - 1) // sh + 1
-        wo = (win + 2 * pw - dw * (kw - 1) - 1) // sw + 1
+        do = (din + pbd + ped - dd * (kd - 1) - 1) // sd + 1
+        ho = (hin + pbh + peh - dh * (kh - 1) - 1) // sh + 1
+        wo = (win + pbw + pew - dw * (kw - 1) - 1) // sw + 1
         if min(do, ho, wo) <= 0:
             raise LoweringUnsupported(
-                f"conv3d 输出尺寸非法: in={in_shape} w={w_shape} stride={stride} pad={pad} dil={dil}")
+                f"conv3d 输出尺寸非法: in={in_shape} w={w_shape} stride={stride} pad_b={pad_b} pad_e={pad_e} dil={dil}")
         out_shape = (n, cout, do, ho, wo)
         if tuple(int(v) for v in b.out_shape) != out_shape:
             raise LoweringUnsupported(
                 f"conv3d 导出形状 {tuple(b.out_shape)} 与推算 {out_shape} 不一致")
         cur = x
-        if any(pad):
-            dpad, hpad, wpad = din + 2 * pd, hin + 2 * ph, win + 2 * pw
-            pads = [0, 0, pd, ph, pw, 0, 0, pd, ph, pw]
+        if any(pad_b) or any(pad_e):
+            dpad = din + pbd + ped
+            hpad = hin + pbh + peh
+            wpad = win + pbw + pew
+            pads = [0, 0, pbd, pbh, pbw, 0, 0, ped, peh, pew]
             pc = b.const(np.asarray(pads, dtype=np.int64), "pads", dtype=np.int64)
             fc = b.const(0.0, "fill", dtype=np.float32)
             padded = b._tmp("pad")
@@ -1084,28 +1097,42 @@ def _lower_conv2d(node, weights):
     if len(w_shape) != 4:
         raise LoweringUnsupported(f"conv2d 权重不是 4D: {w_shape}")
     is_padding_overload = str(node.target).endswith("conv2d.padding")
-    if is_padding_overload:
-        # aten::conv2d.padding(input, weight, bias, stride=[1,1], padding="valid", dilation=1, groups=1)
-        stride = _pair(_arg(args, node.kwargs, 3, "stride", 1), "conv2d stride")
-        padding = _arg(args, node.kwargs, 4, "padding", "valid")
-        if isinstance(padding, str):
-            if padding == "valid":
-                pad = (0, 0)
-            else:
-                raise LoweringUnsupported(f"conv2d padding={padding!r} 暂不支持")
+    stride = _pair(_arg(args, node.kwargs, 3, "stride", 1), "conv2d stride")
+    padding = _arg(args, node.kwargs, 4, "padding", "valid" if is_padding_overload else 0)
+    dilation = _pair(_arg(args, node.kwargs, 5, "dilation", 1), "conv2d dilation")
+    groups = int(_arg(args, node.kwargs, 6, "groups", 1))
+    conv_x = x
+    if isinstance(padding, str):
+        if padding == "valid":
+            pad = (0, 0)
+        elif padding == "same":
+            if stride != [1, 1]:
+                raise LoweringUnsupported(
+                    f"conv2d padding='same' 不支持 stride={stride}")
+            in_shape = _arg_shape(x_val, "conv2d 输入")
+            if len(in_shape) != 4:
+                raise LoweringUnsupported(f"conv2d 输入不是 4D: {in_shape}")
+            kh, kw = int(w_shape[2]), int(w_shape[3])
+            tot_h = dilation[0] * (kh - 1)
+            tot_w = dilation[1] * (kw - 1)
+            pbh, pwh = tot_h // 2, tot_w // 2
+            peh, pew = tot_h - pbh, tot_w - pwh
+            if tot_h or tot_w:
+                n, c, h, w_in = (int(v) for v in in_shape)
+                pads = [0, 0, pbh, pwh, 0, 0, peh, pew]
+                pc = b.const(np.asarray(pads, dtype=np.int64), "cpads", dtype=np.int64)
+                fc = b.const(0.0, "cfill", dtype=np.float32)
+                padded = b._tmp("cpad")
+                b.op("Pad", [x, pc, fc], padded,
+                     attrs={"pads": pads, "mode": "constant", "value": 0.0},
+                     shape=(n, c, h + tot_h, w_in + tot_w))
+                conv_x = padded
+            pad = (0, 0)
         else:
-            pad = _pair(padding, "conv2d padding", 0)
-        dilation = _pair(_arg(args, node.kwargs, 5, "dilation", 1), "conv2d dilation")
-        groups = int(_arg(args, node.kwargs, 6, "groups", 1))
-    else:
-        stride = _pair(_arg(args, node.kwargs, 3, "stride", 1), "conv2d stride")
-        padding = _arg(args, node.kwargs, 4, "padding", 0)
-        if isinstance(padding, str):
             raise LoweringUnsupported(f"conv2d padding={padding!r} 暂不支持")
+    else:
         pad = _pair(padding, "conv2d padding", 0)
-        dilation = _pair(_arg(args, node.kwargs, 5, "dilation", 1), "conv2d dilation")
-        groups = int(_arg(args, node.kwargs, 6, "groups", 1))
-    inputs = [x, w.name]
+    inputs = [conv_x, w.name]
     bias = _arg(args, node.kwargs, 2, "bias")
     if bias is not None:
         bn = _tensor_node(bias, "conv2d bias")
@@ -1200,6 +1227,10 @@ def _lower_max_pool2d(node, weights):
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
     x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "max_pool2d 输入")
+    if len(in_shape) != 4:
+        raise LoweringUnsupported(f"max_pool2d 仅支持 4D 输入，收到 {in_shape}")
+    n, c, h, w = (int(v) for v in in_shape)
     kernel = _pair(_arg(args, node.kwargs, 1, "kernel_size"), "max_pool2d kernel")
     stride_arg = _arg(args, node.kwargs, 2, "stride")
     stride = kernel if stride_arg is None else _pair(stride_arg, "max_pool2d stride")
@@ -1207,26 +1238,67 @@ def _lower_max_pool2d(node, weights):
     pad = _pair(pad_arg, "max_pool2d padding", 0)
     dil = _pair(_arg(args, node.kwargs, 4, "dilation", 1), "max_pool2d dilation")
     ceil_mode = bool(_arg(args, node.kwargs, 5, "ceil_mode", False))
+    if min(kernel) <= 0 or min(stride) <= 0 or min(dil) <= 0 or any(p < 0 for p in pad):
+        raise LoweringUnsupported(
+            f"max_pool2d 参数非法: k={kernel} s={stride} p={pad} dil={dil}")
+    oh, ow = int(b.out_shape[2]), int(b.out_shape[3])
+    eff_h = dil[0] * (kernel[0] - 1) + 1
+    eff_w = dil[1] * (kernel[1] - 1) + 1
     if dil != [1, 1]:
-        raise LoweringUnsupported("max_pool2d 的 dilation 暂不展开")
+        # X56：膨胀窗口不能直接交给 vpux MaxPool（无 dilation 属性）。先显式 Pad
+        # （left/top=padding，right/bottom 吸收 ceil 尾垫，用 -30000 模拟 -inf），
+        # 再按每个核 tap 用常量 Gather 取采样网格，最后逐 tap Max。
+        if ceil_mode:
+            tail_h = max(0, (oh - 1) * stride[0] + eff_h - (h + 2 * pad[0]))
+            tail_w = max(0, (ow - 1) * stride[1] + eff_w - (w + 2 * pad[1]))
+        else:
+            formulas = [(h + 2 * pad[0] - eff_h) // stride[0] + 1,
+                        (w + 2 * pad[1] - eff_w) // stride[1] + 1]
+            if [oh, ow] != formulas:
+                raise LoweringUnsupported(
+                    f"max_pool2d 输出形状 {(oh, ow)} 与公式 {formulas} 不一致")
+            tail_h = tail_w = 0
+        hpad = h + 2 * pad[0] + tail_h
+        wpad = w + 2 * pad[1] + tail_w
+        cur = x
+        if any(pad) or tail_h or tail_w:
+            pads = [0, 0, pad[0], pad[1], 0, 0, pad[0] + tail_h, pad[1] + tail_w]
+            pc = b.const(np.asarray(pads, dtype=np.int64), "mp2_pads", dtype=np.int64)
+            fc = b.const(np.float32(-30000.0), "mp2_fill")
+            padded = b._tmp("mp2_pad")
+            b.op("Pad", [x, pc, fc], padded,
+                 attrs={"pads": pads, "mode": "constant", "value": -30000.0},
+                 shape=(n, c, hpad, wpad))
+            cur = padded
+        acc = None
+        for hi in range(kernel[0]):
+            h_idx = np.asarray([hi * dil[0] + t * stride[0] for t in range(oh)],
+                               dtype=np.int32)
+            hs = _gather_index(b, cur, 2, h_idx, "mp2_hg", shape=(n, c, oh, wpad))
+            for wi in range(kernel[1]):
+                w_idx = np.asarray([wi * dil[1] + t * stride[1] for t in range(ow)],
+                                   dtype=np.int32)
+                ws = _gather_index(b, hs, 3, w_idx, "mp2_wg", shape=(n, c, oh, ow))
+                if acc is None:
+                    acc = ws
+                else:
+                    nxt = b._tmp("mp2_tapmax")
+                    b.op("Max", [acc, ws], nxt, shape=(n, c, oh, ow))
+                    acc = nxt
+        b.op("Identity", [acc], output=node.name, shape=(n, c, oh, ow))
+        return b.finish()
     if ceil_mode:
         # X47：ceil_mode 的最后一窗会越出输入右侧/下侧（HGNetV2 stem MaxPool2d
         # kernel=2 stride=1 ceil_mode=True）。按目标 out_shape 反推尾部的显式 Pad
         # （常量 -30000 作 -inf 语义），再走普通 MaxPool，避免依赖 IR 的 ceil_mode 支持。
-        in_shape = _arg_shape(x_val, "max_pool2d 输入")
-        if len(in_shape) != 4:
-            raise LoweringUnsupported(f"max_pool2d 仅支持 4D 输入，收到 {in_shape}")
-        tail_h = max(0, (int(b.out_shape[2]) - 1) * stride[0] + kernel[0]
-                     - (int(in_shape[2]) + 2 * pad[0]))
-        tail_w = max(0, (int(b.out_shape[3]) - 1) * stride[1] + kernel[1]
-                     - (int(in_shape[3]) + 2 * pad[1]))
+        tail_h = max(0, (oh - 1) * stride[0] + kernel[0] - (h + 2 * pad[0]))
+        tail_w = max(0, (ow - 1) * stride[1] + kernel[1] - (w + 2 * pad[1]))
         if tail_h or tail_w:
             full = [0, 0, 0, 0, 0, 0, tail_h, tail_w]
             pc = b.const(np.asarray(full, dtype=np.int64), "mp_pads", dtype=np.int64)
             fc = b.const(np.asarray(-30000.0, dtype=np.float32), "mp_fill", dtype=np.float32)
             padded = b._tmp("mp_pad")
-            pshape = (int(in_shape[0]), int(in_shape[1]),
-                      int(in_shape[2]) + tail_h, int(in_shape[3]) + tail_w)
+            pshape = (n, c, h + tail_h, w + tail_w)
             b.op("Pad", [x, pc, fc], output=padded,
                  attrs={"pads": full, "mode": "constant", "value": -30000.0}, shape=pshape)
             x = padded
@@ -1241,10 +1313,10 @@ def _lower_max_pool2d(node, weights):
 
 @register("max_pool1d.default", "max_pool1d")
 def _lower_max_pool1d(node, weights):
-    """一维最大池化：Unsqueeze 成 [N,C,1,L] 复用 MaxPool(kernel=[1,k]) 再 Squeeze。
+    """一维最大池化：无 dilation 时 Unsqueeze 复用 MaxPool；膨胀窗口逐 tap Gather+Max。
 
     X43（Canine 的字符下采样 `MaxPool1d(kernel_size=downsampling_rate)`）。
-    只支持 3D 输入 [N,C,L]、无 dilation、ceil_mode=False。
+    X56 起支持 dilation>1（及膨胀路径的 ceil_mode）。
     """
     b = _Builder(node, weights)
     args = node.args
@@ -1265,10 +1337,48 @@ def _lower_max_pool1d(node, weights):
     dv = _arg(args, node.kwargs, 4, "dilation", 1)
     d = int(dv[0]) if isinstance(dv, (list, tuple)) else int(dv)
     ceil_mode = bool(_arg(args, node.kwargs, 5, "ceil_mode", False))
-    if d != 1 or ceil_mode:
-        raise LoweringUnsupported("max_pool1d 的 dilation/ceil_mode 暂不展开")
+    if k <= 0 or s <= 0 or p < 0 or d <= 0:
+        raise LoweringUnsupported(
+            f"max_pool1d 参数非法: k={k} s={s} p={p} d={d}")
     n, c, l = (int(v) for v in in_shape)
     out_l = int(b.out_shape[-1])
+    if d != 1:
+        # X56：膨胀窗口先显式 Pad（两端 p + ceil 尾垫，常量 -30000 作 -inf），
+        # 再逐核位置用常量 Gather 采样并 Max；避免 vpux MaxPool 无 dilation 支持。
+        eff = d * (k - 1) + 1
+        if ceil_mode:
+            tail = max(0, (out_l - 1) * s + eff - (l + 2 * p))
+        else:
+            formula = (l + 2 * p - eff) // s + 1
+            if out_l != formula:
+                raise LoweringUnsupported(
+                    f"max_pool1d 输出长度 {out_l} 与公式 {formula} 不一致")
+            tail = 0
+        lpad = l + 2 * p + tail
+        cur = x
+        if p or tail:
+            pads = [0, 0, p, 0, 0, p + tail]
+            pc = b.const(np.asarray(pads, dtype=np.int64), "mp1_pads", dtype=np.int64)
+            fc = b.const(np.float32(-30000.0), "mp1_fill")
+            padded = b._tmp("mp1_pad")
+            b.op("Pad", [x, pc, fc], padded,
+                 attrs={"pads": pads, "mode": "constant", "value": -30000.0},
+                 shape=(n, c, lpad))
+            cur = padded
+        acc = None
+        for ki in range(k):
+            idx = np.asarray([ki * d + t * s for t in range(out_l)], dtype=np.int32)
+            tap = _gather_index(b, cur, 2, idx, "mp1_tap", shape=(n, c, out_l))
+            if acc is None:
+                acc = tap
+            else:
+                nxt = b._tmp("mp1_tapmax")
+                b.op("Max", [acc, tap], nxt, shape=(n, c, out_l))
+                acc = nxt
+        b.op("Identity", [acc], output=node.name, shape=(n, c, out_l))
+        return b.finish()
+    if ceil_mode:
+        raise LoweringUnsupported("max_pool1d ceil_mode 仅支持 dilation>1 路径")
     xu = b._tmp("xu")
     b.op("Unsqueeze", [x], output=xu, attrs={"axes": [2]}, shape=(n, c, 1, l))
     yp = b._tmp("yp")
@@ -3108,49 +3218,125 @@ def _lower_conv_transpose2d(node, weights):
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "input")
     x = _operand(b, x_val, "x")
+    in_shape = _arg_shape(x_val, "conv_transpose2d 输入")
+    if len(in_shape) != 4:
+        raise LoweringUnsupported(f"conv_transpose2d 输入不是 4D: {in_shape}")
     w = _tensor_node(_arg(args, node.kwargs, 1, "weight"), "conv_transpose2d weight")
-    if w.name not in weights:
+    w_arr = _lifted_weight_array(w, weights)
+    if w_arr is None or w.name not in weights:
         raise LoweringUnsupported("conv_transpose2d 权重不是 lifted parameter/buffer")
     w_shape = _arg_shape(w, "conv_transpose2d weight")
-    if len(w_shape) != 4:
+    if w_arr.ndim != 4 or len(w_shape) != 4:
         raise LoweringUnsupported(f"conv_transpose2d 权重不是 4D: {w_shape}")
     stride = _pair(_arg(args, node.kwargs, 3, "stride", 1), "conv_transpose2d stride")
     pad = _pair(_arg(args, node.kwargs, 4, "padding", 0), "conv_transpose2d padding", 0)
     out_pad = _pair(_arg(args, node.kwargs, 5, "output_padding", 0), "output_padding", 0)
     groups = int(_arg(args, node.kwargs, 6, "groups", 1))
     dil = _pair(_arg(args, node.kwargs, 7, "dilation", 1), "conv_transpose2d dilation")
-    if dil != [1, 1]:
-        raise LoweringUnsupported("conv_transpose2d dilation != 1 暂不展开")
-    bias = _arg(args, node.kwargs, 2, "bias")
-    bias_name = None
-    if bias is not None:
-        bn = _tensor_node(bias, "conv_transpose2d bias")
-        if bn.name not in weights:
-            raise LoweringUnsupported("conv_transpose2d bias 不是 lifted parameter/buffer")
-        bias_name = bn.name
-    attrs = {
-        "strides": stride,
-        "pads_begin": pad,
-        "pads_end": pad,
-        "dilations": dil,
-        "group": groups,
-        "auto_pad": "explicit",
-    }
-    if out_pad != [0, 0]:
-        attrs["output_padding"] = out_pad
-    # X47：VCL 的 ConvolutionBackpropData 第 3 个输入端口是可选 output_shape（整型），
-    # 直接塞 f16 bias 会报 `output_shape element type should be integer`。bias 改走
-    # ConvTranspose → Reshape[1,C,1,1] → Expand → Add，与 torch ConvTranspose2d 等价。
+    if groups < 1 or min(stride) <= 0 or min(dil) <= 0 or any(p < 0 for p in pad + out_pad):
+        raise LoweringUnsupported(
+            f"conv_transpose2d 参数非法: s={stride} p={pad} op={out_pad} dil={dil} g={groups}")
+    n, cin, hin, win = (int(v) for v in in_shape)
+    cin_w, cout_g, kh, kw = (int(v) for v in w_arr.shape)
+    if cin != cin_w:
+        raise LoweringUnsupported(
+            f"conv_transpose2d 输入通道 {cin} 与权重 {cin_w} 不匹配")
+    if cin % groups != 0:
+        raise LoweringUnsupported(
+            f"conv_transpose2d 输入通道 {cin} 不能被 groups={groups} 整除")
+    cin_g = cin // groups
+    cout = cout_g * groups
+    oh = (hin - 1) * stride[0] - 2 * pad[0] + dil[0] * (kh - 1) + out_pad[0] + 1
+    ow = (win - 1) * stride[1] - 2 * pad[1] + dil[1] * (kw - 1) + out_pad[1] + 1
     out_shape = tuple(int(d) for d in b.out_shape)
-    if bias_name is None:
-        b.op("ConvTranspose", [x, w.name], attrs=attrs)
+    if out_shape != (n, cout, oh, ow):
+        raise LoweringUnsupported(
+            f"conv_transpose2d 导出形状 {out_shape} 与 {(n, cout, oh, ow)} 不一致")
+    bias = _arg(args, node.kwargs, 2, "bias")
+    if groups == 1 and dil == [1, 1]:
+        bias_name = None
+        if bias is not None:
+            bn = _tensor_node(bias, "conv_transpose2d bias")
+            if bn.name not in weights:
+                raise LoweringUnsupported("conv_transpose2d bias 不是 lifted parameter/buffer")
+            bias_name = bn.name
+        attrs = {
+            "strides": stride,
+            "pads_begin": pad,
+            "pads_end": pad,
+            "dilations": dil,
+            "group": groups,
+            "auto_pad": "explicit",
+        }
+        if out_pad != [0, 0]:
+            attrs["output_padding"] = out_pad
+        # X47：VCL 的 ConvolutionBackpropData 第 3 个输入端口是可选 output_shape（整型），
+        # 直接塞 f16 bias 会报 `output_shape element type should be integer`。bias 改走
+        # ConvTranspose → Reshape[1,C,1,1] → Expand → Add，与 torch ConvTranspose2d 等价。
+        if bias_name is None:
+            b.op("ConvTranspose", [x, w.name], attrs=attrs)
+            return b.finish()
+        conv_out = b._tmp("ct")
+        b.op("ConvTranspose", [x, w.name], output=conv_out, attrs=attrs, shape=out_shape)
+        out_c = int(out_shape[1])
+        br = _reshape_to(b, bias_name, (1, out_c, 1, 1), "bias")
+        be = _expand_to(b, br, (1, out_c, 1, 1), out_shape)
+        b.op("Add", [conv_out, be], output=node.name, shape=out_shape)
         return b.finish()
-    conv_out = b._tmp("ct")
-    b.op("ConvTranspose", [x, w.name], output=conv_out, attrs=attrs, shape=out_shape)
-    out_c = int(out_shape[1])
-    br = _reshape_to(b, bias_name, (1, out_c, 1, 1), "bias")
-    be = _expand_to(b, br, (1, out_c, 1, 1), out_shape)
-    b.op("Add", [conv_out, be], output=node.name, shape=out_shape)
+    # X56：VCL ConvTranspose group>1 会把输出通道压成 Cout/groups，故按组独立计算再
+    # Concat；dilation>1 用核零插值展开成有效核（与 X54 ConvTranspose1d 同一策略），
+    # 这样分组与膨胀可同时生效，底层始终是 group=1、dilation=1 的原生 ConvTranspose。
+    kh_eff = dil[0] * (kh - 1) + 1
+    kw_eff = dil[1] * (kw - 1) + 1
+    outs = []
+    for gi in range(groups):
+        if groups == 1:
+            xg = x
+        else:
+            xg = b._tmp("ct2_sl")
+            _add_slice_op(b, x, [gi * cin_g], [(gi + 1) * cin_g], [1], [1],
+                          output=xg, shape=(n, cin_g, hin, win))
+        wg = w_arr[gi * cin_g:(gi + 1) * cin_g] if groups > 1 else w_arr
+        if dil != [1, 1]:
+            wd = np.zeros((cin_g, cout_g, kh_eff, kw_eff), dtype=np.float32)
+            wd[:, :, ::dil[0], ::dil[1]] = wg
+            wg = wd
+        w2d = np.ascontiguousarray(wg.reshape(cin_g, cout_g, kh_eff, kw_eff), dtype=np.float32)
+        wn = b.const(w2d, f"ct2_w{gi}")
+        attrs = {
+            "strides": stride,
+            "pads_begin": pad,
+            "pads_end": pad,
+            "dilations": [1, 1],
+            "group": 1,
+            "auto_pad": "explicit",
+        }
+        if out_pad != [0, 0]:
+            attrs["output_padding"] = out_pad
+        og = b._tmp("ct2")
+        b.op("ConvTranspose", [xg, wn], og, attrs=attrs,
+             shape=(n, cout_g, oh, ow))
+        outs.append(og)
+    if len(outs) == 1:
+        cur = outs[0]
+    else:
+        cur = b._tmp("ct2_cat")
+        b.op("Concat", outs, cur, attrs={"axis": 1}, shape=out_shape)
+    if bias is not None:
+        if _is_node(bias):
+            b_arr = _lifted_weight_array(bias, weights)
+            if b_arr is None:
+                raise LoweringUnsupported("conv_transpose2d bias 不是 lifted parameter/buffer")
+        elif hasattr(bias, "detach"):
+            b_arr = bias.detach().cpu().numpy()
+        else:
+            b_arr = np.asarray(bias, dtype=np.float32)
+        bn = b.const(np.asarray(b_arr, dtype=np.float32).reshape(1, cout, 1, 1), "bias")
+        be = _expand_to(b, bn, (1, cout, 1, 1), out_shape)
+        summed = b._tmp("ct2b")
+        b.op("Add", [cur, be], summed, shape=out_shape)
+        cur = summed
+    b.op("Identity", [cur], output=node.name, shape=out_shape)
     return b.finish()
 
 
@@ -6304,13 +6490,15 @@ def _lower_weight_norm(node, weights):
     return b.finish()
 
 
-@register("conv1d.default", "conv1d")
+@register("conv1d.default", "conv1d", "conv1d.padding")
 def _lower_conv1d(node, weights):
     """conv1d = im2col + MatMul。
 
     不走 4D Conv：把 (N,C,L) 补成 (N,C,1,L) 交给 Conv 时，vpux 在 H=1 的
     布局上只算对 batch 0（实测 batch1 全错，误差 ~2.1）。改成 unfold 展开
     感受野再乘权重，全程只有 Pad/Unfold/Reshape/Permute/MatMul/Add。
+    X56 起支持字符串 padding（valid/same，same 允许偶有效核非对称补齐）、
+    任意 dilation，以及分组/深度卷积与这些形态组合。
     """
     b = _Builder(node, weights)
     args = node.args
@@ -6327,39 +6515,58 @@ def _lower_conv1d(node, weights):
     if w_arr.ndim != 3:
         raise LoweringUnsupported(f"conv1d 权重不是 3D: {w_arr.shape}")
     o_ch, c_in, k = (int(v) for v in w_arr.shape)
-    if c_in * int(_arg(args, node.kwargs, 6, "groups", 1)) != c:
-        raise LoweringUnsupported(f"conv1d groups 不匹配: C={c} weight={w_arr.shape}")
-
-    dil_v = _arg(args, node.kwargs, 5, "dilation", 1)
-    dil = int(dil_v[0]) if isinstance(dil_v, (list, tuple)) else int(dil_v)
-    if dil != 1:
-        raise LoweringUnsupported(f"conv1d dilation={dil} 暂不展开")
     st_v = _arg(args, node.kwargs, 3, "stride", 1)
     stride = int(st_v[0]) if isinstance(st_v, (list, tuple)) else int(st_v)
+    dil_v = _arg(args, node.kwargs, 5, "dilation", 1)
+    dil = int(dil_v[0]) if isinstance(dil_v, (list, tuple)) else int(dil_v)
     pad_v = _arg(args, node.kwargs, 4, "padding", 0)
-    pad = int(pad_v[0]) if isinstance(pad_v, (list, tuple)) else int(pad_v)
+    if isinstance(pad_v, str):
+        if pad_v == "valid":
+            pad_b = pad_e = 0
+        elif pad_v == "same":
+            if stride != 1:
+                raise LoweringUnsupported(f"conv1d padding='same' 不支持 stride={stride}")
+            total = dil * (k - 1)
+            pad_b = total // 2
+            pad_e = total - pad_b
+        else:
+            raise LoweringUnsupported(f"conv1d padding={pad_v!r} 暂不支持")
+    else:
+        p = int(pad_v[0]) if isinstance(pad_v, (list, tuple)) else int(pad_v)
+        pad_b = pad_e = p
     groups = int(_arg(args, node.kwargs, 6, "groups", 1))
+    if k <= 0 or stride <= 0 or dil <= 0 or pad_b < 0 or pad_e < 0:
+        raise LoweringUnsupported(
+            f"conv1d 参数非法: k={k} s={stride} d={dil} pad=({pad_b},{pad_e})")
+    if groups < 1 or c_in * groups != c:
+        raise LoweringUnsupported(f"conv1d groups 不匹配: C={c} weight={w_arr.shape}")
     depthwise = groups == c and c_in == 1 and o_ch == c
     grouped = groups != 1 and not depthwise
     if grouped:
-        if groups <= 0 or c % groups or o_ch % groups or c_in != c // groups:
+        if c % groups or o_ch % groups or c_in != c // groups:
             raise LoweringUnsupported(
                 f"conv1d 分组卷积仅支持均匀分组: C={c} out={o_ch} c_in={c_in} k={k} groups={groups}"
             )
 
     xin = x
-    if pad:
-        pc = b.const(np.asarray([0, 0, pad, 0, 0, pad], dtype=np.int64), "pads", dtype=np.int64)
+    if pad_b or pad_e:
+        pads = [0, 0, pad_b, 0, 0, pad_e]
+        pc = b.const(np.asarray(pads, dtype=np.int64), "pads", dtype=np.int64)
         fc = b.const(0.0, "fill", dtype=np.float32)
         padded = b._tmp("pad")
         b.op("Pad", [xin, pc, fc], padded,
-             attrs={"pads": [0, 0, pad, 0, 0, pad], "mode": "constant", "value": 0.0},
-             shape=(n, c, length + 2 * pad))
+             attrs={"pads": pads, "mode": "constant", "value": 0.0},
+             shape=(n, c, length + pad_b + pad_e))
         xin = padded
-    lp = length + 2 * pad
-    n_win = (lp - k) // stride + 1
+    lp = length + pad_b + pad_e
+    eff_k = dil * (k - 1) + 1
+    n_win = (lp - eff_k) // stride + 1
     if n_win <= 0:
-        raise LoweringUnsupported(f"conv1d 窗口算不出输出长度: L={lp} k={k} s={stride}")
+        raise LoweringUnsupported(
+            f"conv1d 窗口算不出输出长度: L={lp} k_eff={eff_k} s={stride}")
+    if tuple(int(v) for v in b.out_shape) != (n, o_ch, n_win):
+        raise LoweringUnsupported(
+            f"conv1d 导出形状 {tuple(b.out_shape)} 与 {(n, o_ch, n_win)} 不一致")
     if grouped and k == 1:
         # X42：SqueezeBERT 的分组 1x1 卷积（groups=4，weight [out, C/groups, 1]）。
         # 按组切输入通道 → 组内 MatMul → 沿输出通道 Concat，最后加 bias。
@@ -6409,7 +6616,7 @@ def _lower_conv1d(node, weights):
                                shape=(n, c_per, lp))
             parts = []
             for off in range(k):
-                sl = _add_slice_op(b, xs, [off], [off + n_win * stride], [2], [stride],
+                sl = _add_slice_op(b, xs, [off * dil], [off * dil + n_win * stride], [2], [stride],
                                    shape=(n, c_per, n_win))
                 u = b._tmp("gusq")
                 b.op("Unsqueeze", [sl], u, attrs={"axes": [-1]}, shape=(n, c_per, n_win, 1))
@@ -6448,7 +6655,7 @@ def _lower_conv1d(node, weights):
         acc = None
         for off in range(k):
             sl_shape = (n, c, n_win)
-            piece = _add_slice_op(b, xin, [off], [off + n_win * stride], [2], [stride],
+            piece = _add_slice_op(b, xin, [off * dil], [off * dil + n_win * stride], [2], [stride],
                                   shape=sl_shape)
             wc = b.const(np.asarray(w_arr[:, 0, off], dtype=np.float32).reshape(1, c, 1),
                          "dw", dtype=np.float32)
@@ -6478,7 +6685,7 @@ def _lower_conv1d(node, weights):
     pieces = []
     for off in range(k):
         sl_shape = (n, c, n_win)
-        piece = _add_slice_op(b, xin, [off], [off + n_win * stride], [2], [stride],
+        piece = _add_slice_op(b, xin, [off * dil], [off * dil + n_win * stride], [2], [stride],
                               shape=sl_shape)
         u = b._tmp("usq")
         b.op("Unsqueeze", [piece], u, attrs={"axes": [-1]}, shape=(n, c, n_win, 1))

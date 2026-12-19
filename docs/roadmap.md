@@ -3625,3 +3625,20 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 **边界**：index_add 非 dim 维需与 self 完全一致（PyTorch 语义）；scatter_add 源维 ≤256；scatter_reduce 源维 ≤128 且 index/src 同形；index_put 仍限 1D 张量索引、逐项 K≤64；masked_scatter 需图内掩码节点且输出浮点；index_copy K≤64；take 负索引仅单次 +N 归一。
 
 报告：`docs/x55_index_longtail_2026-12-20.md`。
+
+---
+
+## X56（2026-12-20）：卷积 / 池化长尾形态
+
+- 注册表新增 2 个 ATen 重载键（**446 → 448 键**）：`conv1d.padding`、`conv3d.padding`。
+- 扩展 6 个 lowering：
+  - `conv3d` / `conv2d`：字符串 `padding="same"`（`stride=1`，有效核跨度 `dilation*(k-1)+1`，左侧 `total//2`、右侧 `total-pad_b`，偶核非对称补齐与 PyTorch 对齐；`same` 走显式常量 Pad + 零 pad Conv），`"valid"` 归零；与 `groups>1` / `dilation>1` 组合可用；`conv2d` 分组继续使用原生 `Conv.group`；
+  - `conv1d`：支持字符串 padding、任意 `dilation>1`（有效核 `d*(k-1)+1`，im2col/分组/depthwise 的 Slice 起点改 `off*d`），并与 groups / depthwise 组合；
+  - `conv_transpose2d`：`groups>1` 按组单轴 Slice + `group=1` 原生 ConvTranspose + Concat（VCL group ConvTranspose 会把输出通道压成 Cout/groups）；`dilation>1` 用核零插值成 `[kh_eff,kw_eff]`；两者可同时生效；
+  - `max_pool1d` / `max_pool2d`：`dilation>1` 先显式 Pad（padding + ceil 尾垫，填充 `-30000` 作 -inf），再按核 tap 用常量 Gather 采网格逐 tap Max，1D 支持膨胀 + ceil，2D 支持不对称 padding/矩形核。
+- 新增 `tests/test_xpu_x56_conv_pool_longtail.py` **23 passed**：Conv3d same 3、Conv2d padding/groups 5、Conv1d padding/groups/dilation 5、ConvTranspose2d groups/dilation 3、MaxPool1d dilation 3、MaxPool2d dilation 3、混合链路 1；全部单段全 NPU 0 回退、`compile_errors={}`、cos ≥ 0.9999、相对误差 ≤ 3e-3。
+- 回归：X51/X52/X54 **43 passed**；X43/X46/X47 **30 passed**；全量 pytest **790 项收集，exit 0（1 skipped，0 failed）**。
+
+**边界**：`padding="same"` 仅合法于 `stride=1`（PyTorch 语义）；MaxPool 膨胀路径填充哨兵 `-30000.0`，2D 图规模随 `kH*kW` 个 tap 增长；Conv3d 整块 patch MatMul 快路径仍限 groups=1、零 pad、dilation=1、stride=kernel；其余动态输出形态（nonzero/unique/masked_select）仍留给 X57。
+
+报告：`docs/x56_conv_pool_longtail_2026-12-20.md`。
