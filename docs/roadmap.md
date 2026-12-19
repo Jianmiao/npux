@@ -20,6 +20,7 @@
 | S6 | LLM 支持 | ✅ 完成 | KV cache 增量解码 cos≥0.9999995；NPU decode 比全量重算快 1.28–2.01×，GPU 0.49–0.82×（见 S6 结论）；int8 权重 3.79× 压缩、cos 0.99998 |
 | S7 | GPU 算子替换为自研 | 🚧 Conv im2col + epilogue 融合 + fp16（8.83ms，0.190×）；GEMM fp16（FFN 0.55×） | 仍低于 0.90× 目标 |
 | N00 | 多目标平台适配（3720/4000/5010/5020） | 🟡 离线编译打通 | 4/4 目标 × 2 图兼容串/QueryNetwork 全通过；实机运行时 ABI 待云实例验证（`docs/n00_multi_target_2026-12-19.md`） |
+| X48 | torchvision 经典 / 现代视觉架构整模型扫描 | ✅ 完成 | **21/21 单段全 NPU 0 回退**（cos ≥ 0.9999990、rel ≤ 2.066e-3）；新增 `unflatten`/`swapaxes`/`zero` lowering、adaptive 上采样分箱、活视图 `zero_` 功能化；注册表 396 键（`docs/x48_torchvision_2026-12-19.md`） |
 
 ## S0 细分
 
@@ -2651,6 +2652,42 @@ compiler/runtime 探活通过。内核编译库实测已含 `NPU3720/4000/5010/5
 
 **验收**：`tests/test_npu_targets.py` 16 passed；全量 pytest **629 passed**（558.62s）；
 `bench/selfcheck.py --full` **ALL GREEN 3 项**（621.6s，单测 609.4s；见 `bench/selfcheck.json`）。
+
+## X48（2026-12-19）torchvision 经典 / 现代视觉架构 21/21 单段全 NPU
+
+**动机**：X17 只接了 torchvision ResNet18 / MobileNetV3-Small 两个示例；X44–X47 覆盖
+transformers 视觉 / 音频 / 视频架构后，本轮把真实第三方视觉模型扩到 torchvision
+21 个架构：经典 CNN、现代 CNN / 混合骨干、视觉 Transformer、稠密分割网络。统一小输入、
+f16、正常初始化的随机权重、seed=0。
+
+**修复（通用）**：
+- `unflatten.int` / `unflatten.default` → 按输出 shape 复用 Reshape lowering（ViT patch embedding）。
+- `swapaxes.default` / `swapaxes.int` → 复用 transpose lowering（MaxViT 窗口转置）。
+- `adaptive_avg_pool2d`：移除「输出大于输入」拒绝分支，改走逐箱 `Slice + ReduceMean`
+  精确 floor/ceil 分箱（AlexNet / VGG11-BN 小输入 6×6 / 7×7 分箱）。
+- 活视图 `zero_` 功能化：Swin V2 `clone(qkv_bias) → slice → zero_()` 的 `zero_` 无 FX
+  数据流消费者，原死代码清理会删掉它，导致 key bias 未清零（随机 bias 下 cos 0.99992、
+  rel 1.6%）。`_has_live_view_inplace_copy` 扩展到 `zero_` 触发 `run_decompositions`
+  转成 `slice_scatter + zero`，新增 `zero.default`/`zero` lowering（全零 Expand）。
+  修复后 Swin V2 cos 0.9999997、rel 6.59e-4。
+注册表 389→**396** 键。
+
+**结果（`bench/x48_torchvision_sweep.py`）21/21 单段全 NPU 0 回退**：
+AlexNet、VGG11-BN、DenseNet121、SqueezeNet1.0、ShuffleNetV2-x0.5、MNASNet0.5、
+EfficientNet-B0、EfficientNet-V2-S、RegNetY-400MF、ResNeXt50、WideResNet50-2、
+ConvNeXt-Tiny、GoogLeNet、Inception-v3、Swin-T、Swin-V2-T、ViT-B/16、MaxViT-T、
+LRASPP-MobileNetV3-Large、DeepLabV3-MobileNetV3-Large、FCN-ResNet50；
+最差 cos 0.9999990、最差 rel 2.066e-3，`compile_errors={}`。详细数据见
+`docs/x48_torchvision_2026-12-19.md`。
+
+**边界**：ViT / Swin / Swin-V2 / MaxViT 用小配置控制编译耗时；AlexNet / VGG 在 64×64
+小输入触发 6×6 / 7×7 上采样分箱，224 输入走 1×1 核 AveragePool；X4 原有负向样例
+`adaptive_avg_pool2d(2×4 → 7×7)` 已变全 NPU，改用 `torch.sort` 保持回退语义；
+Hiera / VideoMAE / ViViT 等旧边界保持。
+
+**验收**：`bench/x48_torchvision_sweep.py` **21/21**（`docs/x48_torchvision_sweep.json`）；
+`tests/test_xpu_x48_torchvision.py` 24 项；全量 **653 passed**（655.77s）；`bench/selfcheck.py --full`
+**ALL GREEN 3 项**（676.0s，单测 664.0s；见 `bench/selfcheck.json`）；注册表 **396** 键。报告 `docs/x48_torchvision_2026-12-19.md`。
 
 ## X47（2026-12-19）视觉骨干 / 深度 / 超分 / 视频编码器 12/12 单段全 NPU
 

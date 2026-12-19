@@ -319,14 +319,15 @@ def _has_view_inplace_copy(ep) -> bool:
 
 
 def _has_live_view_inplace_copy(ep) -> bool:
-    """视图 copy_ 的基张量是否被图内其它节点/用户输出读取（X37）。
+    """视图原地写的基张量是否被图内其它节点/用户输出读取（X37/X48）。
 
     RWKV 的 wkv CPU 回退实现先 ``output = zeros_like(key)``，再在 Python 循环里
     ``output[:, t] = ...``（导出为 select 视图上的 ``aten.copy_``），最后读基张量
-    ``output``。这种原地写没有 FX 数据流消费者，但它不是死写：不做功能化就会被
-    死代码清理整段误删（Rwkv 会静默丢掉整个 wkv 分支）。缓存写（如 Qwen3.5
-    full_attention 的 cache 更新）的基张量通常是 placeholder 且之后无人读取，
-    仍走原路径避免触发 VPUX 编译器问题。
+    ``output``；Swin V2 在 ``clone(param)`` 的 slice 视图上 ``zero_()`` 清空 key bias，
+    再读基张量 ``clone``。这种原地写没有 FX 数据流消费者，但它不是死写：不做功能化
+    就会被死代码清理静默删掉（RWKV 丢整个 wkv 分支、Swin V2 把未清零的 qkv bias
+    送进 linear）。缓存写（如 Qwen3.5 full_attention 的 cache 更新）的基张量通常是
+    placeholder 且之后无人读取，仍走原路径避免触发 VPUX 编译器问题。
     """
     view_targets = {
         "aten.select.int", "aten.select",
@@ -355,7 +356,8 @@ def _has_live_view_inplace_copy(ep) -> bool:
             consumers.setdefault(r.name, []).append(n)
     for n in ep.graph.nodes:
         if n.op != "call_function" or str(n.target) not in (
-            "aten.copy_.default", "aten.copy_"
+            "aten.copy_.default", "aten.copy_",
+            "aten.zero_.default", "aten.zero_",
         ):
             continue
         dest = n.args[0] if n.args else None
@@ -2017,7 +2019,8 @@ class TorchExportRunner:
         # 只在 GatedDeltaNet 图上做功能化：其他架构（如 Qwen3.5-MoE 的
         # full_attention 层）的 cache copy_ 是死写，功能化后反而改变图形态并
         # 触发 VPUX 编译器崩溃；保留这些图原有的死代码清理路径。
-        if (_has_gated_delta_module(module) or _has_live_view_inplace_copy(ep)) and _has_view_inplace_copy(ep):
+        if ((_has_gated_delta_module(module) and _has_view_inplace_copy(ep))
+                or _has_live_view_inplace_copy(ep)):
             try:
                 ep = ep.run_decompositions(decomp_table={})
             except Exception:

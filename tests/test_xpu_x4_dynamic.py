@@ -94,15 +94,14 @@ class _CumsumNet(nn.Module):
 
 
 class _UnsupportedNet(nn.Module):
-    """仍是已知回退：adaptive_avg_pool2d(7×7) 在 H/W 不整除时无法用单层 AvgPool 表达。"""
+    """仍是已知回退：sort.default 没有 NPU lowering（X48 前用的是 adaptive_avg_pool2d）。"""
 
     def __init__(self):
         super().__init__()
         self.fc = nn.Linear(8, 8)
 
     def forward(self, x):
-        h = self.fc(x).view(2, 1, 2, 4)
-        return torch.nn.functional.adaptive_avg_pool2d(h, (7, 7)).flatten(1)
+        return torch.sort(self.fc(x), dim=-1).values.flatten(1)
 
 
 class _InplaceNet(nn.Module):
@@ -308,23 +307,23 @@ def test_optional_input_fallback_and_unknown_op_fallback():
     finally:
         r_opt.close()
 
-    cum = _UnsupportedNet().eval()
-    r_cum = TorchExportRunner.from_module(
-        cum, (x,), backend=_npu_backend(), fallback_device="cpu"
+    srt = _UnsupportedNet().eval()
+    r_srt = TorchExportRunner.from_module(
+        srt, (x,), backend=_npu_backend(), fallback_device="cpu"
     )
     try:
-        r_cum.compile()
+        r_srt.compile()
         reasons = [
             why
-            for seg in r_cum.plan.segments
+            for seg in r_srt.plan.segments
             for why in seg.fallback_reasons.values()
         ]
         assert any(r.startswith("unsupported_lowering:") for r in reasons), reasons
         with torch.no_grad():
-            _close(r_cum.run(x), cum(x))
-        assert r_cum.summary()["fallback_nodes"] >= 1
+            _close(r_srt.run(x), srt(x))
+        assert r_srt.summary()["fallback_nodes"] >= 1
     finally:
-        r_cum.close()
+        r_srt.close()
 
 
 def test_inplace_alias_random_and_input_count_semantics():

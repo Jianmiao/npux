@@ -647,7 +647,8 @@ def _lower_softmax(node, weights):
 @register("view.default", "view", "_unsafe_view.default", "_unsafe_view",
           "reshape.default", "reshape",
           "reshape_as.default", "reshape_as",
-          "view_as.default", "view_as")
+          "view_as.default", "view_as",
+          "unflatten.int", "unflatten.default")
 def _lower_reshape(node, weights):
     b = _Builder(node, weights)
     x = _operand(b, _arg(node.args, node.kwargs, 0, "self"), "x")
@@ -708,7 +709,8 @@ def _lower_flatten(node, weights):
     return b.finish()
 
 
-@register("transpose.int", "transpose.dimname")
+@register("transpose.int", "transpose.dimname",
+          "swapaxes.default", "swapaxes.int", "swapaxes")
 def _lower_transpose(node, weights):
     b = _Builder(node, weights)
     args = node.args
@@ -2046,6 +2048,12 @@ def _lower_ones_like(node, weights):
     return _lower_like_fill(node, weights, 1.0)
 
 
+@register("zero.default", "zero")
+def _lower_zero(node, weights):
+    """aten.zero（功能化后的 zero_）：产出同 shape 的全零张量。"""
+    return _lower_like_fill(node, weights, 0.0)
+
+
 @register("full_like.default", "full_like")
 def _lower_full_like(node, weights):
     args = node.args
@@ -2886,7 +2894,9 @@ def _lower_adaptive_avg_pool2d(node, weights):
     所以不能一律用 AveragePool。三条路径：
     1) 1×1 → ``GlobalAveragePool``（最省）；
     2) H/oh、W/ow 整除 → ``AveragePool(kernel=H/oh, stride=H/oh)``，与 adaptive 完全等价；
-    3) 其余 → 逐箱 ``Slice + ReduceMean`` 再 ``Concat``（箱数个 Slice，图会大一点，但精确）。
+    3) 其余（含 oh>h / ow>w 的上采样分箱）→ 逐箱 ``Slice + ReduceMean`` 再
+       ``Concat``（箱数个 Slice，图会大一点，但严格按 torch 的 floor/ceil 分箱，
+       输出大于输入时同一输入像素会被多个箱重复采样，等价于 torch 行为）。
     """
     b = _Builder(node, weights)
     args = node.args
@@ -2900,8 +2910,6 @@ def _lower_adaptive_avg_pool2d(node, weights):
     oh, ow = int(size[0]), int(size[1])
     if oh <= 0 or ow <= 0:
         raise LoweringUnsupported(f"adaptive_avg_pool2d 输出尺寸非法: {size}")
-    if oh > h or ow > w:
-        raise LoweringUnsupported(f"adaptive_avg_pool2d 输出 {size} 大于输入 {(h, w)}")
     if oh == 1 and ow == 1:
         b.op("GlobalAveragePool", [x], attrs={"keep_dims": 1})
         return b.finish()

@@ -1,0 +1,681 @@
+{
+  "total": 21,
+  "passed": 21,
+  "rows": [
+    {
+      "name": "alexnet",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          22
+        ]
+      ],
+      "graph_ops": 101,
+      "ir_types": {
+        "Conv": 5,
+        "Relu": 7,
+        "MaxPool": 3,
+        "Slice": 36,
+        "ReduceMean": 36,
+        "Concat": 7,
+        "Mul": 1,
+        "Flatten": 1,
+        "Reshape": 2,
+        "Gemm": 3
+      },
+      "compile_errors": {},
+      "cos": 0.9999997213989485,
+      "maxabs": 0.9964599609375,
+      "rel": 0.0008795173310597833,
+      "compile_run_ms": 6394.4
+    },
+    {
+      "name": "vgg11_bn",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          38
+        ]
+      ],
+      "graph_ops": 144,
+      "ir_types": {
+        "Conv": 8,
+        "BatchNormalization": 8,
+        "Relu": 10,
+        "MaxPool": 5,
+        "Slice": 49,
+        "ReduceMean": 49,
+        "Concat": 8,
+        "Mul": 1,
+        "Flatten": 1,
+        "Gemm": 3,
+        "Reshape": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999996240126241,
+      "maxabs": 3.48388671875,
+      "rel": 0.0008481943683460281,
+      "compile_run_ms": 9277.1
+    },
+    {
+      "name": "densenet121",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          431
+        ]
+      ],
+      "graph_ops": 431,
+      "ir_types": {
+        "Conv": 120,
+        "BatchNormalization": 121,
+        "Relu": 121,
+        "MaxPool": 1,
+        "Reshape": 4,
+        "Concat": 58,
+        "AveragePool": 3,
+        "GlobalAveragePool": 1,
+        "Flatten": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999998431809703,
+      "maxabs": 0.0006247162818908691,
+      "rel": 0.00048711010277786143,
+      "compile_run_ms": 9825.0
+    },
+    {
+      "name": "squeezenet1_0",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          66
+        ]
+      ],
+      "graph_ops": 67,
+      "ir_types": {
+        "Conv": 26,
+        "Relu": 26,
+        "MaxPool": 3,
+        "Concat": 8,
+        "Pad": 1,
+        "Reshape": 1,
+        "GlobalAveragePool": 1,
+        "Flatten": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999999409642462,
+      "maxabs": 9.621679782867432e-05,
+      "rel": 0.00044831635234763076,
+      "compile_run_ms": 970.1
+    },
+    {
+      "name": "shufflenet_v2_x0_5",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          258
+        ]
+      ],
+      "graph_ops": 258,
+      "ir_types": {
+        "Conv": 56,
+        "BatchNormalization": 56,
+        "Relu": 37,
+        "MaxPool": 1,
+        "Concat": 16,
+        "Reshape": 48,
+        "Transpose": 16,
+        "Slice": 26,
+        "ReduceMean": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999998985421261,
+      "maxabs": 0.0002490729093551636,
+      "rel": 0.0005810705130023522,
+      "compile_run_ms": 3443.0
+    },
+    {
+      "name": "mnasnet0_5",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          152
+        ]
+      ],
+      "graph_ops": 152,
+      "ir_types": {
+        "Conv": 52,
+        "BatchNormalization": 52,
+        "Relu": 35,
+        "Add": 10,
+        "ReduceMean": 1,
+        "Reshape": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999998768321176,
+      "maxabs": 0.0003528594970703125,
+      "rel": 0.000668678726980283,
+      "compile_run_ms": 3078.6
+    },
+    {
+      "name": "efficientnet_b0",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          240
+        ]
+      ],
+      "graph_ops": 289,
+      "ir_types": {
+        "Conv": 81,
+        "BatchNormalization": 49,
+        "Sigmoid": 65,
+        "Mul": 65,
+        "GlobalAveragePool": 17,
+        "Add": 9,
+        "Flatten": 1,
+        "Reshape": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.999999881021585,
+      "maxabs": 0.00028765201568603516,
+      "rel": 0.0005993777202383998,
+      "compile_run_ms": 5151.6
+    },
+    {
+      "name": "efficientnet_v2_s",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          511
+        ]
+      ],
+      "graph_ops": 613,
+      "ir_types": {
+        "Conv": 170,
+        "BatchNormalization": 110,
+        "Sigmoid": 132,
+        "Mul": 132,
+        "Add": 35,
+        "GlobalAveragePool": 31,
+        "Flatten": 1,
+        "Reshape": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999997425889032,
+      "maxabs": 0.0009523630142211914,
+      "rel": 0.0007258038579804718,
+      "compile_run_ms": 11835.1
+    },
+    {
+      "name": "regnet_y_400mf",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          270
+        ]
+      ],
+      "graph_ops": 270,
+      "ir_types": {
+        "Conv": 85,
+        "BatchNormalization": 53,
+        "Relu": 65,
+        "GlobalAveragePool": 17,
+        "Sigmoid": 16,
+        "Mul": 16,
+        "Add": 16,
+        "Flatten": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999998849921794,
+      "maxabs": 0.0005391240119934082,
+      "rel": 0.0007065839326797764,
+      "compile_run_ms": 5592.9
+    },
+    {
+      "name": "resnext50_32x4d",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          175
+        ]
+      ],
+      "graph_ops": 175,
+      "ir_types": {
+        "Conv": 53,
+        "BatchNormalization": 53,
+        "Relu": 49,
+        "MaxPool": 1,
+        "Add": 16,
+        "GlobalAveragePool": 1,
+        "Flatten": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999997945820389,
+      "maxabs": 0.004861980676651001,
+      "rel": 0.0006504724137592261,
+      "compile_run_ms": 5442.1
+    },
+    {
+      "name": "wide_resnet50_2",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          175
+        ]
+      ],
+      "graph_ops": 175,
+      "ir_types": {
+        "Conv": 53,
+        "BatchNormalization": 53,
+        "Relu": 49,
+        "MaxPool": 1,
+        "Add": 16,
+        "GlobalAveragePool": 1,
+        "Flatten": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999996076225619,
+      "maxabs": 46.7177734375,
+      "rel": 0.0007238873660977092,
+      "compile_run_ms": 7279.1
+    },
+    {
+      "name": "convnext_tiny",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          184
+        ]
+      ],
+      "graph_ops": 256,
+      "ir_types": {
+        "Conv": 22,
+        "Transpose": 46,
+        "LayerNormalization": 23,
+        "Gemm": 37,
+        "Mul": 72,
+        "Erf": 18,
+        "Add": 36,
+        "GlobalAveragePool": 1,
+        "Flatten": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999991938974047,
+      "maxabs": 0.00696563720703125,
+      "rel": 0.0014343505753898118,
+      "compile_run_ms": 5353.7
+    },
+    {
+      "name": "googlenet",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          197
+        ]
+      ],
+      "graph_ops": 200,
+      "ir_types": {
+        "Conv": 57,
+        "BatchNormalization": 57,
+        "Relu": 57,
+        "Pad": 3,
+        "MaxPool": 13,
+        "Concat": 9,
+        "GlobalAveragePool": 1,
+        "Flatten": 1,
+        "Reshape": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999994582200242,
+      "maxabs": 0.001962006092071533,
+      "rel": 0.001558582768761185,
+      "compile_run_ms": 4005.8
+    },
+    {
+      "name": "inception_v3",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          314
+        ]
+      ],
+      "graph_ops": 314,
+      "ir_types": {
+        "Conv": 94,
+        "BatchNormalization": 94,
+        "Relu": 94,
+        "MaxPool": 4,
+        "AveragePool": 9,
+        "Concat": 15,
+        "GlobalAveragePool": 1,
+        "Reshape": 1,
+        "Flatten": 1,
+        "Gemm": 1
+      },
+      "compile_errors": {},
+      "cos": 0.999998953611845,
+      "maxabs": 0.004032135009765625,
+      "rel": 0.002066028496948998,
+      "compile_run_ms": 6708.9
+    },
+    {
+      "name": "swin_t",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          199
+        ]
+      ],
+      "graph_ops": 227,
+      "ir_types": {
+        "Conv": 1,
+        "Transpose": 26,
+        "LayerNormalization": 13,
+        "Gather": 4,
+        "Reshape": 47,
+        "Unsqueeze": 4,
+        "Pad": 7,
+        "Gemm": 20,
+        "Slice": 40,
+        "Squeeze": 12,
+        "Mul": 16,
+        "MatMul": 8,
+        "Add": 16,
+        "Softmax": 4,
+        "Erf": 4,
+        "Concat": 3,
+        "GlobalAveragePool": 1,
+        "Flatten": 1
+      },
+      "compile_errors": {},
+      "cos": 0.999999716418986,
+      "maxabs": 0.000986337661743164,
+      "rel": 0.0008831951468458703,
+      "compile_run_ms": 1831.5
+    },
+    {
+      "name": "swin_v2_t",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          265
+        ]
+      ],
+      "graph_ops": 305,
+      "ir_types": {
+        "Conv": 1,
+        "Transpose": 26,
+        "LayerNormalization": 13,
+        "Gemm": 28,
+        "Relu": 4,
+        "Reshape": 42,
+        "Gather": 4,
+        "Unsqueeze": 4,
+        "Sigmoid": 4,
+        "Mul": 28,
+        "Pad": 7,
+        "Slice": 44,
+        "Expand": 4,
+        "ScatterND": 4,
+        "Add": 20,
+        "Squeeze": 12,
+        "ReduceSum": 8,
+        "Sqrt": 8,
+        "Clip": 12,
+        "Div": 8,
+        "MatMul": 8,
+        "Exp": 4,
+        "Softmax": 4,
+        "Erf": 4,
+        "Concat": 3,
+        "GlobalAveragePool": 1
+      },
+      "compile_errors": {},
+      "cos": 0.999999728713086,
+      "maxabs": 0.0009375810623168945,
+      "rel": 0.0006590195264175916,
+      "compile_run_ms": 3816.4
+    },
+    {
+      "name": "vit_b_16",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          80
+        ]
+      ],
+      "graph_ops": 103,
+      "ir_types": {
+        "Conv": 1,
+        "Reshape": 28,
+        "Transpose": 17,
+        "Expand": 1,
+        "Concat": 1,
+        "Add": 7,
+        "LayerNormalization": 5,
+        "Gemm": 9,
+        "Unsqueeze": 2,
+        "Squeeze": 9,
+        "Slice": 7,
+        "MatMul": 4,
+        "Mul": 8,
+        "Softmax": 2,
+        "Erf": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999997550998988,
+      "maxabs": 0.00036613643169403076,
+      "rel": 0.0008660545528013064,
+      "compile_run_ms": 796.6
+    },
+    {
+      "name": "maxvit_t",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          202
+        ]
+      ],
+      "graph_ops": 268,
+      "ir_types": {
+        "Conv": 14,
+        "BatchNormalization": 7,
+        "Mul": 35,
+        "Erf": 9,
+        "Add": 23,
+        "AveragePool": 2,
+        "GlobalAveragePool": 3,
+        "Sigmoid": 4,
+        "Reshape": 74,
+        "Transpose": 36,
+        "LayerNormalization": 9,
+        "Gemm": 18,
+        "Slice": 12,
+        "MatMul": 8,
+        "Gather": 4,
+        "Unsqueeze": 4,
+        "Softmax": 4,
+        "Flatten": 1,
+        "Tanh": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999997349068559,
+      "maxabs": 6.761215627193451e-05,
+      "rel": 0.0005279899395799958,
+      "compile_run_ms": 2520.7
+    },
+    {
+      "name": "lraspp_mobilenet_v3_large",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          193
+        ]
+      ],
+      "graph_ops": 193,
+      "ir_types": {
+        "Conv": 66,
+        "BatchNormalization": 47,
+        "HardSwish": 20,
+        "Relu": 20,
+        "Add": 11,
+        "GlobalAveragePool": 9,
+        "HardSigmoid": 8,
+        "Mul": 9,
+        "Sigmoid": 1,
+        "Resize": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999998243770185,
+      "maxabs": 0.0002076178789138794,
+      "rel": 0.001279914898933297,
+      "compile_run_ms": 4524.8
+    },
+    {
+      "name": "deeplabv3_mobilenet_v3_large",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          208
+        ]
+      ],
+      "graph_ops": 208,
+      "ir_types": {
+        "Conv": 70,
+        "BatchNormalization": 53,
+        "HardSwish": 20,
+        "Relu": 26,
+        "Add": 10,
+        "GlobalAveragePool": 9,
+        "HardSigmoid": 8,
+        "Mul": 8,
+        "Resize": 2,
+        "Concat": 1,
+        "Reshape": 1
+      },
+      "compile_errors": {},
+      "cos": 0.9999998009607649,
+      "maxabs": 0.0007112622261047363,
+      "rel": 0.0014307429528146178,
+      "compile_run_ms": 4592.7
+    },
+    {
+      "name": "fcn_resnet50",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          178
+        ]
+      ],
+      "graph_ops": 178,
+      "ir_types": {
+        "Conv": 55,
+        "BatchNormalization": 54,
+        "Relu": 50,
+        "MaxPool": 1,
+        "Add": 16,
+        "Reshape": 1,
+        "Resize": 1
+      },
+      "compile_errors": {},
+      "cos": 0.99999960061688,
+      "maxabs": 1.1947021484375,
+      "rel": 0.001423916146222672,
+      "compile_run_ms": 6581.6
+    }
+  ]
+}
