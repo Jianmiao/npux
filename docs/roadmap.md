@@ -2603,6 +2603,50 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X41（2026-12-19）编码器-解码器（Seq2Seq）与遗留编码器 12/12 单段全 NPU
+
+**动机**：X40 后继续扩大整模型覆盖，本轮首次把完整 encoder+decoder（含交叉注意力）
+作为独立类别纳入扫描，并补测剩余遗留 encoder-only 架构。本轮无需新增 ATen
+lowering 或图改写，现有算子集合直接覆盖。
+
+**配置与结果（`bench/x41_seq2seq_legacy_sweep.py`，hidden/d_model=64、4 头、f16、weights `normal_(0, 0.05)`）**：
+
+- Seq2Seq（encoder seq=8、decoder seq=6、1 层）：
+  - `bart`：121 节点 / 172 ops，cos 0.9999999、maxabs 2.20e-4、rel 9.908e-4
+  - `marian`：113 / 164，0.9999999、1.72e-4、1.070e-3
+  - `mbart`：123 / 174，0.9999999、1.98e-4、5.703e-4
+  - `m2m100`：138 / 191，0.9999999、2.24e-4、8.993e-4
+  - `blenderbot`：115 / 166，0.9999999、1.71e-4、8.954e-4
+  - `pegasus`：115 / 166，0.9999999、1.71e-4、8.954e-4
+- 遗留编码器（seq=8、2 层）：
+  - `deberta_v1`：159 / 179，0.9999999、2.02e-4、8.944e-4
+  - `camembert`：69 / 108，0.9999999、1.71e-4、8.414e-4
+  - `flaubert`：107 / 135，0.9999999、3.02e-4、1.342e-3
+  - `xlm_roberta`：69 / 108，0.9999999、1.71e-4、8.414e-4
+  - `xlm_roberta_xl`：67 / 106，0.9999998、2.55e-4、9.638e-4
+  - `bert_generation`：57 / 87，0.9999999、1.91e-4、8.164e-4
+
+**12/12 单段全 NPU 0 回退**，`compile_errors={}`，数据落盘
+`docs/x41_seq2seq_legacy_sweep.json`；注册表保持 **362** 键。
+
+**边界记录**：
+- Marian 小配置需显式 `pad_token_id` / `eos_token_id` 在 vocab 内并设
+  `decoder_start_token_id=0` / `decoder_vocab_size=64`，否则
+  `AssertionError: Padding_idx must be within num_embeddings`；
+- T5 完整模型 1 层 encoder+decoder 前端 0 回退，但 VPUX 编译仍返回
+  `compile_errors[0]`（沿用 X20 的 T5 编译器限制记录）；
+- Funnel 可导出但 strict export 报 `PendingUnbackedSymbolNotFound`，strict=False
+  图节点带未绑定符号形状（`Max(0, Min(8, CeilToInt(...)))`）；
+- Tapas 由 `scatter_reduce` + `item()` 产生未绑定动态符号 `u0`，`gather` 形状
+  `[u0, 8//u0]`，切分报 `段 4 的输入 gather 没有 shape`；
+- Longformer 的 `is_global_attn = ...any().item()` 引入数据相关控制流，未纳入；
+- LongcatFlash/NllbMoe 动态 expert 循环、GraniteMoe*/JetMoe 旧式路由、
+  Reformer LSH、Nystromformer 仍留后续。
+
+**验收**：`bench/x41_seq2seq_legacy_sweep.py` **12/12**（`docs/x41_seq2seq_legacy_sweep.json`）；
+`tests/test_xpu_x41_seq2seq_legacy.py` 12 项；全量 **535 passed**；注册表保持 **362** 键。
+报告 `docs/x41_seq2seq_legacy_sweep_2026-12-19.md`。
+
 ## X40（2026-12-19）编码器 / 遗留架构 6/6 单段全 NPU（Reformer、RoFormer、DeBERTa-v2、MPNet、RoBERTa-PreLayerNorm、ELECTRA）
 
 **动机**：X39 后继续清理 transformers 5.5.4 的编码器与遗留架构。统一配置
