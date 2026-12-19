@@ -3604,3 +3604,24 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 **边界**：conv3d 字符串 `padding="same"`；ConvTranspose3d `pad_conv>=0` 与 `output_padding<=stride-1`；MaxPool3d 核体积 >125；max_pool2d dilation 仍回退；nonzero/unique 动态输出 shape 未下沉。
 
 报告：`docs/x54_group_dilation_2026-12-19.md`。
+
+---
+
+## X55（2026-12-20）：索引 / scatter 长尾 + 真实 MoE 整层回归
+
+- 新增 12 个注册键（**434 → 446 键**）：
+  - `index_fill.int_Scalar` / `index_fill_.int_Scalar`、`index_fill.int_Tensor` / `index_fill_.int_Tensor`：1D index 沿 dim 构造 `W[D,K]` one-hot → `W @ ones(K,1)` 取并集掩码 → `self*(1-mask)+value*mask`；value 支持标量常量、0 维张量节点与 lifted 标量；
+  - `index_copy.default` / `index_copy_.default`：source 同 self（dim 维长度 K），逐 j 切片 + one-hot 掩码覆盖写，后写覆盖先写（K≤64）；
+  - `take.default` / `take`：展平 self 后 Gather(axis=0)，负索引 `idx+(idx<0)*N` 归一、clip 到 `[0,N-1]` 再 Cast i32；
+  - `scatter_reduce.two` / `scatter_reduce_.two`、`scatter_reduce.default` / `scatter_reduce_.default`：支持 `sum`/`mean`/`amax`/`amin`/`prod` 与 `include_self=True/False`，逐 j one-hot 掩码并处理未命中位置保留 self（源维 ≤128）。
+- 既有 lowering 长尾扩展：
+  - `scatter_add`：源维上限 64→256，按 64 一块顺序累加；
+  - `index_put`：多索引 values 首维 K、尾维右对齐广播（`[K,3]`/`[K,1]`/`[K,1,2]` 等），Reshape→Expand 到完整 self 后逐 k 掩码；
+  - `masked_scatter`：按 256 一块做上三角常矩阵 MatMul 前缀和，块间用上一块最后 inclusive cumsum 做偏移，最后 Concat；支持任意静态 N。
+- 新增 `tests/test_xpu_x55_index_longtail.py` **23 passed**（index_add K=128 1、index_put 多索引广播 3、masked_scatter N=1200 1、scatter_add 源维 72 1、scatter_reduce 11、index_fill 2、index_copy 3、take 1）；全部单段全 NPU 0 回退、`compile_errors={}`、cos ≥ 0.9999、相对误差 ≤ 3e-3。
+- 真实 MoE 回归：`test_xpu_x29_moe_sparse.py` + `x30` + `x31` **33 passed**（含 23 个 transformers 真实 MoE 稀疏层架构整层端到端，全部单段全 NPU 0 回退）。
+- X53 回归 15 + X55 23 共 **38 passed**；全量 pytest **767 项收集，exit 0（1 skipped，0 failed）**。
+
+**边界**：index_add 非 dim 维需与 self 完全一致（PyTorch 语义）；scatter_add 源维 ≤256；scatter_reduce 源维 ≤128 且 index/src 同形；index_put 仍限 1D 张量索引、逐项 K≤64；masked_scatter 需图内掩码节点且输出浮点；index_copy K≤64；take 负索引仅单次 +N 归一。
+
+报告：`docs/x55_index_longtail_2026-12-20.md`。

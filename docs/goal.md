@@ -10,10 +10,10 @@
 
 ## 二、当前验收口径
 
-| 维度 | 当前口径 | 现状（2026-12-19） |
+| 维度 | 当前口径 | 现状（2026-12-20） |
 |---|---|---|
-| 算子与整模型覆盖 | PyTorch `torch.export` / ATen → 自研 IR → VCL blob；整模型单段全 NPU、0 回退，数值 cos ≥ 0.999、maxabs/rel 记录在报告 | X54 已完成：ATen lowering 注册表 **434 键**；X44–X49 共 83 个视觉/音频/OCR/文档模型 + X50 MobileViTV2 + X51 VideoMAE / Vivit 微型 + X52 微型 3D U-Net + X53 索引/scatter 算子组 + X54 分组 3D 卷积/转置卷积与 MaxPool3d 膨胀（逐阶段见下表） |
-| 回归门禁 | `pytest tests` 全量通过；`bench/selfcheck.py --full` 三项全部通过 | **744 项收集：0 failed（1 skipped）**；最近一次 `selfcheck --full` ALL GREEN 3 项（X49 时 742.3s；X50–X54 后待重跑） |
+| 算子与整模型覆盖 | PyTorch `torch.export` / ATen → 自研 IR → VCL blob；整模型单段全 NPU、0 回退，数值 cos ≥ 0.999、maxabs/rel 记录在报告 | X55 已完成：ATen lowering 注册表 **446 键**；X44–X49 共 83 个视觉/音频/OCR/文档模型 + X50 MobileViTV2 + X51 VideoMAE / Vivit 微型 + X52 微型 3D U-Net + X53 索引/scatter 算子组 + X54 分组 3D 卷积/转置卷积与 MaxPool3d 膨胀 + X55 索引/scatter 长尾与 23 个真实 MoE 架构回归（逐阶段见下表） |
+| 回归门禁 | `pytest tests` 全量通过；`bench/selfcheck.py --full` 三项全部通过 | **767 项收集：0 failed（1 skipped）**；最近一次 `selfcheck --full` ALL GREEN 3 项（X49 时 742.3s；X50–X55 后待重跑） |
 | 多目标平台 | 目标表 3720/4000/5010/5020；离线编译 blob 兼容串与错平台拦截 | N00 离线编译 **4/4 目标 × 2 图通过**；N01 收到 B390（HONOR XWC-P）探针：NPU `0xB03E` 正确映射 5010、驱动 32.0.100.5540、带 `ZE_extension_graph` 1.1–1.3；运行时 ABI 待回传 `b390_runtime_smoke.exe` 冒烟结果验证 |
 | 性能与集成 | 五模型历史基准、X6 CPU/XPU 矩阵、SDXL 1080×1920 NPU+XPU 并行 | X6 矩阵 16/16 全绿；SDXL 并行路径保留；历史五模型计算覆盖 100%（ONNX 清理前口径） |
 
@@ -25,9 +25,10 @@
 4. 失败就回滚并记录「为什么不行」，然后进入下一项。
 5. 每次改动后必跑 `pytest tests -q` 与至少一个整图对拍；发版前跑 `bench/selfcheck.py --full`。
 
-## 四、进度锚点（2026-12-19）
+## 四、进度锚点（2026-12-20）
 
-- **当前阶段：X54 已完成** —— 分组卷积 / 转置卷积与 MaxPool3d 膨胀：`Conv3d groups>1` 直接把 `group` 透传给按时间核拆出的 2D Conv（整块 patch MatMul 快路径仍仅 groups=1）；`ConvTranspose1d` 支持 `groups>1 + dilation>1`（按组单轴 Slice + 每组 group=1 ConvTranspose + Concat，dilation 用核零插值展开为有效核宽）；`ConvTranspose3d groups>1` 权重按组重排 `[g,Cout/g,Cin/g,...] → [Cout,Cin/g,...]` 再翻转空间核走分组 2D Conv；`MaxPool3d` 支持任意三轴 dilation（时间轴核位置索引 `ki*dd+t*sd`，空间轴非 1 时按 tap 常量 Gather 采样再 Max，修复嵌套带步 Slice 的 `Max striding levels exceeded`）；注册表保持 434 键；`tests/test_xpu_x54_group_dilation.py` **13 passed**（全部单段全 NPU 0 回退），X51/X52 回归 30 passed；全量 pytest **744 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x54_group_dilation_2026-12-19.md`。
+- **当前阶段：X55 已完成** —— 索引 / scatter 长尾 + 真实 MoE 整层回归：新增 `index_fill`（4 键）、`index_copy`（2 键）、`take`（2 键）、`scatter_reduce`（`sum/mean/amax/amin/prod` + `include_self`，4 键），注册表 434→**446 键**；`scatter_add` 源维上限 64→256（64 一块累加）；`index_put` 多索引 values 支持 trailing 维右对齐广播；`masked_scatter` 改 256 一块前缀和 + 块间偏移，支持任意静态 N；`tests/test_xpu_x55_index_longtail.py` **23 passed**（全部单段全 NPU 0 回退），X53+X55 38 passed，`test_xpu_x29/x30/x31_moe_sparse.py` 回归 **33 passed**（含 23 个真实 HF MoE 架构整层端到端）；全量 pytest **767 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x55_index_longtail_2026-12-20.md`。
+- **X54 上一阶段** —— 分组卷积 / 转置卷积与 MaxPool3d 膨胀：`Conv3d groups>1` 直接把 `group` 透传给按时间核拆出的 2D Conv（整块 patch MatMul 快路径仍仅 groups=1）；`ConvTranspose1d` 支持 `groups>1 + dilation>1`（按组单轴 Slice + 每组 group=1 ConvTranspose + Concat，dilation 用核零插值展开为有效核宽）；`ConvTranspose3d groups>1` 权重按组重排 `[g,Cout/g,Cin/g,...] → [Cout,Cin/g,...]` 再翻转空间核走分组 2D Conv；`MaxPool3d` 支持任意三轴 dilation（时间轴核位置索引 `ki*dd+t*sd`，空间轴非 1 时按 tap 常量 Gather 采样再 Max，修复嵌套带步 Slice 的 `Max striding levels exceeded`）；注册表保持 434 键；`tests/test_xpu_x54_group_dilation.py` **13 passed**（全部单段全 NPU 0 回退），X51/X52 回归 30 passed；全量 pytest **744 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x54_group_dilation_2026-12-19.md`。
 - **X53 上一阶段** —— 长尾索引 / scatter 4 类通用 lowering（`index_add` / `scatter_add` / `index_put` / `masked_scatter`，含 in-place 别名共 8 键）；`index_add` 与 `index_put(accumulate=True)` 用数值 one-hot 矩阵 `W[N,K] @ src[K,R]` 一次 MatMul 求任意静态 K 的重复索引求和；`scatter_add` 逐源切片 one-hot 累加（源维 ≤ 64）；`index_put` 覆盖写/多索引逐项多维掩码（K ≤ 64）；`masked_scatter` 展平后前缀和 + `Gather`（N ≤ 1024，且 `_MASK_USERS` 纳入 `masked_scatter` 使上游比较节点数值掩码化）；注册表 426→**434 键**；`tests/test_xpu_x53_index_scatter.py` **15 passed**（全部 1 段全 NPU 0 回退）；全量 pytest **731 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x53_index_scatter_2026-12-19.md`；`nonzero` / `unique` 受动态输出 shape 限制仍保留回退。
 - **X52 上一阶段** —— 3D 池化（`max_pool3d` / `avg_pool3d` / `adaptive_avg_pool3d`）与 `conv_transpose1d` / `conv_transpose3d` 通用 lowering；3D 池化沿时间核折叠成 2D 池化（avg 支持 ceil_mode/count_include_pad/divisor_override），adaptive 非整除路径改平铺 Gather 规避 5D 多轴 Slice striding 限制；ConvTranspose3d 用零插值 + 翻转核 Conv3D 拆 2D 实现（groups=1，支持 dilation 与 output_padding≤stride-1）；注册表 415→**426 键**；`tests/test_xpu_x52_pool3d_convt.py` **24 passed**；微型 3D U-Net 5 节点 / 81 IR ops，**1 段全 NPU 0 回退**，cos 1.0000000000、maxabs 4.87e-5；全量 pytest **716 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x52_pool3d_convt_2026-12-19.md`；`conv3d groups>1` 与转置卷积 groups>1 仍待补。
 - **X51 上一阶段** —— 通用 Conv3d（按时间核拆 `kD` 个 2D Conv 求和，支持任意 kernel/stride/padding/dilation，`groups=1`；整块 patch 仍走 MatMul 快路径）；VideoMAE 微型（52 节点，输出 `[1,32,32]`，cos 0.99999986、maxabs 2.18e-3、rel 9.42e-4）与 Vivit 微型（71 节点，输出 `[1,33,32]`，cos 0.99999978、maxabs 3.20e-4、rel 8.15e-4）均 **1 段全 NPU 0 回退 0 编译错误**；注册表保持 415 键；`tests/test_xpu_x51_conv3d_video.py` 6 passed；全量 pytest **692 项收集，exit 0（1 skipped，0 failed）**；报告 `docs/x51_conv3d_video_2026-12-19.md`。
@@ -55,15 +56,16 @@
 | X52 | 3D 池化 + ConvTranspose1d/3d | max/avg/adaptive_avg_pool3d（ceil/count_include_pad/divisor_override）；ConvTranspose1d 复用原生层、ConvTranspose3d 零插值拆 2D Conv；微型 3D U-Net 单段全 NPU；注册表 426 键，全量 716 项 0 failed |
 | X53 | 长尾索引 / scatter | `index_add`（one-hot MatMul 任意 K）、`scatter_add`、`index_put`（覆盖/累加/多索引）、`masked_scatter`（cumsum+Gather）；15 项测试全 1 段全 NPU 0 回退；注册表 434 键，全量 731 项 0 failed |
 | X54 | 分组 3D 卷积 / 转置卷积 + 膨胀池化 | `Conv3d groups>1`、`ConvTranspose1d groups>1 + dilation>1`、`ConvTranspose3d groups>1`、`MaxPool3d` 任意三轴 dilation；13 项测试全 1 段全 NPU 0 回退；注册表保持 434 键，全量 744 项 0 failed |
+| X55 | 索引 / scatter 长尾 + 真实 MoE 回归 | 新增 `scatter_reduce`（sum/mean/amax/amin/prod）、`index_fill`、`index_copy`、`take`；`scatter_add` 源维 >64 分块、`index_put` 多索引 trailing 广播、`masked_scatter` N>1024 分块；注册表 434→446 键；23 项新测试 + 23 个真实 MoE 整层回归全通过；全量 767 项 0 failed |
 
 ## 五、推进队列
 
-1. **持续扩大通用算子与架构覆盖（默认主线）**：继续按架构族扫描真实模型整网（优先尚未覆盖的架构/配置与失败边界），把新的 lowering/IR pass 归入 `npux/frontend/aten_lowering.py`、`npux/ir/` 与通用脚本，保持「单段全 NPU、0 回退、数值对拍 + 测试」门禁。X54 后下一批优先：X55 真实 MoE 整层端到端回归 + 索引/scatter 长尾（`index_add` 非 dim 维广播、`scatter_add` 源维 >64、`index_put` 多索引 trailing 广播、`masked_scatter` N>1024 分块）；X56 卷积/池化长尾（`conv3d padding="same"`、`conv1d/2d` 分组与字符串 padding、`conv_transpose2d groups>1/dilation>1`、`max_pool1d/2d dilation>1`）；X57 非零/唯一/动态输出形态（`nonzero`/`unique`/`masked_select`/`bincount`/`histc`/`repeat_interleave` 静态化与回退诊断）；X58 注意力/Transformer 长尾（GQA kv 重复、SDPA 导出变体、RoPE/einsum 特殊形态、embedding_bag）；X59 归一化/激活/数学与量化长尾；X60 多目标 4000/5010/5020 运行时 ABI 适配与能力表重标定。
+1. **持续扩大通用算子与架构覆盖（默认主线）**：继续按架构族扫描真实模型整网（优先尚未覆盖的架构/配置与失败边界），把新的 lowering/IR pass 归入 `npux/frontend/aten_lowering.py`、`npux/ir/` 与通用脚本，保持「单段全 NPU、0 回退、数值对拍 + 测试」门禁。X55 后下一批优先：X56 卷积/池化长尾（`conv3d padding="same"`、`conv1d/2d` 分组与字符串 padding、`conv_transpose2d groups>1/dilation>1`、`max_pool1d/2d dilation>1`）；X57 非零/唯一/动态输出形态（`nonzero`/`unique`/`masked_select`/`bincount`/`histc`/`repeat_interleave` 静态化与回退诊断）；X58 注意力/Transformer 长尾（GQA kv 重复、SDPA 导出变体、RoPE/einsum 特殊形态、embedding_bag）；X59 归一化/激活/数学与量化长尾；X60 多目标 4000/5010/5020 运行时 ABI 适配与能力表重标定。
 2. **多目标平台实机复核（进行中）**：B390（Panther Lake 5010）已回传探针并确认设备号/驱动/扩展；等待朋友运行 `b390_runtime_smoke.exe`（`dist\b390_smoke_kit.zip`）回传 `smoke_out.txt`，据结果确认或适配 `ZE_extension_graph` DDI ABI，再做能力表重标定。
 3. **不做的事**：不恢复自研 OpenCL GPU 后端、离线 QDQ、ONNX 前端；不为单一模型写专用路径，算子保持通用；不为清理缓存删除月狐娘生图站 `web_queue` 目录。
 
 ## 六、参考入口
 
 - 实时支持范围与命令：`README.md`、`docs/usage.md`
-- 阶段详录：`docs/roadmap.md`、`docs/architecture.md`、各 `docs/x*_2026-12-*.md`（最新 `docs/x54_group_dilation_2026-12-19.md`）
+- 阶段详录：`docs/roadmap.md`、`docs/architecture.md`、各 `docs/x*_2026-12-*.md`（最新 `docs/x55_index_longtail_2026-12-20.md`）
 - 用户痛点：`docs/npu_user_painpoints.md`；泛化与清理记录：`docs/generalization_plan.md`、`docs/cleanup_*_2026-12-18.md`、`docs/n00_multi_target_2026-12-19.md`、`docs/n01_b390_probe_2026-12-19.md`

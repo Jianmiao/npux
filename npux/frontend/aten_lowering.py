@@ -4783,8 +4783,9 @@ def _lower_index_add(node, weights):
 def _lower_scatter_add(node, weights):
     """scatter_add(self, dim, index, src)：逐 j 取源切片 one-hot 累加。
 
-    要求 index/src 同形、非 dim 维与 self 一致、src 的 dim 维长度 ≤ 64；
+    要求 index/src 同形、非 dim 维与 self 一致、src 的 dim 维长度 ≤ 256；
     重复索引累加所有项，不覆盖（与 scatter 的覆盖语义区分）。
+    源维按 64 一块顺序累加，避免单次展开图过大。
     """
     b = _Builder(node, weights)
     args = node.args
@@ -4808,8 +4809,8 @@ def _lower_scatter_add(node, weights):
     s_len = int(idx_shape[dim])
     if s_len <= 0:
         raise LoweringUnsupported("scatter_add 的 src dim 为空")
-    if s_len > 64:
-        raise LoweringUnsupported(f"scatter_add src dim 长度 {s_len} > 64，暂不展开")
+    if s_len > 256:
+        raise LoweringUnsupported(f"scatter_add src dim 长度 {s_len} > 256，暂不展开")
     op_dt = "float32" if b.int_mode else b.out_dtype
     cur = _x53_float_operand(b, _operand(b, self_val, "self"), self_val,
                              self_shape, "sadd_xf")
@@ -4820,19 +4821,20 @@ def _lower_scatter_add(node, weights):
     sl_shape = list(idx_shape)
     sl_shape[dim] = 1
     sl_shape = tuple(sl_shape)
-    for j in range(s_len):
-        ij = b._tmp("sadd_ij")
-        _add_slice_op(b, idx_f, [j], [j + 1], [dim], [1], output=ij, shape=sl_shape)
-        sj = b._tmp("sadd_sj")
-        _add_slice_op(b, src_f, [j], [j + 1], [dim], [1], output=sj, shape=sl_shape)
-        mask = _x53_onehot_axis(b, ij, sl_shape, dim, int(self_shape[dim]),
-                                self_shape, op_dt, f"sadd{j}")
-        s_exp = _expand_to(b, sj, sl_shape, self_shape, op_dt, f"sadd{sj}")
-        term = b._tmp("sadd_term")
-        b.op("Mul", [s_exp, mask], term, shape=tuple(self_shape), dtype=op_dt)
-        nxt = b._tmp("sadd_nxt")
-        b.op("Add", [cur, term], nxt, shape=tuple(self_shape), dtype=op_dt)
-        cur = nxt
+    for c0 in range(0, s_len, 64):
+        for j in range(c0, min(c0 + 64, s_len)):
+            ij = b._tmp("sadd_ij")
+            _add_slice_op(b, idx_f, [j], [j + 1], [dim], [1], output=ij, shape=sl_shape)
+            sj = b._tmp("sadd_sj")
+            _add_slice_op(b, src_f, [j], [j + 1], [dim], [1], output=sj, shape=sl_shape)
+            mask = _x53_onehot_axis(b, ij, sl_shape, dim, int(self_shape[dim]),
+                                    self_shape, op_dt, f"sadd{j}")
+            s_exp = _expand_to(b, sj, sl_shape, self_shape, op_dt, f"sadd{sj}")
+            term = b._tmp("sadd_term")
+            b.op("Mul", [s_exp, mask], term, shape=tuple(self_shape), dtype=op_dt)
+            nxt = b._tmp("sadd_nxt")
+            b.op("Add", [cur, term], nxt, shape=tuple(self_shape), dtype=op_dt)
+            cur = nxt
     return _x53_finalize(b, cur, self_shape, "sadd")
 
 
@@ -4910,23 +4912,22 @@ def _lower_index_put(node, weights):
     for iv, sh in zip(indices, idx_shapes):
         x = _operand(b, iv, "index")
         idx_fs.append(_x53_float_operand(b, x, iv, sh, "iput_if"))
-    # values 切片形状：单索引时 values 可为 [K,*rest] 或 [K]；多索引时为 [K]
-    if naxes == 1:
-        if len(val_shape) == 1 and int(val_shape[0]) == k_len:
-            single_reshape_scalar = True
-        elif len(val_shape) == rank and int(val_shape[0]) == k_len:
-            for i in range(1, rank):
-                if int(val_shape[i]) not in (1, int(self_shape[i])):
-                    raise LoweringUnsupported("index_put values 非索引维与 self 不兼容")
-            single_reshape_scalar = False
-        else:
+    # values 形状：首维必须为 K；后续维数可少于 self 秩（尾维从 1 广播），
+    # 也支持单索引时 [K] 的形式（广播到全部非索引维）。
+    if len(val_shape) < 1 or int(val_shape[0]) != k_len:
+        raise LoweringUnsupported(
+            f"index_put values 形状 {val_shape} 与索引长度 K={k_len} 不匹配")
+    val_tail = tuple(int(d) for d in val_shape[1:])
+    self_tail = tuple(int(d) for d in self_shape[naxes:])
+    if len(val_tail) > len(self_tail):
+        raise LoweringUnsupported(
+            f"index_put values 尾维 {val_tail} 超过 self 尾维 {self_tail}")
+    # 右侧对齐广播：values 尾维逐个匹配 self 尾维（1 或相等）
+    for vd, sd in zip(val_tail, self_tail[len(self_tail) - len(val_tail):]):
+        if vd != 1 and vd != sd:
             raise LoweringUnsupported(
-                f"index_put values 形状 {val_shape} 与 self={self_shape} 不匹配")
-    else:
-        if tuple(val_shape) != (k_len,):
-            raise LoweringUnsupported(
-                f"index_put 多索引仅支持 values 形状 ({k_len},): {val_shape}")
-        single_reshape_scalar = True
+                f"index_put values 尾维 {val_tail} 不能广播到 self 尾维 {self_tail}")
+    single_reshape_scalar = (len(val_shape) == 1)
     for k in range(k_len):
         mask = None
         for ax in range(naxes):
@@ -4942,16 +4943,27 @@ def _lower_index_put(node, weights):
                 mm = b._tmp("iput_mul")
                 b.op("Mul", [mask, mk], mm, shape=tuple(self_shape), dtype=op_dt)
                 mask = mm
-        vtail = tuple(int(d) for d in (self_shape[1:] if single_reshape_scalar else val_shape[1:]))
-        vk = b._tmp("iput_vk")
-        _add_slice_op(b, val_x, [k], [k + 1], [0], [1], output=vk,
-                      shape=(1,) + vtail)
         if single_reshape_scalar:
+            vk = b._tmp("iput_vk")
+            _add_slice_op(b, val_x, [k], [k + 1], [0], [1], output=vk, shape=(1,))
             vk = _reshape_to(b, vk, (1,) * rank, "iput_vkr", dtype=op_dt)
             v_exp = _expand_to(b, vk, (1,) * rank, self_shape, op_dt, "iput_ve")
         else:
-            vk_sl_shape = (1,) + vtail
-            v_exp = _expand_to(b, vk, vk_sl_shape, self_shape, op_dt, "iput_ve")
+            vk_shape = (1,) + val_tail
+            vk = b._tmp("iput_vk")
+            _add_slice_op(b, val_x, [k], [k + 1], [0], [1], output=vk,
+                          shape=vk_shape)
+            # 把 values 切片形状 [1, *val_tail] 对齐到 self 的 [1]*naxes + self_tail，
+            # 再显式 Expand 到完整 self_shape。
+            pad = (1,) * (len(self_tail) - len(val_tail))
+            tail_full = pad + val_tail
+            aligned_shape = (1,) * naxes + tail_full
+            vk_al = vk
+            if aligned_shape != vk_shape:
+                vk_al = _reshape_to(b, vk, aligned_shape, "iput_var", dtype=op_dt)
+            target_shape = (1,) * naxes + self_tail
+            v_al = _expand_to(b, vk_al, aligned_shape, target_shape, op_dt, "iput_vae")
+            v_exp = _expand_to(b, v_al, target_shape, self_shape, op_dt, "iput_ve")
         term = b._tmp("iput_term")
         b.op("Mul", [v_exp, mask], term, shape=tuple(self_shape), dtype=op_dt)
         if accumulate:
@@ -4972,9 +4984,11 @@ def _lower_index_put(node, weights):
 def _lower_masked_scatter(node, weights):
     """masked_scatter(self, mask, source)：按行优先顺序把 source 填到 mask 处。
 
-    mask 与 self 同形（或可广播）；把两者展平后对 mask 做前缀和得到每个位置
-    1-based 序号，mask→rank-1 再 clip 到 [0, M-1]，Gather 从展平 source 取值；
-    out = self*(1-mask) + gathered*mask。要求 N≤1024（前缀和用 N×N 常矩阵）。
+    mask 与 self 同形（或可广播）；把两者展平后按 256 一块做 mask 前缀和，
+    块内用上三角常矩阵 MatMul 求 inclusive cumsum，块间用上一块累加总数做
+    偏移，得到全局 1-based 序号，再减 1 clip 到 [0,M-1] 后 Gather 展平 source；
+    out = self*(1-mask) + gathered*mask。支持任意静态 N（分段只让每块常矩阵
+    大小固定为 256×256）。
     """
     b = _Builder(node, weights)
     if b.int_mode:
@@ -4990,8 +5004,8 @@ def _lower_masked_scatter(node, weights):
     src_shape = _arg_shape(src_val, "masked_scatter source")
     n_elems = int(np.prod(self_shape))
     m_elems = int(np.prod(src_shape)) if src_shape else 1
-    if n_elems <= 0 or n_elems > 1024:
-        raise LoweringUnsupported(f"masked_scatter 展平长度 N={n_elems} 不在 (0,1024]")
+    if n_elems <= 0:
+        raise LoweringUnsupported("masked_scatter 展平长度 N 为空")
     if m_elems <= 0:
         raise LoweringUnsupported("masked_scatter source 为空")
     out_dt = b.out_dtype
@@ -5020,34 +5034,489 @@ def _lower_masked_scatter(node, weights):
     self_flat = _reshape_to(b, self_x, (n_elems,), "ms_self_flat", dtype=out_dt)
     m_flat = _reshape_to(b, m_exp, (n_elems,), "ms_m_flat", dtype=out_dt)
     src_flat = _reshape_to(b, src_x, (m_elems,), "ms_src_flat", dtype=out_dt)
-    # 前缀和：mask 的 inclusive cumsum
-    m2 = _reshape_to(b, m_flat, (1, n_elems), "ms_m2", dtype=out_dt)
-    tri_const = np.triu(np.ones((n_elems, n_elems), dtype=np.float32))
-    tri = b.const(tri_const, "ms_tri", dtype=np.float32)
-    cs2 = b._tmp("ms_cs2")
-    b.op("MatMul", [m2, tri], cs2, shape=(1, n_elems), dtype=out_dt)
-    cs = _reshape_to(b, cs2, (n_elems,), "ms_cs", dtype=out_dt)
     one = b.const(np.float32(1.0), "ms_one", dtype=np.float32)
-    rk = b._tmp("ms_rk")
-    b.op("Sub", [cs, one], rk, shape=(n_elems,), dtype=out_dt)
-    rk_clip = b._tmp("ms_rkc")
-    b.op("Clip", [rk], rk_clip, attrs={"min": 0.0, "max": float(m_elems - 1)},
-         shape=(n_elems,), dtype=out_dt)
-    rk_i = b._tmp("ms_rki")
-    b.op("Cast", [rk_clip], rk_i, attrs={"to": 6}, dtype="int32", shape=(n_elems,))
-    gathered = b._tmp("ms_gth")
-    b.op("Gather", [src_flat, rk_i], gathered, attrs={"axis": 0, "batch_dims": 0},
-         shape=(n_elems,), dtype=out_dt)
-    keep = b._tmp("ms_keep")
-    b.op("Sub", [one, m_flat], keep, shape=(n_elems,), dtype=out_dt)
-    o1 = b._tmp("ms_o1")
-    b.op("Mul", [self_flat, keep], o1, shape=(n_elems,), dtype=out_dt)
-    term = b._tmp("ms_term")
-    b.op("Mul", [gathered, m_flat], term, shape=(n_elems,), dtype=out_dt)
-    out = b._tmp("ms_out")
-    b.op("Add", [o1, term], out, shape=(n_elems,), dtype=out_dt)
+    chunks = []
+    offset = None
+    for ci, c0 in enumerate(range(0, n_elems, 256)):
+        c_len = min(256, n_elems - c0)
+        tag = f"ms{ci}"
+        sc = b._tmp(tag + "_self")
+        _add_slice_op(b, self_flat, [c0], [c0 + c_len], [0], [1], output=sc,
+                      shape=(c_len,))
+        mc = b._tmp(tag + "_m")
+        _add_slice_op(b, m_flat, [c0], [c0 + c_len], [0], [1], output=mc,
+                      shape=(c_len,))
+        # 块内前缀和：mask 的 inclusive cumsum（256×256 固定上三角矩阵）
+        m2 = _reshape_to(b, mc, (1, c_len), tag + "_m2", dtype=out_dt)
+        tri_const = np.triu(np.ones((c_len, c_len), dtype=np.float32))
+        tri = b.const(tri_const, tag + "_tri", dtype=np.float32)
+        cs2 = b._tmp(tag + "_cs2")
+        b.op("MatMul", [m2, tri], cs2, shape=(1, c_len), dtype=out_dt)
+        cs = _reshape_to(b, cs2, (c_len,), tag + "_cs", dtype=out_dt)
+        if offset is not None:
+            off_exp = _expand_to(b, offset, (1,), (c_len,), out_dt, tag + "_off")
+            cs_g = b._tmp(tag + "_csg")
+            b.op("Add", [cs, off_exp], cs_g, shape=(c_len,), dtype=out_dt)
+        else:
+            cs_g = cs
+        rk = b._tmp(tag + "_rk")
+        b.op("Sub", [cs_g, one], rk, shape=(c_len,), dtype=out_dt)
+        rk_clip = b._tmp(tag + "_rkc")
+        b.op("Clip", [rk], rk_clip, attrs={"min": 0.0, "max": float(m_elems - 1)},
+             shape=(c_len,), dtype=out_dt)
+        rk_i = b._tmp(tag + "_rki")
+        b.op("Cast", [rk_clip], rk_i, attrs={"to": 6}, dtype="int32",
+             shape=(c_len,))
+        gathered = b._tmp(tag + "_gth")
+        b.op("Gather", [src_flat, rk_i], gathered, attrs={"axis": 0, "batch_dims": 0},
+             shape=(c_len,), dtype=out_dt)
+        keep = b._tmp(tag + "_keep")
+        b.op("Sub", [one, mc], keep, shape=(c_len,), dtype=out_dt)
+        o1 = b._tmp(tag + "_o1")
+        b.op("Mul", [sc, keep], o1, shape=(c_len,), dtype=out_dt)
+        term = b._tmp(tag + "_term")
+        b.op("Mul", [gathered, mc], term, shape=(c_len,), dtype=out_dt)
+        oc = b._tmp(tag + "_out")
+        b.op("Add", [o1, term], oc, shape=(c_len,), dtype=out_dt)
+        chunks.append(oc)
+        # 下一块偏移 = 截至当前块的累计 mask 数（当前块最后一个 inclusive 前缀和）
+        offset = b._tmp(tag + "_offset")
+        _add_slice_op(b, cs_g, [c_len - 1], [c_len], [0], [1], output=offset,
+                      shape=(1,))
+    if len(chunks) == 1:
+        out = chunks[0]
+    else:
+        out = b._tmp("ms_out")
+        b.op("Concat", chunks, out, attrs={"axis": 0}, shape=(n_elems,),
+             dtype=out_dt)
     _reshape_to(b, out, self_shape, "ms_final", out=b.node_name, dtype=out_dt)
     return b.finish()
+
+
+def _x55_full_const(b: _Builder, value: float, shape, dtype: str, tag: str) -> str:
+    """X55：生成填满 shape 的标量常量（显式 Reshape + Expand，避免隐式广播）。"""
+    c = b.const(np.float32(value), tag, dtype=np.float32)
+    rshape = (1,) * len(shape)
+    r = _reshape_to(b, c, rshape, tag + "r", dtype=dtype)
+    return _expand_to(b, r, rshape, tuple(shape), dtype, tag + "e")
+
+
+def _x55_axis_mask(b: _Builder, idx_f: str, k_len: int, dim: int, dim_len: int,
+                   self_shape, dtype: str, tag: str) -> str:
+    """X55：1D 索引沿 dim 的 0/1 目标掩码（重复索引取并集）。"""
+    idx_row = _reshape_to(b, idx_f, (1, k_len), tag + "row", dtype=dtype)
+    w = _x53_onehot_axis(b, idx_row, (1, k_len), 0, dim_len, (dim_len, k_len),
+                         dtype, tag + "oh")
+    ones = b.const(np.ones((k_len, 1), dtype=np.float32), tag + "ones",
+                   dtype=np.float32)
+    s = b._tmp(tag + "sum")
+    b.op("MatMul", [w, ones], s, shape=(dim_len, 1), dtype=dtype)
+    cl = b._tmp(tag + "clip")
+    b.op("Clip", [s], cl, attrs={"min": 0.0, "max": 1.0},
+         shape=(dim_len, 1), dtype=dtype)
+    rshape = [1] * len(self_shape)
+    rshape[dim] = dim_len
+    row = _reshape_to(b, cl, tuple(rshape), tag + "rs", dtype=dtype)
+    return _expand_to(b, row, tuple(rshape), self_shape, dtype, tag + "exp")
+
+
+@register("index_fill_.int_Scalar", "index_fill.int_Scalar",
+          "index_fill_.int_Tensor", "index_fill.int_Tensor")
+def _lower_index_fill(node, weights):
+    """index_fill(self, dim, index[1D], value)：沿 dim 用 one-hot 掩码填充。"""
+    b = _Builder(node, weights)
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    dim = int(_arg(args, node.kwargs, 1, "dim"))
+    idx_val = _arg(args, node.kwargs, 2, "index")
+    val_val = _arg(args, node.kwargs, 3, "value")
+    self_shape = _arg_shape(self_val, "index_fill self")
+    if len(self_shape) == 0:
+        raise LoweringUnsupported("index_fill 不支持 0 维")
+    idx_shape = _arg_shape(idx_val, "index_fill index")
+    if len(idx_shape) != 1:
+        raise LoweringUnsupported(f"index_fill 仅支持 1D index: {idx_shape}")
+    k_len = int(idx_shape[0])
+    rank = len(self_shape)
+    dim %= rank
+    op_dt = "float32" if b.int_mode else b.out_dtype
+    self_x = _x53_float_operand(b, _operand(b, self_val, "self"), self_val,
+                                self_shape, "ifill_xf")
+    if k_len == 0:
+        return _x53_finalize(b, self_x, self_shape, "ifill")
+    # value：标量常量 / 图内 0 维标量节点 / lifted 标量参数
+    val_scalar = None
+    val_node = None
+    if _is_node(val_val):
+        vn = _lifted_weight_name(val_val, weights)
+        arr = weights.get(vn) if vn is not None else None
+        if arr is not None and arr.size == 1:
+            val_scalar = float(arr.reshape(-1)[0])
+        else:
+            vsh = _arg_shape(val_val, "index_fill value")
+            if (int(np.prod(vsh)) if vsh else 1) != 1:
+                raise LoweringUnsupported("index_fill 的 value 不是标量")
+            val_node = _x53_float_operand(b, _operand(b, val_val, "value"),
+                                          val_val, vsh, "ifill_vf")
+            v_r = _reshape_to(b, val_node, (1,) * rank, "ifill_vr", dtype=op_dt)
+            val_full = _expand_to(b, v_r, (1,) * rank, self_shape, op_dt, "ifill_ve")
+    else:
+        if not isinstance(val_val, (int, float, bool, np.number)):
+            raise LoweringUnsupported("index_fill 的 value 不是标量")
+        val_scalar = float(_safe_f16_scalar(val_val))
+    if val_scalar is not None:
+        val_full = _x55_full_const(b, val_scalar, self_shape, op_dt, "ifill_v")
+    idx_f = _x53_float_operand(b, _operand(b, idx_val, "index"), idx_val,
+                               idx_shape, "ifill_idxf")
+    mask = _x55_axis_mask(b, idx_f, k_len, dim, int(self_shape[dim]), self_shape,
+                          op_dt, "ifill")
+    one = _x55_full_const(b, 1.0, self_shape, op_dt, "ifill_one")
+    keep = b._tmp("ifill_keep")
+    b.op("Sub", [one, mask], keep, shape=tuple(self_shape), dtype=op_dt)
+    o1 = b._tmp("ifill_o1")
+    b.op("Mul", [self_x, keep], o1, shape=tuple(self_shape), dtype=op_dt)
+    term = b._tmp("ifill_term")
+    b.op("Mul", [val_full, mask], term, shape=tuple(self_shape), dtype=op_dt)
+    out = b._tmp("ifill_out")
+    b.op("Add", [o1, term], out, shape=tuple(self_shape), dtype=op_dt)
+    return _x53_finalize(b, out, self_shape, "ifill")
+
+
+@register("index_copy_.default", "index_copy.default")
+def _lower_index_copy(node, weights):
+    """index_copy(self, dim, index[1D], source)：沿 dim 逐位置覆盖写。
+
+    source 与 self 同秩，非 dim 维一致，dim 维长度等于 index 长度 K。
+    逐 j 取 source 的 dim 切片与 one-hot 掩码覆盖，后写覆盖先写；K≤64。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    dim = int(_arg(args, node.kwargs, 1, "dim"))
+    idx_val = _arg(args, node.kwargs, 2, "index")
+    src_val = _arg(args, node.kwargs, 3, "source")
+    self_shape = _arg_shape(self_val, "index_copy self")
+    if len(self_shape) == 0:
+        raise LoweringUnsupported("index_copy 不支持 0 维")
+    idx_shape = _arg_shape(idx_val, "index_copy index")
+    src_shape = _arg_shape(src_val, "index_copy source")
+    if len(idx_shape) != 1 or len(src_shape) != len(self_shape):
+        raise LoweringUnsupported(
+            f"index_copy 形状不支持: self={self_shape} index={idx_shape} source={src_shape}")
+    rank = len(self_shape)
+    dim %= rank
+    k_len = int(idx_shape[0])
+    if int(src_shape[dim]) != k_len:
+        raise LoweringUnsupported(
+            f"index_copy source dim={dim} 长度 {src_shape[dim]} != K={k_len}")
+    for i in range(rank):
+        if i != dim and int(src_shape[i]) != int(self_shape[i]):
+            raise LoweringUnsupported("index_copy source 非 dim 维与 self 不一致")
+    if k_len > 64:
+        raise LoweringUnsupported(f"index_copy K={k_len} > 64")
+    op_dt = "float32" if b.int_mode else b.out_dtype
+    cur = _x53_float_operand(b, _operand(b, self_val, "self"), self_val,
+                             self_shape, "icopy_xf")
+    if k_len == 0:
+        return _x53_finalize(b, cur, self_shape, "icopy")
+    idx_f = _x53_float_operand(b, _operand(b, idx_val, "index"), idx_val,
+                               idx_shape, "icopy_idxf")
+    src_f = _x53_float_operand(b, _operand(b, src_val, "source"), src_val,
+                               src_shape, "icopy_sf")
+    sl_shape = list(self_shape)
+    sl_shape[dim] = 1
+    sl_shape = tuple(sl_shape)
+    for j in range(k_len):
+        ij = b._tmp("icopy_ij")
+        _add_slice_op(b, idx_f, [j], [j + 1], [0], [1], output=ij, shape=(1,))
+        mask = _x53_onehot_axis(b, ij, (1,), dim, int(self_shape[dim]),
+                                self_shape, op_dt, f"icopy{j}")
+        sj = b._tmp("icopy_sj")
+        _add_slice_op(b, src_f, [j], [j + 1], [dim], [1], output=sj,
+                      shape=sl_shape)
+        s_exp = _expand_to(b, sj, sl_shape, self_shape, op_dt, f"icopy_s{j}")
+        one = _x55_full_const(b, 1.0, self_shape, op_dt, f"icopy_one{j}")
+        keep = b._tmp("icopy_keep")
+        b.op("Sub", [one, mask], keep, shape=tuple(self_shape), dtype=op_dt)
+        o1 = b._tmp("icopy_o1")
+        b.op("Mul", [cur, keep], o1, shape=tuple(self_shape), dtype=op_dt)
+        term = b._tmp("icopy_term")
+        b.op("Mul", [s_exp, mask], term, shape=tuple(self_shape), dtype=op_dt)
+        nxt = b._tmp("icopy_nxt")
+        b.op("Add", [o1, term], nxt, shape=tuple(self_shape), dtype=op_dt)
+        cur = nxt
+    return _x53_finalize(b, cur, self_shape, "icopy")
+
+
+@register("take.default", "take")
+def _lower_take(node, weights):
+    """torch.take(self, index)：展平 self 后按 index 形状 Gather，支持负索引。"""
+    b = _Builder(node, weights)
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    idx_val = _arg(args, node.kwargs, 1, "index")
+    self_shape = _arg_shape(self_val, "take self")
+    idx_shape = _arg_shape(idx_val, "take index")
+    n_elems = int(np.prod(self_shape)) if self_shape else 1
+    m_elems = int(np.prod(idx_shape)) if idx_shape else 1
+    if n_elems <= 0 or m_elems <= 0:
+        raise LoweringUnsupported(f"take 空输入: self={self_shape} index={idx_shape}")
+    op_dt = "float32" if b.int_mode else b.out_dtype
+    x = _x53_float_operand(b, _operand(b, self_val, "self"), self_val,
+                           self_shape, "take_xf")
+    x_flat = _reshape_to(b, x, (n_elems,), "take_xflat", dtype=op_dt)
+    idx_f = _x53_float_operand(b, _operand(b, idx_val, "index"), idx_val,
+                               idx_shape, "take_idxf")
+    # 负索引归一化：idx + (idx < 0) * N，再 clip 到 [0, N-1]
+    neg_one = b.const(np.float32(-1.0), "take_neg1", dtype=np.float32)
+    neg = b._tmp("take_neg")
+    b.op("Mul", [idx_f, neg_one], neg, shape=tuple(idx_shape), dtype=op_dt)
+    nmask = b._tmp("take_nmask")
+    b.op("Clip", [neg], nmask, attrs={"min": 0.0, "max": 1.0},
+         shape=tuple(idx_shape), dtype=op_dt)
+    n_c = b.const(np.float32(float(n_elems)), "take_n", dtype=np.float32)
+    add_n = b._tmp("take_addn")
+    b.op("Mul", [nmask, n_c], add_n, shape=tuple(idx_shape), dtype=op_dt)
+    norm = b._tmp("take_norm")
+    b.op("Add", [idx_f, add_n], norm, shape=tuple(idx_shape), dtype=op_dt)
+    norm_clip = b._tmp("take_nclip")
+    b.op("Clip", [norm], norm_clip, attrs={"min": 0.0, "max": float(n_elems - 1)},
+         shape=tuple(idx_shape), dtype=op_dt)
+    idx_i = b._tmp("take_i32")
+    b.op("Cast", [norm_clip], idx_i, attrs={"to": 6}, dtype="int32",
+         shape=tuple(idx_shape))
+    idx_flat = _reshape_to(b, idx_i, (m_elems,), "take_iflat", dtype="int32")
+    g = b._tmp("take_gth")
+    b.op("Gather", [x_flat, idx_flat], g, attrs={"axis": 0, "batch_dims": 0},
+         shape=(m_elems,), dtype=op_dt)
+    gr = _reshape_to(b, g, idx_shape, "take_out", dtype=op_dt)
+    return _x53_finalize(b, gr, idx_shape, "take")
+
+
+@register("scatter_reduce_.two", "scatter_reduce.two",
+          "scatter_reduce_.default", "scatter_reduce.default")
+def _lower_scatter_reduce(node, weights):
+    """scatter_reduce(self, dim, index, src, reduce, include_self=True)。
+
+    支持 sum / mean / amax / amin / prod；index/src 同形且非 scatter 维与 self
+    一致。逐源位置 j 构造 one-hot 掩码；include_self=False 时命中位置不参与
+    初始 self，未命中位置保留 self（与 PyTorch 语义一致）。源维长度 ≤128。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    self_val = _arg(args, node.kwargs, 0, "self")
+    dim = int(_arg(args, node.kwargs, 1, "dim"))
+    idx_val = _arg(args, node.kwargs, 2, "index")
+    src_val = _arg(args, node.kwargs, 3, "src")
+    reduce = str(_arg(args, node.kwargs, 4, "reduce"))
+    include_self = bool(_arg(args, node.kwargs, 5, "include_self", True))
+    if reduce not in ("sum", "mean", "amax", "amin", "prod"):
+        raise LoweringUnsupported(f"scatter_reduce reduce={reduce} 暂不支持")
+    self_shape = _arg_shape(self_val, "scatter_reduce self")
+    idx_shape = _arg_shape(idx_val, "scatter_reduce index")
+    src_shape = _arg_shape(src_val, "scatter_reduce src")
+    if len(self_shape) == 0 or len(idx_shape) != len(self_shape) or \
+            tuple(src_shape) != tuple(idx_shape):
+        raise LoweringUnsupported(
+            f"scatter_reduce 仅支持 index/src 同形且与 self 同秩: self={self_shape} "
+            f"index={idx_shape} src={src_shape}")
+    rank = len(self_shape)
+    dim %= rank
+    for i in range(rank):
+        if i != dim and int(idx_shape[i]) != int(self_shape[i]):
+            raise LoweringUnsupported("scatter_reduce 非 scatter 维与 self 不一致")
+    s_len = int(idx_shape[dim])
+    if s_len <= 0:
+        return _x53_finalize(b, _x53_float_operand(
+            b, _operand(b, self_val, "self"), self_val, self_shape, "sred_xf"),
+            self_shape, "sred")
+    if s_len > 128:
+        raise LoweringUnsupported(f"scatter_reduce 源维长度 {s_len} > 128")
+    op_dt = "float32" if b.int_mode else b.out_dtype
+    cur = _x53_float_operand(b, _operand(b, self_val, "self"), self_val,
+                             self_shape, "sred_xf")
+    idx_f = _x53_float_operand(b, _operand(b, idx_val, "index"), idx_val,
+                               idx_shape, "sred_idxf")
+    src_f = _x53_float_operand(b, _operand(b, src_val, "src"), src_val,
+                               src_shape, "sred_sf")
+    sl_shape = list(idx_shape)
+    sl_shape[dim] = 1
+    sl_shape = tuple(sl_shape)
+    one_full = _x55_full_const(b, 1.0, self_shape, op_dt, "sred_one")
+    acc_sum = None
+    cnt = None
+    hit = None
+    for j in range(s_len):
+        ij = b._tmp("sred_ij")
+        _add_slice_op(b, idx_f, [j], [j + 1], [dim], [1], output=ij, shape=sl_shape)
+        sj = b._tmp("sred_sj")
+        _add_slice_op(b, src_f, [j], [j + 1], [dim], [1], output=sj, shape=sl_shape)
+        mask = _x53_onehot_axis(b, ij, sl_shape, dim, int(self_shape[dim]),
+                                self_shape, op_dt, f"sred{j}")
+        s_exp = _expand_to(b, sj, sl_shape, self_shape, op_dt, f"sred_s{j}")
+        if reduce in ("sum", "mean"):
+            if acc_sum is None:
+                acc_sum = b._tmp("sred_term")
+                b.op("Mul", [s_exp, mask], acc_sum, shape=tuple(self_shape),
+                     dtype=op_dt)
+                cnt = mask
+            else:
+                term = b._tmp("sred_term")
+                b.op("Mul", [s_exp, mask], term, shape=tuple(self_shape), dtype=op_dt)
+                nacc = b._tmp("sred_acc")
+                b.op("Add", [acc_sum, term], nacc, shape=tuple(self_shape),
+                     dtype=op_dt)
+                acc_sum = nacc
+                ncnt = b._tmp("sred_cnt")
+                b.op("Add", [cnt, mask], ncnt, shape=tuple(self_shape), dtype=op_dt)
+                cnt = ncnt
+        elif reduce in ("amax", "amin"):
+            if include_self:
+                keep = b._tmp("sred_keep")
+                b.op("Sub", [one_full, mask], keep, shape=tuple(self_shape),
+                     dtype=op_dt)
+                c1 = b._tmp("sred_c1")
+                b.op("Mul", [cur, keep], c1, shape=tuple(self_shape), dtype=op_dt)
+                c2 = b._tmp("sred_c2")
+                b.op("Mul", [s_exp, mask], c2, shape=tuple(self_shape), dtype=op_dt)
+                cand = b._tmp("sred_cand")
+                b.op("Add", [c1, c2], cand, shape=tuple(self_shape), dtype=op_dt)
+                nxt = b._tmp("sred_red")
+                b.op("Max" if reduce == "amax" else "Min", [cur, cand], nxt,
+                     shape=tuple(self_shape), dtype=op_dt)
+                cur = nxt
+            else:
+                if hit is None:
+                    new = mask
+                else:
+                    k1 = b._tmp("sred_k1")
+                    b.op("Sub", [one_full, hit], k1, shape=tuple(self_shape),
+                         dtype=op_dt)
+                    new = b._tmp("sred_new")
+                    b.op("Mul", [mask, k1], new, shape=tuple(self_shape), dtype=op_dt)
+                # first = cur*(1-new) + src_exp*new（首次命中替换 self，不把 self 计进去）
+                fkeep = b._tmp("sred_fkeep")
+                b.op("Sub", [one_full, new], fkeep, shape=tuple(self_shape),
+                     dtype=op_dt)
+                f1 = b._tmp("sred_f1")
+                b.op("Mul", [cur, fkeep], f1, shape=tuple(self_shape), dtype=op_dt)
+                f2 = b._tmp("sred_f2")
+                b.op("Mul", [s_exp, new], f2, shape=tuple(self_shape), dtype=op_dt)
+                first = b._tmp("sred_first")
+                b.op("Add", [f1, f2], first, shape=tuple(self_shape), dtype=op_dt)
+                mkeep = b._tmp("sred_mkeep")
+                b.op("Sub", [one_full, mask], mkeep, shape=tuple(self_shape),
+                     dtype=op_dt)
+                c1 = b._tmp("sred_c1")
+                b.op("Mul", [first, mkeep], c1, shape=tuple(self_shape), dtype=op_dt)
+                c2 = b._tmp("sred_c2")
+                b.op("Mul", [s_exp, mask], c2, shape=tuple(self_shape), dtype=op_dt)
+                cand = b._tmp("sred_cand")
+                b.op("Add", [c1, c2], cand, shape=tuple(self_shape), dtype=op_dt)
+                nxt = b._tmp("sred_red")
+                b.op("Max" if reduce == "amax" else "Min", [first, cand], nxt,
+                     shape=tuple(self_shape), dtype=op_dt)
+                cur = nxt
+                if hit is None:
+                    hit = mask
+                else:
+                    hsum = b._tmp("sred_hsum")
+                    b.op("Add", [hit, mask], hsum, shape=tuple(self_shape),
+                         dtype=op_dt)
+                    hclip = b._tmp("sred_hclip")
+                    b.op("Clip", [hsum], hclip, attrs={"min": 0.0, "max": 1.0},
+                         shape=tuple(self_shape), dtype=op_dt)
+                    hit = hclip
+        else:  # prod
+            if include_self:
+                mkeep = b._tmp("sred_mkeep")
+                b.op("Sub", [one_full, mask], mkeep, shape=tuple(self_shape),
+                     dtype=op_dt)
+                c2 = b._tmp("sred_c2")
+                b.op("Mul", [s_exp, mask], c2, shape=tuple(self_shape), dtype=op_dt)
+                factor = b._tmp("sred_factor")
+                b.op("Add", [mkeep, c2], factor, shape=tuple(self_shape), dtype=op_dt)
+                if cur is None:
+                    cur = factor
+                else:
+                    nxt = b._tmp("sred_mul")
+                    b.op("Mul", [cur, factor], nxt, shape=tuple(self_shape),
+                         dtype=op_dt)
+                    cur = nxt
+            else:
+                if hit is None:
+                    new = mask
+                else:
+                    k1 = b._tmp("sred_k1")
+                    b.op("Sub", [one_full, hit], k1, shape=tuple(self_shape),
+                         dtype=op_dt)
+                    new = b._tmp("sred_new")
+                    b.op("Mul", [mask, k1], new, shape=tuple(self_shape), dtype=op_dt)
+                fkeep = b._tmp("sred_fkeep")
+                b.op("Sub", [one_full, new], fkeep, shape=tuple(self_shape),
+                     dtype=op_dt)
+                f1 = b._tmp("sred_f1")
+                b.op("Mul", [cur, fkeep], f1, shape=tuple(self_shape), dtype=op_dt)
+                f2 = b._tmp("sred_f2")
+                b.op("Mul", [s_exp, new], f2, shape=tuple(self_shape), dtype=op_dt)
+                first = b._tmp("sred_first")
+                b.op("Add", [f1, f2], first, shape=tuple(self_shape), dtype=op_dt)
+                apply = b._tmp("sred_apply")
+                b.op("Sub", [mask, new], apply, shape=tuple(self_shape), dtype=op_dt)
+                akeep = b._tmp("sred_akeep")
+                b.op("Sub", [one_full, apply], akeep, shape=tuple(self_shape),
+                     dtype=op_dt)
+                af = b._tmp("sred_af")
+                b.op("Mul", [s_exp, apply], af, shape=tuple(self_shape), dtype=op_dt)
+                factor = b._tmp("sred_factor")
+                b.op("Add", [akeep, af], factor, shape=tuple(self_shape), dtype=op_dt)
+                nxt = b._tmp("sred_mul")
+                b.op("Mul", [first, factor], nxt, shape=tuple(self_shape), dtype=op_dt)
+                cur = nxt
+                if hit is None:
+                    hit = mask
+                else:
+                    hsum = b._tmp("sred_hsum")
+                    b.op("Add", [hit, mask], hsum, shape=tuple(self_shape), dtype=op_dt)
+                    hclip = b._tmp("sred_hclip")
+                    b.op("Clip", [hsum], hclip, attrs={"min": 0.0, "max": 1.0},
+                         shape=tuple(self_shape), dtype=op_dt)
+                    hit = hclip
+    if reduce in ("sum", "mean"):
+        orig = _x53_float_operand(b, _operand(b, self_val, "self"), self_val,
+                                  self_shape, "sred_self")
+        if include_self:
+            num = b._tmp("sred_num")
+            b.op("Add", [orig, acc_sum], num, shape=tuple(self_shape), dtype=op_dt)
+            if reduce == "sum":
+                out = num
+            else:
+                den = b._tmp("sred_den")
+                b.op("Add", [one_full, cnt], den, shape=tuple(self_shape), dtype=op_dt)
+                out = b._tmp("sred_div")
+                b.op("Div", [num, den], out, shape=tuple(self_shape), dtype=op_dt)
+        else:
+            hclip = b._tmp("sred_hit")
+            b.op("Clip", [cnt], hclip, attrs={"min": 0.0, "max": 1.0},
+                 shape=tuple(self_shape), dtype=op_dt)
+            keep = b._tmp("sred_keep")
+            b.op("Sub", [one_full, hclip], keep, shape=tuple(self_shape), dtype=op_dt)
+            o1 = b._tmp("sred_o1")
+            b.op("Mul", [orig, keep], o1, shape=tuple(self_shape), dtype=op_dt)
+            if reduce == "sum":
+                contrib = acc_sum
+            else:
+                den = b._tmp("sred_den")
+                b.op("Clip", [cnt], den, attrs={"min": 1.0, "max": float(s_len)},
+                     shape=tuple(self_shape), dtype=op_dt)
+                contrib = b._tmp("sred_div")
+                b.op("Div", [acc_sum, den], contrib, shape=tuple(self_shape),
+                     dtype=op_dt)
+            out = b._tmp("sred_out")
+            b.op("Add", [o1, contrib], out, shape=tuple(self_shape), dtype=op_dt)
+    else:
+        out = cur
+    return _x53_finalize(b, out, self_shape, "sred")
 
 
 @register("masked_fill_.Scalar", "masked_fill_.Tensor", "masked_fill.Scalar", "masked_fill.Tensor")
