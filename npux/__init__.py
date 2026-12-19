@@ -7,10 +7,12 @@
 
 from .vcl import Compiler, CompilerInfo, TensorSpec, VclError
 from .zero import ArgInfo, Graph, Runtime, Tensor, ZeroError
+from .targets import NpuTarget, list_targets, resolve_target, target_by_platform
 
 __all__ = [
     "Compiler", "CompilerInfo", "TensorSpec", "VclError",
     "Runtime", "Graph", "Tensor", "ArgInfo", "ZeroError",
+    "NpuTarget", "list_targets", "resolve_target", "target_by_platform",
     "Engine", "load", "Model", "LoadError", "detect_format",
 ]
 __version__ = "0.7.0"

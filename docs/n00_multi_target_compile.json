@@ -1,0 +1,137 @@
+{
+  "title": "N00 多目标平台离线编译验收",
+  "time": "2026-12-19 15:23:24",
+  "local_devices": [
+    "0x7d55",
+    "0x7d1d"
+  ],
+  "resolved_target": "3720",
+  "targets": [
+    {
+      "platform": "3720",
+      "name": "Meteor Lake / Arrow Lake (NPU 3720)",
+      "device_id": "0x7d1d",
+      "tiles_requested": 2,
+      "graphs": {
+        "relu": {
+          "ok": true,
+          "blob_bytes": 25344,
+          "compat": "compiler=8.4;npu=3720;t=2;elf=1.2.0;mi=7.0.4",
+          "expected_prefix": "compiler=8.4;npu=3720;",
+          "compat_ok": true,
+          "wrong_target_rejected": true,
+          "query_layers": 3,
+          "query_error": null
+        },
+        "mlp": {
+          "ok": true,
+          "blob_bytes": 26880,
+          "compat": "compiler=8.4;npu=3720;t=2;elf=1.2.0;mi=7.0.4",
+          "expected_prefix": "compiler=8.4;npu=3720;",
+          "compat_ok": true,
+          "wrong_target_rejected": true,
+          "query_layers": 5,
+          "query_error": null
+        }
+      },
+      "compiler_version": "8.4",
+      "vcl_api": "7.10",
+      "ok": true
+    },
+    {
+      "platform": "4000",
+      "name": "Lunar Lake (NPU 4000)",
+      "device_id": "0x643e",
+      "tiles_requested": 6,
+      "graphs": {
+        "relu": {
+          "ok": true,
+          "blob_bytes": 34640,
+          "compat": "compiler=8.4;npu=4000;t=4;elf=1.2.2;mi=11.4.10",
+          "expected_prefix": "compiler=8.4;npu=4000;",
+          "compat_ok": true,
+          "wrong_target_rejected": true,
+          "query_layers": 3,
+          "query_error": null
+        },
+        "mlp": {
+          "ok": true,
+          "blob_bytes": 36408,
+          "compat": "compiler=8.4;npu=4000;t=4;elf=1.2.2;mi=11.4.10",
+          "expected_prefix": "compiler=8.4;npu=4000;",
+          "compat_ok": true,
+          "wrong_target_rejected": true,
+          "query_layers": 5,
+          "query_error": null
+        }
+      },
+      "compiler_version": "8.4",
+      "vcl_api": "7.10",
+      "ok": true
+    },
+    {
+      "platform": "5010",
+      "name": "Panther Lake (NPU 5010)",
+      "device_id": "0xb03e",
+      "tiles_requested": 3,
+      "graphs": {
+        "relu": {
+          "ok": true,
+          "blob_bytes": 34936,
+          "compat": "compiler=8.4;npu=5010;t=3;elf=2.0.0;mi=11.13.0",
+          "expected_prefix": "compiler=8.4;npu=5010;",
+          "compat_ok": true,
+          "wrong_target_rejected": true,
+          "query_layers": 3,
+          "query_error": null
+        },
+        "mlp": {
+          "ok": true,
+          "blob_bytes": 36056,
+          "compat": "compiler=8.4;npu=5010;t=3;elf=2.0.0;mi=11.13.0",
+          "expected_prefix": "compiler=8.4;npu=5010;",
+          "compat_ok": true,
+          "wrong_target_rejected": true,
+          "query_layers": 5,
+          "query_error": null
+        }
+      },
+      "compiler_version": "8.4",
+      "vcl_api": "7.10",
+      "ok": true
+    },
+    {
+      "platform": "5020",
+      "name": "Wildcat Lake (NPU 5020)",
+      "device_id": "0xfd3e",
+      "tiles_requested": 1,
+      "graphs": {
+        "relu": {
+          "ok": true,
+          "blob_bytes": 28632,
+          "compat": "compiler=8.4;npu=5020;t=1;elf=2.2.0;mi=11.13.0",
+          "expected_prefix": "compiler=8.4;npu=5020;",
+          "compat_ok": true,
+          "wrong_target_rejected": true,
+          "query_layers": 3,
+          "query_error": null
+        },
+        "mlp": {
+          "ok": true,
+          "blob_bytes": 29728,
+          "compat": "compiler=8.4;npu=5020;t=1;elf=2.2.0;mi=11.13.0",
+          "expected_prefix": "compiler=8.4;npu=5020;",
+          "compat_ok": true,
+          "wrong_target_rejected": true,
+          "query_layers": 5,
+          "query_error": null
+        }
+      },
+      "compiler_version": "8.4",
+      "vcl_api": "7.10",
+      "ok": true
+    }
+  ],
+  "passed": 4,
+  "total": 4
+}

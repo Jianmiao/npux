@@ -19,6 +19,7 @@
 | S5 | 三端调度器 | ✅ 完成 | 多流 4 流：GPU×2+NPU×2 对全 GPU 1.82×/2.21×/1.88×（resnet/mobilenet/bert），三端 1.27–1.78×；单流切分不赚（见 S5 结论） |
 | S6 | LLM 支持 | ✅ 完成 | KV cache 增量解码 cos≥0.9999995；NPU decode 比全量重算快 1.28–2.01×，GPU 0.49–0.82×（见 S6 结论）；int8 权重 3.79× 压缩、cos 0.99998 |
 | S7 | GPU 算子替换为自研 | 🚧 Conv im2col + epilogue 融合 + fp16（8.83ms，0.190×）；GEMM fp16（FFN 0.55×） | 仍低于 0.90× 目标 |
+| N00 | 多目标平台适配（3720/4000/5010/5020） | 🟡 离线编译打通 | 4/4 目标 × 2 图兼容串/QueryNetwork 全通过；实机运行时 ABI 待云实例验证（`docs/n00_multi_target_2026-12-19.md`） |
 
 ## S0 细分
 
@@ -2602,6 +2603,54 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 报告 `docs/x32_linear_attention_2026-12-19.md`。
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
+
+## N00（2026-12-19）多目标平台适配：3720/4000/5010/5020 离线编译打通
+
+**动机**：用户在当前只有 Meteor Lake NPU3720 的情况下，先解决二代/三代 NPU
+（Lunar Lake / Panther Lake）的多设备适配；不能等实机才改代码。目标是把
+NPUX 中写死 3720 的设备发现、VCL 编译参数、blob 兼容预检和缓存键拆成可配置目标表，
+并在无目标硬件条件下完成离线编译级验收。
+
+**改动**：
+- 新增 `npux/targets.py`：`NpuTarget` 表（`3720` MTL/ARL `0x7D1D/0xAD1D` tiles 2；
+  `4000` Lunar Lake `0x643E` tiles 6；`5010` Panther Lake `0xB03E` tiles 3；
+  `5020` Wildcat Lake `0xFD3E` tiles 1）；解析优先级 `参数 > NPUX_NPU_TARGET >
+  本机 Level Zero deviceId > 默认 3720`；`probe_device_ids()` 枚举本机设备。
+- `npux/vcl.py`：`Compiler(target=...)`，默认 `device_id/tiles` 由目标解析；
+  `CompilerInfo` 增加 `target/device_id/tiles`；保留显式 `device_id` 旧调用兼容。
+- `npux/compat.py`：兼容新平台 blob 的 `MetadataSection`/`compatibility_string` 节名，
+  解析 `t/elf/mi`；`runtime_info()` 不再写死 `npu=3720`；`check_blob(..., target=)`。
+- `npux/device.py` / `npux/memory/__init__.py`：设备打开与共享池按全部已登记 NPU
+  device id 选择（3720 别名保留）；`npux/backends/npu` 编译 meta 写 `target/device_id/tiles`，
+  `cache_tag` 含目标平台+编译器版本，`torch_export` 进程内缓存键附加以防跨代复用 blob。
+- 修复 `npux/blob.py` 读取文件句柄未关闭（Windows 下临时 blob 删除失败）。
+- 新增 `bench/n00_multi_target_compile.py`、`bench/npu_target_probe.py`、
+  `tests/test_npu_targets.py`（16 项）与 `docs/n00_multi_target_compile.json`。
+
+**关键数据（`bench/n00_multi_target_compile.py`，4/4 目标 OK、8/8 blob）**：
+
+| 平台 | device id | 请求 tiles | blob 兼容串（relu/mlp） | QueryNetwork 层数 |
+|---|---|---|---:|
+| 3720 | 0x7D1D | 2 | `compiler=8.4;npu=3720;t=2;elf=1.2.0;mi=7.0.4` | 3 / 5 |
+| 4000 | 0x643E | 6（blob 实际选 `t=4`） | `compiler=8.4;npu=4000;t=4;elf=1.2.2;mi=11.4.10` | 3 / 5 |
+| 5010 | 0xB03E | 3 | `compiler=8.4;npu=5010;t=3;elf=2.0.0;mi=11.13.0` | 3 / 5 |
+| 5020 | 0xFD3E | 1 | `compiler=8.4;npu=5020;t=1;elf=2.2.0;mi=11.13.0` | 3 / 5 |
+
+四目标错平台预检均被 `CompatError` 拦下。本机 `bench/npu_target_probe.py`：
+`graph_ext=True`、device `0x7D1D Intel(R) AI Boost`、`resolved_target=3720`、
+compiler/runtime 探活通过。内核编译库实测已含 `NPU3720/4000/5010/5020/6010` 符号。
+
+**边界**：
+- 无 Ultra 2/3 实机：`ZE_extension_graph` DDI ABI、驱动加载执行未验证；
+  拿到 Intel AI PC Cloud `BM-LNL` / `BM-PTL` 后先跑 `bench/npu_target_probe.py --json`。
+- `npux.diffusion.elf` 的定向 ELF 布局解析仍按 3720 标定，新平台 blob 节名布局不同；
+  通用 VCL→Level Zero 路径不依赖它。
+- 静态能力表仍按 3720 标定，跨代差异需用 `Compiler(target=...).query_network()` 补标定。
+- 编译器 tile 数可低于目标最大值（4000 请求 6 实际 `t=4`），`compat` 仍只强校验
+  `compiler/npu`，`t/elf/mi` 记录不强制。
+
+**验收**：`tests/test_npu_targets.py` 16 passed；全量 pytest **629 passed**（558.62s）；
+`bench/selfcheck.py --full` **ALL GREEN 3 项**（621.6s，单测 609.4s；见 `bench/selfcheck.json`）。
 
 ## X47（2026-12-19）视觉骨干 / 深度 / 超分 / 视频编码器 12/12 单段全 NPU
 

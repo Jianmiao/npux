@@ -2269,7 +2269,10 @@ class TorchExportRunner:
             t0 = perf_counter()
             try:
                 if can_cache:
+                    tag = getattr(self.backend, "cache_tag", "")
                     key = _graph_signature(seg.graph, self.dtype)
+                    if tag:
+                        key = f"{key}:{tag}"
                     self.compile_cache_keys[seg.index] = key
                     entry = _COMPILE_CACHE.get(key)
                     if entry is not None:

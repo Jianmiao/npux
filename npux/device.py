@@ -13,10 +13,13 @@ from ctypes import POINTER, c_char, c_size_t, c_uint8, c_uint32, c_uint64, c_voi
 
 import numpy as np
 
+from .targets import list_targets
 from .zero import (_CommandListDesc, _CommandQueueDesc, _ContextDesc,
                    _HostMemAllocDesc, STYPE_CMD_LIST_DESC, STYPE_CMD_QUEUE_DESC,
                    STYPE_CONTEXT_DESC, STYPE_HOST_MEM_ALLOC, result_name)
 
+# 所有已登记 NPU 平台的 PCI device id；NPU_DEVICE_ID 保留为 3720 兼容别名。
+NPU_DEVICE_IDS = tuple(did for t in list_targets() for did in t.device_ids)
 NPU_DEVICE_ID = 0x7D1D
 GPU_DEVICE_ID = 0x7D55
 
@@ -166,8 +169,13 @@ class L0Device:
         return (time.perf_counter() - t) * 1000
 
 
-def open_devices(ids=(NPU_DEVICE_ID, GPU_DEVICE_ID)):
-    """初始化 ze 并打开指定 device id 的设备，返回 {device_id: L0Device}。"""
+def open_devices(ids=None):
+    """初始化 ze 并打开指定 device id 的设备，返回 {device_id: L0Device}。
+
+    ids 为 None 时打开所有已登记 NPU 平台的 device id 与 iGPU。
+    """
+    if ids is None:
+        ids = NPU_DEVICE_IDS + (GPU_DEVICE_ID,)
     ze = ctypes.CDLL("ze_loader.dll")
     init = ze.zeInit
     init.argtypes = [c_uint32]
@@ -178,7 +186,7 @@ def open_devices(ids=(NPU_DEVICE_ID, GPU_DEVICE_ID)):
     out = {}
     for did in ids:
         try:
-            out[did] = L0Device(ze, did, "NPU" if did == NPU_DEVICE_ID else "GPU")
+            out[did] = L0Device(ze, did, "NPU" if did in NPU_DEVICE_IDS else "GPU")
         except RuntimeError:
             pass
     return out

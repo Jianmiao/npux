@@ -216,8 +216,10 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
 - **无自研 GPU 整图后端、无离线 QDQ 实验**：自研 OpenCL GPU 后端（`device="gpu"` / `gpu_cl`）
   及其测试、bench、内核已移除；SDXL ComfyUI 的 GPU 并行分支仍走 PyTorch XPU（不是 NPUX 自研后端）。
   `npux/dynamic/qdq.py` 与离线 QDQ 实验文档/bench/测试已移除，默认路径不会生成任何 int8 权重副本。
-- **NPU IO 不吃 int64**：边界统一转 int32 再转回；单次编译的 blob 绑定编译器版本
-  `compiler=8.4;npu=3720`，用 `npux.compat.check_blob()` 可在编译前预检。
+- **NPU IO 不吃 int64**：边界统一转 int32 再转回；blob 绑定目标 NPU 平台与编译器版本
+  （如 `compiler=8.4;npu=3720`；多目标表支持 `3720/4000/5010/5020`，可用
+  `NPUX_NPU_TARGET=4000` 覆盖离线编译目标），用 `npux.compat.check_blob()` 可在加载前预检；
+  当前实机验证范围仍为 Meteor Lake NPU3720，二代/三代仅离线编译级验证。
 - **单设备预检与线程**：`NPUX_MEM_LIMIT_GB`（默认 4 GiB）在编译前拒绝超限图；单个 `Model`
   不是线程安全的，多线程需各自 `nf.load()`。
 - **旧 pack 兼容**：CPU 段执行依赖 pack 内自研 IR `ir/*.json`（旧 Phase 1 pack 没有 IR，

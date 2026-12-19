@@ -20,6 +20,8 @@ import struct
 from ctypes import POINTER, c_char_p, c_int, c_uint8, c_uint16, c_uint32, c_uint64, c_void_p
 from dataclasses import dataclass, field
 
+from .targets import NpuTarget, parse_target, resolve_target, target_by_device_id
+
 VCL_RESULT = {
     0: "SUCCESS",
     0x70000002: "OUT_OF_MEMORY",
@@ -109,6 +111,9 @@ class CompilerInfo:
     supported_opsets: int
     vcl_api: tuple[int, int]
     options: list[str] = field(default_factory=list)
+    target: str | None = None
+    device_id: int | None = None
+    tiles: int | None = None
 
 
 def default_library_dir() -> str:
@@ -129,9 +134,37 @@ def default_library_dir() -> str:
 class Compiler:
     """一个 VCL 编译器实例。构造一次，可重复编译多个模型。"""
 
-    def __init__(self, device_id: int = 0x7D1D, tiles: int = 2,
+    def __init__(self, device_id: int | None = None, tiles: int | None = None,
                  revision: int = 0xFFFF, lib_dir: str | None = None,
-                 debug_level: int = LOG_ERROR):
+                 debug_level: int = LOG_ERROR, target: str | NpuTarget | None = None):
+        """创建编译器实例。
+
+        target 可为 :class:`NpuTarget` / 平台号（``"4000"``）/ PCI device id，
+        未指定时按 ``NPUX_NPU_TARGET`` → 本机 Level Zero 设备 → 3720 解析。
+        显式传入的 device_id / tiles 优先于 target 默认值（兼容旧调用）。
+        """
+        if target is not None:
+            t = parse_target(target)
+            if device_id is None:
+                device_id = t.device_id
+            if tiles is None:
+                tiles = t.tiles
+            # 显式 device_id 与 target 不一致时，以 device_id 反查结果为准，
+            # 避免元数据把实际编译目标写错。
+            actual = target_by_device_id(device_id)
+            if actual is not None:
+                t = actual
+        elif device_id is not None:
+            t = target_by_device_id(device_id)
+            if tiles is None:
+                tiles = t.tiles if t is not None else 2
+        else:
+            t = resolve_target()
+            device_id = t.device_id
+            if tiles is None:
+                tiles = t.tiles
+        self.target: NpuTarget | None = t
+        self.device_id = int(device_id)
         self.lib_dir = lib_dir or default_library_dir()
         tiles = int(os.environ.get("NPUX_TILES", tiles))
         self._dll_dir_handle = os.add_dll_directory(self.lib_dir)
@@ -171,6 +204,9 @@ class Compiler:
             supported_opsets=props.supportedOpsets,
             vcl_api=self.vcl_api,
             options=self._query_options(),
+            target=t.platform if t is not None else None,
+            device_id=self.device_id,
+            tiles=tiles,
         )
 
     # ---------------------------------------------------------- 内部

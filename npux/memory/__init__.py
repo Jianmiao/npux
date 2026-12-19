@@ -91,12 +91,16 @@ class StagingPool:
 
 def build_pool(devices: dict, prefer: str = "npu") -> Optional[UnifiedPool]:
     """按 S0-2 结论挑选分配方：优先 NPU，其次 GPU，最后 CPU。"""
-    from .device import NPU_DEVICE_ID, GPU_DEVICE_ID
+    from .device import GPU_DEVICE_ID, NPU_DEVICE_IDS
 
-    order = {"npu": [NPU_DEVICE_ID, GPU_DEVICE_ID], "gpu": [GPU_DEVICE_ID, NPU_DEVICE_ID]}
-    for did in order.get(prefer, [NPU_DEVICE_ID, GPU_DEVICE_ID]):
+    npu_ids = list(NPU_DEVICE_IDS)
+    if prefer == "gpu":
+        order = [GPU_DEVICE_ID] + npu_ids
+    else:
+        order = npu_ids + [GPU_DEVICE_ID]
+    for did in order:
         dev = devices.get(did)
         if dev is not None:
-            owner = "npu" if did == NPU_DEVICE_ID else "gpu"
+            owner = "npu" if did in NPU_DEVICE_IDS else "gpu"
             return UnifiedPool(dev, owner)
     return None

@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import io
 import struct
 from dataclasses import dataclass, field
 
@@ -68,7 +69,9 @@ class Blob:
     @classmethod
     def load(cls, path: str) -> "Blob":
         self = cls(path=path)
-        elf = ELFFile(open(path, "rb"))
+        with open(path, "rb") as fp:
+            raw = fp.read()
+        elf = ELFFile(io.BytesIO(raw))
         secs = list(elf.iter_sections())     # 保留 SymbolTableSection 的具体类型
         for s in secs:
             data = b""

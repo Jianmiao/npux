@@ -178,6 +178,16 @@ class NpuBackend(Backend):
             self._compiler = vcl.Compiler()
         return self._compiler
 
+    @property
+    def cache_tag(self) -> str:
+        """进程内 blob 缓存键附加项：目标平台 + 编译器版本。"""
+        try:
+            t = self.compiler.target
+            v = self.compiler.info.version
+            return f"target={t.platform if t else '?'};compiler={v[0]}.{v[1]}"
+        except Exception:  # noqa: BLE001
+            return ""
+
     def supports(self, op) -> bool:
         # 判据优先级：
         #   1. 官方 QueryNetwork（bench/s2_query_network.json）——直接问编译器，不编译
@@ -231,12 +241,16 @@ class NpuBackend(Backend):
 
         blob = self.compiler.compile(xml, wbin, ins, outs,
                                      extra_options=_extra_options())
+        target = getattr(self.compiler, "target", None)
         meta = {
             "blob_bytes": len(blob),
             "xml_bytes": len(xml),
             "weights_bytes": len(wbin),
             "nodes": len(g.ops),
             "dtype": prec,
+            "target": target.platform if target is not None else None,
+            "device_id": getattr(self.compiler, "device_id", None),
+            "tiles": self.compiler.info.tiles,
         }
         port_names = ([t.name for t in g.inputs], [t.name for t in g.outputs])
         return blob, meta, port_names
