@@ -416,6 +416,7 @@ for _nm, _ir in {
     "sqrt.default": "Sqrt", "sqrt": "Sqrt",
     "abs.default": "Abs", "abs": "Abs",
     "neg.default": "Neg", "neg": "Neg",
+    "negative.default": "Neg", "negative": "Neg",
     # Sin/Cos 不在能力表里（vpux 能力表无 Cos/Sin），改走多项式近似，见文末 _lower_trig。
 }.items():
     _REGISTRY[_nm] = _lower_unary(_ir)
@@ -499,6 +500,35 @@ def _lower_binary(ir_type: str):
                 _adopt_float_input(b, getattr(_v, "name", ""), source=_v)
         a = _operand(b, a_val, "a")
         c = _operand(b, c_val, "b")
+        # X43（Bros / Canine 的 `aten.index(...) * 100.0`）：整数激活（i32 端口）
+        # 被 torch 类型提升到 float 输出时，Mul/Add 的另一个输入是 f16 常量；
+        # vpux 对 `Multiply(i32, f16)` 直接 Type::merge 失败。把整数侧 Cast 到
+        # 浮点端口，输出仍按 b.out_dtype 走。
+        def _kind(v, nm):
+            if _is_node(v):
+                meta = getattr(v, "meta", {}) or {}
+                if meta.get("npux_float_dtype"):
+                    return "float"
+                dt = _dtype_name(meta.get("val")) if meta.get("val") is not None else ""
+                if dt in ("int64", "int32", "int8", "uint8"):
+                    return "int"
+                dt = b.dtypes.get(nm) or "float32"
+                return "int" if dt in ("int64", "int32", "int8", "uint8") else "float"
+            dt = b.dtypes.get(nm) or "float32"
+            return "int" if dt in ("int64", "int32", "int8", "uint8") else "float"
+        ka, kc = _kind(a_val, a), _kind(c_val, c)
+        if ka == "int" and kc != "int":
+            af = b._tmp("af")
+            b.op("Cast", [a], output=af, attrs={"to": 1}, dtype="float32")
+            a = af
+            b.out_dtype, b.int_mode = "float32", False
+            b.node.meta["npux_float_dtype"] = "float32"
+        elif kc == "int" and ka != "int":
+            cf = b._tmp("cf")
+            b.op("Cast", [c], output=cf, attrs={"to": 1}, dtype="float32")
+            c = cf
+            b.out_dtype, b.int_mode = "float32", False
+            b.node.meta["npux_float_dtype"] = "float32"
         shapes = None
         try:
             shapes = (_arg_shape(a_val, "binary a"), _arg_shape(c_val, "binary b"))
@@ -517,6 +547,8 @@ for _nm, _ir in {
     "mul.Tensor": "Mul", "mul.default": "Mul",
     "multiply.Tensor": "Mul", "multiply.default": "Mul",
     "div.Tensor": "Div", "div.default": "Div",
+    "divide.Tensor": "Div", "divide.default": "Div",
+    "true_divide.Tensor": "Div", "true_divide.default": "Div",
 }.items():
     _REGISTRY[_nm] = _lower_binary(_ir)
 
@@ -616,6 +648,23 @@ def _lower_transpose(node, weights):
     perm[d0], perm[d1] = perm[d1], perm[d0]
     b.op("Transpose", [x], attrs={"perm": perm})
     return b.finish()
+
+
+def _lower_t(node, weights):
+    """`torch.t` / `Tensor.T`（aten.t）：仅 2D 矩阵转置，等价 Transpose perm=[1,0]。"""
+    b = _Builder(node, weights)
+    x_val = _arg(node.args, node.kwargs, 0, "self")
+    in_shape = _arg_shape(x_val, "t 输入")
+    if len(in_shape) != 2:
+        raise LoweringUnsupported(f"t 仅支持 2D 输入，收到 {in_shape}")
+    x = _operand(b, x_val, "x")
+    b.op("Transpose", [x], attrs={"perm": [1, 0]})
+    return b.finish()
+
+
+@register("t.default", "t")
+def _lower_t_reg(node, weights):
+    return _lower_t(node, weights)
 
 
 @register("permute.default", "permute")
@@ -895,6 +944,49 @@ def _lower_max_pool2d(node, weights):
         "pads": [pad[0], pad[1], pad[0], pad[1]],
         "auto_pad": "NOTSET",
     })
+    return b.finish()
+
+
+@register("max_pool1d.default", "max_pool1d")
+def _lower_max_pool1d(node, weights):
+    """一维最大池化：Unsqueeze 成 [N,C,1,L] 复用 MaxPool(kernel=[1,k]) 再 Squeeze。
+
+    X43（Canine 的字符下采样 `MaxPool1d(kernel_size=downsampling_rate)`）。
+    只支持 3D 输入 [N,C,L]、无 dilation、ceil_mode=False。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    in_shape = _arg_shape(x_val, "max_pool1d 输入")
+    if len(in_shape) != 3:
+        raise LoweringUnsupported(f"max_pool1d 仅支持 3D [N,C,L] 输入，收到 {in_shape}")
+    x = _operand(b, x_val, "x")
+    kv = _arg(args, node.kwargs, 1, "kernel_size")
+    k = int(kv[0]) if isinstance(kv, (list, tuple)) else int(kv)
+    sv = _arg(args, node.kwargs, 2, "stride")
+    if sv is None:
+        s = k
+    else:
+        s = int(sv[0]) if isinstance(sv, (list, tuple)) else int(sv)
+    pv = _arg(args, node.kwargs, 3, "padding", 0)
+    p = int(pv[0]) if isinstance(pv, (list, tuple)) else int(pv)
+    dv = _arg(args, node.kwargs, 4, "dilation", 1)
+    d = int(dv[0]) if isinstance(dv, (list, tuple)) else int(dv)
+    ceil_mode = bool(_arg(args, node.kwargs, 5, "ceil_mode", False))
+    if d != 1 or ceil_mode:
+        raise LoweringUnsupported("max_pool1d 的 dilation/ceil_mode 暂不展开")
+    n, c, l = (int(v) for v in in_shape)
+    out_l = int(b.out_shape[-1])
+    xu = b._tmp("xu")
+    b.op("Unsqueeze", [x], output=xu, attrs={"axes": [2]}, shape=(n, c, 1, l))
+    yp = b._tmp("yp")
+    b.op("MaxPool", [xu], output=yp, attrs={
+        "kernel_shape": [1, k],
+        "strides": [1, s],
+        "pads": [0, p, 0, p],
+        "auto_pad": "NOTSET",
+    }, shape=(n, c, 1, out_l))
+    b.op("Squeeze", [yp], output=node.name, attrs={"axes": [2]}, shape=(n, c, out_l))
     return b.finish()
 
 
@@ -3018,14 +3110,43 @@ def _lower_where(node, weights):
     # X38（GPT-Neo）：`c + (a - c) * m` 在 c=-30000 且 a 很小时，f16 下
     # a-c 会吞掉 a（相对精度 ~16），m=1 的位置算回 0。改用
     # `a*m + c*(1-m)`：m=1 时 c*0 精确为 0，a 原样保留；m=0 时 c 原样保留。
+    # X43（ProphetNet 相对位置分桶）：整数输出的 where（如
+    # `where(max_exact < n, exact, ...)` 产生 i32 位置 bucket）不能把 i32 分支
+    # 直接乘 f16 掩码——vpux 会按输入推成 f16 而下游 i32 常量 Add 撞型。
+    # 分支先 Cast 到浮点做 0/1 掩码线性组合（整数 < 2048 在 f16 精确），
+    # 最后 Cast 回 i32，临时端口也显式声明浮点。
+    out_is_int = b.int_mode
+
+    def _float_port(name: str, v=None) -> str:
+        dt = b.dtypes.get(name)
+        is_int = dt == "int32"
+        if dt is None and _is_node(v):
+            meta = getattr(v, "meta", {}) or {}
+            if meta.get("npux_float_dtype") not in ("float16", "float32"):
+                is_int = _dtype_name(meta.get("val")) in ("int64", "int32", "int16", "int8", "uint8")
+        if is_int:
+            t = b._tmp("xf")
+            b.op("Cast", [name], output=t, attrs={"to": 1}, dtype="float32")
+            return t
+        return name
+
+    if out_is_int:
+        a = _float_port(a, a_val)
+        c = _float_port(c, c_val)
+    tmp_dt = "float32" if out_is_int else None
     one = b.const(np.float32(1.0), "one", dtype=np.float32)
     inv = b._tmp("inv")
-    b.op("Sub", [one, m], output=inv)
+    b.op("Sub", [one, m], output=inv, dtype=tmp_dt)
     pa = b._tmp("proda")
-    b.op("Mul", [a, m], output=pa)
+    b.op("Mul", [a, m], output=pa, dtype=tmp_dt)
     pc = b._tmp("prodc")
-    b.op("Mul", [c, inv], output=pc)
-    b.op("Add", [pa, pc], output=b.node_name)
+    b.op("Mul", [c, inv], output=pc, dtype=tmp_dt)
+    if out_is_int:
+        res = b._tmp("res")
+        b.op("Add", [pa, pc], output=res, dtype="float32")
+        b.op("Cast", [res], output=b.node_name, attrs={"to": 6}, dtype="int32")
+    else:
+        b.op("Add", [pa, pc], output=b.node_name)
     return b.finish()
 
 
@@ -3361,31 +3482,51 @@ def _lower_mod_scalar(node, weights):
     x_val = _arg(args, node.kwargs, 0, "self")
     other = _arg(args, node.kwargs, 1, "other")
     x = _operand(b, x_val, "x")
+    int_mode = bool(b.int_mode) and not _is_node(other)
     if _is_node(other):
         y = _operand(b, other, "other")
         x, y = _broadcast_pair(b, x, _arg_shape(x_val, "x"), y, _arg_shape(other, "other"),
                                b.out_dtype)
+    elif int_mode:
+        # X43（Canine 字符哈希 `(id * k + pos) % num_hash_buckets`）：整数 remainder
+        # 不能把 i32 激活直接喂给浮点常量（vpux Divide/Mul Type::merge 拒）。
+        # 整数先 Cast 到浮点算精确 floor 余数（哈希/位置值远小于 2^24），再 Cast 回 i32。
+        xf = b._tmp("xf")
+        b.op("Cast", [x], output=xf, attrs={"to": 1}, dtype="float32")
+        x = xf
+        y = b.const(np.float32(float(other)), "mod", dtype=np.float32)
     else:
         y = b.const(np.float32(float(other)), "mod", dtype=np.float32)
     if key.startswith("fmod"):
-        b.op("Mod", [x, y], attrs={"fmod": 1})
+        if int_mode:
+            res = b._tmp("res")
+            b.op("Mod", [x, y], output=res, attrs={"fmod": 1}, dtype="float32")
+            b.op("Cast", [res], output=node.name, attrs={"to": 6}, dtype="int32")
+        else:
+            b.op("Mod", [x, y], attrs={"fmod": 1})
         return b.finish()
     # remainder 是向下取整语义（结果的符号跟着除数）：IR Mod 的 fmod=0 在 vpux 上
     # 实测仍按 C 的 fmod 算（负输入出负余数），所以改成 x − floor(x/y)·y。
     shape = tuple(b.out_shape)
+    res_dtype = "float32" if int_mode else None
     dv = b._tmp("div")
-    b.op("Div", [x, y], output=dv, shape=shape)
+    b.op("Div", [x, y], output=dv, shape=shape, dtype=res_dtype)
     fl = b._tmp("floor")
-    b.op("Floor", [dv], output=fl, shape=shape)
+    b.op("Floor", [dv], output=fl, shape=shape, dtype=res_dtype)
     ml = b._tmp("mul")
-    b.op("Mul", [fl, y], output=ml, shape=shape)
-    b.op("Sub", [x, ml])
+    b.op("Mul", [fl, y], output=ml, shape=shape, dtype=res_dtype)
+    if int_mode:
+        res = b._tmp("res")
+        b.op("Sub", [x, ml], output=res, shape=shape, dtype="float32")
+        b.op("Cast", [res], output=node.name, attrs={"to": 6}, dtype="int32")
+    else:
+        b.op("Sub", [x, ml])
     return b.finish()
 
 
-@register("clamp.Tensor")
+@register("clamp.Tensor", "clip.default", "clip.Tensor")
 def _lower_clamp_tensor(node, weights):
-    """clamp(x, min_t, max_t)：Min(Max(x, lo), hi)，两端显式 Expand。"""
+    """clamp/clip(x, min_t, max_t)：Min(Max(x, lo), hi)，两端显式 Expand。"""
     b = _Builder(node, weights)
     args = node.args
     x_val = _arg(args, node.kwargs, 0, "self")
@@ -3398,6 +3539,8 @@ def _lower_clamp_tensor(node, weights):
         if _is_node(lo):
             lname = _operand(b, lo, "min")
             cur, lname = _broadcast_pair(b, cur, xs, lname, _arg_shape(lo, "clamp min"))
+        elif b.int_mode:
+            lname = b.const(np.int32(int(lo)), "lo", dtype=np.int32)
         else:
             lname = b.const(np.float32(float(lo)), "lo", dtype=np.float32)
         o = b._tmp("mx")
@@ -3407,6 +3550,8 @@ def _lower_clamp_tensor(node, weights):
         if _is_node(hi):
             hname = _operand(b, hi, "max")
             cur, hname = _broadcast_pair(b, cur, xs, hname, _arg_shape(hi, "clamp max"))
+        elif b.int_mode:
+            hname = b.const(np.int32(int(hi)), "hi", dtype=np.int32)
         else:
             hname = b.const(np.float32(float(hi)), "hi", dtype=np.float32)
         o = b._tmp("mn")
@@ -4343,6 +4488,11 @@ def _lower_to_layout(node, weights):
         # vpux 会把 Convert(f32→i32→f32) 整条链优化成恒等（实测 -1.7 原值返回、
         # 后续 +0.5 / ×2 全部按未截断算），所以不能靠 Cast 做截断。改成
         # trunc(x) = x − fmod(x, 1)：两个原生层，负值也朝零截断。
+        # X43（LayoutLMv3 注意力掩码 `to_12`）：这条分支实际输出浮点端口，
+        # 必须给 meta 打 npux_float_dtype，否则下游 `add_8` 把 +16 当整数常量撞型。
+        md = "float16" if _float_cast_to(b) == 10 else "float32"
+        b.out_dtype, b.int_mode = md, False
+        b.node.meta["npux_float_dtype"] = md
         fone = b.const(np.asarray([1.0], np.float32), "one")
         t = b._tmp("trunc")
         b.op("Mod", [x, fone], output=t, attrs={"auto_broadcast": "numpy", "fmod": 1})

@@ -776,7 +776,9 @@ def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
                     inputs.append(inp)
 
             for out_name in op_spec.outputs:
-                out_shape = low.shapes.get(out_name) or tensor_shapes.get(out_name)
+                out_shape = low.shapes.get(out_name)
+                if out_shape is None:
+                    out_shape = tensor_shapes.get(out_name)
                 if out_shape is None:
                     raise TorchExportError(f"算子 {node.name} 的输出 {out_name} 没有 shape")
                 out_dtype = low.dtypes.get(out_name) or tensor_dtypes.get(out_name, "float32")
@@ -796,7 +798,10 @@ def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
         if nm in graph_outputs or any(u not in produced for u in users):
             outputs.append(nm)
     for nm in outputs:
-        gb.add_output(nm, tensor_shapes.get(nm) or lowered[nm].shapes[nm],
+        out_shp = tensor_shapes.get(nm)
+        if out_shp is None:
+            out_shp = lowered[nm].shapes[nm]
+        gb.add_output(nm, out_shp,
                       tensor_dtypes.get(nm) or lowered[nm].dtypes.get(nm, "float32"))
 
     from ..ir.rmsnorm_scale import apply_rmsnorm_scaling
@@ -887,11 +892,56 @@ def _downgrade_scalar_f64_ops(ep) -> int:
         nodes = list(ep.graph.nodes)
     except Exception:
         return 0
+    # X43（Pegasus-X）：部分字面量常量本身就是 float64 标量（`np.log(10000.0)`
+    # 被 torch.export 提升成 CONSTANT_TENSOR 占位符），随后走
+    # clone → log → divide → negative 标量链。先把占位符对应的 constants
+    # 实体与 meta 一起降成 f32，再按依赖顺序逐个降级纯标量 f64 算术/拷贝节点。
+    target_by_ph = {}
+    try:
+        for spec in ep.graph_signature.input_specs:
+            arg = getattr(spec, "arg", None)
+            nm = getattr(arg, "name", None) if arg is not None else None
+            tg = getattr(spec, "target", None)
+            if nm and tg:
+                target_by_ph[nm] = tg
+    except Exception:
+        pass
+    constants = getattr(ep, "constants", None)
+
+    def _scalar_f32_operands(node) -> bool:
+        refs: list = []
+        _collect_tensor_args(node.args, refs)
+        for kw in (getattr(node, "kwargs", {}) or {}).values():
+            _collect_tensor_args(kw, refs)
+        if not refs:
+            return False
+        for ref in refs:
+            rv = ref.meta.get("val") if hasattr(ref, "meta") else None
+            if not (isinstance(rv, torch.Tensor) and rv.dtype == torch.float32
+                    and rv.numel() == 1):
+                return False
+        return True
+
     for n in nodes:
         val = n.meta.get("val") if hasattr(n, "meta") else None
         if not isinstance(val, torch.Tensor) or val.dtype != torch.float64:
             continue
         if val.numel() != 1:
+            continue
+        if getattr(n, "op", "") == "placeholder":
+            key = target_by_ph.get(n.name)
+            converted = False
+            if constants is not None and key in constants:
+                try:
+                    ct = constants[key]
+                    if isinstance(ct, torch.Tensor) and ct.dtype == torch.float64 and ct.numel() == 1:
+                        constants[key] = ct.to(torch.float32)
+                        converted = True
+                except Exception:
+                    converted = False
+            if converted:
+                n.meta["val"] = torch.empty(tuple(val.shape), dtype=torch.float32, device="meta")
+                count += 1
             continue
         tgt = str(getattr(n, "target", ""))
         args = list(getattr(n, "args", ()) or ())
@@ -906,6 +956,10 @@ def _downgrade_scalar_f64_ops(ep) -> int:
             sval = src.meta.get("val") if hasattr(src, "meta") else None
             if isinstance(sval, torch.Tensor) and sval.dtype == torch.float32:
                 changed = True
+        elif _scalar_f32_operands(n):
+            # 标量 f32 输入的纯标量算子（clone/log/divide/negative/...），
+            # 输出仍是 f64 时降成 f32 继续走普通标量 lowering。
+            changed = True
         if changed:
             n.meta["val"] = torch.empty(tuple(val.shape), dtype=torch.float32, device="meta")
             count += 1

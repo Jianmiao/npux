@@ -2603,6 +2603,67 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X43（2026-12-19）遗留 / 多模态文本架构第四轮 6/6 单段全 NPU
+
+**动机**：X42 后继续清理 transformers 5.5.4 遗留/多模态文本架构，并收口 X42 记录中
+Pegasus-X 与 ProphetNet 两个编译器边界。统一 hidden/d_model=64、4 头、f16、
+weights `normal_(0, 0.05)`；encoder-only seq=8、2 层，Seq2Seq encoder seq=8 /
+decoder seq=6、1 层。
+
+**前端 / lowering 修复（5 架构）**：
+- **ProphetNet**：`aten_lowering.py` `_lower_where` 的整数输出分支（`out_is_int`）
+  先把 i32 分支 `Cast(to=1)` 到 float32（临时端口显式声明 float32），用 0/1 掩码
+  `a*m + c*(1-m)` 线性组合，最后 `Cast(to=6)` 回 int32；`_float_port` 按节点 meta
+  判断上游 i32（同时修 LayoutLMv3 同类 where 撞型）。
+- **Pegasus-X**：`torch_export.py` `_downgrade_scalar_f64_ops` 扩展为先把 lifted f64
+  常量占位符（`c_m_encoder_embed_positions_lifted_tensor_0` 等 4 个）按 input_specs
+  映射到 `ep.constants` 目标并替换为 float32 Tensor、同步 placeholder meta，再按节点
+  顺序把输入全为标量 f32 的纯标量 f64 节点（clone/log/divide/negative 等）meta 降为
+  float32；`aten_lowering.py` 新增 `negative.default`/`negative` → `Neg` 与
+  `divide.Tensor`/`divide.default`/`true_divide.Tensor`/`true_divide.default` → `Div`；
+  `_build_npu_segment` 对 `low.shapes.get(out_name)` 与输出 shape 改显式 `is None`
+  判断，避免 0-D 空 tuple `()` 被 falsy 吞掉。
+- **Bros / Canine**：`aten_lowering.py` `_lower_binary` 按操作数 meta / 常量 dtype
+  判定 int/float，一侧 i32 一侧浮点时先把整数侧 `Cast(to=1)` 到 float32 端口并同步
+  节点 meta `npux_float_dtype`（修 `aten.index(...) * 100.0` 的 `Multiply(i32,f16)`）。
+- **Canine**：新增 `@register("max_pool1d.default", "max_pool1d")` `_lower_max_pool1d`
+  （3D `[N,C,L]` → Unsqueeze `[N,C,1,L]` → `MaxPool(kernel=[1,k], strides=[1,s],
+  pads=[0,p,0,p])` → Squeeze `[N,C,Lout]`，无 dilation/ceil_mode）；`_lower_mod_scalar`
+  对 `b.int_mode` 整数 remainder 先 Cast 到 float32 做 `x − floor(x/y)·y` 再 Cast 回 i32。
+- **LayoutLMv3**：新增 `clip.default`/`clip.Tensor` 复用 `_lower_clamp_tensor`
+  （`b.int_mode` 时 min/max 落 int32 常量）；新增 `@register("t.default", "t")`
+  `_lower_t`（仅 2D，Transpose perm=[1,0]）；`_lower_to_layout` 的 float→int 截断分支
+  显式设置 `npux_float_dtype`/`out_dtype`，避免下游 `add_8` 把 +16 当 i32 常量。
+  config 需 `4*coordinate_size + 2*shape_size == hidden_size`（本轮 12/8）。
+
+**原生直接通过（1）**：BigBirdPegasus（`attention_type="original_full"`）。
+
+**结果（`bench/x43_more_text_sweep.py`）**：
+- `prophetnet`：266 节点 / 335 ops，cos 0.9999999、maxabs 1.47e-4、rel 7.233e-4
+- `pegasus_x`：194 / 444，0.9999998、2.67e-4、1.029e-3
+- `bigbird_pegasus`：179 / 211，0.9999999、1.66e-4、6.046e-4
+- `bros`：147 / 966，0.9999999、2.04e-4、8.836e-4
+- `canine`：188 / 270，0.9999999、2.20e-4、1.220e-3
+- `layoutlmv3`：193 / 280，0.9999999、2.22e-4、1.062e-3
+
+**6/6 单段全 NPU 0 回退**，`compile_errors={}`，数据落盘
+`docs/x43_more_text_sweep.json`；注册表 366→**378** 键。
+
+**边界记录**：
+- xLSTM 小配置（`chunk_size=8`）前向报 `The expanded size of the tensor (8) must match
+  the existing size (16) at non-singleton dimension 2`，属模型内部 chunk/seq 形状约束；
+- CPM-Ant 导出 24 个 fallback（bool 掩码链超 `_MASK_USERS`、`where.Scalar`、
+  `scalar_tensor.default`、`masked_fill` mask 不在边内），且含 fallback 段 VPUX 报
+  `element::Type::merge`；
+- LongT5 `segments=[]`；Funnel/Tapas、Longformer、T5 完整模型、Reformer LSH、MoE
+  动态 expert 循环沿用前轮记录；layoutlmv2/layoutxlm/dbrx/switch_transformers/
+  t5gemma/t5gemma2 尚未探查。
+
+**验收**：`bench/x43_more_text_sweep.py` **6/6**（`docs/x43_more_text_sweep.json`）；
+`tests/test_xpu_x43_more_text.py` 6 项；全量 **560 passed**（387.14s）；
+`bench/selfcheck.py --full` **ALL GREEN 3 项**（401.3s）；注册表 **378** 键。
+报告 `docs/x43_more_text_sweep_2026-12-19.md`。
+
 ## X42（2026-12-19）遗留文本架构第三轮 19/19 单段全 NPU
 
 **动机**：X41 后继续清理 transformers 5.5.4 遗留文本架构。统一 hidden/d_model=64、
