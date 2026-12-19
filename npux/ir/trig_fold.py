@@ -24,7 +24,8 @@ import numpy as np
 
 from npux.ir import Graph
 
-_MAX_STATIC_ELEMS = 65536
+# 2M：除 RoPE 表外，FNet 的 2D DFT cos/sin 矩阵（如 seq512×hidden768）也需要静态折叠。
+_MAX_STATIC_ELEMS = 1 << 21
 
 
 class _NotStatic(Exception):

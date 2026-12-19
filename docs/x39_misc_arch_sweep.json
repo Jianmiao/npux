@@ -1,0 +1,136 @@
+{
+  "total": 3,
+  "passed": 3,
+  "rows": [
+    {
+      "name": "fnet",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          107
+        ]
+      ],
+      "graph_ops": 142,
+      "ir_types": {
+        "Slice": 2,
+        "Expand": 1,
+        "Cast": 3,
+        "Gather": 3,
+        "Add": 10,
+        "LayerNormalization": 5,
+        "Gemm": 5,
+        "Reshape": 31,
+        "Identity": 16,
+        "Unsqueeze": 16,
+        "Mul": 24,
+        "MatMul": 8,
+        "Transpose": 12,
+        "Sub": 2,
+        "Pow": 2,
+        "Tanh": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999989758436492,
+      "maxabs": 0.000995829701423645,
+      "rel": 0.004166611593167029,
+      "compile_run_ms": 5237.9
+    },
+    {
+      "name": "chameleon",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          191
+        ]
+      ],
+      "graph_ops": 245,
+      "ir_types": {
+        "Cast": 7,
+        "Gather": 3,
+        "Identity": 6,
+        "Add": 25,
+        "Unsqueeze": 21,
+        "Slice": 11,
+        "Sub": 6,
+        "Concat": 6,
+        "Abs": 2,
+        "Mul": 43,
+        "Clip": 3,
+        "MatMul": 6,
+        "Expand": 10,
+        "Reshape": 39,
+        "Transpose": 11,
+        "Pow": 5,
+        "ReduceMean": 5,
+        "Sqrt": 5,
+        "Div": 5,
+        "Gemm": 14,
+        "LayerNormalization": 4,
+        "Neg": 4,
+        "Softmax": 2,
+        "Sigmoid": 2
+      },
+      "compile_errors": {},
+      "cos": 0.9999997410131365,
+      "maxabs": 0.00020557641983032227,
+      "rel": 0.0008674950922012216,
+      "compile_run_ms": 1981.7
+    },
+    {
+      "name": "gemma3n_text",
+      "stage": "run",
+      "ok": true,
+      "fallback": 0,
+      "fallback_nodes": [],
+      "segments": [
+        [
+          "npu",
+          517
+        ]
+      ],
+      "graph_ops": 644,
+      "ir_types": {
+        "Cast": 52,
+        "Gather": 6,
+        "Mul": 111,
+        "Reshape": 41,
+        "Gemm": 37,
+        "Pow": 62,
+        "ReduceMean": 33,
+        "Add": 64,
+        "Identity": 12,
+        "Unsqueeze": 47,
+        "Slice": 35,
+        "Sub": 16,
+        "Concat": 10,
+        "Abs": 4,
+        "Clip": 7,
+        "MatMul": 10,
+        "Expand": 18,
+        "Max": 6,
+        "Sqrt": 6,
+        "Div": 8,
+        "Transpose": 24,
+        "Squeeze": 15,
+        "Tanh": 8,
+        "Neg": 4,
+        "Softmax": 2,
+        "Tile": 2,
+        "ScatterND": 4
+      },
+      "compile_errors": {},
+      "cos": 0.9999886727637265,
+      "maxabs": 0.0015472322702407837,
+      "rel": 0.006756190050956585,
+      "compile_run_ms": 13933.6
+    }
+  ]
+}

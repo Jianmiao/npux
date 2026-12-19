@@ -1869,6 +1869,12 @@ class TorchExportRunner:
             apply_complex_rope_rewrite(ep)
         except Exception:
             pass
+        # X39：FNet 的 fft_fftn(x, dim=(1,2)).real 改写成实数 DFT 矩阵乘。
+        try:
+            from .fnet_fourier import apply_fnet_fourier_rewrite
+            apply_fnet_fourier_rewrite(ep)
+        except Exception:
+            pass
         # X37：Rwkv 首次 eval 前向会给权重写 div_(1)（_rescale_layers 的 2^0 因子），
         # 折叠恒等原地写，否则 linear 的权重不是 lifted parameter 会回退。
         try:

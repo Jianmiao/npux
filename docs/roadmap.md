@@ -2603,6 +2603,53 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X39（2026-12-19）杂项剩余架构 3/3 单段全 NPU（FNet、Chameleon、Gemma3n-Text）
+
+**动机**：X38 后继续清理 transformers 5.5.4 剩余的杂项架构。本轮选出 3 个
+可构造、可导出的架构（统一 hidden=64、seq=8、2 层、4 头、f16、weights
+`normal_(0, 0.05)`）：FNet 暴露 `aten.fft_fftn.default → aten.real.default`
+缺 FFT/复数路径；Gemma3n-Text 暴露 `aten.multiply.Tensor` 别名缺失；Chameleon
+把构造参数缺口补齐后可直接导出。
+
+**改动**：
+- 新增 `npux/frontend/fnet_fourier.py`：导出后把 FNet 默认 Fourier 路径的
+  `fft_fftn(x, dim=(1,2)) → real`（3D float32 输入、norm=backward）改写成实数
+  DFT 实部公式：`C_seq·x·C_hid − S_seq·x·S_hid`，其中 `C/S` 是 `cos/sin(2πab/N)`
+  矩阵，由 `arange→unsqueeze→mul→cos/sin` 在 FX 图内构造，随后由 X25
+  `trig_fold.py` 静态折成常量权重；改写为 4 个双操作数 einsum + 1 个 Sub。
+- `npux/ir/trig_fold.py`：`_MAX_STATIC_ELEMS` 从 65536 放宽到 2M（`1 << 21`），
+  覆盖 FNet 真实尺寸（seq512×hidden768）的 cos/sin DFT 矩阵静态折叠。
+- `npux/frontend/torch_export.py`：导出后、lowering 前调用
+  `apply_fnet_fourier_rewrite(ep)`（与 `complex_rope` 同位置）。
+- `npux/frontend/aten_lowering.py`：binary 注册表新增
+  `multiply.Tensor` / `multiply.default` → `Mul` 别名（Gemma3n-Text
+  `gelu * select` 唯一回退点），注册表 358→**360** 键。
+- **结果（`bench/x39_misc_arch_sweep.py`）**：
+  - `fnet`：107 节点 / 142 ops，cos 0.9999990、maxabs 9.96e-4、rel 4.167e-3
+  - `chameleon`：191 / 245，0.9999997、2.06e-4、8.675e-4
+  - `gemma3n_text`：517 / 644，0.9999887、1.55e-3、6.756e-3
+
+**3/3 单段全 NPU 0 回退**，`compile_errors={}`，数据落盘
+`docs/x39_misc_arch_sweep.json`。
+
+**边界记录**：
+- Chameleon 小配置需传 `vocabulary_map={"<image>": ...}`，否则
+  `ChameleonImageVocabularyMapping(None)` 报 `'NoneType' object has no attribute 'get'`；
+- Gemma3n-Text 小配置需显式 `layer_types` 且 `num_kv_shared_layers=0`，否则 KV
+  共享层索引在空列表上 `index` 报错；
+- FNet 默认路径已覆盖 `use_tpu_fourier_optimizations=False`；TPU 优化分支仍走
+  complex64 einsum；
+- 其余候选仍未纳入：`reformer` 导出期 `Tried to erase Node dropout_11...`；
+  `GraniteMoe / GraniteMoeShared / JetMoe` 旧式动态路由仍有
+  `item`/`sort`/`index_add`（fallback 90/90/176）；`longcat_flash` 导出期
+  `Attempting to broadcast a dimension of length 8 at -1`；`nllb_moe` 导出期
+  `_apply(): Couldn't swap Linear.weight`；`GraniteMoeHybrid` 仍待 Mamba 动态分段。
+
+**验收**：`bench/x39_misc_arch_sweep.py` **3/3**（`docs/x39_misc_arch_sweep.json`）；
+`tests/test_xpu_x39_misc_arch.py` 5 项；全量 **515 passed**（309.39s）；
+`bench/selfcheck.py --full` ALL GREEN 3 项（324.4s）；注册表 358→**360** 键。
+报告 `docs/x39_misc_arch_sweep_2026-12-19.md`。
+
 ## X38（2026-12-19）剩余 Decoder / Encoder 架构 16/16 单段全 NPU（CodeGen、XLNet、ModernBERT、BitNet、GPT-Neo、XLM 等）
 
 **动机**：X37 后继续扫 transformers 5.5.4 中剩余的 Decoder / Encoder 架构；本轮

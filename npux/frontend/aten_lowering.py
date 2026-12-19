@@ -509,6 +509,7 @@ for _nm, _ir in {
     "add.Tensor": "Add", "add.default": "Add",
     "sub.Tensor": "Sub", "sub.default": "Sub",
     "mul.Tensor": "Mul", "mul.default": "Mul",
+    "multiply.Tensor": "Mul", "multiply.default": "Mul",
     "div.Tensor": "Div", "div.default": "Div",
 }.items():
     _REGISTRY[_nm] = _lower_binary(_ir)
