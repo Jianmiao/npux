@@ -2603,6 +2603,52 @@ scatter 哨兵）；全量 **442 passed**；`bench/selfcheck.py --full` ALL GREE
 
 **遗留（X34 候选）**：① GraniteMoeHybrid mamba+attention 探查：`cumsum` 仅支持最后一维（收到 dim=3/2）、`sort`/`index_add`/`item` 旧式路由与 mamba SSM 动态分段（`linspace`/chunk 动态 shape）待支持；② GraniteMoe / GraniteMoeShared / JetMoe 旧式路由 `tolist`/`item`/`split_with_sizes` 动态分段；③ Gemma3n / Zamba2 / Jamba / MiniMax hybrid / LongcatFlash / NllbMoe 混合架构；④ qwen3_next seq32/64 延长与 chunk 边界；⑤ topk 双输出合并 pass；`t5_encoder` 编译器限制与 f16 cast overflow warning 留档。
 
+## X44（2026-12-19）transformers 5.5.4 视觉架构 + xLSTM 14/14 单段全 NPU
+
+**动机**：X43 后继续按架构扫描 transformers 5.5.4 剩余模型族。前几十轮集中在文本
+Encoder/Decoder/Seq2Seq/SSM/MoE，视觉栈覆盖不足；本轮统一小配置（图像 1×3×32×32、
+hidden/embed 32–64、2 层）验证现有 lowering 对视觉 Transformer/CNN 卷积池化插值、
+窗口注意力、层次下采样与 xLSTM 循环链的通用承载能力。f16、weights `normal_(0, 0.05)`、
+seed=0。
+
+**结果：零前端修改、零新增 lowering（注册表保持 378 键），14/14 单段全 NPU**
+（`bench/x44_vision_arch_sweep.py`，`docs/x44_vision_arch_sweep.json`）：
+
+| 架构 | 节点 / IR ops | cos | maxabs | rel |
+|---|---:|---:|---:|---:|
+| xlstm | 347 / 394 | 0.9999950 | 1.43e-3 | 7.180e-3 |
+| deit | 53 / 69 | 0.9999998 | 4.03e-4 | 1.248e-3 |
+| beit | 55 / 71 | 0.9999998 | 1.67e-3 | 1.028e-3 |
+| convnextv2 | 72 / 96 | 0.9999993 | 3.65e-4 | 1.320e-3 |
+| segformer | 152 / 168 | 0.9999999 | 5.34e-4 | 1.662e-3 |
+| poolformer | 62 / 78 | 0.9999997 | 1.52e-3 | 9.449e-4 |
+| dinov2 | 55 / 71 | 0.9999999 | 4.55e-4 | 1.042e-3 |
+| swinv2 | 267 / 291 | 0.9999998 | 3.69e-4 | 1.385e-3 |
+| pvt | 147 / 163 | 0.9999999 | 2.11e-4 | 7.382e-4 |
+| glpn | 152 / 168 | 0.9999998 | 2.19e-4 | 1.197e-3 |
+| focalnet | 176 / 240 | 0.9999999 | 2.52e-4 | 1.166e-3 |
+| mobilevit | 377 / 411 | 0.9999999 | 6.03e-5 | 7.622e-4 |
+| levit | 195 / 195 | 0.9999999 | 1.71e-4 | 5.626e-4 |
+| pvt_v2 | 148 / 164 | 0.9999998 | 3.25e-4 | 1.504e-3 |
+
+全部 `fallback=0`、`segments=1`、`compile_errors={}`。
+
+**配置 / 边界记录**：
+- xLSTM 必须 `qk_dim_factor=1.0, v_dim_factor=1.0`（默认 0.5 前向 chunk/seq 形状错）；
+- BEiT 需 `use_absolute_position_embeddings=False`（默认绝对位置或
+  `use_relative_position_bias=True` 会引入 `meshgrid.indexing` / `fill.Tensor` fallback）；
+- LeViT/PVTv2 的 `mlp_ratio(s)` 需 int 列表（严格 dataclass 校验拒绝 float）；
+- SwitchTransformers `segments=[]`；DBRX `DbrxAttentionConfig` 缺 `rope_theta`；
+  LayoutLMv2 缺 `detectron2`；Dinat 缺 `natten`；Hiera 试探配置 81 vs 64 形状不匹配；
+- 旧边界保持：CPM-Ant bool 掩码链、LongT5 `segments=[]`、Funnel/Tapas、Longformer
+  数据相关 `item()`、T5 完整模型 VPUX `TileActShaveKernelTask`、Reformer LSH、MoE
+  动态 expert 循环、topk 双输出、qwen3_next seq32/64 VPUX 限制。
+
+**验收**：`bench/x44_vision_arch_sweep.py` **14/14**（`docs/x44_vision_arch_sweep.json`）；
+`tests/test_xpu_x44_vision_arch.py` 14 项；全量 **574 passed**（418.53s）；
+`bench/selfcheck.py --full` **ALL GREEN 3 项**（436.7s，单测 428.8s；见 `bench/selfcheck.json`）；注册表 **378** 键。
+报告 `docs/x44_vision_arch_sweep_2026-12-19.md`。
+
 ## X43（2026-12-19）遗留 / 多模态文本架构第四轮 6/6 单段全 NPU
 
 **动机**：X42 后继续清理 transformers 5.5.4 遗留/多模态文本架构，并收口 X42 记录中
