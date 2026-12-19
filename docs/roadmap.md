@@ -3588,3 +3588,19 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 需图内掩码节点、浮点输出、N ≤ 1024；nonzero/unique 受动态输出 shape 限制未下沉。
 
 报告：`docs/x53_index_scatter_2026-12-19.md`。
+
+---
+
+## X54（2026-12-19）：分组卷积 / 转置卷积与 MaxPool3d 膨胀
+
+- 不新增注册键（仍 **434 键**），扩展 4 个既有 lowering：
+  - `conv3d`：`groups>1` 直接透传 2D Conv `group` 属性（权重 `[Cout,Cin/g,...]` 原生匹配；整块 patch MatMul 快路径仅 groups=1）；
+  - `conv_transpose1d`：`groups>1 + dilation>1`；按组单轴 Slice + 每组 group=1 ConvTranspose + Concat（绕开 VCL group ConvTranspose 输出通道压成 Cout/groups 的问题）；dilation 用核零插值成有效核宽 `d*(kl-1)+1` 后按 dilation=1 计算；
+  - `conv_transpose3d`：`groups>1`；权重 `[Cin,Cout/g,...]` 重排为 `[g,Cout/g,Cin/g,...] → [Cout,Cin/g,...]` 再翻转空间核，走分组 2D Conv；
+  - `max_pool3d`：任意三轴 dilation；时间轴用 `ki*dd + t*sd` 取帧；空间 dilation≠1 时按 tap 常量 Gather 采 H/W 网格再 Max（首版嵌套带步 Slice 在 ceil+stride2 触发 vpux `Max striding levels exceeded`，改 Gather 后通过）；核体积 >125 回退。
+- 新增 `tests/test_xpu_x54_group_dilation.py` **13 passed**：Conv3d groups 3、ConvTranspose1d groups/dilation 3、ConvTranspose3d groups 2、MaxPool3d dilation 4（时间/空间各 2）、3D 链 1；全部单段全 NPU 0 回退、`compile_errors={}`、cos ≥ 0.9999、相对误差 ≤ 3e-3。
+- X51/X52 回归 30 passed；全量 pytest **744 项收集，exit 0（1 skipped，0 failed）**。
+
+**边界**：conv3d 字符串 `padding="same"`；ConvTranspose3d `pad_conv>=0` 与 `output_padding<=stride-1`；MaxPool3d 核体积 >125；max_pool2d dilation 仍回退；nonzero/unique 动态输出 shape 未下沉。
+
+报告：`docs/x54_group_dilation_2026-12-19.md`。
