@@ -233,8 +233,8 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
 ### 4.4 零编译运行时（Z2/Z3：任意权重/全新未见架构首次 0 编译）
 
 `npux.zero_runtime.ZeroCompileRuntime` 是独立于 VCL 整图编译的新执行路径：开发/打包阶段用
-`bench/build_zero_kernels.py` 一次性预编译固定形状的通用算子内核（当前 **102 个 f32 内核**，tile=`vec64/k64/n64/m1024/elem_vec65536`，
-合计 11,970,640 B，开发期重建约 9.51s），产物为 `artifacts/zero_kernels/manifest.json` + `*.blob`。用户侧运行时只读 manifest 与
+`bench/build_zero_kernels.py` 一次性预编译固定形状的通用算子内核（当前 **105 个 f32 内核**，tile=`vec64/k64/n64/m1024/elem_vec65536`，
+合计 12,492,520 B，开发期重建约 10.17s，含 3 个 3D batched MatMul 内核 `bmm_20_k64_n64/k64_n128/k128_n64`），产物为 `artifacts/zero_kernels/manifest.json` + `*.blob`。用户侧运行时只读 manifest 与
 blob，通过 `npux.zero.Runtime` 在 NPU 上执行；**不 import `npux.vcl`，不调用编译器**。IR 盘点 69 个算子中
 覆盖 68 个（唯一剩余 `Softplus` 在 lowering 中无发射点、会展开为现有算子），包含 Conv/ConvTranspose、
 MaxPool/AveragePool/GlobalPool、Resize(nearest/linear)、Batch/Group/Instance/LayerNorm、任意宽
@@ -265,12 +265,12 @@ from npux.zero_runtime import ZeroCompileBackend, diagnose_graph
 print(diagnose_graph(ir_graph)["unsupported_ops"])        # [] 表示全覆盖
 ```
 
-- 线性层：K/N 任意，manifest 内置多档 `(M,K,N)` 线性内核（M=1024/2048/64/256，K=64/256/512/1024，N=64/128/256，含 `*_relu` 融合版）；`_linear` 按 `ceil(m/M)*ceil(k/K)*ceil(n/N)*实测单次耗时` 自动选预计最省档位（m=1 也走 m64 小 M 档位，ReLU 只在最后一个 K tile 生效）；K 累加通过把上次部分和作为下一 tile 的 bias 传回内核完成（算术在 NPU 上）。
+- 线性层与 MatMul：K/N 任意，manifest 内置多档 `(M,K,N)` 线性内核（M=1024/2048/64/256，K=64/256/512/1024，N=64/128/256，含 `*_relu` 融合版）；`_linear` 按 `ceil(m/M)*ceil(k/K)*ceil(n/N)*实测单次耗时` 自动选预计最省档位（m=1 也走 m64 小 M 档位，ReLU 只在最后一个 K tile 生效）；K 累加通过把上次部分和作为下一 tile 的 bias 传回内核完成（算术在 NPU 上）。3D batched MatMul（20 头 attention 的 QKᵀ/probs×V）走 3 个 `bmm` 内核，一次命令算完 20 个头部（cross-attn 的 N=77/K=77 走补齐档），其余形状自动回退逐 batch `_linear`。`_matmul` 对前导 batch 维全为 1 的 `(1,M,K) @ (K,N)`（`F.linear` 常见导出形态）直接降为 2D `_linear` 并保留权重转置视图切片，避免每轮 `ascontiguousarray` 拷贝整份权重；`_linear` 全尺寸 tile 直接切 x/w 视图喂内核，仅边缘补齐块使用复用零缓冲。
 - 逐元素：`Add`/`Sub`/`Mul` 支持 numpy 广播后的逐元素分块，一元/二元内核统一按 `EVEC=65536` 宽向量分块并复用分块输入缓冲；`Add->Relu` 融合为 `add_relu`；归约在“任意宽（>64）分层多行归约 / 多行 `reduce_*_mrow`（M=1024/4096/16384 自动选档） / 宽向量 add/max/min/mul 折叠 / 逐行 reduce”之间按估算耗时自动取最省者。
 - 归一化与融合：`LayerNormalization`/`Softmax` 任意宽度，且对整批 rows 一次调用分层归约（`_reduce_with_axes`）后广播 `sub/exp/div/mul/add`，不再逐行逐 64 宽 tile 组合（单行 64 宽保留融合内核）；原始 BN/GN/IN 通过 `_norm_div` 自适应缩放 `var*factor + eps*factor` 后开方，规避 NPU 近似 f16 把 `0+1e-5`/`sqrt(1e-5)` 冲成 0 导致 NaN 的问题；GroupNorm/InstanceNorm 额外按 group 取 2 的幂缩放输入（`eps_g=eps/s_g²`），保证同层跨 group 数百倍动态范围时平方不溢出、不下溢；静态窥孔融合把 `Conv -> BatchNormalization -> (Relu)` 的 BN 在 host 用 float64 合成仿射系数后折叠进 Conv 权重/偏置（推理态，主激活只走一次卷积，Relu 在最后 K tile 融合），独立 `BatchNormalization -> Relu` 走 `affine_relu`（单消费者、非图输出才融合）。
 - Conv/权重缓存：`Conv2D` 用 `sliding_window_view` 单次拷贝生成 im2col patches；BN 折叠同时融合 OIHW→K×N 转置，折叠结果按源权重数组身份缓存（弱引用+上限 64，绑定新权重数组即失效重算，仍零编译）；如原地修改权重数组，可调用 `rt.clear_weight_cache()` 强制重算。
 - 覆盖不足时显式暴露：`diagnose_graph` 返回 `unsupported_ops`/`unsupported_op_counts`/`coverage`；`nf.load` 默认 strict 未覆盖即 `LoadError`；`TorchExportRunner(strict=False)` 可降级 CPU 并在 trace/`zero_diagnostics()` 记录 `zero_runtime_error`，不会静默混跑。
-- 实测（3720，见 `docs/z2_zero_runtime_2026-12-20.md`）：预训练 ResNet18 224×224 首次零编译 **0.3935s**（二跑 0.2386s / 三跑 0.2194s，Z2 基线 5.75s），`cos 0.99999922`、`maxabs 0.005627`、top1/top5 与 torch 一致，`coverage 69/69`、`compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`；kernel_calls 147/run（Z2 ~18145/run）。真实 SDXL VAE Decoder（8×8 latent→64×64，159 ops）首次零编译 **2.1727s**（二跑 1.9210s / 三跑 1.9422s，torch CPU 143.4ms），`cos 0.99999200`、`maxabs 0.004110`、`coverage 159/159`、kernel_calls 1543/run、`compile_calls=0`。真实 SDXL UNet middle_block SpatialTransformer 全部 10 个 transformer_blocks（538 ops，1280 通道 self/cross-attn + GEGLU FFN，真实权重，context 77×2048）首次零编译 **6.5401s**（二跑 6.1431s / 三跑 6.1768s，torch CPU 202.1ms），`cos 0.99999350`、`maxabs 0.06909`、`coverage 538/538`、kernel_calls 4102/run、`compile_calls=0`。Tiny Attention 二跑 0.0343s / 换权 0.0336s（51 calls/run）、拓扑 C 0.0360s、Z1 拓扑 A 0.0057s。下一步继续做 bmm 多头命令压缩与 SDXL UNet 整网分块首次零编译压测。
+- 实测（3720，见 `docs/z2_zero_runtime_2026-12-20.md`）：预训练 ResNet18 224×224 首次零编译 **0.4056s**（二跑 0.2442s / 三跑 0.2296s，Z2 基线 5.75s），`cos 0.99999922`、`maxabs 0.005627`、top1/top5 与 torch 一致，`coverage 69/69`、`compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`；kernel_calls 147/run（Z2 ~18145/run）。真实 SDXL VAE Decoder（8×8 latent→64×64，159 ops）首次零编译 **1.9049s**（二跑 1.7124s / 三跑 1.7614s，torch CPU 152.8ms），`cos 0.99999200`、`maxabs 0.004110`、`coverage 159/159`、kernel_calls 1543/run、`compile_calls=0`。真实 SDXL UNet middle_block SpatialTransformer 全部 10 个 transformer_blocks（538 ops，1280 通道 self/cross-attn + GEGLU FFN，真实权重，context 77×2048）首次零编译 **3.4438s**（二跑 3.0575s / 三跑 2.9699s，torch CPU 224.5ms；Z4-2 为 6.5401/6.1431/6.1768s），`cos 0.99999350`、`maxabs 0.06909`、`coverage 538/538`、kernel_calls 3342/run（Z4-2 4102/run）、`compile_calls=0`。Tiny Attention 二跑 0.0359s / 换权 0.0336s（49 calls/run）、拓扑 C 0.0360s、Z1 拓扑 A 0.0057s。下一步继续做 SDXL UNet 整网分块（ResNetBlock+Down/Up stage）首次零编译压测与融合逐元素/归约内核降命令数。
 
 ## 5. 支持范围
 

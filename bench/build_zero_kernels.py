@@ -138,6 +138,17 @@ def _reduce_chunk(op):
     return build
 
 
+def _bmm_tile(b, m, kt, nt):
+    """固定 batch/行/K/N tile 的 batched MatMul 内核（无 bias，权重/输入为运行期端口）。"""
+    def build(gb):
+        gb.add_input("x", (b, m, kt), "float32")
+        gb.add_input("w", (b, kt, nt), "float32")
+        gb.set_shape("y", (b, m, nt), "float32")
+        gb.add_op("MatMul", ["x", "w"], ["y"])
+        gb.add_output("y", (b, m, nt), "float32")
+    return build
+
+
 def _linear_mtile_kn_relu(kt, nt):
     """更大 K/N tile 的多行 linear + ReLU 融合内核（历史 M_TILE=1024 档）。"""
     return _linear_tile(M_TILE, kt, nt, relu=True)
@@ -209,6 +220,13 @@ KERNELS = {
                                              {"y": [M_TILE, 64]}),
     "add_relu_f32_vec1024": ("add_relu", _add_relu,
                              {"a": [1, EVEC], "b": [1, EVEC]}, {"y": [1, EVEC]}),
+    # Z4-3：batched MatMul 内核，一次处理最多 20 个 batch 的多头注意力矩阵乘
+    "bmm_f32_20x64_k64_n64": ("bmm_20_k64_n64", _bmm_tile(20, 64, 64, 64),
+                              {"x": [20, 64, 64], "w": [20, 64, 64]}, {"y": [20, 64, 64]}),
+    "bmm_f32_20x64_k64_n128": ("bmm_20_k64_n128", _bmm_tile(20, 64, 64, 128),
+                               {"x": [20, 64, 64], "w": [20, 64, 128]}, {"y": [20, 64, 128]}),
+    "bmm_f32_20x64_k128_n64": ("bmm_20_k128_n64", _bmm_tile(20, 64, 128, 64),
+                               {"x": [20, 64, 128], "w": [20, 128, 64]}, {"y": [20, 64, 64]}),
     "affine_wide_f32_vec1024": ("affine_wide", _affine_wide,
                                 {"x": [1, EVEC], "scale": [1, EVEC], "bias": [1, EVEC]},
                                 {"y": [1, EVEC]}),
@@ -321,7 +339,7 @@ _NON_ELEM_KINDS = {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_m
                    "reduce_sum", "reduce_max", "reduce_min", "reduce_prod",
                    "reduce_sum_mrow", "reduce_max_mrow", "reduce_min_mrow", "reduce_prod_mrow"}
 for _key, (_kind, _fn, _ins, _outs) in list(KERNELS.items()):
-    if _kind in _NON_ELEM_KINDS or _kind.startswith("linear") or "_mrow" in _kind:
+    if _kind in _NON_ELEM_KINDS or _kind.startswith("linear") or _kind.startswith("bmm") or "_mrow" in _kind:
         continue
     _new_ins = {n: ([1, EVEC] if s == [1, VEC] else s) for n, s in _ins.items()}
     _new_outs = {n: ([1, EVEC] if s == [1, VEC] else s) for n, s in _outs.items()}

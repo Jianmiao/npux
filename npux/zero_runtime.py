@@ -173,6 +173,21 @@ class ZeroCompileRuntime:
                     relu_kind = rk
             self._linear_opts.append(
                 (kind, km, kk, kn, _linear_kernel_cost_ms(km, kk, kn), relu_kind))
+        # Z4-3：收集 batched MatMul 档位（固定 batch/m/k/n tile，运行期端口无权重）。
+        self._bmm_opts = []
+        for kind, (_key, rec) in self._by_kind.items():
+            if not kind.startswith("bmm_"):
+                continue
+            ins = rec.get("inputs") or {}
+            xs, ws = ins.get("x"), ins.get("w")
+            if not (isinstance(xs, (list, tuple)) and len(xs) == 3
+                    and isinstance(ws, (list, tuple)) and len(ws) == 3):
+                continue
+            b0, m0, k0 = (int(v) for v in xs)
+            b1, k1, n0 = (int(v) for v in ws)
+            if b0 > 0 and b0 == b1 and k0 == k1 and m0 > 0 and k0 > 0 and n0 > 0:
+                self._bmm_opts.append((kind, b0, m0, k0, n0))
+        self._bmm_opts.sort(key=lambda t: (t[1], t[2], t[3], t[4]))
         # Z3-3：收集多行归约档位（reduce_{sum,max,min,prod}_mrow[_mM]），按行数选最省档位。
         self._mrow_opts = {}
         for kind, (_key, rec) in self._by_kind.items():
@@ -339,8 +354,10 @@ class ZeroCompileRuntime:
         return res
 
     def _linear(self, x: np.ndarray, w: np.ndarray, bias=None, relu: bool = False) -> np.ndarray:
-        x = _f32(x)
-        w = _f32(w)
+        # 权重/激活保持原布局（可含转置视图）：tile 切片本身无需连续，
+        # Graph.run 喂数据时直接按步长拷入 NPU host 输入缓冲，避免每次整权重转连续。
+        x = np.asarray(x, dtype=np.float32)
+        w = np.asarray(w, dtype=np.float32)
         if w.ndim != 2:
             raise UnsupportedOpError(f"linear 权重必须是 2D，得到 {w.shape}")
         if x.ndim == 0:
@@ -388,37 +405,44 @@ class ZeroCompileRuntime:
             mt = max(1, mt)
             kt = max(1, kt)
             nt = max(1, nt)
-            xt = np.zeros((mt, kt), np.float32)
-            wt = np.zeros((kt, nt), np.float32)
+            xt = wt = None
             for r0 in range(0, m_rows, mt):
                 rows = min(mt, m_rows - r0)
                 for n0 in range(0, n, nt):
                     nw = min(nt, n - n0)
-                    acc = np.zeros((mt, nt), np.float32)
-                    if bias_rows is not None:
-                        acc[:rows, :nw] = bias_rows[r0:r0 + rows, n0:n0 + nw]
+                    full_mn = rows == mt and nw == nt
+                    # 整块 tile 直接切 x/w 视图喂给内核，省掉每块先拷进
+                    # xt/wt 临时数组的二次拷贝与分配；只有边缘补齐才用零缓冲。
+                    if full_mn and bias_rows is not None:
+                        acc = bias_rows[r0:r0 + mt, n0:n0 + nt]
+                    else:
+                        acc = np.zeros((mt, nt), np.float32)
+                        if bias_rows is not None:
+                            acc[:rows, :nw] = bias_rows[r0:r0 + rows, n0:n0 + nw]
                     for k0 in range(0, k_eff, kt):
                         kk_cur = min(kt, max(k - k0, 0))
-                        if kk_cur > 0:
-                            if rows == mt and kk_cur == kt:
-                                xt[:, :] = x2[r0:r0 + mt, k0:k0 + kt]
-                            else:
-                                xt.fill(0.0)
-                                xt[:rows, :kk_cur] = x2[r0:r0 + rows, k0:k0 + kk_cur]
+                        if rows == mt and kk_cur == kt:
+                            xv = x2[r0:r0 + mt, k0:k0 + kt]
                         else:
+                            if xt is None:
+                                xt = np.zeros((mt, kt), np.float32)
                             xt.fill(0.0)
-                        if kk_cur > 0 and nw > 0:
-                            if kk_cur == kt and nw == nt:
-                                wt[:, :] = w[k0:k0 + kt, n0:n0 + nt]
-                            else:
-                                wt.fill(0.0)
-                                wt[:kk_cur, :nw] = w[k0:k0 + kk_cur, n0:n0 + nw]
+                            if kk_cur > 0:
+                                xt[:rows, :kk_cur] = x2[r0:r0 + rows, k0:k0 + kk_cur]
+                            xv = xt
+                        if kk_cur == kt and nw == nt:
+                            wv = w[k0:k0 + kt, n0:n0 + nt]
                         else:
+                            if wt is None:
+                                wt = np.zeros((kt, nt), np.float32)
                             wt.fill(0.0)
+                            if kk_cur > 0 and nw > 0:
+                                wt[:kk_cur, :nw] = w[k0:k0 + kk_cur, n0:n0 + nw]
+                            wv = wt
                         # ReLU 只在最后一个 K tile（完整部分和）上融合，避免跨 K 分块被提前截断。
                         cur_kernel = (relu_kernel if (relu and relu_kernel and k0 + kt >= k_eff)
                                       else use_kernel)
-                        acc = self._call(cur_kernel, x=xt, w=wt, b=acc)
+                        acc = self._call(cur_kernel, x=xv, w=wv, b=acc)
                     out[r0:r0 + rows, n0:n0 + nw] = acc[:rows, :nw]
             res = out.reshape(lead + (n,))
             if relu and relu_kernel is None:
@@ -472,7 +496,10 @@ class ZeroCompileRuntime:
 
     def _matmul(self, a: np.ndarray, b: np.ndarray, bias=None) -> np.ndarray:
         """通用 MatMul/Gemm：2D 权重走线性 tiling，batched 激活×激活按 batch 广播拆行。"""
-        a, b = _f32(a), _f32(b)
+        # 只统一 dtype，不强求连续：2D 权重常是 swapaxes 后的转置视图，
+        # 整块 ascontiguousarray 会在每轮重复拷贝数 MB 权重（UNet 单块约 0.23s）。
+        a = np.asarray(a, dtype=np.float32)
+        b = np.asarray(b, dtype=np.float32)
         if a.ndim < 1 or b.ndim < 1:
             raise UnsupportedOpError(f"MatMul 输入不能是标量：{a.shape} x {b.shape}")
         a_was_1d, b_was_1d = a.ndim == 1, b.ndim == 1
@@ -492,24 +519,64 @@ class ZeroCompileRuntime:
             if b.shape[-2] != k:
                 raise UnsupportedOpError(
                     f"MatMul K 不匹配：{a.shape} x {b.shape}")
-            out = np.empty(batch_shape + (m, n), np.float32)
-            simple_bias = bias_arr is None
-            if bias_arr is not None:
-                if bias_arr.ndim == 0 or bias_arr.shape == (n,):
-                    simple_bias = True
-                elif bias_arr.shape not in (batch_shape + (n,), batch_shape + (m, n)):
-                    raise UnsupportedOpError(
-                        f"batched MatMul bias 形状不支持：bias={bias_arr.shape}, out={batch_shape + (m, n)}")
-            for idx in np.ndindex(batch_shape):
-                bslice = bias_arr
-                if bias_arr is not None and not simple_bias:
-                    bslice = bias_arr[idx]
-                out[idx] = self._linear(
-                    np.ascontiguousarray(A[idx]),
-                    np.ascontiguousarray(B[idx]),
-                    bslice,
-                )
-            res = out
+            res = None
+            # batched MatMul 加速：把 (batch..., M, K) @ (batch..., K, N) 摊平成
+            # B 个独立二维 MatMul，用预编译 3D batched 内核一次算完，避免逐 batch
+            # 拆成几十次单头 linear 命令；无 bias 且能装进某个固定 tile 时启用，
+            # 其余形状/带 bias 情况保底走原逐 batch 路径。
+            batch_elems = int(np.prod(batch_shape)) if batch_shape else 1
+            # 前导 batch 维全为 1（如 (1,64,1280) @ 2D 权重的 F.linear）直接
+            # 降成 2D _linear：避免走逐 batch 回退时把整份转置权重
+            # ascontiguousarray 拷一遍（UNet 单块约 0.34s 纯重复拷贝）。
+            if batch_elems == 1:
+                if bias_arr is None:
+                    bias2 = None
+                elif bias_arr.ndim == 0 or bias_arr.size == 1:
+                    bias2 = bias_arr.reshape(())
+                elif bias_arr.size == n:
+                    bias2 = bias_arr.reshape(n)
+                elif bias_arr.size == m * n:
+                    bias2 = bias_arr.reshape(m, n)
+                else:
+                    bias2 = bias_arr
+                res = self._linear(a.reshape(m, k), b.reshape(k, n), bias2).reshape(
+                    batch_shape + (m, n))
+            elif bias_arr is None and batch_elems >= 1 and getattr(self, "_bmm_opts", None):
+                pick = None
+                for (bk, b0, m0, k0, n0) in self._bmm_opts:
+                    if batch_elems <= b0 and m <= m0 and k <= k0 and n <= n0:
+                        vol = b0 * m0 * k0 * n0
+                        if pick is None or vol < pick[0]:
+                            pick = (vol, bk, b0, m0, k0, n0)
+                if pick is not None:
+                    _vol, bk, b0, m0, k0, n0 = pick
+                    ax = np.ascontiguousarray(A).reshape(batch_elems, m, k)
+                    bx = np.zeros((b0, m0, k0), np.float32)
+                    bw = np.zeros((b0, k0, n0), np.float32)
+                    bx[:batch_elems, :m, :k] = ax
+                    bw[:batch_elems, :k, :n] = np.ascontiguousarray(B).reshape(
+                        batch_elems, k, n)
+                    y = self._call(bk, x=bx, w=bw).reshape(b0, m0, n0)
+                    res = y[:batch_elems, :m, :n].reshape(batch_shape + (m, n)).copy()
+            if res is None:
+                out = np.empty(batch_shape + (m, n), np.float32)
+                simple_bias = bias_arr is None
+                if bias_arr is not None:
+                    if bias_arr.ndim == 0 or bias_arr.shape == (n,):
+                        simple_bias = True
+                    elif bias_arr.shape not in (batch_shape + (n,), batch_shape + (m, n)):
+                        raise UnsupportedOpError(
+                            f"batched MatMul bias 形状不支持：bias={bias_arr.shape}, out={batch_shape + (m, n)}")
+                for idx in np.ndindex(batch_shape):
+                    bslice = bias_arr
+                    if bias_arr is not None and not simple_bias:
+                        bslice = bias_arr[idx]
+                    out[idx] = self._linear(
+                        A[idx],
+                        B[idx],
+                        bslice,
+                    )
+                res = out
         if a_was_1d:
             res = np.squeeze(res, axis=-2)
         if b_was_1d:

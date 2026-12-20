@@ -1,4 +1,4 @@
-"""Z4-2 真实 SDXL UNet SpatialTransformer 子图首次零编译验收。
+"""Z4-3 真实 SDXL UNet SpatialTransformer 子图首次零编译验收。
 
 从 SDXL checkpoint 的 ``model.diffusion_model.middle_block.1`` 懒加载真实权重
 （可选前 N 个 ``transformer_blocks``，默认全部 10 个 BasicTransformerBlock，
@@ -224,7 +224,7 @@ def main():
     b3 = out3.detach().cpu().numpy()
 
     rep = {
-        "stage": "Z4-2",
+        "stage": "Z4-3",
         "title": "真实 SDXL UNet SpatialTransformer 子图首次零编译实机验收",
         "model": f"SDXL middle_block.1 SpatialTransformer (transformer_blocks[0:{args.blocks}], 真实权重)",
         "checkpoint": ckpt,

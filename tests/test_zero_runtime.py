@@ -147,7 +147,8 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 102
+    assert len(doc["kernels"]) == 105
+    assert {"bmm_20_k64_n64", "bmm_20_k64_n128", "bmm_20_k128_n64"} <= kinds
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
         assert len(rec["sha256"]) == 64
@@ -569,7 +570,8 @@ def test_batched_attention_zero_compile():
         assert (st["per_kind"].get("reduce_max", 0)
                 + st["per_kind"].get("max", 0)) > 0
         assert st["per_kind"].get("exp", 0) > 0
-        assert any(k.startswith("linear") and v > 0 for k, v in st["per_kind"].items())
+        assert any((k.startswith("linear") or k.startswith("bmm")) and v > 0
+                   for k, v in st["per_kind"].items())
     finally:
         rt.close()
 
