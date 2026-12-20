@@ -1,5 +1,5 @@
 {
-  "stage": "Z4-3",
+  "stage": "Z4-5",
   "title": "真实 SDXL UNet SpatialTransformer 子图首次零编译实机验收",
   "model": "SDXL middle_block.1 SpatialTransformer (transformer_blocks[0:10], 真实权重)",
   "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
@@ -24,19 +24,19 @@
   ],
   "input_seed": 20261220,
   "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
-  "time": "2026-12-21 01:27:32",
+  "time": "2026-12-21 02:12:37",
   "vcl_loaded": false,
   "compiler_backend_loaded": false,
   "compile_calls": 0,
-  "export_build_s": 6.8952,
-  "torch_cpu_ms": 224.459,
-  "first_run_s": 3.4438,
-  "second_run_s": 3.0575,
-  "third_run_s": 2.9699,
+  "export_build_s": 8.2969,
+  "torch_cpu_ms": 244.405,
+  "first_run_s": 3.0099,
+  "second_run_s": 2.8641,
+  "third_run_s": 2.5979,
   "repeat_maxabs": 0.0,
   "repeat3_maxabs": 0.0,
-  "cos": 0.9999935024675554,
-  "maxabs": 0.06908559799194336,
+  "cos": 0.999993109742256,
+  "maxabs": 0.0944204330444336,
   "zero_runtime": {
     "coverage": 1.0,
     "supported_count": 538,
@@ -69,9 +69,9 @@
         "unsupported_op_counts": {}
       }
     },
-    "graphs_loaded": 16,
-    "kernel_calls": 10026,
-    "load_seconds": 0.3441558000049554,
+    "graphs_loaded": 17,
+    "kernel_calls": 6330,
+    "load_seconds": 0.11848280001140665,
     "per_kind": {
       "mul": 1248,
       "reduce_sum_mrow_m4096": 276,
@@ -80,7 +80,7 @@
       "sub": 306,
       "add": 765,
       "sqrt": 93,
-      "linear_mtile_m64_k1024_n256": 5430,
+      "linear_mtile_m64_k1280_n512": 1284,
       "bmm_20_k64_n64": 60,
       "reduce_max_mrow_m4096": 90,
       "exp": 120,
@@ -88,7 +88,8 @@
       "bmm_20_k64_n128": 30,
       "bmm_20_k128_n64": 30,
       "pow": 150,
-      "tanh": 150
+      "tanh": 150,
+      "linear_mtile_m64_k1024_n512": 450
     },
     "vcl_loaded": false
   },
@@ -97,9 +98,9 @@
       "kind": "npu",
       "segment": 0,
       "backend": "zero",
-      "ms": 2964.725,
-      "compute_ms": 2955.919,
-      "boundary_ms": 8.801,
+      "ms": 2593.211,
+      "compute_ms": 2586.773,
+      "boundary_ms": 6.435,
       "reason": null
     }
   ],

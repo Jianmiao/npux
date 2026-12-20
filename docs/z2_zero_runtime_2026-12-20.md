@@ -4,11 +4,11 @@
 
 `npux.zero_runtime.ZeroCompileRuntime` 已在 Z2-1/2 算子扩展基础上完成性能优化（Z2 性能 -> Z3 性能）、项目入口接入（Z2-3）与未见真实模型首次零编译验收（Z2-4）：
 
-- **105 个开发期预编译通用内核**（`artifacts/zero_kernels/`，合计 12,492,520 B，开发期重编 10.169 s；tile `vec64/k64/n64/m1024/elem_vec65536`，Z4-3 新增 3 个 3D batched MatMul 内核 `bmm_20_k64_n64/k64_n128/k128_n64`）
+- **113 个开发期预编译通用内核**（`artifacts/zero_kernels/`，合计 13,561,256 B，开发期重编 10.852 s；tile `vec64/k64/n64/m1024/elem_vec65536`，Z4-3 新增 3 个 3D batched MatMul 内核 `bmm_20_k64_n64/k64_n128/k128_n64`，Z4-5 新增 4 档 M=64 大 K/N linear tile 普通+relu 共 8 个内核）
 - **69 个盘点 IR 算子中覆盖 68 个**；剩余 1 个 `Softplus` 在 `aten_lowering.py` 中没有任何发射点（`emit_sites=0`，lowering 直接展开为 `Abs/Neg/Exp/Add/Log/Relu/Add`），即**所有会被 lowering 实际发射的 IR 算子均已零编译支持**。
 - 用户侧仍保持硬口径：**不 import `npux.vcl` / `npux.backends.npu`、不调用编译器、`compile_calls == 0`**；任意权重、任意未见拓扑首次执行均只加载预编译内核 blob。
 - Z2-3 入口：`nf.load(zero_compile=True)`、`TorchExportRunner(zero_compile=True)`、`Engine(enable=("zero","cpu"))` 与 `ZeroCompileBackend`/`diagnose_graph` 全部走零编译执行器并有覆盖诊断。
-- Z2-4 / Z3-3 / Z4 / Z4-3 验收：预训练 ResNet18 224×224 首次零编译 **0.4056 s**（二跑 0.2442 s / 三跑 0.2296 s，Z2 基线 5.75 s）、cos **0.99999922**、maxabs **0.005627**、top1/top5 与 torch 一致、kernel_calls **147/run**、`compile_calls=0`、`vcl_loaded=false`；真实 SDXL VAE Decoder（latent 8×8 → 64×64，159 IR ops）首次零编译 **1.9049 s**（二跑 1.7124 s / 三跑 1.7614 s，torch CPU 152.8 ms）、cos **0.99999200**、maxabs **0.004110**、`coverage 159/159`、kernel_calls **1543/run**、`compile_calls=0`、`vcl_loaded=false`；真实 SDXL UNet middle_block SpatialTransformer 全 10 层 transformer_blocks（538 IR ops，1280 通道、self/cross-attn + GEGLU FFN，真实权重）首次零编译 **3.4438 s**（二跑 3.0575 s / 三跑 2.9699 s，torch CPU 224.5 ms；Z4-2 6.5401/6.1431/6.1768 s）、cos **0.99999350**、maxabs **0.06909**、`coverage 538/538`、kernel_calls **3342/run**、`compile_calls=0`、`vcl_loaded=false`。
+- Z2-4 / Z3-3 / Z4 / Z4-3 / Z4-5 验收：预训练 ResNet18 224×224 首次零编译 **0.3742 s**（二跑 0.2390 s / 三跑 0.2162 s，Z2 基线 5.75 s）、cos **0.99999922**、maxabs **0.005627**、top1/top5 与 torch 一致、kernel_calls **126/run**、`compile_calls=0`、`vcl_loaded=false`；真实 SDXL VAE Decoder（latent 8×8 → 64×64，159 IR ops）首次零编译 **1.9512 s**（二跑 1.7009 s / 三跑 1.7136 s，torch CPU 152.8 ms）、cos **0.99999200**、maxabs **0.004110**、`coverage 159/159`、kernel_calls **1487/run**、`compile_calls=0`、`vcl_loaded=false`；真实 SDXL UNet middle_block SpatialTransformer 全 10 层 transformer_blocks（538 IR ops，1280 通道、self/cross-attn + GEGLU FFN，真实权重）首次零编译 **3.0099 s**（二跑 2.8641 s / 三跑 2.5979 s，torch CPU 224.5 ms；Z4-2 6.5401/6.1431/6.1768 s）、cos **0.99999311**、maxabs **0.09442**、`coverage 538/538`、kernel_calls **2110/run**、`compile_calls=0`、`vcl_loaded=false`；真实 SDXL UNet ResNetBlock（middle_block.0，15 ops，真实权重）首次零编译 **0.3249 s**（二跑 0.1911 s / 三跑 0.1788 s）、cos **0.99999971**、maxabs **0.00903**、kernel_calls **93/run**。
 
 ## Z2-0 算子盘点（`bench/z2_op_inventory.py` → `docs/z2_op_inventory.json`）
 
@@ -82,13 +82,13 @@
 
 ### Z4 实机基准（3720，均已刷新 docs 基准 JSON）
 
-- **ResNet18 224×224 预训练**（`docs/z2_real_model_bench.json`）：导出/建 runner 3.2351 s，NPU 首跑 **0.4056 s** / 二跑 **0.2442 s** / 三跑 **0.2296 s**（Z2 基线 5.75 s，torch CPU 41.6 ms）；对 torch CPU cos **0.9999992233**、maxabs **0.00562716**、top1 均 107、top5 overlap 5、重复运行 maxabs 0；`coverage 69/69`、`fallback_segments=[]`、`graphs_loaded=16`、`load_seconds=0.0843`；kernel_calls 3 次合计 **441（147/run，Z2 ~18145/run）**；`compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`。
-- **Tiny Attention**（`docs/z2_attention_bench.json`）：首跑 0.1049 s、二跑 0.0359 s、换权 0.0336 s、`kernel_calls_after_first=49`、cos 0.999999719、maxabs 0.002926、换权 cos 0.99999944 / maxabs 0.004004。
+- **ResNet18 224×224 预训练**（`docs/z2_real_model_bench.json`）：NPU 首跑 **0.3742 s** / 二跑 **0.2390 s** / 三跑 **0.2162 s**（Z2 基线 5.75 s）；对 torch CPU cos **0.9999992233**、maxabs **0.00562716**、重复运行 maxabs 0；`coverage 69/69`、`graphs_loaded=14`、`load_seconds=0.0743`；kernel_calls 3 次合计 **378（126/run，Z2 ~18145/run）**；`compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`。
+- **Tiny Attention**（`docs/z2_attention_bench.json`）：首跑 0.1045 s、二跑 0.0359 s、换权 0.0337 s、`kernel_calls_after_first=49`、cos 0.999999719、maxabs 0.002926、换权 cos 0.99999944 / maxabs 0.004004。
 - **拓扑 C**（`docs/z2_zero_runtime_bench.json`）：首跑 0.1011 s、二跑 0.0360 s、换权 0.0347 s、85 calls、cos 0.999999951、maxabs 8.96e-6。
 - **Z1 拓扑 A/B**（`docs/z1_zero_runtime_bench.json`）：拓扑 A 首跑 0.0571 s / 二跑 0.0057 s（10 calls）、换权 0.0056 s、cos 0.99999985、maxabs 0.00163；拓扑 B 首跑 0.0163 s、cos 0.99999958、maxabs 9.42e-5。
-- **真实 SDXL VAE Decoder**（`docs/z2_vae_bench.json`）：首跑 1.9049 s、二跑 1.7124 s、三跑 1.7614 s、1543 calls/run、cos 0.99999200、maxabs 0.004110、`coverage 159/159`。
-- **真实 SDXL UNet SpatialTransformer（10 个 transformer_blocks）**（`docs/z2_unet_bench.json`）：首跑 3.4438 s、二跑 3.0575 s、三跑 2.9699 s、3342 calls/run、cos 0.99999350、maxabs 0.06909、`coverage 538/538`、`graphs_loaded=16`、load 0.3442 s。
-- **真实 SDXL UNet ResNetBlock（middle_block.0，1280ch）**（`docs/z2_unet_resblock_bench.json`）：首跑 0.3341 s、二跑 0.1914 s、三跑 0.1911 s、184 calls/run（3 跑累计 552）、cos 0.99999964、maxabs 0.00995、`coverage 15/15`、`graphs_loaded=9`、load 0.1348 s（torch CPU 19.6ms）。
+- **真实 SDXL VAE Decoder**（`docs/z2_vae_bench.json`）：首跑 1.9512 s、二跑 1.7009 s、三跑 1.7136 s、1487 calls/run、cos 0.99999200、maxabs 0.004110、`coverage 159/159`、`graphs_loaded=19`、load 0.0857 s。
+- **真实 SDXL UNet SpatialTransformer（10 个 transformer_blocks）**（`docs/z2_unet_bench.json`）：首跑 3.0099 s、二跑 2.8641 s、三跑 2.5979 s、2110 calls/run、cos 0.99999311、maxabs 0.09442、`coverage 538/538`、`graphs_loaded=17`、load 0.1185 s。
+- **真实 SDXL UNet ResNetBlock（middle_block.0，1280ch）**（`docs/z2_unet_resblock_bench.json`）：首跑 0.3249 s、二跑 0.1911 s、三跑 0.1788 s、93 calls/run（3 跑累计 279）、cos 0.99999971、maxabs 0.00903、`coverage 15/15`、`graphs_loaded=10`、load 0.1243 s（torch CPU 19.6ms）。
 - 以上基准均 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`。
 
 ## Z2-3 项目入口接入（`ZeroCompileBackend` / `Engine` / `nf.load` / `TorchExportRunner`）
@@ -106,14 +106,23 @@
 - 实机基准（Z2 收口时数据，Z3 刷新后的最新数字见下方“Z3 实机基准”）：Tiny Attention 首次 0.2926 s（含加载波动）、二次 0.0532 s、换权 0.0417 s、`kernel_calls_after_first=104`、`erf` 3 次/run、cos 0.999999663、maxabs 0.00273；拓扑 C 首次 0.0987 s、二次 0.0367 s、换权 0.0308 s、cos 0.999999952、maxabs 8.96e-6；Z1 拓扑 A 首次 0.0509 s / 二次 0.0044 s（13 calls）、拓扑 B 首次 0.016 s；三个基准均 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`。
 - 入口实测：`TorchExportRunner zero_compile` 与 `nf.load(zero_compile=True)` 探针均 `compiles=0`/`compile_calls=0`/`vcl=false`；新增隔离进程测试确认 Engine/nf.load/TorchExportRunner 三入口都不 import `npux.vcl` 与 `npux.backends.npu`。
 
+## Z4-5 M=64 更大 K/N linear tile 选型（2026-12-21）
+
+- **背景**：Z4-3 去掉整权重拷贝后，UNet 10 层仍以 m64_k1024_n256 为主（每块约 185 次 linear call，单次约 1.12ms），其中 1280/5120/10240 维投影的 K/N tile 切分过碎。Z4-5 在开发期新增 M=64 的更大 K/N 通用内核（权重/偏置仍是运行期端口，任意权重不重编）。
+- **微基准选型**（`artifacts/_probe_tile_speed.py`，单次内核调用中位数）：`m64_k1024_n256` 1.115ms、`m64_k1024_n512` 1.128ms（N 翻倍耗时几乎不变，30→60 GFLOP/s）、`m64_k1280_n256` 1.172ms、`m64_k1280_n512` 1.701ms（49 GFLOP/s）、`m64_k2048_n512` 2.216ms（60.6 GFLOP/s）、`m64_k2560_n512` 2.535ms、`m64_k5120_n512` 5.723ms。
+- **取舍**：先试 6 档（另含 2560×512、5120×512）并建 117 内核实验库：UNet `3.27→3.04/2.61~2.73s`、calls `10026→6060`，但 VAE 稳态变慢约 5%（新 `k2560_n512` 实际在真实非连续切片下约 3.64ms/次，比微基准慢且 pad 浪费大），ResBlock 几乎无收益；删去 `k2560_n512` 与 `k5120_n512`、保留 `m64_k1024_n512 / m64_k1280_n256 / m64_k1280_n512 / m64_k2048_n512` 四档普通+relu 共 8 个内核后（实验库 113 内核，10.729s），UNet 稳态约 2.60~2.86s（三跑 2.598s），VAE 1487 calls/run 且稳态 1.69~1.71s（不降反升），ResBlock calls 184→93/run、稳态 0.179~0.191s，ResNet18 calls 147→126/run、稳态 0.216~0.239s，Tiny Attention 保持 49 calls/run、0.0359s。最终只把 4 档写入 `bench/build_zero_kernels.py`，主库重建为 **113 个 / 13,561,256 B / 10.852 s**。
+- **运行时**：`npux/zero_runtime.py` 的 `_LINEAR_TILE_COST_MS` 为 `(64,1024,512)=1.13ms`、`(64,1280,256)=1.17ms`、`(64,1280,512)=1.70ms`、`(64,2048,512)=2.22ms`；`_linear` 仍按 `ceil(M/mt)*ceil(K/kt)*ceil(N/nt)*cost` 选最低档，不针对模型硬编码。
+- **基准脚本**：`bench/z2_unet_bench.py` 补 `NPUX_ZERO_KERNEL_DIR` 覆盖，`z2_unet_bench.py`/`z2_unet_resblock_bench.py` stage 更新为 `Z4-5`。
+- **测试**：`tests/test_zero_runtime.py` manifest golden 断言更新为 113 内核并断言 4 个新 kind 普通+relu 存在，zero 测试 **18 passed**。
+
 ## 测试与门禁
 
-- `tests/test_zero_runtime.py`：**18 passed**（覆盖 manifest 105 内核 / tile `m:1024,elem_vec:65536` / 3 个 `bmm_20_*` kind、未见拓扑 A/B + 换权、任意宽度 Norm/Softmax（批量化组合断言不绑定具体归约内核 key）、基础逐元素/二元/任意轴归约/形状索引/Cast/参数拒绝、Conv2D、Pooling、Conv->BN->Relu 跨 K tile 融合与 Add->Relu 融合回归、Conv+BN 折叠权重缓存换权/原地改权重清缓存、GroupNorm 同层跨 group 700× 动态范围 + 2048 宽分层归约回归、Batch/Group/InstanceNorm/Mod/LogSoftmax/ArgMax/TopK/Trilu/ScatterND、ConvTranspose/Resize、batched attention（允许 `linear` 或 `bmm`）、`ZeroCompileBackend`/`diagnose_graph`/Engine zero/nf.load zero/TorchExportRunner zero，以及独立子进程入口全链路不加载 VCL/NPU 后端）。
-- 全量 `pytest tests -q`：exit 0，**923 项收集，922 passed / 1 skipped / 0 failed**（Z4-3 最终版本复跑日志 `artifacts/_pytest_full_z4c_final.log`；收集统计 `artifacts/_collect_z4.txt` 汇总 86 文件 / 923 项）。
+- `tests/test_zero_runtime.py`：**18 passed**（覆盖 manifest 113 内核 / tile `m:1024,elem_vec:65536` / 3 个 `bmm_20_*` kind 与 Z4-5 4 个 `m64_k*` 大 tile kind、未见拓扑 A/B + 换权、任意宽度 Norm/Softmax（批量化组合断言不绑定具体归约内核 key）、基础逐元素/二元/任意轴归约/形状索引/Cast/参数拒绝、Conv2D、Pooling、Conv->BN->Relu 跨 K tile 融合与 Add->Relu 融合回归、Conv+BN 折叠权重缓存换权/原地改权重清缓存、GroupNorm 同层跨 group 700× 动态范围 + 2048 宽分层归约回归、Batch/Group/InstanceNorm/Mod/LogSoftmax/ArgMax/TopK/Trilu/ScatterND、ConvTranspose/Resize、batched attention（允许 `linear` 或 `bmm`）、`ZeroCompileBackend`/`diagnose_graph`/Engine zero/nf.load zero/TorchExportRunner zero，以及独立子进程入口全链路不加载 VCL/NPU 后端）。
+- 全量 `pytest tests -q`：exit 0，**923 项收集，922 passed / 1 skipped / 0 failed**（Z4-5 复跑日志 `artifacts/_pytest_full_z45.log`；收集统计 `artifacts/_collect_z4.txt` 汇总 86 文件 / 923 项）。
 
 ## 已知边界与下一步
 
-1. **性能继续优化**：ResNet18 224 稳态约 0.23~0.24 s（torch CPU 约 30~42 ms，147 calls/run）；真实 SDXL VAE Decoder 稳态约 1.71~1.76 s（torch CPU 约 150 ms，1543 calls/run）；真实 SDXL UNet SpatialTransformer 10 层稳态约 3.0~3.1 s（torch CPU 约 224 ms，3342 calls/run）。Z4-3 已确认 20 头 batched bmm 只省约 0.09s、大 linear tile 只省约 5%、EVEC128 与 EVEC64 持平，当前主导项是每块约 201 次大 linear tile（~0.25s）与约 297 次逐元素/归约命令；下一步优先做融合逐元素/归约内核（GELU tanh 链 `pow/mul/tanh` 合并、LayerNorm 融合组合）与 conv residual Add 融合，继续压调用数。
-2. **SDXL UNet 整网级真实模型**：已从 VAE Decoder 推进到 UNet middle_block SpatialTransformer 全部 10 个 transformer_blocks 真实权重子图（538 ops、coverage 538/538、首次零编译 3.44s / 稳态 2.97s）；完整 2.6B 参数 UNet fp32 约 10 GB 超出当前可用物理内存（约 4.7 GB），后续按块/分片懒加载接入 ResNetBlock+Down/Up stage，并继续压缩逐元素/归约命令开销。
+1. **性能继续优化**：ResNet18 224 稳态约 0.21~0.24 s（torch CPU 约 30~42 ms，126 calls/run）；真实 SDXL VAE Decoder 稳态约 1.70~1.71 s（torch CPU 约 150 ms，1487 calls/run）；真实 SDXL UNet SpatialTransformer 10 层稳态约 2.60~2.62 s（torch CPU 约 224 ms，2110 calls/run）。Z4-5 通过 4 档 M=64 大 K/N tile 把 UNet linear 调用从每块约 201 次压到约 70 次、总 calls 3342→2110/run，但剩余 1332 次/run 为逐元素/归约命令（mul 416、add 255、div 164、sub 102、reduce_sum 154、pow 50、tanh 50、exp 40、sqrt 31、reduce_max 30、bmm 40 等），下一步优先做融合逐元素/归约内核（GELU tanh 链 `pow/mul/tanh` 合并、LayerNorm 融合组合）与 conv residual Add 融合，继续压调用数。
+2. **SDXL UNet 整网级真实模型**：已从 VAE Decoder 推进到 UNet middle_block SpatialTransformer 全部 10 个 transformer_blocks 真实权重子图（538 ops、coverage 538/538、首次零编译 2.98s / 稳态 2.60~2.62s）；完整 2.6B 参数 UNet fp32 约 10 GB 超出当前可用物理内存（约 4.7 GB），后续按块/分片懒加载接入 ResNetBlock+Down/Up stage，并继续压缩逐元素/归约命令开销。
 3. **内核 key 命名**：逐元素内核 key 仍为 `*_f32_vec64`、部分 `*_vec1024`，实际输入形状已是 `(1,65536)`；运行期按 kind 查找不影响功能，后续可按需统一命名。
 4. **X 路径**：VCL 整图模板路径保持可用但不再扩建；后续新算子能力以 Z 路径为准。

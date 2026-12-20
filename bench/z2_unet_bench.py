@@ -1,4 +1,4 @@
-"""Z4-3 真实 SDXL UNet SpatialTransformer 子图首次零编译验收。
+"""Z4-5 真实 SDXL UNet SpatialTransformer 子图首次零编译验收。
 
 从 SDXL checkpoint 的 ``model.diffusion_model.middle_block.1`` 懒加载真实权重
 （可选前 N 个 ``transformer_blocks``，默认全部 10 个 BasicTransformerBlock，
@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-KDIR = os.path.join(ROOT, "artifacts", "zero_kernels")
+KDIR = os.environ.get("NPUX_ZERO_KERNEL_DIR") or os.path.join(ROOT, "artifacts", "zero_kernels")
 CKPT_CANDIDATES = [
     r"H:\Stablediffusion模型\checkpoint\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
     r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
@@ -224,7 +224,7 @@ def main():
     b3 = out3.detach().cpu().numpy()
 
     rep = {
-        "stage": "Z4-3",
+        "stage": "Z4-5",
         "title": "真实 SDXL UNet SpatialTransformer 子图首次零编译实机验收",
         "model": f"SDXL middle_block.1 SpatialTransformer (transformer_blocks[0:{args.blocks}], 真实权重)",
         "checkpoint": ckpt,

@@ -2250,6 +2250,14 @@ for _mt3 in (64, 256):
     ):
         _LINEAR_TILE_COST_MS[(_mt3, _kt3, _nt3)] = _c3
 
+# Z4-5：M=64 的更大 K/N tile 实测单次调用耗时（ms，微基准）。
+for (_kt5, _nt5, _c5) in (
+    (1024, 512, 1.13),
+    (1280, 256, 1.17), (1280, 512, 1.70),
+    (2048, 512, 2.22),
+):
+    _LINEAR_TILE_COST_MS[(64, _kt5, _nt5)] = _c5
+
 
 def _linear_kernel_cost_ms(m: int, k: int, n: int) -> float:
     c = _LINEAR_TILE_COST_MS.get((int(m), int(k), int(n)))

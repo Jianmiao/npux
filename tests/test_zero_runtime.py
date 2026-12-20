@@ -138,6 +138,9 @@ def test_manifest_kernel_library_metadata():
             "exp", "softmax", "layernorm", "reduce_sum", "reduce_max", "affine", "affine_wide", "affine_relu",
             "linear_mtile_k256_n128_relu", "linear_mtile_k256_n64_relu", "add_relu",
             "linear_mtile_k512_n128", "linear_mtile_m64_k1024_n256",
+            "linear_mtile_m64_k1024_n512",
+            "linear_mtile_m64_k1280_n256", "linear_mtile_m64_k1280_n512",
+            "linear_mtile_m64_k2048_n512",
             "linear_mtile_m64_k1024_n256_relu", "linear_mtile_m256_k1024_n256",
             "linear_mtile_m2048_k256_n64", "linear_mtile_m2048_k256_n64_relu",
             "reduce_sum_mrow", "reduce_max_mrow", "reduce_min_mrow", "reduce_prod_mrow",
@@ -147,7 +150,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 105
+    assert len(doc["kernels"]) == 113
     assert {"bmm_20_k64_n64", "bmm_20_k64_n128", "bmm_20_k128_n64"} <= kinds
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")

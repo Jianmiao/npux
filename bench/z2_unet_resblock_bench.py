@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-KDIR = os.path.join(ROOT, "artifacts", "zero_kernels")
+KDIR = os.environ.get("NPUX_ZERO_KERNEL_DIR") or os.path.join(ROOT, "artifacts", "zero_kernels")
 CKPT_CANDIDATES = [
     r"H:\Stablediffusion模型\checkpoint\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
     r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
@@ -156,7 +156,7 @@ def main():
     b2 = out2.detach().cpu().numpy()
     b3 = out3.detach().cpu().numpy()
     result = {
-        "stage": "Z4-4",
+        "stage": "Z4-5",
         "title": "真实 SDXL UNet ResNetBlock 子图首次零编译实机验收",
         "model": "SDXL middle_block.0 ResnetBlock2D (1280ch, latent8, 真实权重)",
         "checkpoint": ckpt,

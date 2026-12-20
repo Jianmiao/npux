@@ -13,15 +13,15 @@
   ],
   "input_seed": 20261220,
   "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
-  "time": "2026-12-21 01:26:06",
+  "time": "2026-12-21 01:55:41",
   "vcl_loaded": false,
   "compiler_backend_loaded": false,
   "compile_calls": 0,
-  "export_build_s": 3.2351,
-  "torch_cpu_ms": 41.624,
-  "first_run_s": 0.4056,
-  "second_run_s": 0.2442,
-  "third_run_s": 0.2296,
+  "export_build_s": 2.7827,
+  "torch_cpu_ms": 31.94,
+  "first_run_s": 0.3742,
+  "second_run_s": 0.239,
+  "third_run_s": 0.2162,
   "repeat_maxabs": 0.0,
   "repeat3_maxabs": 0.0,
   "cos": 0.9999992233159746,
@@ -64,9 +64,9 @@
         "unsupported_op_counts": {}
       }
     },
-    "graphs_loaded": 16,
-    "kernel_calls": 441,
-    "load_seconds": 0.08433550002519041,
+    "graphs_loaded": 14,
+    "kernel_calls": 378,
+    "load_seconds": 0.07432480000716168,
     "per_kind": {
       "linear_mtile_m2048_k256_n64_relu": 33,
       "max": 96,
@@ -78,12 +78,10 @@
       "linear_mtile_m256_k1024_n256": 27,
       "linear_mtile_m256_k1024_n256_relu": 6,
       "linear_mtile_m256_k256_n256": 3,
-      "linear_mtile_m64_k1024_n256": 96,
-      "linear_mtile_m64_k1024_n256_relu": 12,
-      "linear_mtile_m64_k256_n256": 6,
+      "linear_mtile_m64_k1024_n512": 57,
+      "linear_mtile_m64_k1024_n512_relu": 6,
       "reduce_sum_mrow": 3,
-      "div": 3,
-      "linear_mtile_m64_k512_n256": 12
+      "div": 3
     },
     "vcl_loaded": false
   },
@@ -92,9 +90,9 @@
       "kind": "npu",
       "segment": 0,
       "backend": "zero",
-      "ms": 229.235,
-      "compute_ms": 229.125,
-      "boundary_ms": 0.108,
+      "ms": 215.8,
+      "compute_ms": 215.674,
+      "boundary_ms": 0.123,
       "reason": null
     }
   ],
