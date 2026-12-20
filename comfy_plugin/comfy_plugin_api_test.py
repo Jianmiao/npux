@@ -36,7 +36,7 @@ def _post_json(url, payload):
 
 def build_workflow(args):
     return {
-        "1": {"class_type": "NPUXLoadSDXL", "inputs": {"checkpoint": CKPT}},
+        "1": {"class_type": "NPUXLoadSDXL", "inputs": {"checkpoint": args.ckpt}},
         "2": {
             "class_type": "NPUXSetMode",
             "inputs": {
@@ -89,6 +89,7 @@ def main():
     ap.add_argument("--height", type=int, default=1920)
     ap.add_argument("--prompt", default=POS)
     ap.add_argument("--negative", default=NEG)
+    ap.add_argument("--ckpt", default=CKPT, help="必须与 npux_config.json / prestartup 共享池绑定的 checkpoint 一致")
     ap.add_argument("--prefix", default="NPUX_plugin_test")
     ap.add_argument("--out", required=True)
     ap.add_argument("--timeout", type=float, default=600.0)

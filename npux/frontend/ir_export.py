@@ -143,12 +143,16 @@ class IrExporter:
     """把一张静态 NPGraph 导出成 IR v11。"""
 
     def __init__(self, weight_dtype: str = "float16", net_version: int = 11,
-                 net_name: str | None = None):
+                 net_name: str | None = None, external_weights=None):
         self.weight_dtype = weight_dtype
         self.net_version = net_version
         self.net_name = net_name
         self.passthrough = True
         self.passthrough_used: list[str] = []
+        # 外置权重：这些 graph.weights 里的张量不落 Const，而是发成图的 Parameter
+        # 输入端口（裸权重 blob，不含权重字节）；运行期把 host 池地址绑到端口上。
+        self.external_weights = set(external_weights or ())
+        self._external_set: set[str] = set()
         self._reset()
 
     def _reset(self):
@@ -1441,6 +1445,9 @@ class IrExporter:
             # IR 里分组卷积是独立层 GroupConvolution，filters 必须是
             # [G, O/G, I/G, kH, kW]；写 Convolution+group= 会被 IR reader 忽略成 group=1。
             w_arr = None if self._graph is None else self._graph.weights.get(op.inputs[1])
+            if op.inputs[1] in self._external_set:
+                # 外置权重必须走动态 Reshape 分支，不能折成 Const
+                w_arr = None
             O, Ig = int(w_shape[0]), int(w_shape[1])
             if O % group or Ig * group != int(self._shape_of(op.inputs[0])[1]):
                 raise IrExportError(
@@ -1475,7 +1482,7 @@ class IrExporter:
         # Conv 的 bias 不塞给 Convolution 的第三个输入：IR reader 对这条路径的
         # 端口处理会报 node index out of range，拆成独立 Add 更稳，NPU 侧也是标配算子。
         if has_bias:
-            if op.inputs[2] in self._graph.weights:
+            if op.inputs[2] in self._graph.weights and op.inputs[2] not in self._external_set:
                 arr = np.asarray(self._graph.weights[op.inputs[2]])
                 bshape = (1, arr.size, 1, 1) if arr.ndim == 1 else arr.shape
                 bname = self._const(f"{op.name}/bias",
@@ -1961,6 +1968,10 @@ class IrExporter:
         """
         vals = self._const_vals
         shp = self._shape_of(op.inputs[0])
+        eps = float(op.attrs.get("epsilon", 1e-5))
+        if any(x in self._external_set for x in op.inputs[1:5]):
+            self._emit_batchnorm_dynamic(op, shp, eps)
+            return
         g = np.asarray(vals[op.inputs[1]], dtype=np.float32)
         b = np.asarray(vals[op.inputs[2]], dtype=np.float32)
         m = np.asarray(vals[op.inputs[3]], dtype=np.float32)
@@ -1979,6 +1990,47 @@ class IrExporter:
         add = self._new_layer("Add", op.name, data={"auto_broadcast": "numpy"})
         self._bind_inputs(add, [mid, on])
         self._bind_out(add, op.outputs[0], self._shape_of_op_out(op), self.weight_dtype)
+
+    def _emit_batchnorm_dynamic(self, op, shp, eps):
+        """BatchNorm 的外置权重版：gamma/beta/mean/var 是图 Parameter，按
+        y = (x - mean) / sqrt(var + eps) * gamma + beta 现场算（不折常量）。"""
+        out_shape = self._shape_of_op_out(op)
+        c = shp[1] if len(shp) > 1 else 1
+        bshape = (1, c) + (1,) * (len(shp) - 2)
+        bpat = self._const(f"{op.name}/bn_shape", np.asarray(bshape, np.int64))
+
+        def _rs(src, tag):
+            rs = self._new_layer("Reshape", f"{op.name}/{tag}_rs",
+                                 data={"special_zero": False})
+            self._bind_inputs(rs, [src, bpat])
+            nm = f"{op.name}/{tag}_b"
+            self._bind_out(rs, nm, bshape, self.weight_dtype)
+            return nm
+
+        x = op.inputs[0]
+        gn = _rs(op.inputs[1], "gamma")
+        bn = _rs(op.inputs[2], "beta")
+        mn = _rs(op.inputs[3], "mean")
+        vn = _rs(op.inputs[4], "var")
+        sub = self._new_layer("Subtract", f"{op.name}/xc", data={"auto_broadcast": "numpy"})
+        self._bind_inputs(sub, [x, mn])
+        self._bind_out(sub, f"{op.name}/xc_o", out_shape, self.weight_dtype)
+        ec = self._const(f"{op.name}/eps", np.asarray(eps, np.float32))
+        ad = self._new_layer("Add", f"{op.name}/v_eps", data={"auto_broadcast": "numpy"})
+        self._bind_inputs(ad, [vn, ec])
+        self._bind_out(ad, f"{op.name}/v_eps_o", bshape, self.weight_dtype)
+        sq = self._new_layer("Sqrt", f"{op.name}/std")
+        self._bind_inputs(sq, [f"{op.name}/v_eps_o"])
+        self._bind_out(sq, f"{op.name}/std_o", bshape, self.weight_dtype)
+        dv = self._new_layer("Divide", f"{op.name}/norm", data={"auto_broadcast": "numpy"})
+        self._bind_inputs(dv, [f"{op.name}/xc_o", f"{op.name}/std_o"])
+        self._bind_out(dv, f"{op.name}/norm_o", out_shape, self.weight_dtype)
+        mu = self._new_layer("Multiply", f"{op.name}/scale", data={"auto_broadcast": "numpy"})
+        self._bind_inputs(mu, [f"{op.name}/norm_o", gn])
+        self._bind_out(mu, f"{op.name}/scale_o", out_shape, self.weight_dtype)
+        add = self._new_layer("Add", op.name, data={"auto_broadcast": "numpy"})
+        self._bind_inputs(add, [f"{op.name}/scale_o", bn])
+        self._bind_out(add, op.outputs[0], out_shape, self.weight_dtype)
 
     def _emit_argmax(self, op, is_min=False):
         """ArgMax/ArgMin → TopK(k=1) + Reshape。OV 实测走 TopK，不是 ArgMax 层。
@@ -2055,6 +2107,9 @@ class IrExporter:
             self._const_vals[op.outputs[0]] = np.array(shp, dtype=np.int64)
             return True
 
+        if self._external_set and any(n in self._external_set for n in op.inputs):
+            # 外置权重是运行期才绑定的 Parameter，不能当常量折进图里
+            return False
         if not op.inputs or not all(n in self._const_vals for n in op.inputs):
             return False
         fn = OPS.get(op.type)
@@ -2083,7 +2138,11 @@ class IrExporter:
         if not self.net_name:
             self.net_name = graph.name
 
-        self._const_vals = {k: np.asarray(v) for k, v in graph.weights.items()}
+        self._external_set = set(self.external_weights) & set(graph.weights)
+        self._const_vals = {
+            k: np.asarray(v) for k, v in graph.weights.items()
+            if k not in self._external_set
+        }
         live_ops = self._fold_constants(graph)
 
         # Parameter：图内统一按 weight_dtype（默认 f16）算，input 也按同一精度声明
@@ -2095,6 +2154,20 @@ class IrExporter:
             lay = self._new_layer("Parameter", t.name, data={
                 "shape": t.shape, "element_type": PRECISION.get(dt, ("f32",))[0]})
             self._bind_out(lay, t.name, t.shape, dt, port_names=t.name)
+
+        # 外置权重：作为额外 Parameter 端口挂在激活输入之后（顺序固定为名字排序），
+        # blob 本身不带权重字节；运行期由 NpuCompiled 通过 bindings 绑定 host 池地址。
+        for name in sorted(self._external_set):
+            arr = np.asarray(graph.weights[name])
+            if str(arr.dtype) in ("float32", "float64", "float16", "bfloat16"):
+                dt = self.weight_dtype
+                shape = tuple(arr.shape)
+            else:
+                dt = str(arr.dtype)
+                shape = tuple(arr.shape)
+            lay = self._new_layer("Parameter", name, data={
+                "shape": shape, "element_type": PRECISION.get(dt, ("f32",))[0]})
+            self._bind_out(lay, name, shape, dt, port_names=name)
 
         for op in live_ops:
             self._emit_op(op)
@@ -2201,7 +2274,9 @@ def _downcast_int64_io(graph):
                  graph.shapes, dtypes)
 
 
-def export_ir(graph, weight_dtype="float16"):
+def export_ir(graph, weight_dtype="float16", external_weights=None):
+    """导出 IR v11。``external_weights`` 里的 graph.weights 不落 Const，发成
+    Parameter 端口外置（裸权重模板，任意权重可换、运行期绑 host 池）。"""
     graph = _downcast_int64_io(graph)
     cf = (getattr(graph, "meta", None) or {}).get("control_flow")
     if cf and cf.get("ops"):
@@ -2209,4 +2284,5 @@ def export_ir(graph, weight_dtype="float16"):
                for o in cf["ops"]]
         raise NotImplementedError(
             f"静态 IR 导出不支持子图控制流：{', '.join(ops)}")
-    return IrExporter(weight_dtype=weight_dtype).export(graph)
+    return IrExporter(weight_dtype=weight_dtype,
+                      external_weights=external_weights).export(graph)

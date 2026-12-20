@@ -1,7 +1,10 @@
-"""离线预编译 SDXL CLIP / VAE 的 NPU 前端图（免编译运行时产物）。
+"""离线编译 SDXL CLIP / VAE 的裸权重 NPU 模板（同拓扑、任意权重免重编）。
 
-插件运行期（NPUXSetMode 接管 CLIP / VAE）只加载这里产出的 blob，不再调用编译器。
-换 checkpoint（权重哈希变了 -> key 变）、升级 NPUX 前端 / VCL 编译器后需要重跑。
+CLIP / VAE 的 PARAMETER / BUFFER 权重不编进 blob，而是图 Parameter 输入端口：
+模板 blob 只由拓扑（算子/形状/端口名）+ 编译目标决定，权重落在运行期 host DRAM
+池里按地址绑定。所以换任意 checkpoint / 权重都直接命中同一模板，只需重建池（约
+1~2 秒）不重编；本脚本只是把「首次见到新拓扑时的那一次模板编译」提前到离线做，
+不做也能用——插件运行时遇到新拓扑会自动现编一次并落盘到同一目录。
 
 用法（用 ComfyUI 自带的 python_embeded，保证和运行时同一套 torch / VCL）：
     D:\\ComfyUI_windows_portable_intel\\python_embeded\\python.exe -s ^
@@ -9,7 +12,7 @@
 
 产物写到 <project_root>/artifacts/blobs/frontend_cache/（可用 --cache-dir 覆盖），
 与插件运行期 NPUX_FRONTEND_CACHE_DIR 指向同一目录。
-退出码 0 = 所需的全部前端图都已落盘。
+退出码 0 = 所需的全部裸权重模板都已落盘。
 """
 from __future__ import annotations
 
@@ -153,6 +156,8 @@ def main() -> int:
             ok = False
         for k in keys:
             manifest[k] = {"tag": tag, "blob_bytes": blobs,
+                           "external_weight_bytes": int(getattr(runner, "external_weight_bytes", 0)),
+                           "weightless_template": True,
                            "built_at": time.strftime("%Y-%m-%d %H:%M:%S")}
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=1)
@@ -161,7 +166,7 @@ def main() -> int:
     total_mb = sum(os.path.getsize(os.path.join(cache_dir, x)) for x in files) / 1e6
     print(f"[build] cache_dir: {len(files)} blobs, {total_mb:.1f}MB, manifest={len(manifest)} entries", flush=True)
     print(f"[build] {'OK' if ok else 'INCOMPLETE'} total={time.perf_counter() - t_all:.1f}s "
-          f"(复跑时全为 disk_hits 即表示运行期可免编译加载)", flush=True)
+          f"(复跑全为 disk_hits 即表示模板与权重无关，换任意 checkpoint 免重编)", flush=True)
     return 0 if ok else 1
 
 

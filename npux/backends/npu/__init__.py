@@ -137,18 +137,37 @@ class NpuCompiled(CompiledGraph):
         # 多段混合执行必须按位置映射回图上的张量名，否则下游段拿不到值。
         self._in_map = None
         self._out_map = None
+        self._feed_args = None
         if port_names:
             ins, outs = port_names
             self._in_map = list(ins)
             self._out_map = list(outs)
             input_names = self._in_map
             output_names = self._out_map
+            # 外置权重参数也挂在 npu_graph.inputs 里（且已绑定指针、不能喂），
+            # 这里按名字把激活输入映射到真实 ArgInfo；blob 端口名不是张量名时
+            # 退回旧的位置映射（只覆盖激活输入）。
+            args_in = list(npu_graph.inputs)
+            by_name = {a.name: a for a in args_in}
+            if all(n in by_name for n in self._in_map):
+                self._feed_args = [(n, by_name[n]) for n in self._in_map]
+            else:
+                self._feed_args = list(zip(self._in_map, args_in))
         else:
             input_names = [a.name for a in npu_graph.inputs]
             output_names = [a.name for a in npu_graph.outputs]
         super().__init__("npu", npu_graph.handle, input_names, output_names, meta)
         self.rt = runtime
         self.graph = npu_graph
+        ext_specs = (meta or {}).get("external_weights") or []
+        if ext_specs:
+            bound_names = {a.name for a in npu_graph.inputs
+                           if a.index not in npu_graph._tensors}
+            missing = [sp["name"] for sp in ext_specs if sp["name"] not in bound_names]
+            if missing:
+                raise RuntimeError(
+                    f"外置权重未绑定到 blob 端口（端口名不匹配）: {missing[:3]}… "
+                    f"blob 输入端口={[a.name for a in npu_graph.inputs][:8]}")
 
     @property
     def args(self):
@@ -158,7 +177,7 @@ class NpuCompiled(CompiledGraph):
         if self._in_map:
             src = dict(feeds)
             feeds = {}
-            for a, n in zip(self.graph.inputs, self._in_map):
+            for n, a in self._feed_args or ():
                 if n in src:
                     feeds[a.name] = src[n]
                 elif a.name in src:
@@ -263,22 +282,33 @@ class NpuBackend(Backend):
         return sorted({op.type for op in graph.ops
                        if op.type not in tcap and op.type not in qn and op.type not in cap})
 
-    def compile_blob(self, graph, shapes: dict = None, dtype: str = "float32"):
+    def compile_blob(self, graph, shapes: dict = None, dtype: str = "float32",
+                     external_weights=None):
         """NPGraph 段 -> VCL blob，返回 ``(blob, meta, port_names)``。
 
         与 ``compile`` 分开，便于 TorchExportRunner 复用进程内 blob 缓存：
         命中缓存时直接 ``load_blob``，不重复调用 VCL 编译器。
+
+        ``external_weights``：graph.weights 里的这些名字不编进 blob（不落 Const
+        字节），而是发成图的 Parameter 输入端口，``meta["external_weights"]`` 记录
+        名字/形状/精度/字节数，运行期由 :meth:`bind_external_weights` 建 host 池
+        绑定——同拓扑换任意权重都命中同一个裸权重模板 blob，不用重编。
         """
         dtype = os.environ.get("NPUX_COMPILE_DTYPE", dtype)
+        import numpy as np
         from ...frontend.ir_export import export_ir
 
         shp = dict(graph.shapes)
         if shapes:
             shp.update({k: tuple(v) for k, v in shapes.items()})
         g = replace(graph, shapes=shp)
+        ext_names = sorted(set(external_weights or ()) & set(g.weights))
 
         prec = "f16" if dtype in ("float16", "f16") else "f32"
-        xml, wbin = export_ir(g, weight_dtype="float16" if prec == "f16" else "float32")
+        xml, wbin = export_ir(
+            g, weight_dtype="float16" if prec == "f16" else "float32",
+            external_weights=ext_names,
+        )
 
         def _io_prec(t):
             """IO 精度不能一律套整图 f32/f16：GPT-2 的 input_ids/attention_mask
@@ -294,6 +324,29 @@ class NpuBackend(Backend):
             return prec
 
         ins = [vcl.TensorSpec(i, _io_prec(t), len(t.shape)) for i, t in enumerate(g.inputs)]
+        ext_specs = []
+        for j, name in enumerate(ext_names):
+            arr = np.asarray(g.weights[name])
+            s = str(arr.dtype).lower()
+            if s in ("float32", "float64", "float16", "bfloat16"):
+                target = np.float16 if prec == "f16" else np.float32
+                spec_prec = prec
+            elif s in ("int32", "int64"):
+                target, spec_prec = np.int32, "i32"
+            elif s == "uint8":
+                target, spec_prec = np.uint8, "u8"
+            elif s == "int8":
+                target, spec_prec = np.int8, "i8"
+            else:
+                raise ValueError(f"外置权重 {name} 的 dtype {arr.dtype} 不支持")
+            tdt = np.dtype(target)
+            ext_specs.append({
+                "name": name,
+                "shape": [int(d) for d in arr.shape],
+                "dtype": str(tdt),
+                "nbytes": int(arr.size) * int(tdt.itemsize),
+            })
+            ins.append(vcl.TensorSpec(len(g.inputs) + j, spec_prec, int(arr.ndim)))
         outs = [vcl.TensorSpec(i, _io_prec(t), len(t.shape)) for i, t in enumerate(g.outputs)]
 
         blob = self.compiler.compile(xml, wbin, ins, outs,
@@ -305,6 +358,7 @@ class NpuBackend(Backend):
             "weights_bytes": len(wbin),
             "nodes": len(g.ops),
             "dtype": prec,
+            "external_weights": ext_specs,
             "target": target.platform if target is not None else None,
             "device_id": getattr(self.compiler, "device_id", None),
             "tiles": self.compiler.info.tiles,
@@ -312,9 +366,50 @@ class NpuBackend(Backend):
         port_names = ([t.name for t in g.inputs], [t.name for t in g.outputs])
         return blob, meta, port_names
 
-    def load_blob(self, blob: bytes, meta: dict, input_names: list, output_names: list):
-        """加载已编译 blob，返回一个新的可执行对象（不重新编译）。"""
-        npu_graph = self.runtime.load(blob)
+    def bind_external_weights(self, specs, arrays):
+        """把外置权重拷进一块 host DRAM 池并算出绑定地址。
+
+        ``specs`` 是 meta["external_weights"]（名字/形状/精度/字节数），``arrays``
+        是 {名字: np.ndarray}（当前 checkpoint 的权重）。返回 ``(pool, bindings)``：
+        pool 必须由调用方持有到图关闭；bindings 是 {端口名: 池内地址}，传给
+        :meth:`load_blob`。
+        """
+        import numpy as np
+
+        align = 64
+        offsets = []
+        total = 0
+        for sp in specs:
+            offsets.append(total)
+            n = int(sp["nbytes"])
+            total += (n + align - 1) // align * align
+        pool = zero.Tensor(self.runtime, (max(total, 1),), np.uint8)
+        ptr = int(pool.ptr.value)
+        bindings = {}
+        for sp, off in zip(specs, offsets):
+            name = sp["name"]
+            if name not in arrays:
+                pool.free(self.runtime)
+                raise KeyError(f"缺少外置权重 {name}")
+            dt = np.dtype(sp["dtype"])
+            shape = tuple(int(d) for d in sp["shape"])
+            arr = np.ascontiguousarray(np.asarray(arrays[name]).astype(dt, copy=False))
+            if tuple(arr.shape) != shape:
+                pool.free(self.runtime)
+                raise ValueError(
+                    f"外置权重 {name} 形状 {tuple(arr.shape)} != 模板要求的 {shape}")
+            n = int(sp["nbytes"])
+            pool.array[off:off + n].view(dt).reshape(shape)[...] = arr.reshape(shape)
+            bindings[name] = ptr + off
+        return pool, bindings
+
+    def load_blob(self, blob: bytes, meta: dict, input_names: list, output_names: list,
+                  bindings: dict | None = None):
+        """加载已编译 blob，返回一个新的可执行对象（不重新编译）。
+
+        ``bindings``：{端口名: 地址}，用于外置权重（零拷贝绑定 host 池）。
+        """
+        npu_graph = self.runtime.load(blob, bindings=bindings)
         return NpuCompiled(npu_graph, self.runtime, meta=dict(meta or {}),
                            port_names=(list(input_names), list(output_names)))
 

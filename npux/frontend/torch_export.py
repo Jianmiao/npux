@@ -66,6 +66,8 @@ class TorchExportPlan:
     pruned_nodes: list[str] = field(default_factory=list)
     pruned_reasons: dict[str, str] = field(default_factory=dict)
     weight_stats: dict[str, Any] = field(default_factory=dict)
+    # 随 checkpoint 变化的 PARAMETER/BUFFER 占位符名（可外置成图 Parameter 的权重）
+    weight_names: list[str] = field(default_factory=list)
 
     @property
     def npu_segments(self) -> list[TorchSegment]:
@@ -1304,6 +1306,21 @@ def partition_exported(
             ))
         i = j
 
+    # 可外置权重 = 随 checkpoint 变化的 PARAMETER / BUFFER 占位符（字面量
+    # CONSTANT_TENSOR 和非持久化 buffer 不算：它们是代码结构常量，换权重不变）。
+    ext_ok: set[str] = set()
+    try:
+        for spec in ep.graph_signature.input_specs:
+            kind = getattr(spec.kind, "name", str(spec.kind)).upper()
+            if kind in ("PARAMETER", "BUFFER"):
+                node = spec.arg
+                nm = getattr(node, "name", str(node))
+                if nm in weight_arrays:
+                    ext_ok.add(nm)
+    except Exception:
+        ext_ok = set()
+    weight_names = [n for n in params if n in ext_ok]
+
     return TorchExportPlan(
         segments=segments,
         user_inputs=user_inputs,
@@ -1313,6 +1330,7 @@ def partition_exported(
         pruned_nodes=pruned_nodes,
         pruned_reasons=pruned_reasons,
         weight_stats=weight_stats,
+        weight_names=weight_names,
     )
 
 
@@ -1472,11 +1490,20 @@ _COMPILE_CACHE: "OrderedDict[str, tuple[bytes, dict, list, list]]" = OrderedDict
 _COMPILE_CACHE_LIMIT = 32
 
 
-def _graph_signature(graph: Graph, dtype: str) -> str:
+def _graph_signature(graph: Graph, dtype: str, external_weights=None) -> str:
+    """图签名 = blob 缓存 key。
+
+    ``external_weights`` 里的权重是外置 Parameter（运行期绑池）：blob 是裸权重
+    模板，key 只含名字/形状/精度，不含权重内容——换任意 checkpoint 同拓扑都命中。
+    其余权重（内联常量、非持久化 buffer）照旧把字节 hash 进去。
+    """
+    ext = set(external_weights or ())
     h = hashlib.sha256()
     h.update(f"dtype={dtype};".encode("utf-8"))
     h.update(f"env_dtype={os.environ.get('NPUX_COMPILE_DTYPE', '')};".encode("utf-8"))
     h.update(f"options={os.environ.get('NPUX_EXTRA_OPTIONS', '')};".encode("utf-8"))
+    if ext:
+        h.update(f"ext={sorted(ext)!r};".encode("utf-8"))
     for t in graph.inputs:
         h.update(f"in:{t.name}:{tuple(t.shape)}:{t.dtype};".encode("utf-8"))
     for t in graph.outputs:
@@ -1488,6 +1515,9 @@ def _graph_signature(graph: Graph, dtype: str) -> str:
         )
     for name in sorted(graph.weights):
         arr = np.ascontiguousarray(graph.weights[name])
+        if name in ext:
+            h.update(f"extw:{name}:{tuple(arr.shape)}:{arr.dtype};".encode("utf-8"))
+            continue
         h.update(f"w:{name}:{tuple(arr.shape)}:{arr.dtype};".encode("utf-8"))
         h.update(arr.tobytes())
     return h.hexdigest()
@@ -1931,6 +1961,7 @@ class TorchExportRunner:
         max_bucket_elems: int = 1_000_000,
         max_buckets: int = 8,
         keep_effectful: bool = False,
+        external_weights: bool = False,
     ):
         import torch  # noqa: F401  （确保有 torch 才允许构造）
         from ..backends.npu import NpuBackend
@@ -1940,6 +1971,11 @@ class TorchExportRunner:
         self.strict = bool(strict)
         self.dtype = dtype
         self.compile_cache = bool(compile_cache)
+        # external_weights=True：PARAMETER/BUFFER 权重从编译期 Const 改成图 Parameter，
+        # 裸权重模板 blob 按拓扑缓存，运行期绑到 host DRAM 池 → 换任意权重免重编。
+        self.external_weights = bool(external_weights)
+        self._weight_pools: dict[int, Any] = {}
+        self.external_weight_bytes = 0
         self.allow_training = bool(allow_training)
         self._cost_aware = bool(cost_aware)
         self._npu_saving_ms_per_node = float(npu_saving_ms_per_node)
@@ -1971,6 +2007,14 @@ class TorchExportRunner:
             boundary_cost_ms=boundary_cost_ms,
             keep_effectful=keep_effectful,
         )
+        self._ext_weight_names: dict[int, list[str]] = {}
+        if self.external_weights:
+            pset = set(self.plan.weight_names)
+            for _seg in self.plan.npu_segments:
+                if _seg.graph is not None:
+                    _names = sorted(pset & set(_seg.graph.weights))
+                    if _names:
+                        self._ext_weight_names[_seg.index] = _names
         self.device = resolve_fallback_device(fallback_device)
         self.compiled: dict[int, Any] = {}
         self.compile_ms: dict[int, float] = {}
@@ -2176,6 +2220,10 @@ class TorchExportRunner:
         self.dtype = kwargs.get("dtype", "float32")
         self.compile_cache = bool(kwargs.get("compile_cache", True))
         self.allow_training = bool(kwargs.get("allow_training", False))
+        self.external_weights = bool(kwargs.get("external_weights", False))
+        self._weight_pools = {}
+        self._ext_weight_names = {}
+        self.external_weight_bytes = 0
         self._cost_aware = bool(kwargs.get("cost_aware", True))
         self._npu_saving_ms_per_node = 0.5
         self._boundary_cost_ms = 0.5
@@ -2312,6 +2360,7 @@ class TorchExportRunner:
                             allow_training=self.allow_training,
                             compile_cache=self.compile_cache,
                             bucketing=False,
+                            external_weights=self.external_weights,
                         )
                         child.compile()
                         entry = {"kind": "runner", "runner": child}
@@ -2349,6 +2398,16 @@ class TorchExportRunner:
                 except Exception:
                     pass
         self.compiled.clear()
+        pools = getattr(self, "_weight_pools", None)
+        if pools:
+            rt = getattr(self.backend, "runtime", None)
+            for pool in pools.values():
+                try:
+                    pool.free(rt)
+                except Exception:
+                    pass
+            pools.clear()
+            self.external_weight_bytes = 0
 
     def _degrade(self, reason: str):
         self.degraded = True
@@ -2402,9 +2461,11 @@ class TorchExportRunner:
                 continue
             t0 = perf_counter()
             try:
+                ext = list(self._ext_weight_names.get(seg.index, []))
+                blob = meta = in_names = out_names = None
                 if can_cache:
                     tag = getattr(self.backend, "cache_tag", "")
-                    key = _graph_signature(seg.graph, self.dtype)
+                    key = _graph_signature(seg.graph, self.dtype, external_weights=ext)
                     if tag:
                         key = f"{key}:{tag}"
                     self.compile_cache_keys[seg.index] = key
@@ -2422,19 +2483,19 @@ class TorchExportRunner:
                                 _COMPILE_CACHE.popitem(last=False)
                         else:
                             _COMPILE_CACHE.move_to_end(key)
-                        cg = self.backend.load_blob(blob, meta, in_names, out_names)
                         self.compile_cache_hits += 1
                         if from_disk:
                             self.compile_disk_hits += 1
                     else:
                         if not allow_compile:
                             raise TorchExportError(
-                                f"segment {seg.index} 没有预编译 blob（key={key[:16]}…），"
-                                "请先离线运行 build_frontend_cache.py 预编译；"
-                                "或设 NPUX_ALLOW_RUNTIME_COMPILE=1 允许运行时编译"
+                                f"segment {seg.index} 没有裸权重模板 blob（key={key[:16]}…），"
+                                "请先离线运行 build_frontend_cache.py 预编译模板；"
+                                "或设 NPUX_ALLOW_RUNTIME_COMPILE=1 允许本次现编模板"
                             )
                         blob, meta, port_names = self.backend.compile_blob(
-                            seg.graph, shapes=seg.graph.shapes, dtype=self.dtype
+                            seg.graph, shapes=seg.graph.shapes, dtype=self.dtype,
+                            external_weights=ext or None,
                         )
                         self.compile_cache_misses += 1
                         entry = (blob, meta, list(port_names[0]), list(port_names[1]))
@@ -2444,11 +2505,40 @@ class TorchExportRunner:
                         if disk_dir is not None:
                             _disk_cache_save(disk_dir, key, entry)
                         blob, meta, in_names, out_names = entry
-                        cg = self.backend.load_blob(blob, meta, in_names, out_names)
                 else:
-                    cg = self.backend.compile(
-                        seg.graph, shapes=seg.graph.shapes, dtype=self.dtype
+                    blob, meta, port_names = self.backend.compile_blob(
+                        seg.graph, shapes=seg.graph.shapes, dtype=self.dtype,
+                        external_weights=ext or None,
                     )
+                    in_names, out_names = list(port_names[0]), list(port_names[1])
+                bindings = None
+                pool = None
+                if ext:
+                    specs = list((meta or {}).get("external_weights") or [])
+                    if [s.get("name") for s in specs] != ext:
+                        raise TorchExportError(
+                            f"segment {seg.index} 的模板 blob 外置权重清单与当前图不一致")
+                    pool, bindings = self.backend.bind_external_weights(
+                        specs, seg.graph.weights)
+                try:
+                    cg = self.backend.load_blob(
+                        blob, meta, in_names, out_names, bindings=bindings)
+                except Exception:
+                    if pool is not None:
+                        try:
+                            pool.free(self.backend.runtime)
+                        except Exception:
+                            pass
+                    raise
+                if pool is not None:
+                    old = self._weight_pools.pop(seg.index, None)
+                    if old is not None:
+                        try:
+                            old.free(self.backend.runtime)
+                        except Exception:
+                            pass
+                    self._weight_pools[seg.index] = pool
+                    self.external_weight_bytes += int(pool.nbytes)
                 self.compile_ms[seg.index] = (perf_counter() - t0) * 1000.0
                 self.compiled[seg.index] = cg
                 meta = getattr(cg, "meta", None) or {}

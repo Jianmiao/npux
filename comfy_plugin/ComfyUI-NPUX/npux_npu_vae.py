@@ -237,20 +237,24 @@ def _compile_graph(graph: nn.Module, example: torch.Tensor, tag: str):
     t0 = time.perf_counter()
     _log(f"VAE {tag}: 导出 NPU 图...")
     runner = TorchExportRunner.from_module(
-        graph, (example,), fallback_device="cpu", dtype="float16", compile_now=False
+        graph, (example,), fallback_device="cpu", dtype="float16", compile_now=False,
+        external_weights=True,
     )
     segs = [(s.kind, len(s.node_names)) for s in runner.plan.segments]
     fb = len(runner.plan.fallback_nodes)
-    _log(f"VAE {tag}: 导出 {time.perf_counter() - t0:.1f}s segs={segs} fallback={fb}，校验预编译 blob...")
+    _log(f"VAE {tag}: 导出 {time.perf_counter() - t0:.1f}s segs={segs} fallback={fb}，加载裸权重模板...")
     t1 = time.perf_counter()
-    # 免编译运行时：默认只加载已预编译 blob；离线构建脚本设 NPUX_ALLOW_RUNTIME_COMPILE=1 才允许现编。
-    allow_compile = os.environ.get("NPUX_ALLOW_RUNTIME_COMPILE", "0") == "1"
+    # 裸权重模板：blob 里不含权重（PARAMETER/BUFFER 是图 Parameter，运行期绑 host 池）。
+    # 换任意 checkpoint 同拓扑都命中同一模板，只重建池不编译；只有首次见到新拓扑
+    # 才会现编一次模板（NPUX_DISALLOW_RUNTIME_COMPILE=1 可禁用现编）。
+    allow_compile = os.environ.get("NPUX_DISALLOW_RUNTIME_COMPILE", "0") != "1"
     runner.compile(allow_compile=allow_compile)
     if runner.degraded:
         raise RuntimeError(f"NPU VAE {tag} 编译失败: {runner.compile_errors}")
-    _log(f"VAE {tag}: {'运行时编译' if runner.compile_cache_misses else '免编译加载'} "
+    _log(f"VAE {tag}: {'模板编译(新拓扑)' if runner.compile_cache_misses else '裸模板免编译加载'} "
          f"{time.perf_counter() - t1:.2f}s hits={runner.compile_cache_hits} "
          f"disk_hits={runner.compile_disk_hits} misses={runner.compile_cache_misses} "
+         f"ext_bytes={runner.external_weight_bytes} "
          f"(blob={runner.summary().get('blob_bytes')})")
     return runner, graph
 

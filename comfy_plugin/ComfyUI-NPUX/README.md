@@ -61,19 +61,32 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
    - `NPU only` 下只接 `model`、没接 `clip`/`vae` 时对应部分保持原样（需要三档全覆盖请把 CLIP/VAE 也接进来）
    - CLIP/VAE NPU 适配细节：
      - CLIP：SDXL 双文本编码器（CLIP-L + OpenCLIP bigG），固定 seq=77、batch=1，`CLIPTextEncode`
-       每次编码两个分支；首次编译较慢（嵌入环境约 5 分钟），之后进程内缓存命中 ~0.15s
+       每次编码两个分支；首次新拓扑编译裸权重模板（嵌入环境 CLIP-L 约 6s、bigG 约 40s），
+       之后同拓扑命中模板，编码 ~0.15s
      - VAE：256×256 分块（latent tile 32，重叠 8），末块贴齐图像边缘避免补边误差；1080×1920
-       全尺寸 NPU 解码约 13.5s，编码约 6.5s
-   - 免编译运行时（离线预编译）：CLIP/VAE 的前端图 blob 由
-     `build_frontend_cache.py` 离线编好，落在 `<project_root>/artifacts/blobs/frontend_cache`
-     （可用 `NPUX_FRONTEND_CACHE_DIR` 覆盖），插件运行期只 `load_blob`、不调 VCL 编译器。
-     换 checkpoint（权重哈希变了）/ 升级 NPUX 前端或编译器后需重跑一次：
-     `python_embeded\python.exe -s ComfyUI\custom_nodes\ComfyUI-NPUX\build_frontend_cache.py`
-     （约 5–10 分钟，产物约百 MB 级）。运行期缺 blob 时 `NPU+GPU` 回退 GPU、`NPU only` 直接报错；
-     调试时可设 `NPUX_ALLOW_RUNTIME_COMPILE=1` 放宽为现编，`NPUX_BLOB_CACHE=0` 关闭落盘缓存。
-   - 与 UNet 的免编译口径区分：UNet 走 B 路线动态权重模板（权重是 graph input 绑共享 DRAM 池，
-     预建 `136x240_dyn/index.json` 一次编译长期复用）；CLIP/VAE 是常量权重 blob，按 checkpoint
-     内容哈希预编译落盘，换权重需重新预编译（要换权重免重编需后续把权重外置成 graph input）。
+       全尺寸 NPU 解码约 13.5s，编码约 6.5s（模板编译 VAE 解码约 12s、编码约 7s）
+   - **裸权重模板（与 UNet 同口径的 B 路线：换任意权重免重编、免预编译）**：
+     - CLIP/VAE 的 `PARAMETER` / `BUFFER` 权重不再编进 blob（不落 Const 字节），而是 IR 里的
+       `Parameter` 输入端口（激活输入之后，按名字排序）；blob 只由拓扑（算子/形状/端口名）+
+       编译目标决定。4 个模板 blob 合计仅 37.9MB（CLIP-L 4.5MB、bigG 16.3MB、VAE 解码 9.5MB、
+       VAE 编码 7.5MB；旧常量权重版是 1630MB）。
+     - 运行期把当前 checkpoint 的权重拷进一块 host DRAM 池（`zeMemAllocHost`：CLIP-L 170.2MB、
+       bigG 1259.6MB、VAE 解码 99.0MB、VAE 编码 68.3MB），用 `zeGraphSetArgumentValue` 把图
+       Parameter 端口绑到池内地址（零拷贝执行）。换任意 checkpoint 同拓扑都命中同一模板：
+       **不重编、不预编译**，只重建池 + 重绑 + `zeGraphCreate`（约 1–3 秒）。
+     - 只有首次见到全新拓扑（新结构、新 seq 长度等）才会现编一次模板并落盘到
+       `<project_root>/artifacts/blobs/frontend_cache`（可用 `NPUX_FRONTEND_CACHE_DIR` 覆盖）；
+       `build_frontend_cache.py` 只是把这次「首次模板编译」提前到离线批量做（**可选**）：
+       `python_embeded\python.exe -s ComfyUI\custom_nodes\ComfyUI-NPUX\build_frontend_cache.py`
+       设 `NPUX_DISALLOW_RUNTIME_COMPILE=1` 可禁止运行期现编（缺模板即报错/回退），
+       `NPUX_BLOB_CACHE=0` 关闭落盘缓存。
+     - 缓存键 `_graph_signature` 对外置权重只 hash 名字/形状/精度、不 hash 权重字节，所以
+       换 checkpoint 键不变；实测「星」→ NoobAI-XL-v1.0 换权，4 个模板全部 `disk_hits=1`、
+       `misses=0`，CLIP cond cos 0.99907 / pooled cos 0.99978，VAE 解码 cos 0.99653
+       (PSNR 42.81dB)、编码 cos 0.99740。
+     - 与 UNet 的统一口径：两者都是「权重外置为 graph input、绑 host DRAM 池」的免编译模板；
+       UNet 用按块切的 `136x240_dyn/index.json` 共用模板，CLIP/VAE 用 TorchExportRunner 导出的
+       静态整段图模板（单段、无回退）。
 
 3. **NPUX 状态** `NPUXStatus`
    - 可单独放在画布上执行，同时返回 `STRING` 输出与 UI 文本（池大小、LoRA、keep_heavy、
