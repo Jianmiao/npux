@@ -221,8 +221,9 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
   `NPUX_NPU_TARGET=4000` 覆盖离线编译目标），用 `npux.compat.check_blob()` 可在加载前预检；
   `npux.zero.Runtime(target=...)` 会按 deviceId / 目标表选择设备，并按驱动 `ZE_extension_graph`
   实际版本自动选 DDI 档位（1.8+ 新属性 API / 1.2–1.7 旧属性 + argprops3 / 1.1 / 1.0），`rt.abi_report()`
-  可查目标、graph 版本、档位、槽位与 `missing_required`。当前实机验证范围仍为 Meteor Lake NPU3720；
-  二代/三代已完成四目标编译侧 67/68 能力标定与运行时 ABI 回退路径，真机数值待对应设备验证。
+  可查目标、graph 版本、档位、槽位与 `missing_required`。实机已验证 3720 与 5010（B390，新版冒烟 PASS：
+  graph 1.18、relu/mlp maxabs=0 / cos=1.0，`docs/b390_smoke_out_2026-12-20.txt`）；4000（Lunar Lake）
+  与 5020（Wildcat Lake）已完成四目标编译侧 67/68 能力标定与运行时 ABI 回退路径，真机数值待对应设备验证。
 - **单设备预检与线程**：`NPUX_MEM_LIMIT_GB`（默认 4 GiB）在编译前拒绝超限图；单个 `Model`
   不是线程安全的，多线程需各自 `nf.load()`。
 - **旧 pack 兼容**：CPU 段执行依赖 pack 内自研 IR `ir/*.json`（旧 Phase 1 pack 没有 IR，

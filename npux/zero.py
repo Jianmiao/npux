@@ -485,7 +485,7 @@ class Runtime:
     ``NPUX_NPU_TARGET`` → 本机枚举到的已知 NPU device id → 首个 NPU 设备 选择。
     运行时会按驱动实际 graph 扩展版本自动选择 ABI 档位：
       * graph 1.8+：``GraphGetProperties2`` + ``GraphInitialize``（3720 等新驱动）
-      * graph 1.2–1.7：旧 ``GraphGetProperties`` + ``GraphGetArgumentProperties3``（如 5010 B390 的 1.3）
+      * graph 1.2–1.7：旧 ``GraphGetProperties`` + ``GraphGetArgumentProperties3``（旧驱动回退）
       * graph 1.1 / 1.0：再退到 ``GraphGetArgumentProperties2`` / ``GraphGetArgumentProperties``
     """
 

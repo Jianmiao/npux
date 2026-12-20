@@ -3716,3 +3716,13 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 **边界**：4000/5010/5020 当前是离线编译侧能力标定（QueryNetwork + compile），运行时兼容性靠官方头文件 slot 布局 + 回调模拟测试，尚无实机运行证据；5010 B390 等朋友回传新版 `smoke_out.txt`。graph 1.0/1.1 旧 API 无 `dims_count`，shape 推断为截尾部 1 启发式，尾维为真实 1 时可能被截（待真机确认）。`DeviceGetGraphProperties` 在本机 3720 返回 `graphExtensionVersion=[0,0]`（已做 0 值忽略，改用驱动扩展属性版本）。`ReduceL2` 是 opset1 编译器限制，前端已有 `Sqrt(ReduceSum(x²))` 绕开。
 
 报告：`docs/x60_multi_target_abi_2026-12-20.md`。
+
+---
+
+## X60 补记（2026-12-20）：B390（5010）实机冒烟回传 PASS
+
+- 朋友运行新版 `dist\b390_smoke_kit.zip` 内 `b390_runtime_smoke.exe`，原始输出保存为 `docs/b390_smoke_out_2026-12-20.txt`：`detected_target: 5010`、`device_id: 0xb03e`、`level_zero_device_ids: ['0xb080', '0xb03e']`（B390 iGPU `0xb080` 被跳过）。
+- 驱动 graph 扩展实际为 `ZE_extension_graph` + `_1_1`…`_1_8`，`graph_ext_version=[1,18]`、`device_graph_props={graph_extension_version:[0,0], compiler_version:[8,3], max_opset:11}`、`ddi_token="ZE_extension_graph"`、`abi_profile="graph-1.8+"`、`missing_required=[]`、槽位 0–22 全 true。
+- `relu_5010.blob`（34936 B）：`load_ms=2.758`、`maxabs=0`、`cos=1.000000000`；`mlp_5010.blob`（36056 B）：`load_ms=2.055`、`maxabs=0`、`cos=1.000000000`；`summary: {'relu': True, 'mlp': True}` → `RESULT: PASS`。
+- 说明：本次 B390 的 graph 扩展（1.1–1.8 / 版本 1.18）比 N01 记录的 1.1–1.3 更全，实际走 `graph-1.8+`；`graph-1.2+` / `graph-1.1` / `graph-1.0` 回退路径仍保留给旧驱动，由回调模拟测试覆盖，但本台 B390 未触发。5010 至此从“回调模拟”升级为“实机验证 PASS”；4000/5020 仍无实机。
+- 同步更新：`docs/x60_multi_target_abi_2026-12-20.md`、`docs/n01_b390_probe_2026-12-19.md`、`docs/goal.md`、`README.md`、`docs/usage.md`、`docs/technical_overview.md`。

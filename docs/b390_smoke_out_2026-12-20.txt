@@ -1,0 +1,23 @@
+=== NPUX runtime smoke (B390 / NPU5010 focused) ===
+exe: D:\b390_smoke_kit_d\b390_runtime_smoke.exe
+python: 3.13.16 | platform: win32
+blob_dir: D:\b390_smoke_kit_d
+time: 2026-12-19 21:03:40
+npux_version: 0.7.0
+level_zero_device_ids: ['0xb080', '0xb03e']
+detected_target: 5010 (Panther Lake (NPU 5010)) dev=0xb03e
+runtime_extensions_count: 18
+runtime_graph_exts: ['ZE_extension_graph', 'ZE_extension_graph_1_1', 'ZE_extension_graph_1_2', 'ZE_extension_graph_1_3', 'ZE_extension_graph_1_4', 'ZE_extension_graph_1_5', 'ZE_extension_graph_1_6', 'ZE_extension_graph_1_7', 'ZE_extension_graph_1_8']
+runtime_ddi_table: 0x7ffbf054f190
+runtime_abi_report: {"target": "5010", "target_name": "Panther Lake (NPU 5010)", "device_id": "0xb03e", "device_name": "Intel(R) AI Boost", "driver_graph_extensions": ["ZE_extension_graph", "ZE_extension_graph_1_1", "ZE_extension_graph_1_2", "ZE_extension_graph_1_3", "ZE_extension_graph_1_4", "ZE_extension_graph_1_5", "ZE_extension_graph_1_6", "ZE_extension_graph_1_7", "ZE_extension_graph_1_8"], "graph_ext_version": [1, 18], "graph_ext_version_text": "1.18", "device_graph_props": {"graph_extension_version": [0, 0], "compiler_version": [8, 3], "max_opset": 11}, "ddi_token": "ZE_extension_graph", "abi_profile": "graph-1.8+", "ddi_slots_present": {"GraphCreate": true, "GraphDestroy": true, "GraphGetProperties": true, "slot_3": true, "GraphSetArgumentValue": true, "slot_5": true, "CommandListAppendGraphExecute": true, "slot_7": true, "slot_8": true, "slot_9": true, "slot_10": true, "GraphGetArgumentProperties3": true, "slot_12": true, "slot_13": true, "slot_14": true, "slot_15": true, "slot_16": true, "slot_17": true, "slot_18": true, "slot_19": true, "slot_20": true, "GraphGetProperties2": true, "GraphInitialize": true}, "missing_required": []}
+ddi_slots: {0: '0x7ffbf03df570', 1: '0x7ffbf03df3a0', 2: '0x7ffbf03df210', 3: '0x7ffbf03df090', 4: '0x7ffbf03def10', 5: '0x7ffbf03dedf0', 6: '0x7ffbf03decd0', 7: '0x7ffbf03df320', 8: '0x7ffbf03dec50', 9: '0x7ffbf03deb50', 10: '0x7ffbf03df010', 11: '0x7ffbf03def90', 12: '0x7ffbf03deab0', 13: '0x7ffbf03de9a0', 14: '0x7ffbf03de920', 15: '0x7ffbf03de8a0', 16: '0x7ffbf03df4d0', 17: '0x7ffbf03dea10', 18: '0x7ffbf03de820', 19: '0x7ffbf03debd0', 20: '0x7ffbf03df290', 21: '0x7ffbf03df190', 22: '0x7ffbf03ded80'}
+[relu] blob=D:\b390_smoke_kit_d\relu_5010.blob bytes=34936
+[relu] args: [('x', True, (1, 4, 4), 'FP16'), ('relu', False, (1, 4, 4), 'FP16')]
+[relu] load_ms=2.758 out_shape=(1, 4, 4) dtype=float16 maxabs=0 cos=1.000000000
+[relu] sample_out: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+[mlp] blob=D:\b390_smoke_kit_d\mlp_5010.blob bytes=36056
+[mlp] args: [('x', True, (1, 8), 'FP16'), ('relu', False, (1, 8), 'FP16')]
+[mlp] load_ms=2.055 out_shape=(1, 8) dtype=float16 maxabs=0 cos=1.000000000
+[mlp] sample_out: [1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5]
+summary: {'relu': True, 'mlp': True}
+=== RESULT: PASS ===

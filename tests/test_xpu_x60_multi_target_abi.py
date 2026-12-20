@@ -119,7 +119,7 @@ def _make_arg_ft(struct_cls, prepare):
 
 
 def test_x60_legacy_graph_ext_1_3_props_and_argprops3():
-    """B390 的 graph 扩展只到 1.3：没有 GraphGetProperties2/GraphInitialize，走旧属性 API。"""
+    """旧驱动 graph 扩展只到 1.3：没有 GraphGetProperties2/GraphInitialize，走旧属性 API。"""
     rt = Runtime.__new__(Runtime)
     rt._getprops2 = None
     rt._getprops = _make_props_ft(lambda p: (setattr(p, "numGraphArgs", 2)))

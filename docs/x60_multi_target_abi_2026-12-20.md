@@ -9,9 +9,9 @@ X59 已完成算子长尾（注册表 521 键，全量 874 项）。
 2. 解决自研 Level Zero 运行时 `npux/zero.py` 只在 3720（graph 扩展 1.8+）上工作的 ABI 硬依赖，让 4000/5010/5020 能按驱动真实 graph 扩展版本自动选择 DDI 槽位与旧属性 API；
 3. 把分目标能力表接入 `NpuBackend.supports()`，并更新 B390（5010）免 Python 冒烟包。
 
-> 说明：本阶段没有 4000/5010/5020 实机，能力标定是 **VCL 离线编译侧** 证据（QueryNetwork + 真 compile 都通过才记 ok）；运行时侧通过官方 `ze_graph_ext.h` 的 append-only DDI 布局推导 + 回调模拟测试验证。B390（5010）真机回传仍等朋友运行更新后的 `dist\b390_smoke_kit.zip`。
+> 说明：4000/5020 没有实机，能力标定是 **VCL 离线编译侧** 证据（QueryNetwork + 真 compile 都通过才记 ok）；运行时 ABI 的 graph 1.0–1.7 回退路径用回调模拟测试覆盖，**5010（B390）已由朋友实机回传新版冒烟结果 PASS**（原始输出 `docs/b390_smoke_out_2026-12-20.txt`）：当前该机驱动暴露 graph 1.1–1.8（版本 1.18，22 槽齐全），实机走 `graph-1.8+` 路径完成 relu/mlp 加载与执行，数值 maxabs=0 / cos=1.0。
 
-## 2. 问题定位：为什么 3720 能跑、5010 跑不了
+## 2. 问题定位：跨代 graph DDI 差异
 
 参考官方头文件 `intel/level-zero-npu-extensions` 的 `ze_graph_ext.h`（临时克隆提交 `017d962e01f49855d612922e092dbbcb77030f8c`）：
 
@@ -30,8 +30,8 @@ X59 已完成算子长尾（注册表 521 键，全量 874 项）。
 | 1.8 | 21–22 | `GraphGetProperties2(21)`、`GraphInitialize(22)` |
 
 - 本机 3720 驱动（32.0.100.5600）暴露 `ZE_extension_graph` + `_1_1`…`_1_8`，基础扩展属性版本解码为 `(1,20)`，表完整到 slot 22；
-- B390（5010）N01 探针实测只有 `ZE_extension_graph` + `_1_1/_1_2/_1_3`，**最多到 1.3，表只到 slot 14**；
-- 旧 `npux/zero.py` 无条件读 `entries[21]`/`entries[22]` 并要求 `_getprops2`、`_init` 绑定成功；在 1.3 表上会越界读到垃圾指针，轻则加载失败、重则崩溃。这是“同一个驱动扩展族、但不同代驱动 graph 扩展版本不同”导致的真实 ABI 差异，不是多做适配。
+- N01 当时的 B390（5010）探针记录只有 `ZE_extension_graph` + `_1_1/_1_2/_1_3`（最多 1.3，表只到 slot 14），据此判断旧代码在 1.3 表上会越界失败，这是本阶段设计 `graph-1.2+` 回退的直接动机；
+- **本次 B390 实机回传**显示该机当前驱动实际暴露 `ZE_extension_graph` + `_1_1`…`_1_8`，graph 版本 `(1,18)`，22 个槽位全为 true，走的是 `graph-1.8+` 而非 1.3 回退；说明两次探针之间驱动/UMD 状态发生了变化。`graph-1.2+` / `graph-1.1` / `graph-1.0` 回退路径仍保留，用于覆盖旧驱动或其它代设备，但**本次 B390 没有实际触发 1.3 路径**。
 
 ## 3. 实现内容
 
@@ -64,7 +64,7 @@ X59 已完成算子长尾（注册表 521 键，全量 874 项）。
 | 档位 | 绑定到的函数 | 适用 |
 |---|---|---|
 | `graph-1.8+` | `_getprops2` + `_argprops3` + 可选 `_init` | 3720 等新驱动 |
-| `graph-1.2+` | 旧 `_getprops` + `_argprops3` | **B390 5010（1.3）关键回退** |
+| `graph-1.2+` | 旧 `_getprops` + `_argprops3` | 旧 1.2–1.7 驱动回退（B390 本次实测走 graph-1.8+，未触发） |
 | `graph-1.1` | 旧 `_getprops` + `_argprops2` | 更老 1.1 驱动 |
 | `graph-1.0` | 旧 `_getprops` + `_argprops` | 最老 1.0 驱动 |
 
@@ -88,8 +88,15 @@ X59 已完成算子长尾（注册表 521 键，全量 874 项）。
 ### 3.4 B390 冒烟包更新
 
 - `bench/b390_runtime_smoke.py` 现在打印 `runtime_abi_report`、按 `rt.ddi_max_slot` 安全打印槽位，不再盲读 0–25；
-- 重新用 PyInstaller 打包 `dist\b390_smoke_kit\b390_runtime_smoke.exe` 并重压 `dist\b390_smoke_kit.zip`（61–68MB 级单文件 exe；包内说明同步写入 X60 适配信息）；
-- 本机 3720 自检新 exe：`RESULT: PASS`，relu/mlp `maxabs=0`、`cos=1.0`，`abi_report` 正常输出。
+- 重新用 PyInstaller 打包 `dist\b390_smoke_kit\b390_runtime_smoke.exe` 并重压 `dist\b390_smoke_kit.zip`（约 68MB 单文件 exe；包内说明同步写入 X60 适配信息）；
+- 本机 3720 自检新 exe：`RESULT: PASS`，relu/mlp `maxabs=0`、`cos=1.0`，`abi_report` 正常输出；
+- **B390（5010）实机回传 `RESULT: PASS`**（`docs/b390_smoke_out_2026-12-20.txt`）：
+  - `detected_target: 5010`、`device_id: 0xb03e`、`level_zero_device_ids: ['0xb080', '0xb03e']`（0xb080 是 Arc B390 iGPU，被正确跳过）；
+  - 驱动 graph 扩展 `ZE_extension_graph` + `_1_1`…`_1_8`，`graph_ext_version=[1,18]`，`device_graph_props={graph_extension_version:[0,0], compiler_version:[8,3], max_opset:11}`；
+  - `abi_profile="graph-1.8+"`、`missing_required=[]`、槽位 0–22 全 true；
+  - `relu_5010.blob` 34936 B：`load_ms=2.758`、`maxabs=0`、`cos=1.000000000`；
+  - `mlp_5010.blob` 36056 B：`load_ms=2.055`、`maxabs=0`、`cos=1.000000000`；
+  - `summary: {'relu': True, 'mlp': True}` → `RESULT: PASS`。
 
 ## 4. 测试与回归
 
@@ -108,12 +115,14 @@ X59 已完成算子长尾（注册表 521 键，全量 874 项）。
 
 ## 5. 已知边界
 
-- **4000/5010/5020 尚无实机运行证据**：能力表是离线编译器 QueryNetwork + compile 结果；运行时兼容性依据官方头文件 slot 布局 + 回调模拟测试；B390（5010）真机需朋友回传 `smoke_out.txt` 后才能确认闭环；
-- **旧 API 的 shape 推断**：graph 1.0/1.1 的 `dims[5]` 没有 `dims_count`，采用“截掉尾部 1”的启发式；1.2+ 的 `GraphGetArgumentProperties3` 用精确 `dims_count`；若老驱动存在真实尾部 1 维张量，旧 API 路径可能把尾部 1 截掉（本轮无 1.0/1.1 设备验证）；
-- **`DeviceGetGraphProperties` 本机返回 0 版本**：`graphExtensionVersion` 在 3720 读为 `[0,0]`，已改为 0 值忽略并从驱动扩展名/属性版本取 `(1,20)`；若某代驱动返回非零但与命名扩展不一致，取两者 max；
-- **能力表只有编译侧**：`ReduceL2` 在 opset1 不存在是编译器 opset 限制；分目标能力表 `supported_count=67` 不代表所有 real-world 模型整网可直接 4 目标全 NPU，模型级仍需按现有 lowering 与运行时验证；
+- **5010 已实机验证通过，4000/5020 仍无实机**：B390 实机验证了 `graph-1.8+` 路径（relu/mlp 数值 maxabs=0、cos=1.0）；4000/5020 目前仍是离线编译器 QueryNetwork + compile 标定；
+- **1.0–1.7 回退路径未在真机触发**：B390 当前驱动已带 graph 1.8，`graph-1.2+`（旧 props + argprops3）及 1.1/1.0 回退仅通过回调模拟测试；旧 API 无 `dims_count`，shape 推断采用“截掉尾部 1”启发式，待旧驱动设备确认；
+- **两次 B390 探针差异**：N01 记录 graph 1.1–1.3，本次回传为 1.1–1.8（graph 1.18）；以本次实机回传为准，后续若再遇 1.3 驱动需实测回退路径；
+- **`DeviceGetGraphProperties` 本机与 B390 均返回 graphExtensionVersion `[0,0]`**：已改为忽略 0 值，从驱动扩展名/属性版本取版本（3720 取到 1.20，B390 取到 1.18）；若某代驱动返回非零但与命名扩展不一致，取两者 max；
+- **能力表只有编译侧（4000/5020）**：`ReduceL2` 在 opset1 不存在是编译器 opset 限制；分目标能力表 `supported_count=67` 不代表所有 real-world 模型整网可直接 4 目标全 NPU，模型级仍需按现有 lowering 与运行时验证；
+- **B390 设备图属性 compiler 版本为 [8,3]**：与离线 VCL 2026.5.0 的 [8,4] 不同，但 8.4 编译的 5010 blob 在该驱动上加载执行 PASS；blob 兼容串以 `compiler=8.4;npu=5010` 为准；
 - **B390 包体积**：PyInstaller onefile exe 约 68MB，解压启动有数秒延迟，属打包工具本身特性。
 
 ## 6. 下一步
 
-按 `docs/goal.md` 推进队列进入 **X61：特殊函数（`lgamma`/`digamma`/`logaddexp2` 等）与 quantized dtype 长尾**；同时等朋友回传更新后的 `b390_smoke_kit.zip` 的 `smoke_out.txt`，若 B390 真机通过则把 5010 运行时证据从“回调模拟”升级为“实机验证”。
+按 `docs/goal.md` 推进队列进入 **X61：特殊函数（`lgamma`/`digamma`/`logaddexp2` 等）与 quantized dtype 长尾**；5010（B390）实机冒烟已 PASS，无需再回传同类数据；4000（Lunar Lake）与 5020（Wildcat Lake）仍无实机样本，若后续拿到设备，按同样方式各跑一次免 Python 冒烟即可。
