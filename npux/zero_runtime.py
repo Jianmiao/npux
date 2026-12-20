@@ -527,43 +527,18 @@ class ZeroCompileRuntime:
         if width <= 0:
             raise UnsupportedOpError(f"softmax 归约宽度必须 >0，得到 {x.shape}")
         rows = work.reshape(-1, width)
-        out = np.empty_like(rows)
         vec = self.vec
-        if width == vec:
-            # 常见 64 宽场景直接走预编译融合 softmax 内核（1 次 kernel 调用）。
-            for i in range(rows.shape[0]):
-                out[i] = self._call("softmax", x=rows[i:i + 1]).reshape(vec)
+        if width == vec and rows.shape[0] == 1:
+            # 单行 64 宽常见场景直接走预编译融合 softmax 内核（1 次 kernel 调用）。
+            out = self._call("softmax", x=rows).reshape(1, vec)
         else:
-            # 任意宽度：按 64 宽 tile 拆分，由 reduce_max/sub/exp/reduce_sum/div
-            # 预编译通用内核组合；最后一块的 padding 在求和前清零，最大值用
-            # 该块首元素填充（保证全负输入时 padding 不会成为最大值）。
-            for i in range(rows.shape[0]):
-                row = rows[i]
-                row_max = -np.inf
-                for s in range(0, width, vec):
-                    chunk = row[s:s + vec]
-                    m = chunk.size
-                    bx = np.full((1, vec), float(chunk[0]), np.float32)
-                    bx[0, :m] = chunk
-                    part = float(self._call("reduce_max", x=bx).reshape(-1)[0])
-                    if part > row_max:
-                        row_max = part
-                exps = np.empty(width, np.float32)
-                total = 0.0
-                for s in range(0, width, vec):
-                    chunk = row[s:s + vec]
-                    m = chunk.size
-                    diff = self._binary("sub", chunk, np.float32(row_max))
-                    e = self._unary("exp", diff)
-                    be = np.zeros((1, vec), np.float32)
-                    be[0, :m] = e
-                    total += float(self._call("reduce_sum", x=be).reshape(-1)[0])
-                    exps[s:s + m] = e
-                for s in range(0, width, vec):
-                    chunk = exps[s:s + vec]
-                    m = chunk.size
-                    q = self._binary("div", chunk, np.float32(total))
-                    out[i, s:s + m] = q
+            # 批量化任意宽度：对全部行一起做 max/sum 分层归约与广播逐元素运算，
+            # 避免逐行逐 64 宽 tile 组合带来的数千次内核命令。
+            rmax = self._reduce_with_axes(rows, [1], 1, "max")
+            diff = self._binary("sub", rows, rmax)
+            exps = self._unary("exp", diff)
+            den = self._reduce_with_axes(exps, [1], 1, "sum")
+            out = self._binary("div", exps, den)
         res = out.reshape(shape)
         if axis != x.ndim - 1:
             res = np.moveaxis(res, -1, axis)
@@ -597,55 +572,27 @@ class ZeroCompileRuntime:
             raise UnsupportedOpError(f"layernorm 归一化宽度必须 >0，得到 {x.shape}")
         rows = x.reshape(-1, width)
         scale_rows, bias_rows = self._norm_params(scale, bias, x, rows.shape[0], width)
-        out = np.empty_like(rows)
         vec = self.vec
         eps = float(epsilon)
-        if width == vec and abs(eps - 1e-5) <= 1e-12:
-            # 64 宽 + 默认 eps 走预编译融合 LayerNormalization 内核。
-            for i in range(rows.shape[0]):
-                out[i] = self._call(
-                    "layernorm", x=rows[i:i + 1],
-                    scale=scale_rows[i].reshape(vec),
-                    bias=bias_rows[i].reshape(vec),
-                ).reshape(vec)
+        if width == vec and abs(eps - 1e-5) <= 1e-12 and rows.shape[0] == 1:
+            # 单行 64 宽 + 默认 eps 走预编译融合 LayerNormalization 内核。
+            out = self._call(
+                "layernorm", x=rows,
+                scale=scale_rows[0].reshape(vec),
+                bias=bias_rows[0].reshape(vec),
+            ).reshape(1, vec)
             return out.reshape(x.shape)
-        # 任意宽度/任意 epsilon：用固定 64 宽 reduce_sum/sub/mul/affine 内核组合。
-        # 归约在 NPU 上完成，host 只把各 tile 的标量部分和/最大值做标量合并。
-        for i in range(rows.shape[0]):
-            row = rows[i]
-            acc = 0.0
-            for s in range(0, width, vec):
-                chunk = row[s:s + vec]
-                m = chunk.size
-                bx = np.zeros((1, vec), np.float32)
-                bx[0, :m] = chunk
-                acc += float(self._call("reduce_sum", x=bx).reshape(-1)[0])
-            mean = np.float32(acc / width)
-            centered = np.empty(width, np.float32)
-            sq_acc = 0.0
-            for s in range(0, width, vec):
-                chunk = row[s:s + vec]
-                m = chunk.size
-                c = self._binary("sub", chunk, mean)
-                centered[s:s + m] = c
-                sq = self._binary("mul", c, c)
-                bsq = np.zeros((1, vec), np.float32)
-                bsq[0, :m] = sq
-                sq_acc += float(self._call("reduce_sum", x=bsq).reshape(-1)[0])
-            var = max(sq_acc / width, 0.0)
-            inv_std = np.float32(1.0 / np.sqrt(var + eps))
-            sc_row, bi_row = scale_rows[i], bias_rows[i]
-            for s in range(0, width, vec):
-                c = centered[s:s + vec]
-                m = c.size
-                bx = np.zeros((1, vec), np.float32)
-                bx[0, :m] = c
-                bs = np.zeros((1, vec), np.float32)
-                bs[0, :m] = sc_row[s:s + m] * inv_std
-                bb = np.zeros((1, vec), np.float32)
-                bb[0, :m] = bi_row[s:s + m]
-                y = self._call("affine", x=bx, scale=bs, bias=bb).reshape(-1)
-                out[i, s:s + m] = y[:m]
+        # 任意宽度/任意 epsilon：整批行一起走分层多行归约 + 广播逐元素/仿射内核。
+        # 相比逐行逐 64 宽 tile 组合，内核命令数从 O(rows*width/64) 降到个位数级。
+        rsum = self._reduce_with_axes(rows, [1], 1, "sum")
+        mean = self._binary("div", rsum, np.float32(width))
+        centered = self._binary("sub", rows, mean)
+        sq = self._binary("mul", centered, centered)
+        vsum = self._reduce_with_axes(sq, [1], 1, "sum")
+        var = self._binary("div", vsum, np.float32(width))
+        normed = self._norm_div(centered, var, eps)
+        out = self._binary("mul", normed, scale_rows)
+        out = self._binary("add", out, bias_rows)
         return out.reshape(x.shape)
 
     # ------------------------------------------------------------ 归约/形状/索引原语

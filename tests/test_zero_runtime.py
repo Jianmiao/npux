@@ -291,11 +291,15 @@ def test_arbitrary_width_norm_softmax_zero_compile():
             assert float(np.abs(y - ref).max()) < 8e-3, tag
             assert rt.stats()["compile_calls"] == 0
 
-        # 通用组合用到 7 个新 kind；64 宽融合内核用已有 2 个 kind
+        # 通用组合：批量化 max/sum 归约（宽向量折叠或 mrow/逐行 reduce 依 shape 自动选）
+        # + exp/div/mul 逐元素广播组合；不再绑定某一种归约内核 key。
         per_kind = rt.stats()["per_kind"]
-        for kind in ("reduce_max", "reduce_sum", "exp", "div", "mul", "affine",
-                     "softmax", "layernorm"):
+        for kind in ("exp", "div", "mul"):
             assert per_kind.get(kind, 0) > 0, kind
+        assert per_kind.get("max", 0) + per_kind.get("reduce_max", 0) > 0
+        assert (per_kind.get("add", 0) + per_kind.get("reduce_sum", 0)
+                + sum(v for k, v in per_kind.items()
+                      if k.startswith("reduce_sum_mrow"))) > 0
         loaded = rt.stats()["graphs_loaded"]
         # 再次执行任意宽度图：加载内核图数量不再增长，compile_calls 恒 0
         gb = GraphBuilder("sm_repeat")
@@ -560,8 +564,10 @@ def test_batched_attention_zero_compile():
         assert float(np.abs(y - ref).max()) < 8e-3
         st = rt.stats()
         assert st["compile_calls"] == 0
-        # 宽度 2 的 Softmax 走通用组合（reduce_max/sub/exp/reduce_sum/div）
-        assert st["per_kind"].get("reduce_max", 0) > 0
+        # 宽度 2 的 Softmax 走通用组合（批量 max/sub/exp/sum/div；小 shape 下
+        # 归约内核可能选宽向量 max/add 折叠或 reduce_max/reduce_sum）
+        assert (st["per_kind"].get("reduce_max", 0)
+                + st["per_kind"].get("max", 0)) > 0
         assert st["per_kind"].get("exp", 0) > 0
         assert any(k.startswith("linear") and v > 0 for k, v in st["per_kind"].items())
     finally:
