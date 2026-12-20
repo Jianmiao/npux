@@ -131,7 +131,7 @@ def _ref_b(x, w):
 def test_manifest_kernel_library_metadata():
     doc = json.load(open(os.path.join(KDIR, "manifest.json"), encoding="utf-8"))
     assert doc["format"] == 1
-    assert doc["tile"] == {"vec": 64, "k": 64, "n": 64, "m": 1024, "elem_vec": 16384}
+    assert doc["tile"] == {"vec": 64, "k": 64, "n": 64, "m": 1024, "elem_vec": 65536}
     kinds = {v["kind"] for v in doc["kernels"].values()}
     assert {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_mtile_k256_n64",
             "add", "sub", "mul", "div", "relu", "silu", "sigmoid", "tanh",
@@ -1356,6 +1356,55 @@ def test_conv_bn_fold_weight_swap_and_cache_invalidation():
         y3 = rt.execute(g, {"x": x})["y"]
         assert _cos(y3, ref(w2)) > 0.9999
         assert float(np.abs(y3 - y2).max()) > 1e-2
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_group_norm_per_group_dynamic_range_and_wide_reduce():
+    """GroupNorm 同层跨 group 动态范围极大（VAE 实测 700x 差距）时仍准确。
+
+    覆盖两条近期修复：1) 宽度 2048 (>64) 的分层多行归约；2) NPU 近似 f16 下
+    按 group 做 2 的幂缩放，避免大 group 平方溢出、小 group 平方下溢。
+    """
+    import torch
+    import torch.nn.functional as F
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261220)
+    shape = (1, 64, 16, 16)
+    groups = 8
+    cpg = shape[1] // groups
+    x = _f32(rng.standard_normal(shape))
+    scales = [600.0, 0.05, 300.0, 0.02, 1.0, 800.0, 0.1, 50.0]
+    for g, s in enumerate(scales):
+        sl = x[:, g * cpg:(g + 1) * cpg]
+        sl *= np.float32(s)
+        sl += np.float32(rng.standard_normal() * 0.4 * s)
+    w = _f32(rng.uniform(0.8, 1.2, shape[1]))
+    b = _f32(rng.standard_normal(shape[1]) * 0.1)
+    ref = F.group_norm(torch.from_numpy(x), groups, torch.from_numpy(w),
+                       torch.from_numpy(b), 1e-6).numpy()
+
+    gb = GraphBuilder("group_norm_dynamic_range")
+    gb.add_input("x", shape, "float32")
+    gb.add_weight("w", w)
+    gb.add_weight("b", b)
+    gb.set_shape("y", shape, "float32")
+    gb.add_op("GroupNormalization", ["x", "w", "b"], ["y"],
+              num_groups=groups, epsilon=1e-6)
+    gb.add_output("y", shape, "float32")
+    g = gb.build()
+    g.weights.update({"w": w, "b": b})
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        y = rt.execute(g, {"x": x})["y"]
+        assert y.shape == ref.shape and np.isfinite(y).all()
+        assert _cos(y, ref) > 0.9999
+        rel = float(np.linalg.norm(y - ref) / (np.linalg.norm(ref) + 1e-6))
+        assert rel < 5e-3, rel
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()

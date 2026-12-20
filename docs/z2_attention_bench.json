@@ -2,21 +2,21 @@
   "stage": "Z2-2(Attention)",
   "title": "未见 Tiny Attention 块首次零编译实机验收",
   "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
-  "time": "2026-12-20 23:18:30",
+  "time": "2026-12-21 00:16:44",
   "vcl_loaded": false,
   "compiler_backend_loaded": false,
   "compile_calls": 0,
   "attention": {
     "desc": "x(1,4,32)→Q/K/V→heads(2×16)→QK^T/scale/Softmax/×V→O→res→LN32→MLP64(GELU)→res→LN32",
-    "first_run_s": 0.1283,
-    "second_run_s": 0.0522,
+    "first_run_s": 0.1322,
+    "second_run_s": 0.0601,
     "repeat_maxabs": 0.0,
     "graphs_loaded_after_first": 10,
     "kernel_calls_after_first": 104,
-    "load_seconds_after_first": 0.07454799998959061,
+    "load_seconds_after_first": 0.07521099998848513,
     "cos": 0.9999996630739652,
     "maxabs": 0.00273287296295166,
-    "weight_swap_s": 0.0456,
+    "weight_swap_s": 0.0529,
     "weight_swap_cos": 0.9999996000859702,
     "weight_swap_maxabs": 0.004006385803222656,
     "weight_swap_graphs_loaded": 10
@@ -37,7 +37,7 @@
       "affine": 24,
       "erf": 3
     },
-    "load_seconds": 0.07454799998959061,
+    "load_seconds": 0.07521099998848513,
     "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels"
   }
 }

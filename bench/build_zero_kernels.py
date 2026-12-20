@@ -28,7 +28,7 @@ VEC = 64
 K = 64
 N = 64
 M_TILE = 1024  # 多行 linear 内核：一次最多 1024 行，摊薄单次命令开销（实机约 0.7ms/次）
-EVEC = 16384   # 逐元素/融合仿射内核向量宽度：一次处理 16384 个元素，摊薄命令开销（实测吞吐最优档）
+EVEC = 65536   # 逐元素/融合仿射内核向量宽度：一次处理 65536 个元素，摊薄命令开销（SDXL VAE / ResNet18 实测综合最优档）
 
 
 def _linear(gb):
@@ -313,7 +313,7 @@ for _rm in (4096, 16384):
             {"x": [_rm, VEC]}, {"y": [_rm, 1]},
         )
 
-# 逐元素一元/二元内核统一用 EVEC=16384 宽（_unary/_binary 构造器），
+# 逐元素一元/二元内核统一用 EVEC=65536 宽（_unary/_binary 构造器），
 # 其余归约/归一化/线性仍按各自固定 tile。
 _NON_ELEM_KINDS = {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_mtile_k256_n64",
                    "linear_mtile_k256_n128_relu", "linear_mtile_k256_n64_relu", "add_relu",

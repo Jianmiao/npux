@@ -1,0 +1,103 @@
+{
+  "stage": "Z2-5",
+  "title": "真实 SDXL VAE Decoder 首次零编译实机验收",
+  "model": "npux.diffusion.vae.VaeDecoder (SDXL checkpoint decoder)",
+  "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
+  "latent_shape": [
+    1,
+    4,
+    8,
+    8
+  ],
+  "output_shape": [
+    1,
+    3,
+    64,
+    64
+  ],
+  "input_seed": 20261220,
+  "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+  "time": "2026-12-21 00:16:34",
+  "vcl_loaded": false,
+  "compiler_backend_loaded": false,
+  "compile_calls": 0,
+  "export_build_s": 4.3434,
+  "torch_cpu_ms": 143.404,
+  "first_run_s": 2.2819,
+  "second_run_s": 2.0496,
+  "third_run_s": 1.9829,
+  "repeat_maxabs": 0.0,
+  "repeat3_maxabs": 0.0,
+  "cos": 0.9999909436032325,
+  "maxabs": 0.0039114803075790405,
+  "zero_runtime": {
+    "coverage": 1.0,
+    "supported_count": 159,
+    "total_ops": 159,
+    "covered_segments": 1,
+    "zero_segments": 1,
+    "fallback_segments": [],
+    "segments": {
+      "0": {
+        "total_ops": 159,
+        "supported_count": 159,
+        "unsupported_count": 0,
+        "coverage": 1.0,
+        "all_supported": true,
+        "supported_ops": [
+          "Add",
+          "Conv",
+          "GroupNormalization",
+          "MatMul",
+          "Mul",
+          "Reshape",
+          "Resize",
+          "Sigmoid",
+          "Softmax",
+          "Transpose"
+        ],
+        "unsupported_ops": [],
+        "unsupported_op_counts": {}
+      }
+    },
+    "graphs_loaded": 20,
+    "kernel_calls": 4806,
+    "load_seconds": 0.11545950004074257,
+    "per_kind": {
+      "linear_mtile_m64_k256_n64": 3,
+      "linear_mtile_m64_k256_n256": 12,
+      "mul": 1380,
+      "reduce_sum_mrow": 324,
+      "div": 525,
+      "sub": 345,
+      "add": 579,
+      "sqrt": 90,
+      "sigmoid": 342,
+      "linear_mtile_m64_k1024_n256": 300,
+      "linear_mtile_m64_k512_n256": 24,
+      "linear_mtile_m64_k512_n64": 3,
+      "softmax": 192,
+      "linear_mtile_m256_k1024_n256": 210,
+      "reduce_sum_mrow_m4096": 66,
+      "linear_mtile_k512_n256": 219,
+      "reduce_sum_mrow_m16384": 48,
+      "linear_mtile_m2048_k512_n128": 120,
+      "linear_mtile_m2048_k256_n128": 6,
+      "linear_mtile_m2048_k512_n64": 18
+    },
+    "vcl_loaded": false
+  },
+  "trace": [
+    {
+      "kind": "npu",
+      "segment": 0,
+      "backend": "zero",
+      "ms": 1982.422,
+      "compute_ms": 1982.243,
+      "boundary_ms": 0.175,
+      "reason": null
+    }
+  ],
+  "degraded": false,
+  "strict": false
+}

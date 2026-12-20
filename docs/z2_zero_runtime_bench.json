@@ -2,25 +2,25 @@
   "stage": "Z2-1",
   "title": "任意宽度 LayerNorm/Softmax 零编译组合实机验收",
   "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
-  "time": "2026-12-20 23:18:30",
+  "time": "2026-12-21 00:16:44",
   "vcl_loaded": false,
   "compiler_backend_loaded": false,
   "compile_calls": 0,
   "topo_c": {
     "desc": "(2,40)→130(SiLU)→LN(130,eps=1e-3)→Softmax(axis=1)→96(Gemm+bias)→Softmax",
-    "first_run_s": 0.1131,
-    "second_run_s": 0.0336,
+    "first_run_s": 0.1011,
+    "second_run_s": 0.036,
     "repeat_maxabs": 0.0,
     "graphs_loaded_after_first": 11,
     "kernel_calls_after_first": 85,
-    "load_seconds_after_first": 0.07826279997243546,
+    "load_seconds_after_first": 0.07114460000593681,
     "cos": 0.9999999514583785,
     "maxabs": 8.96335336622936e-06,
     "prob_sum_rows1": 1.000152587890625,
     "prob_sum_rows1_min": 0.9998970031738281,
     "prob_sum_rows2": 1.000152587890625,
     "prob_sum_rows2_min": 0.9998970031738281,
-    "weight_swap_s": 0.0319,
+    "weight_swap_s": 0.0347,
     "weight_swap_cos": 0.9999999649948123,
     "weight_swap_maxabs": 9.572018568604346e-06,
     "weight_swap_graphs_loaded": 11
@@ -42,7 +42,7 @@
       "div": 30,
       "linear_mtile_m64_k256_n128": 3
     },
-    "load_seconds": 0.07826279997243546,
+    "load_seconds": 0.07114460000593681,
     "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels"
   }
 }

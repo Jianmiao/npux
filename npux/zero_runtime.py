@@ -265,6 +265,17 @@ class ZeroCompileRuntime:
         self._graphs.clear()
 
     # ------------------------------------------------------------ 分块执行原语
+    def _scratch_buf(self, key, shape) -> np.ndarray:
+        """复用分块输入缓冲，避免每次内核调用分配/清零整块 EVEC 缓冲。"""
+        sc = getattr(self, "_elem_scratch", None)
+        if sc is None:
+            self._elem_scratch = sc = {}
+        buf = sc.get(key)
+        if buf is None or buf.shape != shape:
+            buf = np.zeros(shape, np.float32)
+            sc[key] = buf
+        return buf
+
     def _unary(self, kind: str, x: np.ndarray) -> np.ndarray:
         x = _f32(x)
         shape = x.shape
@@ -272,9 +283,9 @@ class ZeroCompileRuntime:
         n = flat.size
         vec = self.elem_vec
         out = np.empty_like(flat)
+        buf = self._scratch_buf("unary", (1, vec))
         for i in range(0, n, vec):
             m = min(vec, n - i)
-            buf = np.zeros((1, vec), np.float32)
             buf[0, :m] = flat[i:i + m]
             y = self._call(kind, x=buf)
             out[i:i + m] = y.reshape(-1)[:m]
@@ -288,10 +299,10 @@ class ZeroCompileRuntime:
         n = fa.size
         vec = self.elem_vec
         out = np.empty(n, np.float32)
+        ba = self._scratch_buf("binary_a", (1, vec))
+        bb = self._scratch_buf("binary_b", (1, vec))
         for i in range(0, n, vec):
             m = min(vec, n - i)
-            ba = np.zeros((1, vec), np.float32)
-            bb = np.zeros((1, vec), np.float32)
             ba[0, :m] = fa[i:i + m]
             bb[0, :m] = fb[i:i + m]
             y = self._call(kind, a=ba, b=bb)
@@ -312,11 +323,11 @@ class ZeroCompileRuntime:
         n = fx.size
         vec = self.elem_vec
         out = np.empty(n, np.float32)
+        bx = self._scratch_buf("aff_x", (1, vec))
+        bs = self._scratch_buf("aff_s", (1, vec))
+        bb = self._scratch_buf("aff_b", (1, vec))
         for i in range(0, n, vec):
             m = min(vec, n - i)
-            bx = np.zeros((1, vec), np.float32)
-            bs = np.zeros((1, vec), np.float32)
-            bb = np.zeros((1, vec), np.float32)
             bx[0, :m] = fx[i:i + m]
             bs[0, :m] = fa[i:i + m]
             bb[0, :m] = fb[i:i + m]
@@ -377,6 +388,8 @@ class ZeroCompileRuntime:
             mt = max(1, mt)
             kt = max(1, kt)
             nt = max(1, nt)
+            xt = np.zeros((mt, kt), np.float32)
+            wt = np.zeros((kt, nt), np.float32)
             for r0 in range(0, m_rows, mt):
                 rows = min(mt, m_rows - r0)
                 for n0 in range(0, n, nt):
@@ -386,11 +399,22 @@ class ZeroCompileRuntime:
                         acc[:rows, :nw] = bias_rows[r0:r0 + rows, n0:n0 + nw]
                     for k0 in range(0, k_eff, kt):
                         kk_cur = min(kt, max(k - k0, 0))
-                        xt = np.zeros((mt, kt), np.float32)
-                        wt = np.zeros((kt, nt), np.float32)
                         if kk_cur > 0:
-                            xt[:rows, :kk_cur] = x2[r0:r0 + rows, k0:k0 + kk_cur]
-                            wt[:kk_cur, :nw] = w[k0:k0 + kk_cur, n0:n0 + nw]
+                            if rows == mt and kk_cur == kt:
+                                xt[:, :] = x2[r0:r0 + mt, k0:k0 + kt]
+                            else:
+                                xt.fill(0.0)
+                                xt[:rows, :kk_cur] = x2[r0:r0 + rows, k0:k0 + kk_cur]
+                        else:
+                            xt.fill(0.0)
+                        if kk_cur > 0 and nw > 0:
+                            if kk_cur == kt and nw == nt:
+                                wt[:, :] = w[k0:k0 + kt, n0:n0 + nt]
+                            else:
+                                wt.fill(0.0)
+                                wt[:kk_cur, :nw] = w[k0:k0 + kk_cur, n0:n0 + nw]
+                        else:
+                            wt.fill(0.0)
                         # ReLU 只在最后一个 K tile（完整部分和）上融合，避免跨 K 分块被提前截断。
                         cur_kernel = (relu_kernel if (relu and relu_kernel and k0 + kt >= k_eff)
                                       else use_kernel)
@@ -657,6 +681,38 @@ class ZeroCompileRuntime:
             y = self._binary("min", y, np.float32(hi))
         return y.copy() if lo is None and hi is None else y
 
+    def _mrow_reduce_flat(self, data: np.ndarray, mode: str) -> np.ndarray:
+        """把 (N, VEC) 的每行 64 宽归约为长度 N 的向量（多行归约档位自动选型）。"""
+        N = int(data.shape[0])
+        out = np.empty(N, np.float32)
+        if N == 0:
+            return out
+        opts = getattr(self, "_mrow_opts", {}).get(mode) or []
+        best = None
+        for (km, kind, cost) in opts:
+            est = ((N + km - 1) // km) * cost
+            if best is None or est < best[0]:
+                best = (est, km, kind)
+        if best is None:
+            raise UnsupportedOpError(f"缺少多行归约内核：mode={mode}")
+        _est, M, mk = best
+        fill = {"sum": 0.0, "prod": 1.0,
+                "max": -np.inf, "min": np.inf}[mode]
+        sc = getattr(self, "_mrow_scratch", None)
+        if sc is None:
+            self._mrow_scratch = sc = {}
+        skey = (M, mode, int(self.vec), self.vec)
+        bx = sc.get(skey)
+        if bx is None:
+            bx = np.full((M, self.vec), fill, np.float32)
+            sc[skey] = bx
+        for r0 in range(0, N, M):
+            rr = min(M, N - r0)
+            bx[:rr, :self.vec] = data[r0:r0 + rr, :self.vec]
+            part = self._call(mk, x=bx)
+            out[r0:r0 + rr] = np.asarray(part, np.float32).reshape(M)[:rr]
+        return out
+
     def _reduce_with_axes(self, x: np.ndarray, axes: list[int], keepdims: int,
                           mode: str) -> np.ndarray:
         x = _f32(x)
@@ -674,6 +730,36 @@ class ZeroCompileRuntime:
                 f"归约宽度为 0 暂不支持：shape={x.shape}, axes={axes}")
         rows = np.ascontiguousarray(work).reshape(-1, width)
         R = rows.shape[0]
+        # 任意大宽度（>VEC）分层多行归约：每次把一行切成若干 64 宽块，
+        # 把所有 (行, 块) 一起交给 mrow 内核降到 1 个部分和，再对
+        # ceil(W/64) 个部分和重复，直到宽度 <=VEC。GroupNorm 在
+        # 512×(8..64)^2 等宽度下可把上万次逐行 reduce 降到几次内核调用。
+        if (width > self.vec and mode in ("sum", "max", "min", "prod")
+                and (getattr(self, "_mrow_opts", {}).get(mode) or [])):
+            fill = {"sum": 0.0, "prod": 1.0,
+                    "max": -np.inf, "min": np.inf}[mode]
+            cur = rows
+            while cur.shape[1] > self.vec:
+                Rc, Wc = cur.shape
+                nch = (Wc + self.vec - 1) // self.vec
+                padded = np.full((Rc, nch * self.vec), fill, np.float32)
+                padded[:, :Wc] = cur
+                data = padded.reshape(Rc, nch, self.vec).transpose(1, 0, 2).reshape(
+                    Rc * nch, self.vec)
+                vals = self._mrow_reduce_flat(data, mode)
+                cur = vals.reshape(nch, Rc).T.copy()
+            wcur = cur.shape[1]
+            if wcur == 1:
+                out = cur[:, 0].copy()
+            else:
+                padded = np.full((cur.shape[0], self.vec), fill, np.float32)
+                padded[:, :wcur] = cur
+                out = self._mrow_reduce_flat(padded, mode)
+            res = out.reshape(kept_shape)
+            if keepdims:
+                kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
+                res = res.reshape(kshape)
+            return res
         # 多行归约内核（M=1024/4096/16384）：一次处理 M 行 × VEC 宽（要求
         # width<=VEC），按“调用数 × 单次耗时”与宽向量折叠/逐行归约比较取最省。
         if 1 < width <= self.vec and mode in ("sum", "max", "min", "prod"):
@@ -1421,31 +1507,39 @@ class ZeroCompileRuntime:
         return out
 
     def _norm_div(self, centered: np.ndarray, var: np.ndarray, eps: float) -> np.ndarray:
-        """centered / sqrt(var + eps)，规避 NPU 内核近似 f16 时 sqrt(1e-5) 下溢成 0。"""
+        """centered / sqrt(var + eps)，规避 NPU 内核近似 f16 的溢出/下溢。
+
+        var/eps 可以是逐组广播的小数组（GroupNorm 每组动态缩放后 eps 不同）。
+        按组选 2 的幂缩放因子 f，使 (var+eps)*f 落在 [0.5,1)：
+        既不会把 eps 冲成 0，也不会让 var 在近似 f16 下溢出；
+        同时 centered*sqrt(f) 与 sqrt((var+eps)*f) 相除，结果数学不变。
+        """
         v = np.asarray(var, np.float32)
-        vmax = float(np.max(v)) if v.size else 0.0
-        vmin = float(np.min(v)) if v.size else 0.0
-        # 先把 var 与 eps 同乘 factor 再相加，避免 0 + 1e-5 在 f16 近似下被冲成 0；
-        # factor 同时保证 var*factor 的最大值不溢出。
-        if vmin < 1e-3 and vmax < 32.0:
-            factor = 1024.0
-        elif vmin < 1e-3 and vmax < 512.0:
-            factor = 64.0
-        elif vmin < 6e-5 and vmax < 8000.0:
-            factor = 4.0
-        else:
-            factor = 1.0
-        if factor == 1.0:
-            shift = self._binary("add", var, np.float32(eps))
+        e = np.broadcast_to(np.asarray(eps, np.float32), v.shape)
+        v64 = v.astype(np.float64)
+        e64 = e.astype(np.float64)
+        den = v64 + e64
+        # 常规档位：var 已在近似 f16 安全区且数量级远高于下溢阈值，
+        # 直接 var+eps -> sqrt -> div，避免每组额外的 centered 缩放/乘法命令。
+        if np.all(v64 >= 2e-4) and np.all(den < 4096.0):
+            shift = self._binary("add", v, e.astype(np.float32))
             root = self._unary("sqrt", shift)
-            return self._binary("div", centered, root)
-        f = np.float32(factor)
-        root_scale = np.float32(np.sqrt(factor))
-        scaled_var = self._binary("mul", var, f)
-        scaled = self._binary("add", scaled_var, np.float32(eps) * f)
-        root = self._unary("sqrt", scaled)
-        num = self._binary("mul", centered, root_scale)
-        return self._binary("div", num, root)
+            return self._binary("div", _f32(centered), root)
+        den = np.maximum(den, 1e-30)
+        _, ex = np.frexp(den)
+        f64 = np.minimum(np.exp2(-ex), 16384.0)
+        f = f64.astype(np.float32)
+        sf = np.sqrt(f64).astype(np.float32)
+        scaled_var = self._binary("mul", v, f)
+        scaled_eps = self._binary("mul", e.astype(np.float32), f)
+        shift = self._binary("add", scaled_var, scaled_eps)
+        root = self._unary("sqrt", shift)
+        num = self._binary("mul", _f32(centered), sf)
+        y = self._binary("div", num, root)
+        bad = ~np.isfinite(root) | (root == 0)
+        if np.any(bad):
+            y = np.where(bad, 0.0, y)
+        return y
 
     def _batchnorm(self, args: list, attrs: dict, relu: bool = False) -> np.ndarray:
         if len(args) < 5:
@@ -1494,6 +1588,20 @@ class ZeroCompileRuntime:
         if inner <= 0:
             raise UnsupportedOpError(f"GroupNormalization 归一化维度为空：{x.shape}")
         work = x.reshape(n, groups, inner)
+        # NPU 内核按近似 f16 执行：不同 group 的动态范围可能相差几个数量级
+        # （SDXL VAE 同一层里既有 max≈700 的 group，也有 std≈0.24 的 group）。
+        # 全局统一缩放会让大 group 平方溢出、小 group 平方下溢，因此按组选
+        # 2 的幂缩放 s_g 使每组 max|x/s_g|∈[1,2)，同时 eps_g = eps/s_g²；
+        # 归一化正尺度不变，2^k 缩放不丢尾数，结果与未缩放数学等价。
+        gmax = np.max(np.abs(work), axis=2, keepdims=True).astype(np.float64)
+        if work.size and np.isfinite(gmax).all() and float(np.max(gmax)) > 1.5:
+            safe = np.where(gmax > 1e-30, gmax, 1.0)
+            exp = np.clip(np.floor(np.log2(safe)), -12, 20)
+            scale = np.exp2(exp).astype(np.float32)
+            scale = np.where(gmax > 0, scale, np.float32(1.0))
+            if np.any(scale != 1.0):
+                work = self._binary("mul", work, (1.0 / scale).astype(np.float32))
+                eps = (eps / (scale.astype(np.float64) ** 2)).astype(np.float32)
         mean = self._binary("div", self._reduce_with_axes(work, [2], 1, "sum"),
                             np.float32(inner))
         centered = self._binary("sub", work, mean)
