@@ -28,7 +28,7 @@ VEC = 64
 K = 64
 N = 64
 M_TILE = 1024  # 多行 linear 内核：一次最多 1024 行，摊薄单次命令开销（实机约 0.7ms/次）
-EVEC = 1024    # 逐元素一元/二元内核向量宽度：一次处理 1024 个元素，摊薄命令开销
+EVEC = 16384   # 逐元素/融合仿射内核向量宽度：一次处理 16384 个元素，摊薄命令开销（实测吞吐最优档）
 
 
 def _linear(gb):
@@ -52,6 +52,34 @@ def _linear_mtile(gb):
     gb.set_shape("y", (M_TILE, VEC), "float32")
     gb.add_op("Add", ["h", "b"], ["y"])
     gb.add_output("y", (M_TILE, VEC), "float32")
+
+
+def _linear_mtile_kn(kt, nt):
+    """更大 K/N tile 的多行 linear 内核：保持 M_TILE=1024，权重仍为运行期端口。"""
+    def build(gb):
+        gb.add_input("x", (M_TILE, kt), "float32")
+        gb.add_input("w", (kt, nt), "float32")
+        gb.add_input("b", (M_TILE, nt), "float32")
+        gb.set_shape("h", (M_TILE, nt), "float32")
+        gb.add_op("MatMul", ["x", "w"], ["h"])
+        gb.set_shape("y", (M_TILE, nt), "float32")
+        gb.add_op("Add", ["h", "b"], ["y"])
+        gb.add_output("y", (M_TILE, nt), "float32")
+    return build
+
+
+def _affine_relu(gb):
+    # EVEC=1024 宽融合仿射 + ReLU：y = relu(x * scale + bias)，用于 BN+ReLU 融合。
+    gb.add_input("x", (1, EVEC), "float32")
+    gb.add_input("scale", (1, EVEC), "float32")
+    gb.add_input("bias", (1, EVEC), "float32")
+    gb.set_shape("h", (1, EVEC), "float32")
+    gb.add_op("Mul", ["x", "scale"], ["h"])
+    gb.set_shape("a", (1, EVEC), "float32")
+    gb.add_op("Add", ["h", "bias"], ["a"])
+    gb.set_shape("y", (1, EVEC), "float32")
+    gb.add_op("Relu", ["a"], ["y"])
+    gb.add_output("y", (1, EVEC), "float32")
 
 
 def _binary(op):
@@ -99,6 +127,42 @@ def _reduce_chunk(op):
     return build
 
 
+def _linear_mtile_kn_relu(kt, nt):
+    """更大 K/N tile 的多行 linear + ReLU 融合内核。"""
+    def build(gb):
+        gb.add_input("x", (M_TILE, kt), "float32")
+        gb.add_input("w", (kt, nt), "float32")
+        gb.add_input("b", (M_TILE, nt), "float32")
+        gb.set_shape("h", (M_TILE, nt), "float32")
+        gb.add_op("MatMul", ["x", "w"], ["h"])
+        gb.set_shape("a", (M_TILE, nt), "float32")
+        gb.add_op("Add", ["h", "b"], ["a"])
+        gb.set_shape("y", (M_TILE, nt), "float32")
+        gb.add_op("Relu", ["a"], ["y"])
+        gb.add_output("y", (M_TILE, nt), "float32")
+    return build
+
+
+def _add_relu(gb):
+    gb.add_input("a", (1, EVEC), "float32")
+    gb.add_input("b", (1, EVEC), "float32")
+    gb.set_shape("h", (1, EVEC), "float32")
+    gb.add_op("Add", ["a", "b"], ["h"])
+    gb.set_shape("y", (1, EVEC), "float32")
+    gb.add_op("Relu", ["h"], ["y"])
+    gb.add_output("y", (1, EVEC), "float32")
+
+
+def _reduce_mrow(op):
+    """多行归约内核：(M_TILE, VEC) 按 axis=1 归约为 (M_TILE, 1)，一次处理 1024 行。"""
+    def build(gb):
+        gb.add_input("x", (M_TILE, VEC), "float32")
+        gb.set_shape("y", (M_TILE, 1), "float32")
+        gb.add_op(op, ["x"], ["y"], axes=[1], keepdims=1)
+        gb.add_output("y", (M_TILE, 1), "float32")
+    return build
+
+
 def _affine(gb):
     # 64 宽 tile 的 y = x * scale + bias；scale/bias 都是运行期端口，
     # 由 host 在分块时按宽度/归一化系数拼好，不编进 blob。
@@ -112,6 +176,18 @@ def _affine(gb):
     gb.add_output("y", (1, VEC), "float32")
 
 
+def _affine_wide(gb):
+    # EVEC=1024 宽融合仿射内核：BN 折叠后一次完成 y = x * a + b。
+    gb.add_input("x", (1, EVEC), "float32")
+    gb.add_input("scale", (1, EVEC), "float32")
+    gb.add_input("bias", (1, EVEC), "float32")
+    gb.set_shape("h", (1, EVEC), "float32")
+    gb.add_op("Mul", ["x", "scale"], ["h"])
+    gb.set_shape("y", (1, EVEC), "float32")
+    gb.add_op("Add", ["h", "bias"], ["y"])
+    gb.add_output("y", (1, EVEC), "float32")
+
+
 # key -> (IR op kind, graph builder, input port shapes, output port shape)
 KERNELS = {
     "linear_f32_tile64": ("linear", _linear,
@@ -119,6 +195,26 @@ KERNELS = {
     "linear_mtile_f32_m1024": ("linear_mtile", _linear_mtile,
                                {"x": [M_TILE, VEC], "w": [K, N], "b": [M_TILE, VEC]},
                                {"y": [M_TILE, VEC]}),
+    "linear_mtile_f32_m1024_k256_n128": ("linear_mtile_k256_n128", _linear_mtile_kn(256, 128),
+                                         {"x": [M_TILE, 256], "w": [256, 128], "b": [M_TILE, 128]},
+                                         {"y": [M_TILE, 128]}),
+    "linear_mtile_f32_m1024_k256_n64": ("linear_mtile_k256_n64", _linear_mtile_kn(256, 64),
+                                        {"x": [M_TILE, 256], "w": [256, 64], "b": [M_TILE, 64]},
+                                        {"y": [M_TILE, 64]}),
+    "linear_mtile_f32_m1024_k256_n128_relu": ("linear_mtile_k256_n128_relu", _linear_mtile_kn_relu(256, 128),
+                                              {"x": [M_TILE, 256], "w": [256, 128], "b": [M_TILE, 128]},
+                                              {"y": [M_TILE, 128]}),
+    "linear_mtile_f32_m1024_k256_n64_relu": ("linear_mtile_k256_n64_relu", _linear_mtile_kn_relu(256, 64),
+                                             {"x": [M_TILE, 256], "w": [256, 64], "b": [M_TILE, 64]},
+                                             {"y": [M_TILE, 64]}),
+    "add_relu_f32_vec1024": ("add_relu", _add_relu,
+                             {"a": [1, EVEC], "b": [1, EVEC]}, {"y": [1, EVEC]}),
+    "affine_wide_f32_vec1024": ("affine_wide", _affine_wide,
+                                {"x": [1, EVEC], "scale": [1, EVEC], "bias": [1, EVEC]},
+                                {"y": [1, EVEC]}),
+    "affine_relu_f32_vec1024": ("affine_relu", _affine_relu,
+                                {"x": [1, EVEC], "scale": [1, EVEC], "bias": [1, EVEC]},
+                                {"y": [1, EVEC]}),
     "add_f32_vec64": ("add", _binary("Add"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "sub_f32_vec64": ("sub", _binary("Sub"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "mul_f32_vec64": ("mul", _binary("Mul"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
@@ -142,6 +238,14 @@ KERNELS = {
                              {"x": [1, VEC]}, {"y": [1, 1]}),
     "reduce_prod_f32_vec64": ("reduce_prod", _reduce_chunk("ReduceProd"),
                               {"x": [1, VEC]}, {"y": [1, 1]}),
+    "reduce_sum_m1024_f32": ("reduce_sum_mrow", _reduce_mrow("ReduceSum"),
+                             {"x": [M_TILE, VEC]}, {"y": [M_TILE, 1]}),
+    "reduce_max_m1024_f32": ("reduce_max_mrow", _reduce_mrow("ReduceMax"),
+                             {"x": [M_TILE, VEC]}, {"y": [M_TILE, 1]}),
+    "reduce_min_m1024_f32": ("reduce_min_mrow", _reduce_mrow("ReduceMin"),
+                             {"x": [M_TILE, VEC]}, {"y": [M_TILE, 1]}),
+    "reduce_prod_m1024_f32": ("reduce_prod_mrow", _reduce_mrow("ReduceProd"),
+                              {"x": [M_TILE, VEC]}, {"y": [M_TILE, 1]}),
     # 基础逐元素一元算子（任意元素数由 host 按 64 宽分块）
     "abs_f32_vec64": ("abs", _unary("Abs"), {"x": [1, VEC]}, {"y": [1, VEC]}),
     "neg_f32_vec64": ("neg", _unary("Neg"), {"x": [1, VEC]}, {"y": [1, VEC]}),
@@ -177,8 +281,11 @@ KERNELS = {
 
 # 逐元素一元/二元内核统一用 EVEC=1024 宽（_unary/_binary 构造器），
 # 其余归约/归一化/线性仍按各自固定 tile。
-_NON_ELEM_KINDS = {"linear", "linear_mtile", "softmax", "layernorm",
-                   "reduce_sum", "reduce_max", "reduce_min", "reduce_prod", "affine"}
+_NON_ELEM_KINDS = {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_mtile_k256_n64",
+                   "linear_mtile_k256_n128_relu", "linear_mtile_k256_n64_relu", "add_relu",
+                   "softmax", "layernorm", "affine", "affine_wide", "affine_relu",
+                   "reduce_sum", "reduce_max", "reduce_min", "reduce_prod",
+                   "reduce_sum_mrow", "reduce_max_mrow", "reduce_min_mrow", "reduce_prod_mrow"}
 for _key, (_kind, _fn, _ins, _outs) in list(KERNELS.items()):
     if _kind in _NON_ELEM_KINDS:
         continue
@@ -251,6 +358,12 @@ def main():
         print(f"[kernel] {key}: {rec['blob_bytes']} B  compile={rec['compile_seconds']}s  "
               f"sha256={rec['sha256'][:12]}")
     manifest["build_seconds"] = round(time.perf_counter() - t_all, 3)
+    if not args.only:
+        # 全量重建时清掉已不在 KERNELS 中的旧 blob，避免目录残留过期产物
+        keep = {f"{k}.blob" for k in keys}
+        for fn in os.listdir(args.out):
+            if fn.endswith(".blob") and fn not in keep:
+                os.remove(os.path.join(args.out, fn))
     mpath = os.path.join(args.out, "manifest.json")
     with open(mpath, "w", encoding="utf-8") as fp:
         json.dump(manifest, fp, ensure_ascii=False, indent=2)

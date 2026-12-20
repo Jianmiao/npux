@@ -131,15 +131,18 @@ def _ref_b(x, w):
 def test_manifest_kernel_library_metadata():
     doc = json.load(open(os.path.join(KDIR, "manifest.json"), encoding="utf-8"))
     assert doc["format"] == 1
-    assert doc["tile"] == {"vec": 64, "k": 64, "n": 64, "m": 1024, "elem_vec": 1024}
+    assert doc["tile"] == {"vec": 64, "k": 64, "n": 64, "m": 1024, "elem_vec": 16384}
     kinds = {v["kind"] for v in doc["kernels"].values()}
-    assert {"linear", "linear_mtile", "add", "sub", "mul", "div", "relu", "silu", "sigmoid", "tanh",
-            "exp", "softmax", "layernorm", "reduce_sum", "reduce_max", "affine",
+    assert {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_mtile_k256_n64",
+            "add", "sub", "mul", "div", "relu", "silu", "sigmoid", "tanh",
+            "exp", "softmax", "layernorm", "reduce_sum", "reduce_max", "affine", "affine_wide", "affine_relu",
+            "linear_mtile_k256_n128_relu", "linear_mtile_k256_n64_relu", "add_relu",
+            "reduce_sum_mrow", "reduce_max_mrow", "reduce_min_mrow", "reduce_prod_mrow",
             "reduce_min", "reduce_prod", "abs", "neg", "sqrt", "log", "erf",
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 37
+    assert len(doc["kernels"]) == 48
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
         assert len(rec["sha256"]) == 64
@@ -612,7 +615,8 @@ def test_conv2d_zero_compile():
             assert float(np.abs(y - ref).max()) < 5e-3, name
             assert rt.stats()["compile_calls"] == 0
         pk = rt.stats()["per_kind"]
-        assert (pk.get("linear", 0) + pk.get("linear_mtile", 0)) > 0
+        assert (pk.get("linear", 0) + pk.get("linear_mtile", 0)
+                + pk.get("linear_mtile_k256_n128", 0) + pk.get("linear_mtile_k256_n64", 0)) > 0
     finally:
         rt.close()
 
@@ -672,7 +676,8 @@ def test_pooling_zero_compile():
         assert y.shape == ref.shape and float(np.abs(y - ref).max()) < 3e-3
         assert rt.stats()["compile_calls"] == 0
         pk = rt.stats()["per_kind"]
-        assert (pk.get("reduce_max", 0) + pk.get("max", 0)) > 0
+        assert (pk.get("reduce_max", 0) + pk.get("max", 0)
+                + pk.get("reduce_max_mrow", 0)) > 0
     finally:
         rt.close()
 
@@ -1204,3 +1209,76 @@ print(json.dumps({
     assert rec["runner_compile_calls"] == 0
     assert rec["runner_coverage"] == 1.0
     assert rec["runner_vcl"] is False
+
+
+def test_conv_bn_relu_and_add_relu_fusion_zero_compile():
+    """Z3：Conv->BN->Relu 折叠进卷积（含跨 K tile 的最后一块融合 ReLU）与 Add->Relu 融合。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261220)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        cases = [
+            ("small_c4_o8", (1, 4, 6, 6), (8, 4, 3, 3)),
+            ("multi_k_c32_o64", (1, 32, 6, 6), (64, 32, 3, 3)),  # K=288 -> 2 个 K tile
+        ]
+        for name, xs, ws in cases:
+            o = ws[0]
+            x = _f32(rng.standard_normal(xs))
+            w = _f32(rng.standard_normal(ws) * 0.12)
+            b = _f32(rng.standard_normal(o) * 0.05)
+            scale = _f32(rng.uniform(0.5, 1.5, o))
+            bias_bn = _f32(rng.standard_normal(o) * 0.05)
+            mean = _f32(rng.standard_normal(o) * 0.1)
+            var = _f32(np.concatenate([np.full(2, 1e-8), rng.uniform(0.05, 1.5, o - 2)]))
+            ref = F.relu(F.batch_norm(
+                F.conv2d(torch.from_numpy(x), torch.from_numpy(w), torch.from_numpy(b), padding=1),
+                torch.from_numpy(mean), torch.from_numpy(var), torch.from_numpy(scale),
+                torch.from_numpy(bias_bn), training=False, eps=1e-5)).numpy()
+            outs = tuple(ref.shape)
+            gb = GraphBuilder(f"conv_bn_relu_{name}")
+            gb.add_input("x", xs, "float32")
+            gb.add_weight("w", w); gb.add_weight("b", b)
+            gb.add_weight("s", scale); gb.add_weight("bb", bias_bn)
+            gb.add_weight("mean", mean); gb.add_weight("var", var)
+            gb.set_shape("c", outs, "float32")
+            gb.add_op("Conv", ["x", "w", "b"], ["c"], strides=[1, 1], pads=[1, 1, 1, 1],
+                      dilations=[1, 1], group=1, kernel_shape=[3, 3], auto_pad="NOTSET")
+            gb.set_shape("bn", outs, "float32")
+            gb.add_op("BatchNormalization", ["c", "s", "bb", "mean", "var"], ["bn"], epsilon=1e-5)
+            gb.set_shape("y", outs, "float32")
+            gb.add_op("Relu", ["bn"], ["y"])
+            gb.add_output("y", outs, "float32")
+            g = gb.build()
+            g.weights.update({"w": w, "b": b, "s": scale, "bb": bias_bn, "mean": mean, "var": var})
+            y = rt.execute(g, {"x": x})["y"]
+            assert y.shape == ref.shape, name
+            assert _cos(y, ref) > 0.9999, name
+            # NPU 内部近似 f16 精度；近零方差通道输出幅值很大，用相对 L2 误差判断
+            rel_err = float(np.linalg.norm(y - ref) / (np.linalg.norm(ref) + 1e-6))
+            assert rel_err < 5e-3, (name, rel_err)
+        pk = rt.stats()["per_kind"]
+        assert pk.get("linear_mtile_k256_n64_relu", 0) > 0
+        # Conv->BN 折叠后不应再产生独立的 BN 仿射命令
+        assert pk.get("affine_wide", 0) == 0 and pk.get("affine_relu", 0) == 0
+
+        # Add -> Relu 融合
+        a = _f32(rng.standard_normal((2, 16, 40, 40)))
+        b = _f32(rng.standard_normal((2, 16, 40, 40)))
+        ref2 = np.maximum(a + b, 0.0)
+        gb = GraphBuilder("add_relu_fused")
+        gb.add_input("a", a.shape, "float32"); gb.add_input("b", b.shape, "float32")
+        gb.set_shape("h", a.shape, "float32"); gb.add_op("Add", ["a", "b"], ["h"])
+        gb.set_shape("y", a.shape, "float32"); gb.add_op("Relu", ["h"], ["y"])
+        gb.add_output("y", a.shape, "float32")
+        g2 = gb.build()
+        y2 = rt.execute(g2, {"a": a, "b": b})["y"]
+        assert _cos(y2, ref2) > 0.9999
+        assert float(np.abs(y2 - ref2).max()) < 3e-3
+        assert rt.stats()["per_kind"].get("add_relu", 0) > 0
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()

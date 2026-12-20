@@ -256,7 +256,36 @@ class ZeroCompileRuntime:
             out[i:i + m] = y.reshape(-1)[:m]
         return out.reshape(shape)
 
-    def _linear(self, x: np.ndarray, w: np.ndarray, bias=None) -> np.ndarray:
+    def _wide_affine(self, x: np.ndarray, scale: np.ndarray, bias: np.ndarray,
+                     relu: bool = False) -> np.ndarray:
+        """EVEC 宽融合仿射 y = x * scale + bias（relu=True 时顺带融合 ReLU）。"""
+        x = _f32(x)
+        a, b, xx = np.broadcast_arrays(_f32(scale), _f32(bias), x)
+        shape = xx.shape
+        fx = np.ascontiguousarray(xx).reshape(-1)
+        fa = np.ascontiguousarray(a).reshape(-1)
+        fb = np.ascontiguousarray(b).reshape(-1)
+        use_relu = bool(relu) and "affine_relu" in self._by_kind
+        kind = "affine_relu" if use_relu else "affine_wide"
+        n = fx.size
+        vec = self.elem_vec
+        out = np.empty(n, np.float32)
+        for i in range(0, n, vec):
+            m = min(vec, n - i)
+            bx = np.zeros((1, vec), np.float32)
+            bs = np.zeros((1, vec), np.float32)
+            bb = np.zeros((1, vec), np.float32)
+            bx[0, :m] = fx[i:i + m]
+            bs[0, :m] = fa[i:i + m]
+            bb[0, :m] = fb[i:i + m]
+            y = self._call(kind, x=bx, scale=bs, bias=bb)
+            out[i:i + m] = y.reshape(-1)[:m]
+        res = out.reshape(shape)
+        if relu and not use_relu:
+            res = self._unary("relu", res)
+        return res
+
+    def _linear(self, x: np.ndarray, w: np.ndarray, bias=None, relu: bool = False) -> np.ndarray:
         x = _f32(x)
         w = _f32(w)
         if w.ndim != 2:
@@ -292,7 +321,19 @@ class ZeroCompileRuntime:
         if mt_kernel is not None and m_rows >= 4:
             # 多行 tile：把 m_rows 行按 self.mt 行一块送入内核，bias/部分和
             # 仍作为 (mt, nt) 运行期端口输入；权重始终在端口上，不编进 blob。
+            # 大 K/N 时优先使用 256 宽 K tile 的预编译内核，减少调用次数。
+            use_kernel = mt_kernel
+            if k >= 128 and n >= 128 and "linear_mtile_k256_n128" in self._by_kind:
+                use_kernel, kt, nt = "linear_mtile_k256_n128", 256, 128
+            elif k >= 128 and "linear_mtile_k256_n64" in self._by_kind:
+                use_kernel, kt, nt = "linear_mtile_k256_n64", 256, 64
             mt = max(1, self.mt)
+            base_kernel = use_kernel
+            relu_kernel = None
+            if relu:
+                rk = base_kernel + "_relu"
+                if rk in self._by_kind:
+                    relu_kernel = rk
             for r0 in range(0, m_rows, mt):
                 rows = min(mt, m_rows - r0)
                 for n0 in range(0, n, nt):
@@ -307,9 +348,14 @@ class ZeroCompileRuntime:
                         if kk > 0:
                             xt[:rows, :kk] = x2[r0:r0 + rows, k0:k0 + kk]
                             wt[:kk, :nw] = w[k0:k0 + kk, n0:n0 + nw]
-                        acc = self._call(mt_kernel, x=xt, w=wt, b=acc)
+                        # ReLU 只在最后一个 K tile（完整部分和）上融合，避免跨 K 分块被提前截断。
+                        cur_kernel = relu_kernel if (relu_kernel and k0 + kt >= max(k, 1)) else base_kernel
+                        acc = self._call(cur_kernel, x=xt, w=wt, b=acc)
                     out[r0:r0 + rows, n0:n0 + nw] = acc[:rows, :nw]
-            return out.reshape(lead + (n,))
+            res = out.reshape(lead + (n,))
+            if relu and relu_kernel is None:
+                res = self._unary("relu", res)
+            return res
         for row in range(m_rows):
             b_row = None if bias_rows is None else bias_rows[row]
             for n0 in range(0, n, nt):
@@ -328,7 +374,10 @@ class ZeroCompileRuntime:
                         wt[:kk, :nw] = w[k0:k0 + kk, n0:n0 + nw]
                     acc = self._call("linear", x=xt, w=wt, b=acc)
                 out[row, n0:n0 + nw] = acc[0, :nw]
-        return out.reshape(lead + (n,))
+        res = out.reshape(lead + (n,))
+        if relu:
+            res = self._unary("relu", res)
+        return res
 
     def _matmul(self, a: np.ndarray, b: np.ndarray, bias=None) -> np.ndarray:
         """通用 MatMul/Gemm：2D 权重走线性 tiling，batched 激活×激活按 batch 广播拆行。"""
@@ -558,6 +607,30 @@ class ZeroCompileRuntime:
                 f"归约宽度为 0 暂不支持：shape={x.shape}, axes={axes}")
         rows = np.ascontiguousarray(work).reshape(-1, width)
         R = rows.shape[0]
+        # 多行归约内核：一次处理 up to self.mt 行 × VEC 宽（要求 width<=VEC），
+        # 调用次数远少于逐行 reduce 或沿宽度折叠（池化/GlobalPool 收益最大）。
+        if 1 < width <= self.vec and mode in ("sum", "max", "min", "prod"):
+            mk = f"reduce_{mode}_mrow"
+            if mk in self._by_kind:
+                M = max(1, self.mt)
+                mrow_calls = (R + M - 1) // M
+                fold_calls_est = (width - 1) * ((R + self.elem_vec - 1) // self.elem_vec)
+                reduce_calls_est = R * ((width + self.vec - 1) // self.vec)
+                if mrow_calls < fold_calls_est and mrow_calls < reduce_calls_est:
+                    fill = {"sum": 0.0, "prod": 1.0,
+                            "max": -np.inf, "min": np.inf}[mode]
+                    flat = np.empty(R, np.float32)
+                    for r0 in range(0, R, M):
+                        rr = min(M, R - r0)
+                        bx = np.full((M, self.vec), fill, np.float32)
+                        bx[:rr, :width] = rows[r0:r0 + rr, :width]
+                        part = self._call(mk, x=bx)
+                        flat[r0:r0 + rr] = np.asarray(part, np.float32).reshape(M)[:rr]
+                    res = flat.reshape(kept_shape)
+                    if keepdims:
+                        kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
+                        res = res.reshape(kshape)
+                    return res
         # 选择调用次数更少的归约策略：逐行 reduce kernel，或沿宽度用逐元素
         # add/max/min/mul 宽向量内核折叠（大 R 小 width 时快几十倍）。
         reduce_calls = R * ((width + self.vec - 1) // self.vec)
@@ -850,7 +923,7 @@ class ZeroCompileRuntime:
         return np.pad(y, tuple(zip(pos_beg, pos_end)), mode="constant",
                       constant_values=val)
 
-    def _conv2d(self, args: list, attrs: dict) -> np.ndarray:
+    def _conv2d(self, args: list, attrs: dict, relu: bool = False) -> np.ndarray:
         """Conv2D（NCHW × OIHW）：host 侧 im2col，矩阵乘走预编译 linear kernel。"""
         if len(args) < 2:
             raise UnsupportedOpError("Conv 需要 x/weight 两个输入")
@@ -929,10 +1002,46 @@ class ZeroCompileRuntime:
             wg = w[g * cout_g:(g + 1) * cout_g].reshape(
                 cout_g, cin_g * kH * kW).T
             bg = None if bias is None else bias[g * cout_g:(g + 1) * cout_g]
-            res = self._linear(patches, wg, bg)
+            res = self._linear(patches, wg, bg, relu=relu)
             out[:, g * cout_g:(g + 1) * cout_g] = res.reshape(
                 N, out_h, out_w, cout_g).transpose(0, 3, 1, 2)
         return out
+
+    def _conv_bn_fold(self, conv_args: list, conv_attrs: dict,
+                      bn_args: list, bn_attrs: dict, relu: bool = False) -> np.ndarray:
+        """把推理态 BatchNormalization 折叠进 Conv 权重/偏置后一次卷积完成。
+
+        折叠系数只在少量通道维度上于 host 用 float64 计算；主激活计算全部在 NPU。
+        """
+        if len(conv_args) < 2 or len(bn_args) < 4:
+            raise UnsupportedOpError(
+                f"Conv+BN 折叠参数不足：conv_args={len(conv_args)}, bn_args={len(bn_args)}")
+        w = _f32(conv_args[1])
+        if w.ndim != 4:
+            raise UnsupportedOpError(f"Conv+BN 折叠要求 4D 权重，得到 {w.shape}")
+        out_ch = int(w.shape[0])
+        scale = _channel_param(bn_args[0], out_ch, 4)
+        bias_bn = _channel_param(bn_args[1], out_ch, 4)
+        mean = _channel_param(bn_args[2], out_ch, 4)
+        var = _channel_param(bn_args[3], out_ch, 4)
+        eps = float(bn_attrs.get("epsilon", bn_attrs.get("eps", 1e-5)))
+        s64 = scale.astype(np.float64)
+        inv64 = s64 / np.sqrt(var.astype(np.float64) + eps)
+        inv32 = inv64.reshape(-1).astype(np.float32)
+        w_folded = np.ascontiguousarray(w * inv32.reshape(out_ch, 1, 1, 1), dtype=np.float32)
+        shift = (bias_bn.astype(np.float64) - mean.astype(np.float64) * inv64).reshape(-1)
+        shift32 = shift.astype(np.float32)
+        conv_bias = conv_args[2] if len(conv_args) >= 3 and conv_args[2] is not None else None
+        if conv_bias is None:
+            b_folded = shift32
+        else:
+            cb = _f32(conv_bias)
+            if cb.ndim == 0 or cb.size == 1:
+                cb = np.full(out_ch, float(cb.reshape(-1)[0]), np.float32)
+            elif cb.shape != (out_ch,):
+                raise UnsupportedOpError(f"Conv bias 形状应为 [{out_ch}]，得到 {cb.shape}")
+            b_folded = (cb.astype(np.float64) * inv64.reshape(-1) + shift).astype(np.float32)
+        return self._conv2d([conv_args[0], w_folded, b_folded], conv_attrs, relu=relu)
 
     def _pool2d(self, args: list, attrs: dict, mode: str) -> np.ndarray:
         """2D 池化（NCHW）：host 展开窗口，归约/除法走预编译 NPU kernel。"""
@@ -1197,7 +1306,7 @@ class ZeroCompileRuntime:
         num = self._binary("mul", centered, root_scale)
         return self._binary("div", num, root)
 
-    def _batchnorm(self, args: list, attrs: dict) -> np.ndarray:
+    def _batchnorm(self, args: list, attrs: dict, relu: bool = False) -> np.ndarray:
         if len(args) < 5:
             raise UnsupportedOpError(
                 f"BatchNormalization 需要 x/scale/bias/mean/var 五个输入，得到 {len(args)}")
@@ -1210,10 +1319,23 @@ class ZeroCompileRuntime:
         mean = _channel_param(args[3], c, x.ndim)
         var = _channel_param(args[4], c, x.ndim)
         eps = float(attrs.get("epsilon", attrs.get("eps", 1e-5)))
+        if "affine_wide" in self._by_kind:
+            # 推理态 BN 折叠为一次仿射：y = x * a + b，其中 a/b 由少量通道参数
+            # 在 host 用 float64 预先合成，主激活上的数学运算只在 NPU 执行一遍，
+            # 同时避免 NPU 近似 f16 对 sqrt(var+eps) 的下溢问题。
+            s64 = scale.astype(np.float64)
+            v64 = var.astype(np.float64)
+            m64 = mean.astype(np.float64)
+            b64 = bias.astype(np.float64)
+            inv = s64 / np.sqrt(v64 + eps)
+            a = inv.astype(np.float32)
+            bb = (b64 - m64 * inv).astype(np.float32)
+            return self._wide_affine(x, a, bb, relu=relu)
         centered = self._binary("sub", x, mean)
         y = self._norm_div(centered, var, eps)
         y = self._binary("mul", y, scale)
-        return self._binary("add", y, bias)
+        y = self._binary("add", y, bias)
+        return self._unary("relu", y) if relu else y
 
     def _group_norm(self, args: list, attrs: dict, instance: bool = False) -> np.ndarray:
         if not args:
@@ -1569,13 +1691,119 @@ class ZeroCompileRuntime:
             vals[name] = _f32(w)
         for name, x in feeds.items():
             vals[name] = _f32(x)
-        for op in graph.topo():
+        ops = list(graph.topo())
+        # 静态窥孔融合（单消费者、非图输出）：
+        #   1) Conv -> BatchNormalization -> (Relu)：BN 折叠进 Conv 权重/偏置，
+        #      后者若接 Relu 则同时融合进 linear_relu 内核；
+        #   2) BatchNormalization -> Relu（独立 BN）：走 affine_relu 融合内核；
+        #   3) Add -> Relu：走 add_relu 融合内核。
+        # 少一次整张量逐元素命令往返；数值与逐算子执行等价。
+        fuse_plan = {}
+        conv_fold_plan = {}
+        add_relu_plan = {}
+        skip_idx = set()
+        if len(ops) >= 2:
+            consumers = {}
+            for op in ops:
+                for name in op.inputs:
+                    consumers[name] = consumers.get(name, 0) + 1
+            out_names = {t.name for t in graph.outputs}
+            # 1) Conv -> BN [-> Relu]
+            for i in range(len(ops) - 2):
+                conv, bn, nxt = ops[i], ops[i + 1], ops[i + 2]
+                if (getattr(conv, "type", None) == "Conv"
+                        and len(conv.outputs) == 1 and len(conv.inputs) >= 2
+                        and conv.outputs[0] not in out_names
+                        and consumers.get(conv.outputs[0], 0) == 1
+                        and getattr(bn, "type", None) == "BatchNormalization"
+                        and len(bn.inputs) >= 5 and len(bn.outputs) == 1
+                        and list(bn.inputs)[0] == conv.outputs[0]):
+                    bn_out = bn.outputs[0]
+                    relu_op = None
+                    if ("linear_mtile_k256_n128_relu" in self._by_kind
+                            or "linear_mtile_k256_n64_relu" in self._by_kind):
+                        if (getattr(nxt, "type", None) == "Relu"
+                                and len(nxt.outputs) == 1 and list(nxt.inputs) == [bn_out]
+                                and consumers.get(bn_out, 0) == 1
+                                and bn_out not in out_names):
+                            relu_op = nxt
+                    conv_fold_plan[i] = (bn, relu_op)
+                    skip_idx.add(i + 1)
+                    if relu_op is not None:
+                        skip_idx.add(i + 2)
+            # 2) 独立 BN -> Relu（不属于 Conv 折叠的 BN）
+            if "affine_relu" in self._by_kind:
+                for i in range(len(ops) - 1):
+                    if i in skip_idx:
+                        continue
+                    bn, nxt = ops[i], ops[i + 1]
+                    if (getattr(bn, "type", None) == "BatchNormalization"
+                            and len(bn.outputs) == 1
+                            and getattr(nxt, "type", None) == "Relu"
+                            and len(nxt.outputs) == 1
+                            and list(nxt.inputs) == [bn.outputs[0]]
+                            and consumers.get(bn.outputs[0], 0) == 1
+                            and bn.outputs[0] not in out_names):
+                        fuse_plan[i] = nxt.outputs[0]
+                        skip_idx.add(i + 1)
+            # 3) Add -> Relu
+            if "add_relu" in self._by_kind:
+                for i in range(len(ops) - 1):
+                    if i in skip_idx or (i + 1) in skip_idx:
+                        continue
+                    add, nxt = ops[i], ops[i + 1]
+                    if (getattr(add, "type", None) == "Add"
+                            and len(add.outputs) == 1 and len(add.inputs) == 2
+                            and add.outputs[0] not in out_names
+                            and consumers.get(add.outputs[0], 0) == 1
+                            and getattr(nxt, "type", None) == "Relu"
+                            and len(nxt.outputs) == 1
+                            and list(nxt.inputs) == [add.outputs[0]]):
+                        add_relu_plan[i] = nxt.outputs[0]
+                        skip_idx.add(i + 1)
+        for idx, op in enumerate(ops):
+            if idx in skip_idx:
+                continue
+            if idx in conv_fold_plan:
+                bn_op, relu_op = conv_fold_plan[idx]
+                conv_args = []
+                for name in op.inputs:
+                    if name not in vals:
+                        raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {name}")
+                    conv_args.append(vals[name])
+                bn_args = []
+                for name in list(bn_op.inputs)[1:5]:
+                    if name not in vals:
+                        raise ZeroRuntimeError(f"算子 {bn_op.name} 缺少归一化参数 {name}")
+                    bn_args.append(vals[name])
+                res = self._conv_bn_fold(
+                    conv_args, getattr(op, "attrs", None) or {},
+                    bn_args, getattr(bn_op, "attrs", None) or {},
+                    relu=relu_op is not None)
+                vals[op.outputs[0]] = res
+                vals[bn_op.outputs[0]] = res
+                if relu_op is not None:
+                    vals[relu_op.outputs[0]] = res
+                continue
             args = []
             for name in op.inputs:
                 if name not in vals:
                     raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {name}")
                 args.append(vals[name])
-            res = self._run_op(op, args)
+            if idx in fuse_plan:
+                res = self._batchnorm(args, getattr(op, "attrs", None) or {}, relu=True)
+            elif idx in add_relu_plan:
+                res = self._binary("add_relu", args[0], args[1])
+            else:
+                res = self._run_op(op, args)
+            if idx in fuse_plan:
+                vals[op.outputs[0]] = res
+                vals[fuse_plan[idx]] = res
+                continue
+            if idx in add_relu_plan:
+                vals[op.outputs[0]] = res
+                vals[add_relu_plan[idx]] = res
+                continue
             if len(op.outputs) == 1:
                 vals[op.outputs[0]] = res
             elif len(op.outputs) > 1:

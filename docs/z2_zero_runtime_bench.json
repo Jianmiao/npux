@@ -2,18 +2,18 @@
   "stage": "Z2-1",
   "title": "任意宽度 LayerNorm/Softmax 零编译组合实机验收",
   "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
-  "time": "2026-12-20 22:15:26",
+  "time": "2026-12-20 22:29:30",
   "vcl_loaded": false,
   "compiler_backend_loaded": false,
   "compile_calls": 0,
   "topo_c": {
     "desc": "(2,40)→130(SiLU)→LN(130,eps=1e-3)→Softmax(axis=1)→96(Gemm+bias)→Softmax",
-    "first_run_s": 0.0987,
-    "second_run_s": 0.0367,
+    "first_run_s": 0.1032,
+    "second_run_s": 0.0333,
     "repeat_maxabs": 0.0,
     "graphs_loaded_after_first": 10,
     "kernel_calls_after_first": 101,
-    "load_seconds_after_first": 0.07215850001375657,
+    "load_seconds_after_first": 0.07250469998689368,
     "cos": 0.9999999520726452,
     "maxabs": 8.96335336622936e-06,
     "prob_sum_rows1": 1.000152587890625,
@@ -41,7 +41,7 @@
       "exp": 30,
       "div": 30
     },
-    "load_seconds": 0.07215850001375657,
+    "load_seconds": 0.07250469998689368,
     "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels"
   }
 }
