@@ -1,0 +1,96 @@
+{
+  "stage": "Z2-4",
+  "title": "未见真实模型 ResNet18 首次零编译实机验收",
+  "model": "torchvision.resnet18(weights=IMAGENET1K_V1)",
+  "weights_file": "artifacts/weights/resnet18-f37072fd.pth",
+  "weights_bytes": 46830571,
+  "weights_sha256": "f37072fd47e89c5e827621c5baffa7500819f7896bbacec160b1a16c560e07ec",
+  "input_shape": [
+    1,
+    3,
+    224,
+    224
+  ],
+  "input_seed": 20261220,
+  "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+  "time": "2026-12-20 21:43:39",
+  "vcl_loaded": false,
+  "compiler_backend_loaded": false,
+  "compile_calls": 0,
+  "export_build_s": 2.8504,
+  "torch_cpu_ms": 39.611,
+  "first_run_s": 5.7512,
+  "second_run_s": 5.8344,
+  "third_run_s": 5.4751,
+  "repeat_maxabs": 0.0,
+  "repeat3_maxabs": 0.0,
+  "cos": 0.9999975091611086,
+  "maxabs": 0.012799263000488281,
+  "top1": {
+    "torch": [
+      107
+    ],
+    "npu": [
+      107
+    ],
+    "match": true
+  },
+  "top5_overlap": 5,
+  "zero_runtime": {
+    "coverage": 1.0,
+    "supported_count": 69,
+    "total_ops": 69,
+    "covered_segments": 1,
+    "zero_segments": 1,
+    "fallback_segments": [],
+    "segments": {
+      "0": {
+        "total_ops": 69,
+        "supported_count": 69,
+        "unsupported_count": 0,
+        "coverage": 1.0,
+        "all_supported": true,
+        "supported_ops": [
+          "Add",
+          "BatchNormalization",
+          "Conv",
+          "Flatten",
+          "Gemm",
+          "GlobalAveragePool",
+          "MaxPool",
+          "Relu"
+        ],
+        "unsupported_ops": [],
+        "unsupported_op_counts": {}
+      }
+    },
+    "graphs_loaded": 9,
+    "kernel_calls": 54435,
+    "load_seconds": 0.09660540000186302,
+    "per_kind": {
+      "linear_mtile": 8613,
+      "sub": 7284,
+      "mul": 9639,
+      "add": 9696,
+      "sqrt": 60,
+      "div": 7287,
+      "relu": 6768,
+      "max": 4704,
+      "linear": 384
+    },
+    "vcl_loaded": false
+  },
+  "trace": [
+    {
+      "kind": "npu",
+      "segment": 0,
+      "backend": "zero",
+      "ms": 5474.698,
+      "compute_ms": 5474.582,
+      "boundary_ms": 0.114,
+      "reason": null
+    }
+  ],
+  "degraded": false,
+  "strict": false
+}

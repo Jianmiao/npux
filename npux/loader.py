@@ -176,26 +176,41 @@ class Model:
     """
 
     def __init__(self, build, arch, buckets, engine=None, device=None, name="model",
-                 overflow_cpu=None):
+                 overflow_cpu=None, zero_compile=False, zero_kernel_dir=None):
         self._build = build
         self.arch = arch
         self.buckets = buckets
         self.name = name
         self.device = device
-        if device is not None and str(device).lower() not in ("cpu", "npu", "auto"):
+        if str(device).lower() == "zero":
+            zero_compile = True
+        self._zero_compile = bool(zero_compile)
+        self._zero_kernel_dir = zero_kernel_dir
+        self._zero_backend = None
+        self._zero_coverage = {}
+        if zero_compile and device == "cpu":
+            raise LoadError("zero_compile=True 不能与 device='cpu' 同用")
+        if device is not None and str(device).lower() not in ("cpu", "npu", "auto", "zero"):
             raise LoadError(
-                f"不支持的设备 {device!r}；可用 device='cpu' / 'npu' / 'auto'"
+                f"不支持的设备 {device!r}；可用 device='cpu' / 'npu' / 'auto' / 'zero'"
             )
         if engine is None:
             from .engine import Engine
 
-            self.engine = Engine(enable=("npu", "cpu") if device != "cpu" else ("cpu",))
+            if zero_compile:
+                self.engine = Engine(enable=("zero", "cpu"))
+            else:
+                self.engine = Engine(enable=("npu", "cpu") if device != "cpu" else ("cpu",))
         else:
             self.engine = engine
         self._compiled = {}
         self._single = None
         self.stats = {"compiles": 0, "runs": 0, "bucket_hits": {},
                       "pad_elems": 0, "last_bucket": None}
+        if self._zero_compile:
+            self.stats["runtime"] = "zero"
+            self.stats["zero_loads"] = 0
+            self.stats["zero_coverage"] = self._zero_coverage
         self._mask = arch == "bert"
         # 溢出到 CPU：seq 超过最大桶时不直接报错，改用按真实长度现建的 CPU 图跑完。
         # 默认开，环境变量 NPUX_NO_OVERFLOW=1 可关（关掉则严格报错）。
@@ -246,6 +261,35 @@ class Model:
         if cg is not None:
             return cg
         g = self._build(batch, bucket)
+        if self._zero_compile:
+            from .zero_runtime import ZeroCompileBackend, diagnose_graph
+
+            diag = diagnose_graph(g)
+            self._zero_coverage[str(bucket)] = {
+                "total_ops": diag["total_ops"],
+                "supported_count": diag["supported_count"],
+                "unsupported_count": diag["unsupported_count"],
+                "coverage": diag["coverage"],
+                "all_supported": diag["all_supported"],
+                "supported_ops": list(diag["supported_ops"]),
+                "unsupported_ops": list(diag["unsupported_ops"]),
+                "unsupported_op_counts": dict(diag["unsupported_op_counts"]),
+            }
+            if not diag["all_supported"]:
+                raise LoadError(
+                    f"zero_compile 不覆盖算子 {diag['unsupported_ops']} "
+                    f"({diag['unsupported_op_counts']})；覆盖 "
+                    f"{diag['supported_count']}/{diag['total_ops']}")
+            if self._zero_backend is None:
+                self._zero_backend = ZeroCompileBackend(kernel_dir=self._zero_kernel_dir)
+                if not self._zero_backend.available():
+                    raise LoadError(
+                        f"零编译内核库不可用：{self._zero_backend._err}")
+            cg = self._zero_backend.compile(g, shapes=getattr(g, "shapes", None))
+            self._compiled[key] = cg
+            self.stats["zero_loads"] += 1
+            self.stats["bucket_hits"][str(bucket)] = 0
+            return cg
         if self.device != "cpu":
             self._preflight_memory(g)
         # 图内 int64 已降成 i32（NPU IO 不吃 int64），边界这里转回去
@@ -356,18 +400,39 @@ class Model:
         st = dict(self.stats)
         runs = max(1, int(st.get("runs", 0)))
         hits = sum(v for k, v in st.get("bucket_hits", {}).items() if k != "overflow")
-        return {"name": self.name, "arch": self.arch, "buckets": self.buckets,
-                "hit_rate": round(hits / runs, 4),
-                "device": self.device or "auto", "stats": dict(self.stats),
-                "compiled": {f"{b}x{s}": True for (b, s) in self._compiled}}
+        out = {"name": self.name, "arch": self.arch, "buckets": self.buckets,
+               "hit_rate": round(hits / runs, 4),
+               "device": self.device or "auto", "stats": dict(self.stats),
+               "compiled": {f"{b}x{s}": True for (b, s) in self._compiled}}
+        if self._zero_compile:
+            stats = (self._zero_backend.stats() if self._zero_backend is not None
+                     else {"compile_calls": 0, "graphs_loaded": 0, "kernel_calls": 0,
+                           "per_kind": {}, "load_seconds": 0.0,
+                           "kernel_dir": str(self._zero_kernel_dir) if self._zero_kernel_dir else None})
+            out["zero_compile"] = True
+            out["zero_runtime"] = {
+                "compile_calls": int(stats.get("compile_calls", 0)),
+                "graphs_loaded": int(stats.get("graphs_loaded", 0)),
+                "kernel_calls": int(stats.get("kernel_calls", 0)),
+                "per_kind": dict(stats.get("per_kind") or {}),
+                "load_seconds": float(stats.get("load_seconds", 0.0)),
+                "kernel_dir": stats.get("kernel_dir"),
+                "coverage": {str(k): dict(v) for k, v in self._zero_coverage.items()},
+            }
+        return out
 
 
-def load(path: str, config=None, buckets=None, device=None, engine=None, name=None):
+def load(path: str, config=None, buckets=None, device=None, engine=None, name=None,
+         zero_compile=False, zero_kernel_dir=None):
     """四格式统一入口。
 
     >>> m = nf.load(r"models\\tiny.safetensors")
     >>> m.run({"hidden": np.zeros((1, 7, 64), np.float32)})
+
+    ``zero_compile=True``（或 ``device="zero"``）走预编译通用内核库：
+    不调用 VCL 编译器、不 import npux.vcl，首次加载即可执行。
     """
     build, arch, bk = make_builder(path, config=config, buckets=buckets, name=name)
     return Model(build, arch, bk, engine=engine, device=device,
-                 name=name or os.path.basename(path))
+                 name=name or os.path.basename(path),
+                 zero_compile=zero_compile, zero_kernel_dir=zero_kernel_dir)

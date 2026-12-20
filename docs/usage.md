@@ -230,33 +230,46 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
 | 全新未见架构（走 `ZeroCompileRuntime` + 预编译通用算子内核库，算子在覆盖内） | **是** | 用户侧只加载预编译内核 blob，权重作为运行期端口，host 分块组合执行；见 §4.4 |
 | 修改 LoRA 列表（SDXL 插件） | 否（需重启） | 插件 LoRA 仍在启动时按配置固定；核心 `switch_unet_weights` 支持传入 `loras` 供调用方扩展 |
 
-### 4.4 零编译运行时（Z2：全新未见架构首次 0 编译）
+### 4.4 零编译运行时（Z2：任意权重/全新未见架构首次 0 编译）
 
 `npux.zero_runtime.ZeroCompileRuntime` 是独立于 VCL 整图编译的新执行路径：开发/打包阶段用
-`bench/build_zero_kernels.py` 一次性预编译固定形状的通用算子内核（当前 **36 个 f32 内核**，tile=64，
-合计 3,220,576 B），产物为 `artifacts/zero_kernels/manifest.json` + `*.blob`。用户侧运行时只读 manifest 与
+`bench/build_zero_kernels.py` 一次性预编译固定形状的通用算子内核（当前 **37 个 f32 内核**，tile=`vec64/k64/n64/m1024/elem_vec1024`，
+合计 3,429,320 B），产物为 `artifacts/zero_kernels/manifest.json` + `*.blob`。用户侧运行时只读 manifest 与
 blob，通过 `npux.zero.Runtime` 在 NPU 上执行；**不 import `npux.vcl`，不调用编译器**。IR 盘点 69 个算子中
 覆盖 68 个（唯一剩余 `Softplus` 在 lowering 中无发射点、会展开为现有算子），包含 Conv/ConvTranspose、
 MaxPool/AveragePool/GlobalPool、Resize(nearest/linear)、Batch/Group/Instance/LayerNorm、任意宽
 Softmax/LogSoftmax、任意轴归约、Shape/Index/Cast/TopK/ArgMax/ScatterND 等。
 
-```python
-from npux.zero_runtime import ZeroCompileRuntime
+项目入口已接入零编译执行器（Z2-3）：
 
-rt = ZeroCompileRuntime()                    # 读取 artifacts/zero_kernels 或 NPUX_ZERO_KERNEL_DIR
-out = rt.execute(ir_graph, {"x": x})         # 任意权重/新拓扑首次执行：compile_calls == 0
-print(rt.stats())                            # {"compile_calls": 0, "kernel_calls": ..., ...}
-rt.close()
+```python
+import npux as nf
+
+# 1) 模型加载器：首次加载/首次推理均 0 编译，权重留在 host，覆盖诊断见 summary()
+m = nf.load("model.safetensors", zero_compile=True)      # device="zero" 等价
+out = m.run({"x": x})
+print(m.summary()["zero_runtime"])                        # compile_calls=0, coverage, kernel_calls...
+
+# 2) torch.export 路径
+from npux.frontend.torch_export import TorchExportRunner
+r = TorchExportRunner.from_module(mod, (x,), zero_compile=True)
+out = r.run(x)
+print(r.zero_diagnostics())                               # 逐段覆盖、fallback_reasons、vcl_loaded
+
+# 3) 引擎路径（不加载 npu/vcl 后端）
+from npux.engine import Engine
+eng = Engine(enable=("zero", "cpu"))
+
+# 4) 自查某张 IR 图是否可全零编译执行
+from npux.zero_runtime import ZeroCompileBackend, diagnose_graph
+print(diagnose_graph(ir_graph)["unsupported_ops"])        # [] 表示全覆盖
 ```
 
-- 线性层：K/N 任意，按 64 分块；K 累加通过把上次部分和作为下一 tile 的 bias 传回内核完成（算术在 NPU 上）。
-- 逐元素：`Add`/`Sub`/`Mul` 支持 numpy 广播后的逐元素分块；`Relu`/`Silu`/`Sigmoid`/`Tanh` 任意元素数分块。
-- `LayerNormalization`/`Softmax` 当前只覆盖最后一维=64；宽度不符或未覆盖算子（如 `Erf`）显式抛
-  `UnsupportedOpError`，不编译、不偷偷回退 CPU。
-- 实测（3720，见 `docs/z2_zero_runtime_2026-12-20.md`）：拓扑 C 首次 0.1415s（cos 0.999999952）、
-  Tiny Attention 首次 0.1633s（cos 0.999999663）、同拓扑换权 0.037–0.053s；`compile_calls=0`，进程未加载
-  `npux.vcl`。当前小 tile 性能仍不适用于 1080×1920 级 UNet/VAE；前端默认路由与未见真实模型首跑验收见
-  `docs/goal.md` 推进队列。
+- 线性层：K/N 任意，按 `k=64,n=64` 分块；`m_rows >= 4` 时走 `linear_mtile`（`M_TILE=1024` 多行合并调用，权重/偏置仍是运行期端口）；K 累加通过把上次部分和作为下一 tile 的 bias 传回内核完成（算术在 NPU 上）。
+- 逐元素：`Add`/`Sub`/`Mul` 支持 numpy 广播后的逐元素分块，一元/二元内核统一按 `EVEC=1024` 宽向量分块；归约在“逐行 reduce 内核”和“宽向量 add/max/min/mul 折叠”之间自动取调用数更少者（MaxPool 3×3 pad、GlobalAveragePool 已从数万次降到千级/几十级）。
+- 归一化：`LayerNormalization`/`Softmax` 任意宽度；BN/GN/IN 通过 `_norm_div` 自适应缩放 `var*factor + eps*factor` 后开方，规避 NPU 近似 f16 把 `0+1e-5`/`sqrt(1e-5)` 冲成 0 导致 NaN 的问题。
+- 覆盖不足时显式暴露：`diagnose_graph` 返回 `unsupported_ops`/`unsupported_op_counts`/`coverage`；`nf.load` 默认 strict 未覆盖即 `LoadError`；`TorchExportRunner(strict=False)` 可降级 CPU 并在 trace/`zero_diagnostics()` 记录 `zero_runtime_error`，不会静默混跑。
+- 实测（3720，见 `docs/z2_zero_runtime_2026-12-20.md`）：预训练 ResNet18 224×224 首次零编译 **5.75s**（二次 5.83s/5.48s），`cos 0.9999975`、`maxabs 0.0128`、top1/top5 与 torch 一致，`coverage 69/69`、`compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`；开发期 37 内核重建 4.88s。当前 tile 性能对 1080×1920 级 UNet/VAE 仍偏慢，后续继续优化大 tile/权重常驻。
 
 ## 5. 支持范围
 

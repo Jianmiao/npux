@@ -94,16 +94,20 @@ class Engine:
         self._compiled = {}
 
     def _load_backends(self, enable):
-        from .backends.cpu import CpuBackend
-        from .backends.npu import NpuBackend
-
-        factories = {"npu": NpuBackend, "cpu": CpuBackend}
         for name in enable:
-            f = factories.get(name)
-            if f is None:
-                continue
             try:
-                self.registry.register(f())
+                if name == "zero":
+                    from .zero_runtime import ZeroCompileBackend
+                    backend = ZeroCompileBackend()
+                elif name == "cpu":
+                    from .backends.cpu import CpuBackend
+                    backend = CpuBackend()
+                elif name == "npu":
+                    from .backends.npu import NpuBackend
+                    backend = NpuBackend()
+                else:
+                    continue
+                self.registry.register(backend)
             except Exception:
                 pass
 
@@ -161,6 +165,9 @@ class Engine:
         if len(plan.segments) == 1 and plan.segments[0].backend == "cpu":
             return CpuCompiled(graph, shapes or {})
         backend_map = {b.name: b for b in self.registry.available()}
+        if len(plan.segments) == 1 and plan.segments[0].backend == "zero":
+            folded = graph.fold_identity()
+            return backend_map["zero"].compile(folded, shapes=shapes)
         return MultiSegCompiled(graph, plan, backend_map, shapes)
 
     def run(self, graph, feeds: dict) -> dict:

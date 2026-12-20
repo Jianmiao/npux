@@ -131,15 +131,15 @@ def _ref_b(x, w):
 def test_manifest_kernel_library_metadata():
     doc = json.load(open(os.path.join(KDIR, "manifest.json"), encoding="utf-8"))
     assert doc["format"] == 1
-    assert doc["tile"] == {"vec": 64, "k": 64, "n": 64}
+    assert doc["tile"] == {"vec": 64, "k": 64, "n": 64, "m": 1024, "elem_vec": 1024}
     kinds = {v["kind"] for v in doc["kernels"].values()}
-    assert {"linear", "add", "sub", "mul", "div", "relu", "silu", "sigmoid", "tanh",
+    assert {"linear", "linear_mtile", "add", "sub", "mul", "div", "relu", "silu", "sigmoid", "tanh",
             "exp", "softmax", "layernorm", "reduce_sum", "reduce_max", "affine",
             "reduce_min", "reduce_prod", "abs", "neg", "sqrt", "log", "erf",
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 36
+    assert len(doc["kernels"]) == 37
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
         assert len(rec["sha256"]) == 64
@@ -611,7 +611,8 @@ def test_conv2d_zero_compile():
             assert _cos(y, ref) > 0.9999, name
             assert float(np.abs(y - ref).max()) < 5e-3, name
             assert rt.stats()["compile_calls"] == 0
-        assert rt.stats()["per_kind"].get("linear", 0) > 0
+        pk = rt.stats()["per_kind"]
+        assert (pk.get("linear", 0) + pk.get("linear_mtile", 0)) > 0
     finally:
         rt.close()
 
@@ -670,7 +671,8 @@ def test_pooling_zero_compile():
         y = run("GlobalMaxPool", {"keep_dims": 1}, ref.shape)
         assert y.shape == ref.shape and float(np.abs(y - ref).max()) < 3e-3
         assert rt.stats()["compile_calls"] == 0
-        assert rt.stats()["per_kind"].get("reduce_max", 0) > 0
+        pk = rt.stats()["per_kind"]
+        assert (pk.get("reduce_max", 0) + pk.get("max", 0)) > 0
     finally:
         rt.close()
 
@@ -953,3 +955,252 @@ rt.close()
     assert rec["kernel_calls"] > 0
     assert rec["cos"] > 0.9999
     assert rec["cos_norm96"] > 0.9999
+
+def test_zero_compile_backend_and_diagnostics():
+    """Z2-3：ZeroCompileBackend 适配层、编译句柄与覆盖诊断。"""
+    from npux.zero_runtime import (
+        ZeroCompileBackend, ZeroCompiledGraph, diagnose_graph,
+    )
+
+    g, x, w = _build_unseen_graph_a(seed=31415)
+    ref = _ref_a(x, w)
+    diag = diagnose_graph(g)
+    assert diag["all_supported"] is True
+    assert diag["coverage"] == 1.0
+    assert diag["total_ops"] == 11
+    assert set(diag["supported_ops"]) == {
+        "MatMul", "Add", "Silu", "Relu",
+    }
+    assert diag["unsupported_ops"] == []
+
+    backend = ZeroCompileBackend(kernel_dir=KDIR)
+    assert backend.available() is True
+    assert backend.can_execute() is True
+    assert backend.supports("MatMul") is True
+    assert backend.supports("Softplus") is False
+    cg = backend.compile(g)
+    assert isinstance(cg, ZeroCompiledGraph)
+    assert cg.backend == "zero"
+    assert cg.inputs == ["x"]
+    assert cg.outputs == ["y"]
+    y = cg.run({"x": x})["y"]
+    assert y.shape == ref.shape
+    assert _cos(y, ref) > 0.9999
+    assert float(np.abs(y - ref).max()) < 5e-3
+    st = backend.stats()
+    assert st["compile_calls"] == 0
+    assert st["kernel_calls"] > 0
+    assert st["graphs_loaded"] > 0
+    backend.close()
+
+    # 未覆盖算子诊断：不静默通过，明确列出缺口
+    from npux.ir import GraphBuilder
+    gb = GraphBuilder("diag_unsupported")
+    gb.add_input("x", (1, 64), "float32")
+    gb.set_shape("y", (1, 64), "float32")
+    gb.add_op("Softplus", ["x"], ["y"])
+    gb.add_output("y", (1, 64), "float32")
+    bad = diagnose_graph(gb.build())
+    assert bad["all_supported"] is False
+    assert bad["unsupported_ops"] == ["Softplus"]
+    assert bad["unsupported_op_counts"] == {"Softplus": 1}
+    assert bad["coverage"] == 0.0
+
+
+def test_engine_zero_path_and_coverage():
+    """Z2-3：Engine(enable=('zero','cpu')) 整图走零编译后端。"""
+    from npux.engine import Engine
+
+    g, x, w = _build_unseen_graph_a(seed=2718)
+    ref = _ref_a(x, w)
+    eng = Engine(enable=("zero", "cpu"))
+    cov = eng.coverage(g)
+    assert cov["executable_ratio"] == 1.0
+    assert "zero" in cov["executable_backends"]
+    assert cov["unsupported"] == []
+    cg = eng.compile(g)
+    assert getattr(cg, "backend", None) == "zero"
+    out = cg.run({"x": x})["y"]
+    assert _cos(out, ref) > 0.9999
+    assert float(np.abs(out - ref).max()) < 5e-3
+    st = cg.stats()
+    assert st["compile_calls"] == 0
+    cg.close()
+
+
+def test_nf_load_zero_compile_path(tmp_path):
+    """Z2-3：nf.load(..., zero_compile=True) 首次运行不编译并给出覆盖诊断。"""
+    import npux as nf
+    from npux.formats import safetensors_fmt
+
+    rng = np.random.default_rng(11)
+    H, HEADS, I, LAY = 32, 2, 64, 1
+    sd = {}
+    p = "L0."
+    for n in ("q", "k", "v", "o"):
+        sd[p + f"attn.{n}.weight"] = _f32(rng.standard_normal((H, H)) * 0.1)
+        sd[p + f"attn.{n}.bias"] = np.zeros(H, np.float32)
+    for ln in ("ln1", "ln2"):
+        sd[p + ln + ".weight"] = np.ones(H, np.float32)
+        sd[p + ln + ".bias"] = np.zeros(H, np.float32)
+    sd[p + "ff1.weight"] = _f32(rng.standard_normal((I, H)) * 0.1)
+    sd[p + "ff1.bias"] = np.zeros(I, np.float32)
+    sd[p + "ff2.weight"] = _f32(rng.standard_normal((H, I)) * 0.1)
+    sd[p + "ff2.bias"] = np.zeros(H, np.float32)
+    st_path = str(tmp_path / "tiny_bert.safetensors")
+    safetensors_fmt.save(st_path, sd)
+    (tmp_path / "config.json").write_text(json.dumps({
+        "model_type": "bert", "hidden_size": H, "num_hidden_layers": LAY,
+        "num_attention_heads": HEADS, "intermediate_size": I,
+        "layer_norm_eps": 1e-12,
+    }), encoding="utf-8")
+
+    x = _f32(rng.standard_normal((1, 16, H)))
+    ref = nf.load(st_path, device="cpu", buckets=[16]).run({"hidden": x})
+    model = nf.load(st_path, zero_compile=True, buckets=[16])
+    out = model.run({"hidden": x})
+    kref, kout = list(ref)[0], list(out)[0]
+    assert out[kout].shape == (1, 16, H)
+    assert _cos(out[kout], ref[kref]) > 0.9999
+    assert float(np.abs(out[kout] - ref[kref]).max()) < 6e-3
+    summary = model.summary()
+    assert summary["zero_compile"] is True
+    assert summary["stats"]["compiles"] == 0
+    assert summary["stats"]["zero_loads"] == 1
+    zr = summary["zero_runtime"]
+    assert zr["compile_calls"] == 0
+    assert zr["kernel_calls"] > 0
+    cov = zr["coverage"]["16"]
+    assert cov["all_supported"] is True
+    assert cov["coverage"] == 1.0
+    assert cov["unsupported_ops"] == []
+
+
+def test_torch_export_runner_zero_compile_path():
+    """Z2-3：TorchExportRunner(zero_compile=True) 首次运行零编译 + 段级诊断。"""
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    from npux.frontend.torch_export import TorchExportRunner
+
+    class Tiny(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc1 = nn.Linear(64, 96)
+            self.ln = nn.LayerNorm(96)
+            self.fc2 = nn.Linear(96, 32)
+
+        def forward(self, x):
+            h = F.silu(self.fc1(x))
+            h = self.ln(h)
+            return F.softmax(self.fc2(h), dim=-1)
+
+    torch.manual_seed(42)
+    mod = Tiny().eval()
+    x = torch.randn(8, 64)
+    with torch.no_grad():
+        ref = mod(x)
+    runner = TorchExportRunner.from_module(mod, (x,), zero_compile=True, strict=False)
+    assert runner.degraded is False
+    assert runner.compile_errors == {}
+    with torch.no_grad():
+        out = runner.run(x)
+        out2 = runner.run(x)
+    assert out.shape == ref.shape
+    assert _cos(out.detach().numpy(), ref.detach().numpy()) > 0.9999
+    assert float((out - ref).abs().max()) < 3e-3
+    assert float((out - out2).abs().max()) == 0.0
+    summary = runner.summary()
+    assert summary["zero_compile"] is True
+    zr = summary["zero_runtime"]
+    assert zr["compile_calls"] == 0
+    # 同进程全量回归前序用例可能已加载过 npux.vcl，隔离性由独立子进程用例验证
+    assert isinstance(zr["vcl_loaded"], bool)
+    assert zr["coverage"] == 1.0
+    assert zr["covered_segments"] == 1
+    assert zr["zero_segments"] == 1
+    assert zr["fallback_segments"] == []
+    assert zr["kernel_calls"] > 0
+    assert summary["segments"][0]["fallback_reasons"] in ({}, None) or summary["segments"][0]["fallback_reasons"] == {}
+    assert runner.last_trace and runner.last_trace[0]["backend"] == "zero"
+    assert runner.last_trace[0]["kind"] == "npu"
+    runner.close()
+
+
+def test_zero_entry_paths_isolated_process_never_import_vcl():
+    """Z2-3：Engine / nf.load / TorchExportRunner 零编译入口全链路不加载 VCL。"""
+    code = r"""
+import json, os, sys, tempfile
+import numpy as np
+sys.path.insert(0, r"%s")
+
+# 1) nf.load(zero_compile=True)
+import npux as nf
+from npux.formats import safetensors_fmt
+H, HEADS, I = 32, 2, 64
+rng = np.random.default_rng(5)
+sd = {}
+p = "L0."
+for n in ("q", "k", "v", "o"):
+    sd[p + f"attn.{n}.weight"] = (rng.standard_normal((H, H)) * 0.1).astype(np.float32)
+    sd[p + f"attn.{n}.bias"] = np.zeros(H, np.float32)
+for ln in ("ln1", "ln2"):
+    sd[p + ln + ".weight"] = np.ones(H, np.float32)
+    sd[p + ln + ".bias"] = np.zeros(H, np.float32)
+sd[p + "ff1.weight"] = (rng.standard_normal((I, H)) * 0.1).astype(np.float32)
+sd[p + "ff1.bias"] = np.zeros(I, np.float32)
+sd[p + "ff2.weight"] = (rng.standard_normal((H, I)) * 0.1).astype(np.float32)
+sd[p + "ff2.bias"] = np.zeros(H, np.float32)
+d = tempfile.mkdtemp(prefix="npux_z23_iso_")
+st = os.path.join(d, "t.safetensors")
+safetensors_fmt.save(st, sd)
+json.dump({"model_type": "bert", "hidden_size": H, "num_hidden_layers": 1,
+           "num_attention_heads": HEADS, "intermediate_size": I,
+           "layer_norm_eps": 1e-12}, open(os.path.join(d, "config.json"), "w"))
+m = nf.load(st, zero_compile=True, buckets=[16])
+x = rng.standard_normal((1, 16, H)).astype(np.float32)
+m.run({"hidden": x})
+
+# 2) Engine(enable=("zero", "cpu"))
+from npux.engine import Engine
+from npux.ir import GraphBuilder
+gb = GraphBuilder("iso_engine")
+gb.add_input("x", (1, 64), "float32")
+gb.set_shape("y", (1, 64), "float32")
+gb.add_op("Relu", ["x"], ["y"])
+gb.add_output("y", (1, 64), "float32")
+eng = Engine(enable=("zero", "cpu"))
+cg = eng.compile(gb.build())
+cg.run({"x": np.ones((1, 64), np.float32)})
+
+# 3) TorchExportRunner(zero_compile=True)
+import torch, torch.nn as nn
+from npux.frontend.torch_export import TorchExportRunner
+mod = nn.Sequential(nn.Linear(64, 64), nn.ReLU()).eval()
+xt = torch.randn(2, 64)
+r = TorchExportRunner.from_module(mod, (xt,), zero_compile=True, strict=False)
+with torch.no_grad():
+    r.run(xt)
+s = r.summary()
+zr = s.get("zero_runtime") or {}
+print(json.dumps({
+    "vcl_loaded": "npux.vcl" in sys.modules,
+    "compiler_backend_loaded": "npux.backends.npu" in sys.modules,
+    "loader_compile_calls": m.summary()["zero_runtime"]["compile_calls"],
+    "runner_compile_calls": zr.get("compile_calls"),
+    "runner_coverage": zr.get("coverage"),
+    "runner_vcl": zr.get("vcl_loaded"),
+}))
+""" % ROOT
+    env = dict(os.environ)
+    env["PYTHONPATH"] = ROOT + os.pathsep + env.get("PYTHONPATH", "")
+    cp = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env,
+                        capture_output=True, text=True, timeout=180)
+    assert cp.returncode == 0, cp.stderr
+    rec = json.loads(cp.stdout.strip().splitlines()[-1])
+    assert rec["vcl_loaded"] is False
+    assert rec["compiler_backend_loaded"] is False
+    assert rec["loader_compile_calls"] == 0
+    assert rec["runner_compile_calls"] == 0
+    assert rec["runner_coverage"] == 1.0
+    assert rec["runner_vcl"] is False

@@ -67,6 +67,32 @@ SUPPORTED_OPS = (
 )
 """当前零编译运行时直接接受的 IR 算子名（用于覆盖诊断/清单）。"""
 
+_SUPPORTED_SET = frozenset(SUPPORTED_OPS)
+
+
+def diagnose_graph(graph) -> dict:
+    """按算子类型统计整图零编译覆盖情况（不编译、不初始化 NPU 运行时）。"""
+    counts: dict[str, int] = {}
+    for op in graph.topo():
+        t = getattr(op, "type", None)
+        counts[t] = counts.get(t, 0) + 1
+    total = sum(counts.values())
+    unsupported_counts = {k: v for k, v in counts.items() if k not in _SUPPORTED_SET}
+    supported_counts = {k: v for k, v in counts.items() if k in _SUPPORTED_SET}
+    supported_n = sum(supported_counts.values())
+    unsupported_n = sum(unsupported_counts.values())
+    return {
+        "total_ops": total,
+        "supported_ops": sorted(supported_counts),
+        "supported_count": supported_n,
+        "unsupported_ops": sorted(unsupported_counts),
+        "unsupported_op_counts": dict(sorted(unsupported_counts.items())),
+        "unsupported_count": unsupported_n,
+        "op_counts": dict(sorted(counts.items())),
+        "coverage": (supported_n / total) if total else 1.0,
+        "all_supported": unsupported_n == 0,
+    }
+
 _UNARY_KINDS = {
     "Relu": "relu", "Silu": "silu", "Sigmoid": "sigmoid", "Tanh": "tanh",
     "Exp": "exp", "Abs": "abs", "Neg": "neg", "Sqrt": "sqrt", "Log": "log",
@@ -112,6 +138,8 @@ class ZeroCompileRuntime:
         self.vec = int(self.tile.get("vec", 64))
         self.kt = int(self.tile.get("k", 64))
         self.nt = int(self.tile.get("n", 64))
+        self.mt = int(self.tile.get("m", 1024))
+        self.elem_vec = int(self.tile.get("elem_vec", self.vec))
         self.verify_hashes = bool(verify_hashes)
         self._by_kind = {}
         for key, rec in (self.manifest.get("kernels") or {}).items():
@@ -200,10 +228,11 @@ class ZeroCompileRuntime:
         shape = x.shape
         flat = x.reshape(-1)
         n = flat.size
+        vec = self.elem_vec
         out = np.empty_like(flat)
-        for i in range(0, n, self.vec):
-            m = min(self.vec, n - i)
-            buf = np.zeros((1, self.vec), np.float32)
+        for i in range(0, n, vec):
+            m = min(vec, n - i)
+            buf = np.zeros((1, vec), np.float32)
             buf[0, :m] = flat[i:i + m]
             y = self._call(kind, x=buf)
             out[i:i + m] = y.reshape(-1)[:m]
@@ -215,11 +244,12 @@ class ZeroCompileRuntime:
         fa = np.ascontiguousarray(a).reshape(-1)
         fb = np.ascontiguousarray(b).reshape(-1)
         n = fa.size
+        vec = self.elem_vec
         out = np.empty(n, np.float32)
-        for i in range(0, n, self.vec):
-            m = min(self.vec, n - i)
-            ba = np.zeros((1, self.vec), np.float32)
-            bb = np.zeros((1, self.vec), np.float32)
+        for i in range(0, n, vec):
+            m = min(vec, n - i)
+            ba = np.zeros((1, vec), np.float32)
+            bb = np.zeros((1, vec), np.float32)
             ba[0, :m] = fa[i:i + m]
             bb[0, :m] = fb[i:i + m]
             y = self._call(kind, a=ba, b=bb)
@@ -258,6 +288,28 @@ class ZeroCompileRuntime:
                     f"linear bias 形状不支持：bias {bb.shape}, x {x.shape}, out N={n}")
         out = np.empty((m_rows, n), np.float32)
         kt, nt = self.kt, self.nt
+        mt_kernel = "linear_mtile" if "linear_mtile" in self._by_kind else None
+        if mt_kernel is not None and m_rows >= 4:
+            # 多行 tile：把 m_rows 行按 self.mt 行一块送入内核，bias/部分和
+            # 仍作为 (mt, nt) 运行期端口输入；权重始终在端口上，不编进 blob。
+            mt = max(1, self.mt)
+            for r0 in range(0, m_rows, mt):
+                rows = min(mt, m_rows - r0)
+                for n0 in range(0, n, nt):
+                    nw = min(nt, n - n0)
+                    acc = np.zeros((mt, nt), np.float32)
+                    if bias_rows is not None:
+                        acc[:rows, :nw] = bias_rows[r0:r0 + rows, n0:n0 + nw]
+                    for k0 in range(0, max(k, 1), kt):
+                        kk = min(kt, max(k - k0, 0))
+                        xt = np.zeros((mt, kt), np.float32)
+                        wt = np.zeros((kt, nt), np.float32)
+                        if kk > 0:
+                            xt[:rows, :kk] = x2[r0:r0 + rows, k0:k0 + kk]
+                            wt[:kk, :nw] = w[k0:k0 + kk, n0:n0 + nw]
+                        acc = self._call(mt_kernel, x=xt, w=wt, b=acc)
+                    out[r0:r0 + rows, n0:n0 + nw] = acc[:rows, :nw]
+            return out.reshape(lead + (n,))
         for row in range(m_rows):
             b_row = None if bias_rows is None else bias_rows[row]
             for n0 in range(0, n, nt):
@@ -361,25 +413,17 @@ class ZeroCompileRuntime:
                 for s in range(0, width, vec):
                     chunk = row[s:s + vec]
                     m = chunk.size
-                    ba = np.zeros((1, vec), np.float32)
-                    ba[0, :m] = chunk
-                    bb = np.full((1, vec), row_max, np.float32)
-                    diff = self._call("sub", a=ba, b=bb).reshape(-1)
-                    bd = np.zeros((1, vec), np.float32)
-                    bd[0, :m] = diff[:m]
-                    e = self._call("exp", x=bd).reshape(-1)
+                    diff = self._binary("sub", chunk, np.float32(row_max))
+                    e = self._unary("exp", diff)
                     be = np.zeros((1, vec), np.float32)
-                    be[0, :m] = e[:m]
+                    be[0, :m] = e
                     total += float(self._call("reduce_sum", x=be).reshape(-1)[0])
-                    exps[s:s + m] = e[:m]
-                denom = np.full((1, vec), total, np.float32)
+                    exps[s:s + m] = e
                 for s in range(0, width, vec):
                     chunk = exps[s:s + vec]
                     m = chunk.size
-                    ba = np.zeros((1, vec), np.float32)
-                    ba[0, :m] = chunk
-                    q = self._call("div", a=ba, b=denom).reshape(-1)
-                    out[i, s:s + m] = q[:m]
+                    q = self._binary("div", chunk, np.float32(total))
+                    out[i, s:s + m] = q
         res = out.reshape(shape)
         if axis != x.ndim - 1:
             res = np.moveaxis(res, -1, axis)
@@ -442,16 +486,11 @@ class ZeroCompileRuntime:
             for s in range(0, width, vec):
                 chunk = row[s:s + vec]
                 m = chunk.size
-                ba = np.zeros((1, vec), np.float32)
-                ba[0, :m] = chunk
-                bb = np.full((1, vec), mean, np.float32)
-                c = self._call("sub", a=ba, b=bb).reshape(-1)[:m]
+                c = self._binary("sub", chunk, mean)
                 centered[s:s + m] = c
-                bc = np.zeros((1, vec), np.float32)
-                bc[0, :m] = c
-                sq = self._call("mul", a=bc, b=bc).reshape(-1)
+                sq = self._binary("mul", c, c)
                 bsq = np.zeros((1, vec), np.float32)
-                bsq[0, :m] = sq[:m]
+                bsq[0, :m] = sq
                 sq_acc += float(self._call("reduce_sum", x=bsq).reshape(-1)[0])
             var = max(sq_acc / width, 0.0)
             inv_std = np.float32(1.0 / np.sqrt(var + eps))
@@ -518,6 +557,24 @@ class ZeroCompileRuntime:
             raise UnsupportedOpError(
                 f"归约宽度为 0 暂不支持：shape={x.shape}, axes={axes}")
         rows = np.ascontiguousarray(work).reshape(-1, width)
+        R = rows.shape[0]
+        # 选择调用次数更少的归约策略：逐行 reduce kernel，或沿宽度用逐元素
+        # add/max/min/mul 宽向量内核折叠（大 R 小 width 时快几十倍）。
+        reduce_calls = R * ((width + self.vec - 1) // self.vec)
+        fold_calls = ((width - 1) * ((R + self.elem_vec - 1) // self.elem_vec)
+                      if width > 1 else 0)
+        if fold_calls and fold_calls < reduce_calls:
+            fold_kind = {"sum": "add", "max": "max", "min": "min", "prod": "mul"}[mode]
+            acc_arr = np.ascontiguousarray(rows[:, 0]).astype(np.float32, copy=True)
+            for j in range(1, width):
+                acc_arr = self._binary(fold_kind, acc_arr,
+                                       np.ascontiguousarray(rows[:, j]))
+            out = acc_arr
+            res = out.reshape(kept_shape)
+            if keepdims:
+                kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
+                res = res.reshape(kshape)
+            return res
         kind = {"sum": "reduce_sum", "max": "reduce_max",
                 "min": "reduce_min", "prod": "reduce_prod"}[mode]
         out = np.empty(rows.shape[0], np.float32)
@@ -1113,6 +1170,33 @@ class ZeroCompileRuntime:
                 out[c] = vals[i]
         return out
 
+    def _norm_div(self, centered: np.ndarray, var: np.ndarray, eps: float) -> np.ndarray:
+        """centered / sqrt(var + eps)，规避 NPU 内核近似 f16 时 sqrt(1e-5) 下溢成 0。"""
+        v = np.asarray(var, np.float32)
+        vmax = float(np.max(v)) if v.size else 0.0
+        vmin = float(np.min(v)) if v.size else 0.0
+        # 先把 var 与 eps 同乘 factor 再相加，避免 0 + 1e-5 在 f16 近似下被冲成 0；
+        # factor 同时保证 var*factor 的最大值不溢出。
+        if vmin < 1e-3 and vmax < 32.0:
+            factor = 1024.0
+        elif vmin < 1e-3 and vmax < 512.0:
+            factor = 64.0
+        elif vmin < 6e-5 and vmax < 8000.0:
+            factor = 4.0
+        else:
+            factor = 1.0
+        if factor == 1.0:
+            shift = self._binary("add", var, np.float32(eps))
+            root = self._unary("sqrt", shift)
+            return self._binary("div", centered, root)
+        f = np.float32(factor)
+        root_scale = np.float32(np.sqrt(factor))
+        scaled_var = self._binary("mul", var, f)
+        scaled = self._binary("add", scaled_var, np.float32(eps) * f)
+        root = self._unary("sqrt", scaled)
+        num = self._binary("mul", centered, root_scale)
+        return self._binary("div", num, root)
+
     def _batchnorm(self, args: list, attrs: dict) -> np.ndarray:
         if len(args) < 5:
             raise UnsupportedOpError(
@@ -1127,8 +1211,7 @@ class ZeroCompileRuntime:
         var = _channel_param(args[4], c, x.ndim)
         eps = float(attrs.get("epsilon", attrs.get("eps", 1e-5)))
         centered = self._binary("sub", x, mean)
-        denom = self._unary("sqrt", self._binary("add", var, np.float32(eps)))
-        y = self._binary("div", centered, denom)
+        y = self._norm_div(centered, var, eps)
         y = self._binary("mul", y, scale)
         return self._binary("add", y, bias)
 
@@ -1155,8 +1238,7 @@ class ZeroCompileRuntime:
                            self._reduce_with_axes(self._binary("mul", centered, centered),
                                                   [2], 1, "sum"),
                            np.float32(inner))
-        denom = self._unary("sqrt", self._binary("add", var, np.float32(eps)))
-        y = self._binary("div", centered, denom).reshape(x.shape)
+        y = self._norm_div(centered, var, eps).reshape(x.shape)
         if len(args) >= 3:
             scale = _channel_param(args[1], c, x.ndim)
             bias = _channel_param(args[2], c, x.ndim)
@@ -1512,6 +1594,109 @@ class ZeroCompileRuntime:
             arr = vals[t.name]
             out[t.name] = np.array(arr, copy=True) if copy else arr
         return out
+
+
+class ZeroCompiledGraph:
+    """对上层（TorchExportRunner / Engine / nf.load）暴露的零编译可执行对象。"""
+
+    backend = "zero"
+
+    def __init__(self, graph, runtime: "ZeroCompileRuntime", name: str | None = None):
+        self.graph = graph
+        self.runtime = runtime
+        self.name = name or getattr(graph, "name", "graph")
+        self.diagnostics = diagnose_graph(graph)
+        self.inputs = [t.name for t in graph.inputs]
+        self.outputs = [t.name for t in graph.outputs]
+        self.meta = {
+            "backend": "zero",
+            "runtime": "zero_compile",
+            "name": self.name,
+            "compile_calls": 0,
+            "ops": self.diagnostics["total_ops"],
+            "op_types": len(self.diagnostics["op_counts"]),
+            "all_supported": self.diagnostics["all_supported"],
+        }
+
+    def run(self, feeds: dict, copy: bool = True) -> dict:
+        return self.runtime.execute(self.graph, feeds, copy=copy)
+
+    def stats(self) -> dict:
+        return self.runtime.stats()
+
+    def close(self):
+        # 内核句柄由 ZeroCompileRuntime 统一持有，这里不单独释放。
+        pass
+
+
+class ZeroCompileBackend:
+    """零编译后端适配层：满足 Backend 协议（supports/compile），但运行期不触碰 VCL。"""
+
+    name = "zero"
+    priority = 5
+    cache_tag = "zero-kernel-v1"
+
+    def __init__(self, kernel_dir=None, runtime=None, verify_hashes: bool = True):
+        self.kernel_dir = kernel_dir
+        self.verify_hashes = bool(verify_hashes)
+        self._zr = runtime if isinstance(runtime, ZeroCompileRuntime) else None
+        self._raw_runtime = None if self._zr is not None else runtime
+        self._owns_runtime = runtime is None
+        self._err = ""
+        self.runtime = self._zr
+
+    def available(self) -> bool:
+        kd = Path(self.kernel_dir) if self.kernel_dir is not None else default_kernel_dir()
+        ok = (kd / "manifest.json").is_file()
+        if not ok:
+            self._err = f"找不到零编译内核库 manifest：{kd / 'manifest.json'}"
+        return ok
+
+    def get_runtime(self) -> ZeroCompileRuntime:
+        if self._zr is None:
+            self._zr = ZeroCompileRuntime(
+                kernel_dir=self.kernel_dir,
+                runtime=self._raw_runtime,
+                verify_hashes=self.verify_hashes,
+            )
+            self.runtime = self._zr
+        return self._zr
+
+    def supports(self, op) -> bool:
+        t = getattr(op, "type", None)
+        if t is None and isinstance(op, str):
+            t = op
+        return t in _SUPPORTED_SET
+
+    def can_execute(self) -> bool:
+        return True
+
+    def diagnose(self, graph) -> dict:
+        return diagnose_graph(graph)
+
+    def compile(self, graph, shapes=None) -> ZeroCompiledGraph:
+        if not self.available():
+            raise KernelLibraryError(self._err)
+        return ZeroCompiledGraph(graph, self.get_runtime(),
+                                 name=getattr(graph, "name", "graph"))
+
+    def stats(self) -> dict:
+        if self._zr is None:
+            return {"compile_calls": 0, "graphs_loaded": 0, "kernel_calls": 0,
+                    "per_kind": {}, "load_seconds": 0.0,
+                    "kernel_dir": str(Path(self.kernel_dir) if self.kernel_dir is not None
+                                      else default_kernel_dir())}
+        return self._zr.stats()
+
+    def close(self):
+        if self._zr is not None:
+            try:
+                self._zr.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if self._owns_runtime or self._raw_runtime is None:
+                self._zr = None
+                self.runtime = None
 
 
 def _channel_param(p, channels: int, ndim: int) -> np.ndarray:

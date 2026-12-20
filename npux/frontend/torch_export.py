@@ -1996,12 +1996,27 @@ class TorchExportRunner:
         max_buckets: int = 8,
         keep_effectful: bool = False,
         external_weights: bool = False,
+        zero_compile: bool = False,
+        zero_kernel_dir=None,
     ):
         import torch  # noqa: F401  （确保有 torch 才允许构造）
-        from ..backends.npu import NpuBackend
 
         self.ep = ep
-        self.backend = backend or NpuBackend()
+        self.zero_compile = bool(zero_compile)
+        self.zero_kernel_dir = zero_kernel_dir
+        self._owns_backend = backend is None
+        if backend is None:
+            if self.zero_compile:
+                from ..zero_runtime import ZeroCompileBackend
+                backend = ZeroCompileBackend(kernel_dir=zero_kernel_dir)
+            else:
+                from ..backends.npu import NpuBackend
+                backend = NpuBackend()
+        self.backend = backend
+        self._zero_coverage: dict[int, dict] = {}
+        self._zero_fallback_segments: set[int] = set()
+        self._zero_fallback_reasons: dict[int, str] = {}
+        self.zero_segments = 0
         self.strict = bool(strict)
         self.dtype = dtype
         self.compile_cache = bool(compile_cache)
@@ -2040,7 +2055,7 @@ class TorchExportRunner:
         self.plan = partition_exported(
             ep,
             backend=self.backend,
-            cost_aware=cost_aware,
+            cost_aware=False if self.zero_compile else cost_aware,
             npu_saving_ms_per_node=npu_saving_ms_per_node,
             boundary_cost_ms=boundary_cost_ms,
             keep_effectful=keep_effectful,
@@ -2146,7 +2161,6 @@ class TorchExportRunner:
     @classmethod
     def from_module(cls, module, example_inputs, **kwargs):
         import torch
-        from ..backends.npu import NpuBackend
 
         if getattr(module, "training", False) and not kwargs.get("allow_training", False):
             raise TorchExportError(
@@ -2159,7 +2173,12 @@ class TorchExportRunner:
         example_inputs = tuple(example_inputs)
         backend = kwargs.get("backend")
         if backend is None:
-            backend = NpuBackend()
+            if kwargs.get("zero_compile"):
+                from ..zero_runtime import ZeroCompileBackend
+                backend = ZeroCompileBackend(kernel_dir=kwargs.get("zero_kernel_dir"))
+            else:
+                from ..backends.npu import NpuBackend
+                backend = NpuBackend()
             kwargs["backend"] = backend
         # 先 zeInit(0) 建好 NPU runtime 再 export：torch.export 内部可能先碰
         # XPU/ze_loader，一旦以 GPU-only 初始化，NPU driver 之后就不再可见。
@@ -2249,11 +2268,24 @@ class TorchExportRunner:
     def _make_eager_runner(cls, module, example_inputs, kwargs, reason: str):
         """torch.export 失败或图含控制流时，返回稳定的纯 PyTorch fallback 包装器。"""
         import torch
-        from ..backends.npu import NpuBackend
 
         self = cls.__new__(cls)
         self.ep = None
-        self.backend = kwargs.get("backend") or NpuBackend()
+        self.zero_compile = bool(kwargs.get("zero_compile", False))
+        self.zero_kernel_dir = kwargs.get("zero_kernel_dir")
+        self._owns_backend = kwargs.get("backend") is None
+        if kwargs.get("backend") is not None:
+            self.backend = kwargs["backend"]
+        elif self.zero_compile:
+            from ..zero_runtime import ZeroCompileBackend
+            self.backend = ZeroCompileBackend(kernel_dir=self.zero_kernel_dir)
+        else:
+            from ..backends.npu import NpuBackend
+            self.backend = NpuBackend()
+        self._zero_coverage = {}
+        self._zero_fallback_segments = set()
+        self._zero_fallback_reasons = {}
+        self.zero_segments = 0
         self.strict = bool(kwargs.get("strict", False))
         self.dtype = kwargs.get("dtype", "float32")
         self.compile_cache = bool(kwargs.get("compile_cache", True))
@@ -2403,6 +2435,8 @@ class TorchExportRunner:
                             compile_cache=self.compile_cache,
                             bucketing=False,
                             external_weights=self.external_weights,
+                            zero_compile=getattr(self, "zero_compile", False),
+                            zero_kernel_dir=getattr(self, "zero_kernel_dir", None),
                         )
                         child.compile()
                         entry = {"kind": "runner", "runner": child}
@@ -2635,6 +2669,8 @@ class TorchExportRunner:
         if self._fallback_all:
             self._release_weight_copies()
             return self
+        if self.zero_compile:
+            return self._compile_zero()
         if self.plan.npu_segments and not self._npu_ready:
             msg = f"NPU 后端不可用（{getattr(self.backend, '_err', 'zero.Runtime 初始化失败')}）"
             if self.strict:
@@ -2754,8 +2790,58 @@ class TorchExportRunner:
         self._release_weight_copies()
         return self
 
+    def _compile_zero(self):
+        """零编译路径：只做算子覆盖诊断 + 内核句柄绑定，不调用任何编译器。"""
+        if self.plan.npu_segments and not self._npu_ready:
+            msg = (f"零编译内核库不可用（{getattr(self.backend, '_err', '') or 'manifest 缺失'}）；"
+                   "开发期请先运行 bench/build_zero_kernels.py")
+            if self.strict:
+                raise TorchExportError(msg)
+            self.compile_errors[-1] = msg
+            self._degrade(msg)
+            return self
+        from ..zero_runtime import ZeroCompiledGraph, ZeroRuntimeError, diagnose_graph
+
+        for seg in self.plan.npu_segments:
+            if seg.index in self.compiled:
+                continue
+            t0 = perf_counter()
+            try:
+                if seg.graph is None:
+                    raise ZeroRuntimeError(f"segment {seg.index} 没有 lowered IR 图")
+                diag = diagnose_graph(seg.graph)
+                self._zero_coverage[seg.index] = diag
+                if not diag["all_supported"]:
+                    raise ZeroRuntimeError(
+                        f"未覆盖算子 {diag['unsupported_ops']} "
+                        f"({diag['unsupported_op_counts']})，覆盖 "
+                        f"{diag['supported_count']}/{diag['total_ops']}")
+                rt = self.backend.get_runtime()
+                cg = ZeroCompiledGraph(seg.graph, rt, name=f"segment_{seg.index}")
+                self.compile_ms[seg.index] = (perf_counter() - t0) * 1000.0
+                self.compiled[seg.index] = cg
+                self.blob_bytes[seg.index] = None
+                self.zero_segments += 1
+            except Exception as exc:
+                msg = f"segment {seg.index} 零编译执行器不可用: {type(exc).__name__}: {exc}"
+                self.compile_errors[seg.index] = msg
+                if self.strict:
+                    self._close_compiled()
+                    raise TorchExportError(msg) from exc
+                self._degrade(msg)
+                return self
+        self._release_weight_copies()
+        return self
+
     def close(self):
         self._close_compiled()
+        if getattr(self, "zero_compile", False) and getattr(self, "_owns_backend", False):
+            close = getattr(self.backend, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception:
+                    pass
         for entry in getattr(self, "_buckets", {}).values():
             child = entry.get("runner")
             if child is not None:
@@ -2959,9 +3045,16 @@ class TorchExportRunner:
         dev_str = str(self.device)
         total_t0 = perf_counter()
         boundary_total = 0.0
+        zero_err = ()
+        if getattr(self, "zero_compile", False):
+            from ..zero_runtime import ZeroRuntimeError as _ZRE
+            zero_err = (_ZRE,)
+        zero_fallback_segments = getattr(self, "_zero_fallback_segments", set())
+        zero_fallback_reasons = getattr(self, "_zero_fallback_reasons", {})
 
         for seg in self.plan.segments:
-            run_npu = seg.kind == "npu" and not self._fallback_all
+            run_npu = (seg.kind == "npu" and not self._fallback_all
+                       and seg.index not in zero_fallback_segments)
             if run_npu:
                 cg = self.compiled[seg.index]
                 t_seg = perf_counter()
@@ -2976,7 +3069,27 @@ class TorchExportRunner:
                     staging_used = staging_used or used
                 stage_in_ms = (perf_counter() - t_in0) * 1000.0
                 t_c0 = perf_counter()
-                outs = cg.run(feeds, copy=True)
+                try:
+                    outs = cg.run(feeds, copy=True)
+                except zero_err as exc:
+                    msg = (f"segment {seg.index} 零编译执行失败: "
+                           f"{type(exc).__name__}: {exc}")
+                    if self.strict:
+                        raise TorchExportError(msg) from exc
+                    zero_fallback_segments.add(seg.index)
+                    zero_fallback_reasons[seg.index] = msg
+                    self.compile_errors[seg.index] = msg
+                    t_fb = perf_counter()
+                    ms_fb = self._exec_fallback_segment(seg, env, self.device)
+                    trace.append({
+                        "kind": "fallback",
+                        "segment": seg.index,
+                        "nodes": list(seg.node_names),
+                        "device": dev_str,
+                        "ms": ms_fb if ms_fb else (perf_counter() - t_fb) * 1000.0,
+                        "reason": f"zero_runtime_error: {type(exc).__name__}: {exc}",
+                    })
+                    continue
                 compute_ms = (perf_counter() - t_c0) * 1000.0
                 t_out0 = perf_counter()
                 for name in seg.outputs:
@@ -3008,6 +3121,7 @@ class TorchExportRunner:
                     "segment": seg.index,
                     "nodes": list(seg.node_names),
                     "device": "npu",
+                    "backend": "zero" if getattr(self, "zero_compile", False) else "npu",
                     "ms": total_ms,
                     "compute_ms": compute_ms,
                     "boundary_ms": boundary_ms,
@@ -3030,9 +3144,13 @@ class TorchExportRunner:
                         self.degrade_reason
                         if (seg.kind == "npu" and self._fallback_all)
                         else (
-                            f"cost_model_pruned"
-                            if any(n in self.plan.pruned_reasons for n in seg.node_names)
-                            else "aten_fallback"
+                            zero_fallback_reasons[seg.index]
+                            if seg.index in zero_fallback_reasons
+                            else (
+                                f"cost_model_pruned"
+                                if any(n in self.plan.pruned_reasons for n in seg.node_names)
+                                else "aten_fallback"
+                            )
                         )
                     ),
                 })
@@ -3060,6 +3178,51 @@ class TorchExportRunner:
             vals = list(raw)
             return vals[0] if len(vals) == 1 else tuple(vals)
         return raw
+
+    def zero_diagnostics(self) -> dict | None:
+        """零编译覆盖诊断摘要（仅 zero_compile=True 时返回 dict）。"""
+        if not getattr(self, "zero_compile", False):
+            return None
+        import sys
+
+        cov = getattr(self, "_zero_coverage", {})
+        segs = {}
+        for idx, d in sorted(cov.items()):
+            segs[str(idx)] = {
+                "total_ops": d["total_ops"],
+                "supported_count": d["supported_count"],
+                "unsupported_count": d["unsupported_count"],
+                "coverage": d["coverage"],
+                "all_supported": d["all_supported"],
+                "supported_ops": list(d["supported_ops"]),
+                "unsupported_ops": list(d["unsupported_ops"]),
+                "unsupported_op_counts": dict(d["unsupported_op_counts"]),
+            }
+        total_ops = sum(d["total_ops"] for d in cov.values())
+        supported = sum(d["supported_count"] for d in cov.values())
+        try:
+            stats = self.backend.stats() if hasattr(self.backend, "stats") else {}
+        except Exception:
+            stats = {}
+        return {
+            "zero_compile": True,
+            "kernel_dir": stats.get("kernel_dir"),
+            "compile_calls": int(stats.get("compile_calls", 0)),
+            "graphs_loaded": int(stats.get("graphs_loaded", 0)),
+            "kernel_calls": int(stats.get("kernel_calls", 0)),
+            "per_kind": dict(stats.get("per_kind") or {}),
+            "load_seconds": float(stats.get("load_seconds", 0.0)),
+            "covered_segments": len(cov),
+            "zero_segments": int(getattr(self, "zero_segments", 0)),
+            "fallback_segments": sorted(getattr(self, "_zero_fallback_segments", set())),
+            "fallback_reasons": {str(k): v for k, v in
+                                 getattr(self, "_zero_fallback_reasons", {}).items()},
+            "total_ops": total_ops,
+            "supported_count": supported,
+            "coverage": (supported / total_ops) if total_ops else 1.0,
+            "segments": segs,
+            "vcl_loaded": "npux.vcl" in sys.modules,
+        }
 
     def _own_summary(self) -> dict:
         """返回切分、编译、边界耗时与 blob 大小等结构化摘要。"""
@@ -3125,6 +3288,8 @@ class TorchExportRunner:
             "weight_files_written": 0,
             "external_refill_count": int(getattr(self, "external_refill_count", 0)),
             "last_external_refill": getattr(self, "last_external_refill", None),
+            "zero_compile": bool(getattr(self, "zero_compile", False)),
+            "zero_runtime": self.zero_diagnostics(),
             "last_trace": list(self.last_trace),
         }
 

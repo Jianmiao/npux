@@ -27,6 +27,8 @@ from npux.ir import GraphBuilder  # noqa: E402
 VEC = 64
 K = 64
 N = 64
+M_TILE = 1024  # 多行 linear 内核：一次最多 1024 行，摊薄单次命令开销（实机约 0.7ms/次）
+EVEC = 1024    # 逐元素一元/二元内核向量宽度：一次处理 1024 个元素，摊薄命令开销
 
 
 def _linear(gb):
@@ -40,22 +42,34 @@ def _linear(gb):
     gb.add_output("y", (1, VEC), "float32")
 
 
+def _linear_mtile(gb):
+    # 固定 1024 行 tile：权重/偏置仍是运行期端口，任意权重不重编。
+    gb.add_input("x", (M_TILE, VEC), "float32")
+    gb.add_input("w", (K, N), "float32")
+    gb.add_input("b", (M_TILE, VEC), "float32")
+    gb.set_shape("h", (M_TILE, VEC), "float32")
+    gb.add_op("MatMul", ["x", "w"], ["h"])
+    gb.set_shape("y", (M_TILE, VEC), "float32")
+    gb.add_op("Add", ["h", "b"], ["y"])
+    gb.add_output("y", (M_TILE, VEC), "float32")
+
+
 def _binary(op):
     def build(gb):
-        gb.add_input("a", (1, VEC), "float32")
-        gb.add_input("b", (1, VEC), "float32")
-        gb.set_shape("y", (1, VEC), "float32")
+        gb.add_input("a", (1, EVEC), "float32")
+        gb.add_input("b", (1, EVEC), "float32")
+        gb.set_shape("y", (1, EVEC), "float32")
         gb.add_op(op, ["a", "b"], ["y"])
-        gb.add_output("y", (1, VEC), "float32")
+        gb.add_output("y", (1, EVEC), "float32")
     return build
 
 
 def _unary(op, **attrs):
     def build(gb):
-        gb.add_input("x", (1, VEC), "float32")
-        gb.set_shape("y", (1, VEC), "float32")
+        gb.add_input("x", (1, EVEC), "float32")
+        gb.set_shape("y", (1, EVEC), "float32")
         gb.add_op(op, ["x"], ["y"], **attrs)
-        gb.add_output("y", (1, VEC), "float32")
+        gb.add_output("y", (1, EVEC), "float32")
     return build
 
 
@@ -102,6 +116,9 @@ def _affine(gb):
 KERNELS = {
     "linear_f32_tile64": ("linear", _linear,
                           {"x": [1, VEC], "w": [K, N], "b": [1, VEC]}, {"y": [1, VEC]}),
+    "linear_mtile_f32_m1024": ("linear_mtile", _linear_mtile,
+                               {"x": [M_TILE, VEC], "w": [K, N], "b": [M_TILE, VEC]},
+                               {"y": [M_TILE, VEC]}),
     "add_f32_vec64": ("add", _binary("Add"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "sub_f32_vec64": ("sub", _binary("Sub"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "mul_f32_vec64": ("mul", _binary("Mul"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
@@ -158,6 +175,18 @@ KERNELS = {
 }
 
 
+# 逐元素一元/二元内核统一用 EVEC=1024 宽（_unary/_binary 构造器），
+# 其余归约/归一化/线性仍按各自固定 tile。
+_NON_ELEM_KINDS = {"linear", "linear_mtile", "softmax", "layernorm",
+                   "reduce_sum", "reduce_max", "reduce_min", "reduce_prod", "affine"}
+for _key, (_kind, _fn, _ins, _outs) in list(KERNELS.items()):
+    if _kind in _NON_ELEM_KINDS:
+        continue
+    _new_ins = {n: ([1, EVEC] if s == [1, VEC] else s) for n, s in _ins.items()}
+    _new_outs = {n: ([1, EVEC] if s == [1, VEC] else s) for n, s in _outs.items()}
+    KERNELS[_key] = (_kind, _fn, _new_ins, _new_outs)
+
+
 def build_kernel(key: str, spec, backend: NpuBackend, dtype: str = "float32"):
     kind, fn, in_shapes, out_shapes = spec
     gb = GraphBuilder(f"npux_kernel_{key}")
@@ -201,7 +230,7 @@ def main():
         "name": "npux-zero-primitive-kernels",
         "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         "dtype": args.dtype,
-        "tile": {"vec": VEC, "k": K, "n": N},
+        "tile": {"vec": VEC, "k": K, "n": N, "m": M_TILE, "elem_vec": EVEC},
         "target": getattr(getattr(backend.compiler, "target", None), "platform", None),
         "compiler_version": ".".join(str(x) for x in backend.compiler.info.version[:2]),
         "kernels": {},

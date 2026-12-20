@@ -2,21 +2,21 @@
   "stage": "Z2-2(Attention)",
   "title": "未见 Tiny Attention 块首次零编译实机验收",
   "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
-  "time": "2026-12-20 20:46:13",
+  "time": "2026-12-20 22:15:26",
   "vcl_loaded": false,
   "compiler_backend_loaded": false,
   "compile_calls": 0,
   "attention": {
     "desc": "x(1,4,32)→Q/K/V→heads(2×16)→QK^T/scale/Softmax/×V→O→res→LN32→MLP64(GELU)→res→LN32",
-    "first_run_s": 0.1633,
-    "second_run_s": 0.0635,
+    "first_run_s": 0.2926,
+    "second_run_s": 0.0532,
     "repeat_maxabs": 0.0,
     "graphs_loaded_after_first": 10,
-    "kernel_calls_after_first": 159,
-    "load_seconds_after_first": 0.09212419997493271,
+    "kernel_calls_after_first": 104,
+    "load_seconds_after_first": 0.36994989999220707,
     "cos": 0.9999996630739652,
     "maxabs": 0.00273287296295166,
-    "weight_swap_s": 0.0527,
+    "weight_swap_s": 0.0417,
     "weight_swap_cos": 0.9999996000859702,
     "weight_swap_maxabs": 0.004006385803222656,
     "weight_swap_graphs_loaded": 10
@@ -24,20 +24,20 @@
   "totals": {
     "compile_calls": 0,
     "graphs_loaded": 10,
-    "kernel_calls": 477,
+    "kernel_calls": 312,
     "per_kind": {
-      "linear": 120,
-      "add": 66,
-      "mul": 63,
+      "linear_mtile": 30,
+      "add": 27,
+      "mul": 36,
       "reduce_max": 24,
       "sub": 48,
       "exp": 24,
       "reduce_sum": 72,
       "div": 24,
       "affine": 24,
-      "erf": 12
+      "erf": 3
     },
-    "load_seconds": 0.09212419997493271,
+    "load_seconds": 0.36994989999220707,
     "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels"
   }
 }
