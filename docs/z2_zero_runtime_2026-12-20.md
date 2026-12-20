@@ -4,11 +4,11 @@
 
 `npux.zero_runtime.ZeroCompileRuntime` 已在 Z2-1/2 算子扩展基础上完成性能优化（Z2 性能 -> Z3 性能）、项目入口接入（Z2-3）与未见真实模型首次零编译验收（Z2-4）：
 
-- **48 个开发期预编译通用内核**（`artifacts/zero_kernels/`，合计 4,958,752 B，开发期重编 5.05 s；tile `vec64/k64/n64/m1024/elem_vec16384`）
+- **102 个开发期预编译通用内核**（`artifacts/zero_kernels/`，合计 11,444,808 B，开发期重编 9.464 s；tile `vec64/k64/n64/m1024/elem_vec16384`）
 - **69 个盘点 IR 算子中覆盖 68 个**；剩余 1 个 `Softplus` 在 `aten_lowering.py` 中没有任何发射点（`emit_sites=0`，lowering 直接展开为 `Abs/Neg/Exp/Add/Log/Relu/Add`），即**所有会被 lowering 实际发射的 IR 算子均已零编译支持**。
 - 用户侧仍保持硬口径：**不 import `npux.vcl` / `npux.backends.npu`、不调用编译器、`compile_calls == 0`**；任意权重、任意未见拓扑首次执行均只加载预编译内核 blob。
 - Z2-3 入口：`nf.load(zero_compile=True)`、`TorchExportRunner(zero_compile=True)`、`Engine(enable=("zero","cpu"))` 与 `ZeroCompileBackend`/`diagnose_graph` 全部走零编译执行器并有覆盖诊断。
-- Z2-4 / Z3 验收：预训练 ResNet18 224×224 首次零编译 **0.92 s**（三跑 0.75 s，Z2 基线 5.75 s）、cos **0.99999918**、maxabs **0.00655**、top1/top5 与 torch 一致、`compile_calls=0`、`vcl_loaded=false`。
+- Z2-4 / Z3-3 验收：预训练 ResNet18 224×224 首次零编译 **0.4707 s**（二跑 0.3048 s / 三跑 0.2896 s，Z2 基线 5.75 s）、cos **0.99999922**、maxabs **0.005627**、top1/top5 与 torch 一致、kernel_calls **492/run**、`compile_calls=0`、`vcl_loaded=false`。
 
 ## Z2-0 算子盘点（`bench/z2_op_inventory.py` → `docs/z2_op_inventory.json`）
 
@@ -41,14 +41,22 @@
 - **Conv+BN 折叠 + 静态窥孔融合**：`execute()` 在单消费者且非图输出时做静态融合：① `Conv -> BatchNormalization -> (Relu)` 将推理态 BN 系数在 host 用 float64 合成 `a=scale/sqrt(var+eps)`、`b=bias-mean*a` 后折叠进 Conv 权重/偏置（float32 乘法），主激活只走一次卷积，末级 Relu 在最后一个 K tile 上融合；② 独立 `BatchNormalization -> Relu` 走 `affine_relu`；③ `Add -> Relu` 走 `add_relu`。BN 折叠同时绕开 NPU 近似 f16 下 `sqrt(1e-5)→0` 的 NaN 隐患。
 - **宽逐元素内核 `EVEC=16384`**：一元/二元逐元素内核从 `(1,1024)` 扩到 `(1,16384)`（manifest `elem_vec:16384`，历史 key 名保留 `*_vec64/*_vec1024`）；Add/Mul/Sub/Div/Relu/仿射等调用数再降最多 16 倍，ResNet `add_relu` 降到 52 次/run。
 - **多行归约内核 `reduce_{sum,max,min,prod}_mrow`**：`(1024,64)->(1024,1)` 多行归约，覆盖宽度 `1<width<=64` 的归约；`_reduce_with_axes` 比较 `ceil(R/1024)` 与宽向量折叠调用数自动取更少者（GlobalAveragePool 走 `reduce_sum_mrow` 1 次/run；MaxPool 在 EVEC=16384 下折叠 104 次/run 优于 mrow 196 次/run，自动选折叠）。
-- **构建清理**：`bench/build_zero_kernels.py` 全量重建时删除不在当前 KERNELS 中的旧 `.blob`（产物 48 个核心内核 / 4,958,752 B / 5.05 s）。
+- **构建清理**：`bench/build_zero_kernels.py` 全量重建时删除不在当前 KERNELS 中的旧 `.blob`（Z3 第一轮产物 48 个核心内核 / 4,958,752 B / 5.05 s；Z3-3 扩展后 102 个 / 11,444,808 B / 9.464 s）。
+
+## Z3-3 零编译性能优化（多档 tile 自动选型 / 更宽归约 / host 拷贝压缩）
+
+- **多 M/K/N tile 线性内核自动选型**：新增 23 组 `(M,K,N)` tile（`M=64/256/1024/2048` × `K=256/512/1024` × `N=64/128/256` 中的实测优档，如 `m64_k1024_n256`、`m256_k1024_n256`、`m2048_k256_n64`、`m1024_k512_n128`），每组同时生成普通与 `_relu` 版本（共 46 个新内核，内核库 48→94）。`_linear` 从 manifest 自动收集所有 `linear_mtile*` 档位，按 `ceil(m/M)*ceil(k/K)*ceil(n/N)*实测单次耗时` 选预计总耗时最低者；`m_rows=1` 也可走 m64 小 M 档位；`_relu` 变体只在最后一个 K tile 应用，否则回退输出后 `_unary("relu")`。ResNet18 最终 Gemm（m=1）与各层不同 M 形状不再被固定 M=1024 空算拖慢。
+- **更宽多行归约**：新增 `reduce_{sum,max,min,prod}_mrow_m4096/m16384`（8 个内核，内核库 94→102）；`_mrow_opts` 自动收集所有 `reduce_*_mrow*` 档位，`_reduce_with_axes` 在 M=1024/4096/16384、宽向量折叠、逐行 reduce 之间按估算耗时选最省；MaxPool 7×7/3×3 归约由 104 次 `max` 折叠降为 13 次 `reduce_max_mrow_m16384`。归约 padding 缓冲按 `(M,mode,width)` 复用，避免每次 `np.full(4MB)` 清零。注：中间曾发现非 relu 线性层误用所选档位 `_relu` 内核导致 cos 0.877，已修复为仅当 `relu and relu_kernel and 最后一个 K tile` 才用 `_relu` 内核并通过逐形状对拍。
+- **Conv2D host im2col 单次拷贝**：改用 `sliding_window_view` + 步长/膨胀切片 + transpose/reshape，直接生成连续 patches，去掉旧版 `cols` 填窗 + 二次转置拷贝。
+- **BN 折叠转置融合 + 权重缓存**：`_conv_bn_fold` 把 BN 缩放与 OIHW→`(cin*kH*kW, out_ch)` 转置融合成一次写入并作为预转置权重传给 `_conv2d`，免去 `_linear` 对非连续 `wg` 的 `ascontiguousarray` 拷贝；按“源数组对象身份 + 数据指针 + shape/strides/dtype + group/eps”缓存折叠结果（弱引用跟踪源数组，上限 64 条），绑定新权重数组即失效重算且仍零编译；原地改权重可调用 `clear_weight_cache()` 强制失效。
+- **本机实测（ResNet18 224，3720）**：Z3 第一轮 0.9172 / 0.7625 / 0.7519 s（689 calls/run）→ Z3-3 多档 tile（94 内核）0.5693 / 0.4287 / 0.4185 s（255 calls/run）→ 宽 mrow + Conv 优化 + fold cache（102 内核）**0.4707 / 0.3048 / 0.2896 s（492 calls/run）**，cos/maxabs 与 torch 对拍保持一致（0.99999922 / 0.005627）。
 
 ### Z3 实机基准（3720，均已刷新 docs 基准 JSON）
 
-- **ResNet18 224×224 预训练**（`docs/z2_real_model_bench.json`）：导出/建 runner 2.74 s，NPU 首跑 **0.9172 s** / 二跑 **0.7625 s** / 三跑 **0.7519 s**（Z2 基线 5.7512 / 5.8344 / 5.4751 s，约 7× 提速；首跑 6.3×）；对 torch CPU cos **0.9999991757**、maxabs **0.0065507**（Z2 0.9999975 / 0.0128）、top1 均 107、top5 overlap 5、重复运行 maxabs 0；`coverage 69/69`、`fallback_segments=[]`、`graphs_loaded=9`；kernel_calls 3 次合计 **2067（689/run，Z2 ~18145/run，减少 26×）**：per_kind（3 次合计）`linear_mtile_k256_n128=978`、`linear=384`、`max=312`、`add_relu=156`、`linear_mtile_k256_n64=120`、`linear_mtile_k256_n64_relu=63`、`linear_mtile_k256_n128_relu=42`、`linear_mtile=6`、`reduce_sum_mrow=3`、`div=3`；`compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`。
-- **Tiny Attention**（`docs/z2_attention_bench.json`）：首跑 0.1172 s、二跑 0.0446 s、换权 0.0403 s、`kernel_calls_after_first=104`、cos 0.999999663、maxabs 0.00273。
-- **拓扑 C**（`docs/z2_zero_runtime_bench.json`）：首跑 0.1032 s、二跑 0.0333 s、换权 0.0308 s、101 calls、cos 0.999999952、maxabs 8.96e-6。
-- **Z1 拓扑 A/B**（`docs/z1_zero_runtime_bench.json`）：拓扑 A 首跑 0.0557 s / 二跑 0.0038 s（12 calls）、换权 0.0042 s、cos 0.99999985、maxabs 0.00106；拓扑 B 首跑 0.0135 s、cos 0.99999952、maxabs 9.42e-5。
+- **ResNet18 224×224 预训练**（`docs/z2_real_model_bench.json`）：导出/建 runner 2.8176 s，NPU 首跑 **0.4707 s** / 二跑 **0.3048 s** / 三跑 **0.2896 s**（Z2 基线 5.75 s，约 12× 提速；torch CPU 29.6 ms）；对 torch CPU cos **0.9999992233**、maxabs **0.00562716**、top1 均 107、top5 overlap 5、重复运行 maxabs 0；`coverage 69/69`、`fallback_segments=[]`、`graphs_loaded=16`、`load_seconds=0.1001`；kernel_calls 3 次合计 **1476（492/run，Z2 ~18145/run）**：per_kind（3 次合计）`add_relu=156`、`linear_mtile_m64_k1024_n256=96`、`linear_mtile_m2048_k256_n64=60`、`linear_mtile_m2048_k256_n64_relu=33`、`reduce_max_mrow_m16384=39`、`linear_mtile_k512_n128=27`、`linear_mtile_m256_k1024_n256=27`、`linear_mtile_m64_k1024_n256_relu=12`、`linear_mtile_m64_k512_n256=12`、`linear_mtile_k512_n128_relu=6`、`linear_mtile_m256_k1024_n256_relu=6`、`linear_mtile_m64_k256_n256=6`、`linear_mtile_k256_n128=3`、`linear_mtile_m256_k256_n256=3`、`reduce_sum_mrow=3`、`div=3`；`compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`。
+- **Tiny Attention**（`docs/z2_attention_bench.json`）：首跑 0.1283 s、二跑 0.0522 s、换权 0.0456 s、`kernel_calls_after_first=104`、cos 0.999999663、maxabs 0.00273。
+- **拓扑 C**（`docs/z2_zero_runtime_bench.json`）：首跑 0.1131 s、二跑 0.0336 s、换权 0.0319 s、85 calls、cos 0.999999951、maxabs 8.96e-6。
+- **Z1 拓扑 A/B**（`docs/z1_zero_runtime_bench.json`）：拓扑 A 首跑 0.0643 s / 二跑 0.0050 s（10 calls）、换权 0.0043 s、cos 0.99999985、maxabs 0.00163；拓扑 B 首跑 0.0164 s、cos 0.99999958、maxabs 9.42e-5。
 - 以上基准均 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`。
 
 ## Z2-3 项目入口接入（`ZeroCompileBackend` / `Engine` / `nf.load` / `TorchExportRunner`）
@@ -68,12 +76,12 @@
 
 ## 测试与门禁
 
-- `tests/test_zero_runtime.py`：**16 passed**（覆盖 manifest 48 内核 / tile `m:1024,elem_vec:16384`、未见拓扑 A/B + 换权、任意宽度 Norm/Softmax、基础逐元素/二元/任意轴归约/形状索引/Cast/参数拒绝、Conv2D、Pooling、Conv->BN->Relu 跨 K tile 融合与 Add->Relu 融合回归、Batch/Group/InstanceNorm/Mod/LogSoftmax/ArgMax/TopK/Trilu/ScatterND、ConvTranspose/Resize、batched attention、`ZeroCompileBackend`/`diagnose_graph`/Engine zero/nf.load zero/TorchExportRunner zero，以及独立子进程入口全链路不加载 VCL/NPU 后端）。
-- 全量 `pytest tests -q`：exit 0，**921 项收集，920 passed / 1 skipped / 0 failed**（日志 `artifacts/_pytest_full_z3.txt`；新增的 Conv->BN->Relu / Add->Relu 融合回归用例计入）。
+- `tests/test_zero_runtime.py`：**17 passed**（覆盖 manifest 102 内核 / tile `m:1024,elem_vec:16384`、未见拓扑 A/B + 换权、任意宽度 Norm/Softmax、基础逐元素/二元/任意轴归约/形状索引/Cast/参数拒绝、Conv2D、Pooling、Conv->BN->Relu 跨 K tile 融合与 Add->Relu 融合回归、Conv+BN 折叠权重缓存换权/原地改权重清缓存、Batch/Group/InstanceNorm/Mod/LogSoftmax/ArgMax/TopK/Trilu/ScatterND、ConvTranspose/Resize、batched attention、`ZeroCompileBackend`/`diagnose_graph`/Engine zero/nf.load zero/TorchExportRunner zero，以及独立子进程入口全链路不加载 VCL/NPU 后端）。
+- 全量 `pytest tests -q`：exit 0，**922 项收集，921 passed / 1 skipped / 0 failed**（日志 `artifacts/_pytest_full_z3.log`；新增的 Conv->BN->Relu / Add->Relu 融合回归与 Conv+BN 折叠缓存换权测试计入）。
 
 ## 已知边界与下一步
 
-1. **性能继续优化**：ResNet18 224 单跑约 0.75 s（torch CPU 约 26 ms），单跑 689 次 kernel calls（其中大 tile linear 约 401 次、`max` 104 次、`add_relu` 52 次）；每次前向仍在 host 重新折叠 20 个 Conv 的 BN 权重（可缓存）、Conv2D host im2col 开销未优化、residual Add 尚未融合进卷积输出。
+1. **性能继续优化**：ResNet18 224 稳态约 0.29 s（torch CPU 约 29.6 ms），单跑 492 次 kernel calls（其中大 tile linear 约 360 次、`add_relu` 52 次、`reduce_max_mrow_m16384` 13 次）；profile 显示 NPU 内核调用约 0.17 s、host 约 0.12 s，主要剩余开销是 `_linear` 分块拷贝/Python 循环、Conv 输出转置与 residual Add；下一步可做 residual Add 融合进卷积输出、线性层 tile 缓冲复用。
 2. **SDXL UNet/VAE 级大模型尚未在 zero runtime 压测**；Z2-4 已用 ResNet18 224 完成“未见真实模型首次零编译”验收，下一步需推进更大规模真实模型并实测首次零编译耗时。
 3. **内核 key 命名**：逐元素内核 key 仍为 `*_f32_vec64`、部分 `*_vec1024`，实际输入形状已是 `(1,16384)`；运行期按 kind 查找不影响功能，后续可按需统一命名。
 4. **X 路径**：VCL 整图模板路径保持可用但不再扩建；后续新算子能力以 Z 路径为准。

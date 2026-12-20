@@ -137,12 +137,17 @@ def test_manifest_kernel_library_metadata():
             "add", "sub", "mul", "div", "relu", "silu", "sigmoid", "tanh",
             "exp", "softmax", "layernorm", "reduce_sum", "reduce_max", "affine", "affine_wide", "affine_relu",
             "linear_mtile_k256_n128_relu", "linear_mtile_k256_n64_relu", "add_relu",
+            "linear_mtile_k512_n128", "linear_mtile_m64_k1024_n256",
+            "linear_mtile_m64_k1024_n256_relu", "linear_mtile_m256_k1024_n256",
+            "linear_mtile_m2048_k256_n64", "linear_mtile_m2048_k256_n64_relu",
             "reduce_sum_mrow", "reduce_max_mrow", "reduce_min_mrow", "reduce_prod_mrow",
+            "reduce_sum_mrow_m4096", "reduce_max_mrow_m4096",
+            "reduce_sum_mrow_m16384", "reduce_max_mrow_m16384",
             "reduce_min", "reduce_prod", "abs", "neg", "sqrt", "log", "erf",
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 48
+    assert len(doc["kernels"]) == 102
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
         assert len(rec["sha256"]) == 64
@@ -162,7 +167,8 @@ def test_unseen_topologies_zero_compile_and_weight_swap():
         assert float(np.abs(ya - ra).max()) < 5e-3
         s1 = rt.stats()
         assert s1["compile_calls"] == 0
-        assert s1["graphs_loaded"] == 4  # linear/add/silu/relu 按需加载
+        assert s1["graphs_loaded"] == len(s1["per_kind"])
+        assert s1["graphs_loaded"] >= 4  # linear/add/silu/relu 按需加载
         calls_after_a = s1["kernel_calls"]
         assert calls_after_a > 0
 
@@ -185,7 +191,8 @@ def test_unseen_topologies_zero_compile_and_weight_swap():
         assert float(np.abs(yb - rb).max()) < 5e-3
         s2 = rt.stats()
         assert s2["compile_calls"] == 0
-        assert s2["graphs_loaded"] == 8  # +sigmoid/mul/layernorm/softmax 共 4 个新 kind
+        assert s2["graphs_loaded"] == len(s2["per_kind"])
+        assert s2["graphs_loaded"] > s1["graphs_loaded"]  # 新增 sigmoid/mul/layernorm/softmax 等
         assert s2["kernel_calls"] > calls_after_a
 
         # 未覆盖算子（Softplus）明确失败，不偷偷编译/回退
@@ -556,7 +563,7 @@ def test_batched_attention_zero_compile():
         # 宽度 2 的 Softmax 走通用组合（reduce_max/sub/exp/reduce_sum/div）
         assert st["per_kind"].get("reduce_max", 0) > 0
         assert st["per_kind"].get("exp", 0) > 0
-        assert st["per_kind"].get("linear", 0) > 0
+        assert any(k.startswith("linear") and v > 0 for k, v in st["per_kind"].items())
     finally:
         rt.close()
 
@@ -615,8 +622,7 @@ def test_conv2d_zero_compile():
             assert float(np.abs(y - ref).max()) < 5e-3, name
             assert rt.stats()["compile_calls"] == 0
         pk = rt.stats()["per_kind"]
-        assert (pk.get("linear", 0) + pk.get("linear_mtile", 0)
-                + pk.get("linear_mtile_k256_n128", 0) + pk.get("linear_mtile_k256_n64", 0)) > 0
+        assert any(k.startswith("linear") and v > 0 for k, v in pk.items())
     finally:
         rt.close()
 
@@ -1261,7 +1267,8 @@ def test_conv_bn_relu_and_add_relu_fusion_zero_compile():
             rel_err = float(np.linalg.norm(y - ref) / (np.linalg.norm(ref) + 1e-6))
             assert rel_err < 5e-3, (name, rel_err)
         pk = rt.stats()["per_kind"]
-        assert pk.get("linear_mtile_k256_n64_relu", 0) > 0
+        assert any(k.startswith("linear") and k.endswith("_relu") and v > 0
+                   for k, v in pk.items())
         # Conv->BN 折叠后不应再产生独立的 BN 仿射命令
         assert pk.get("affine_wide", 0) == 0 and pk.get("affine_relu", 0) == 0
 
@@ -1279,6 +1286,76 @@ def test_conv_bn_relu_and_add_relu_fusion_zero_compile():
         assert _cos(y2, ref2) > 0.9999
         assert float(np.abs(y2 - ref2).max()) < 3e-3
         assert rt.stats()["per_kind"].get("add_relu", 0) > 0
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_conv_bn_fold_weight_swap_and_cache_invalidation():
+    """Conv+BN 折叠权重缓存：换权重数组即失效重算；原地改权重可手动清缓存。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(31415)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        xs = (1, 3, 8, 8)
+        x = _f32(rng.standard_normal(xs))
+
+        def make_params(seed):
+            r = np.random.default_rng(seed)
+            w = _f32(r.standard_normal((4, 3, 3, 3)) * 0.2)
+            b = _f32(r.standard_normal(4) * 0.05)
+            s = _f32(r.uniform(0.5, 1.5, 4))
+            bb = _f32(r.standard_normal(4) * 0.05)
+            mean = _f32(r.standard_normal(4) * 0.1)
+            var = _f32(r.uniform(0.1, 1.5, 4))
+            return {"w": w, "b": b, "s": s, "bb": bb, "mean": mean, "var": var}
+
+        w1 = make_params(1)
+        w2 = make_params(2)
+        gb = GraphBuilder("conv_bn_weight_swap")
+        gb.add_input("x", xs, "float32")
+        for n in ("w", "b", "s", "bb", "mean", "var"):
+            gb.add_weight(n, w1[n])
+        gb.set_shape("c", xs, "float32")
+        gb.add_op("Conv", ["x", "w", "b"], ["c"], strides=[1, 1], pads=[1, 1, 1, 1],
+                  dilations=[1, 1], group=1, kernel_shape=[3, 3], auto_pad="NOTSET")
+        gb.set_shape("bn", xs, "float32")
+        gb.add_op("BatchNormalization", ["c", "s", "bb", "mean", "var"], ["bn"], epsilon=1e-5)
+        gb.set_shape("y", xs, "float32")
+        gb.add_op("Relu", ["bn"], ["y"])
+        gb.add_output("y", xs, "float32")
+        g = gb.build()
+        g.weights.update(w1)
+
+        def ref(p):
+            return F.relu(F.batch_norm(
+                F.conv2d(torch.from_numpy(x), torch.from_numpy(p["w"]),
+                         torch.from_numpy(p["b"]), padding=1),
+                torch.from_numpy(p["mean"]), torch.from_numpy(p["var"]),
+                torch.from_numpy(p["s"]), torch.from_numpy(p["bb"]),
+                training=False, eps=1e-5)).numpy()
+
+        y1 = rt.execute(g, {"x": x})["y"]
+        assert _cos(y1, ref(w1)) > 0.9999
+        # 同权重重复推理命中缓存
+        y1b = rt.execute(g, {"x": x})["y"]
+        assert np.allclose(y1, y1b, atol=1e-6)
+        # 绑定全新权重数组：缓存失效且输出跟随新权重（零编译）
+        g.weights.update(w2)
+        y2 = rt.execute(g, {"x": x})["y"]
+        assert _cos(y2, ref(w2)) > 0.9999
+        assert float(np.abs(y2 - ref(w2)).max()) < 5e-3
+        assert float(np.abs(y2 - y1).max()) > 1e-2
+        # 原地修改权重后手动清缓存，输出跟随修改
+        g.weights["w"][:] *= 0.5
+        rt.clear_weight_cache()
+        y3 = rt.execute(g, {"x": x})["y"]
+        assert _cos(y3, ref(w2)) > 0.9999
+        assert float(np.abs(y3 - y2).max()) > 1e-2
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()

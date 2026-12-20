@@ -54,18 +54,29 @@ def _linear_mtile(gb):
     gb.add_output("y", (M_TILE, VEC), "float32")
 
 
-def _linear_mtile_kn(kt, nt):
-    """更大 K/N tile 的多行 linear 内核：保持 M_TILE=1024，权重仍为运行期端口。"""
+def _linear_tile(m, kt, nt, relu=False):
+    """固定 (m, kt, nt) tile 的多行 linear 内核；权重/偏置/输入都是运行期端口。"""
     def build(gb):
-        gb.add_input("x", (M_TILE, kt), "float32")
+        gb.add_input("x", (m, kt), "float32")
         gb.add_input("w", (kt, nt), "float32")
-        gb.add_input("b", (M_TILE, nt), "float32")
-        gb.set_shape("h", (M_TILE, nt), "float32")
+        gb.add_input("b", (m, nt), "float32")
+        gb.set_shape("h", (m, nt), "float32")
         gb.add_op("MatMul", ["x", "w"], ["h"])
-        gb.set_shape("y", (M_TILE, nt), "float32")
-        gb.add_op("Add", ["h", "b"], ["y"])
-        gb.add_output("y", (M_TILE, nt), "float32")
+        if relu:
+            gb.set_shape("a", (m, nt), "float32")
+            gb.add_op("Add", ["h", "b"], ["a"])
+            gb.set_shape("y", (m, nt), "float32")
+            gb.add_op("Relu", ["a"], ["y"])
+        else:
+            gb.set_shape("y", (m, nt), "float32")
+            gb.add_op("Add", ["h", "b"], ["y"])
+        gb.add_output("y", (m, nt), "float32")
     return build
+
+
+def _linear_mtile_kn(kt, nt):
+    """更大 K/N tile 的多行 linear 内核（历史 M_TILE=1024 档）。"""
+    return _linear_tile(M_TILE, kt, nt, relu=False)
 
 
 def _affine_relu(gb):
@@ -128,19 +139,8 @@ def _reduce_chunk(op):
 
 
 def _linear_mtile_kn_relu(kt, nt):
-    """更大 K/N tile 的多行 linear + ReLU 融合内核。"""
-    def build(gb):
-        gb.add_input("x", (M_TILE, kt), "float32")
-        gb.add_input("w", (kt, nt), "float32")
-        gb.add_input("b", (M_TILE, nt), "float32")
-        gb.set_shape("h", (M_TILE, nt), "float32")
-        gb.add_op("MatMul", ["x", "w"], ["h"])
-        gb.set_shape("a", (M_TILE, nt), "float32")
-        gb.add_op("Add", ["h", "b"], ["a"])
-        gb.set_shape("y", (M_TILE, nt), "float32")
-        gb.add_op("Relu", ["a"], ["y"])
-        gb.add_output("y", (M_TILE, nt), "float32")
-    return build
+    """更大 K/N tile 的多行 linear + ReLU 融合内核（历史 M_TILE=1024 档）。"""
+    return _linear_tile(M_TILE, kt, nt, relu=True)
 
 
 def _add_relu(gb):
@@ -153,13 +153,13 @@ def _add_relu(gb):
     gb.add_output("y", (1, EVEC), "float32")
 
 
-def _reduce_mrow(op):
-    """多行归约内核：(M_TILE, VEC) 按 axis=1 归约为 (M_TILE, 1)，一次处理 1024 行。"""
+def _reduce_mrow(op, m=M_TILE):
+    """多行归约内核：(m, VEC) 按 axis=1 归约为 (m, 1)，一次处理 m 行。"""
     def build(gb):
-        gb.add_input("x", (M_TILE, VEC), "float32")
-        gb.set_shape("y", (M_TILE, 1), "float32")
+        gb.add_input("x", (m, VEC), "float32")
+        gb.set_shape("y", (m, 1), "float32")
         gb.add_op(op, ["x"], ["y"], axes=[1], keepdims=1)
-        gb.add_output("y", (M_TILE, 1), "float32")
+        gb.add_output("y", (m, 1), "float32")
     return build
 
 
@@ -279,7 +279,41 @@ KERNELS = {
 }
 
 
-# 逐元素一元/二元内核统一用 EVEC=1024 宽（_unary/_binary 构造器），
+# Z3-3：多 M/K/N tile 档位（小空间尺寸用小 M 内核、大矩阵用大 K/N 内核）。
+# 全部为无 ReLU 版（线性后接 ReLU 时由运行时在输出上补一次宽向量 relu）；
+# m1024 k256 历史档仍保留其 _relu 融合版。
+_EXTRA_LINEAR_TILES = [
+    # (M, K, N)
+    (64, 256, 64), (64, 256, 128), (64, 256, 256),
+    (64, 512, 64), (64, 512, 128), (64, 512, 256),
+    (64, 1024, 128), (64, 1024, 256),
+    (256, 256, 64), (256, 256, 128), (256, 256, 256),
+    (256, 512, 64), (256, 512, 128), (256, 512, 256),
+    (256, 1024, 128), (256, 1024, 256),
+    (1024, 512, 64), (1024, 512, 128), (1024, 512, 256),
+    (2048, 256, 64), (2048, 256, 128),
+    (2048, 512, 64), (2048, 512, 128),
+]
+for _m, _kt, _nt in _EXTRA_LINEAR_TILES:
+    _base_kind = (f"linear_mtile_k{_kt}_n{_nt}" if _m == M_TILE
+                  else f"linear_mtile_m{_m}_k{_kt}_n{_nt}")
+    _shapes = ({"x": [_m, _kt], "w": [_kt, _nt], "b": [_m, _nt]}, {"y": [_m, _nt]})
+    _key_base = f"linear_mtile_f32_m{_m}_k{_kt}_n{_nt}"
+    KERNELS[_key_base] = (_base_kind, _linear_tile(_m, _kt, _nt, relu=False), *_shapes)
+    KERNELS[_key_base + "_relu"] = (
+        _base_kind + "_relu", _linear_tile(_m, _kt, _nt, relu=True), *_shapes)
+
+# Z3-3：更宽的多行归约内核（M=4096/16384）：大池化一次归约上万行，减少命令数。
+for _rm in (4096, 16384):
+    for _opname, _opcls in (("sum", "ReduceSum"), ("max", "ReduceMax"),
+                            ("min", "ReduceMin"), ("prod", "ReduceProd")):
+        _rkind = f"reduce_{_opname}_mrow_m{_rm}"
+        KERNELS[f"reduce_{_opname}_m{_rm}_f32"] = (
+            _rkind, _reduce_mrow(_opcls, _rm),
+            {"x": [_rm, VEC]}, {"y": [_rm, 1]},
+        )
+
+# 逐元素一元/二元内核统一用 EVEC=16384 宽（_unary/_binary 构造器），
 # 其余归约/归一化/线性仍按各自固定 tile。
 _NON_ELEM_KINDS = {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_mtile_k256_n64",
                    "linear_mtile_k256_n128_relu", "linear_mtile_k256_n64_relu", "add_relu",
@@ -287,7 +321,7 @@ _NON_ELEM_KINDS = {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_m
                    "reduce_sum", "reduce_max", "reduce_min", "reduce_prod",
                    "reduce_sum_mrow", "reduce_max_mrow", "reduce_min_mrow", "reduce_prod_mrow"}
 for _key, (_kind, _fn, _ins, _outs) in list(KERNELS.items()):
-    if _kind in _NON_ELEM_KINDS:
+    if _kind in _NON_ELEM_KINDS or _kind.startswith("linear") or "_mrow" in _kind:
         continue
     _new_ins = {n: ([1, EVEC] if s == [1, VEC] else s) for n, s in _ins.items()}
     _new_outs = {n: ([1, EVEC] if s == [1, VEC] else s) for n, s in _outs.items()}

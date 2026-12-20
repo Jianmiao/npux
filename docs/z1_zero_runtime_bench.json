@@ -2,44 +2,45 @@
   "stage": "Z1",
   "title": "全新未见拓扑首次零编译实机验收",
   "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
-  "time": "2026-12-20 22:29:31",
+  "time": "2026-12-20 23:18:30",
   "vcl_loaded": false,
   "compiler_backend_loaded": false,
   "compile_calls": 0,
   "topo_a": {
     "desc": "40→96→40(SiLU+residual)→32→64(ReLU)",
-    "first_run_s": 0.0557,
-    "second_run_s": 0.0038,
-    "graphs_loaded_after_first": 4,
-    "kernel_calls_after_first": 12,
-    "cos": 0.9999998506934838,
-    "maxabs": 0.0010586977005004883,
-    "weight_swap_s": 0.0042,
-    "weight_swap_cos": 0.9999996795230722,
-    "weight_swap_graphs_loaded": 4
+    "first_run_s": 0.0643,
+    "second_run_s": 0.005,
+    "graphs_loaded_after_first": 5,
+    "kernel_calls_after_first": 10,
+    "cos": 0.9999998478084385,
+    "maxabs": 0.0016269683837890625,
+    "weight_swap_s": 0.0043,
+    "weight_swap_cos": 0.9999997154521626,
+    "weight_swap_graphs_loaded": 5
   },
   "topo_b": {
     "desc": "48→80→48(Sigmoid*x)→64→LayerNorm→Softmax",
-    "first_run_s": 0.0135,
-    "cos": 0.9999995193798976,
+    "first_run_s": 0.0164,
+    "cos": 0.9999995780517025,
     "maxabs": 9.416788816452026e-05,
-    "prob_sum": 0.9998750686645508
+    "prob_sum": 0.9998359680175781
   },
   "totals": {
     "compile_calls": 0,
-    "graphs_loaded": 8,
-    "kernel_calls": 48,
+    "graphs_loaded": 9,
+    "kernel_calls": 40,
     "per_kind": {
-      "linear": 23,
+      "linear_mtile_m64_k256_n128": 4,
       "add": 15,
       "silu": 3,
+      "linear_mtile_m64_k256_n64": 11,
       "add_relu": 3,
       "sigmoid": 1,
       "mul": 1,
       "layernorm": 1,
       "softmax": 1
     },
-    "load_seconds": 0.07084530001156963,
+    "load_seconds": 0.0743296000000555,
     "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels"
   }
 }

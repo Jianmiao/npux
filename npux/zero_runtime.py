@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -148,6 +149,47 @@ class ZeroCompileRuntime:
                 self._by_kind[kind] = (key, rec)
         self._runtime = runtime
         self._graphs = {}
+        # Z3-3：从 manifest 收集所有多行 linear tile 档位（M/K/N 与单次耗时估计）。
+        # 运行期按 ceil(M/mt)*ceil(K/kt)*ceil(N/nt)*cost 选预计总耗时最低的档位。
+        self._linear_opts = []
+        for kind, (_key, rec) in self._by_kind.items():
+            if not kind.startswith("linear_mtile") or kind.endswith("_relu"):
+                continue
+            ins = rec.get("inputs") or {}
+            xs, ws = ins.get("x"), ins.get("w")
+            if not (isinstance(xs, (list, tuple)) and len(xs) == 2
+                    and isinstance(ws, (list, tuple)) and len(ws) == 2):
+                continue
+            km, kk = int(xs[0]), int(xs[1])
+            wk, kn = int(ws[0]), int(ws[1])
+            if kk != wk or km <= 0 or kk <= 0 or kn <= 0:
+                continue
+            relu_kind = None
+            rk = kind + "_relu"
+            rrec = self._by_kind.get(rk)
+            if rrec is not None:
+                rx = (rrec[1].get("inputs") or {}).get("x")
+                if isinstance(rx, (list, tuple)) and len(rx) == 2 and int(rx[0]) == km and int(rx[1]) == kk:
+                    relu_kind = rk
+            self._linear_opts.append(
+                (kind, km, kk, kn, _linear_kernel_cost_ms(km, kk, kn), relu_kind))
+        # Z3-3：收集多行归约档位（reduce_{sum,max,min,prod}_mrow[_mM]），按行数选最省档位。
+        self._mrow_opts = {}
+        for kind, (_key, rec) in self._by_kind.items():
+            parts = kind.split("_")
+            if len(parts) < 3 or parts[0] != "reduce" or not kind.startswith("reduce_"):
+                continue
+            if "mrow" not in parts:
+                continue
+            mode = parts[1]
+            if mode not in ("sum", "max", "min", "prod"):
+                continue
+            xs = (rec.get("inputs") or {}).get("x")
+            if not (isinstance(xs, (list, tuple)) and len(xs) == 2 and int(xs[1]) == self.vec):
+                continue
+            km = int(xs[0])
+            self._mrow_opts.setdefault(mode, []).append(
+                (km, kind, _mrow_kernel_cost_ms(km)))
         self._stats = {
             "compile_calls": 0,
             "graphs_loaded": 0,
@@ -317,23 +359,24 @@ class ZeroCompileRuntime:
                     f"linear bias 形状不支持：bias {bb.shape}, x {x.shape}, out N={n}")
         out = np.empty((m_rows, n), np.float32)
         kt, nt = self.kt, self.nt
+        # 选择预计总耗时（tile 调用数 × 单次耗时）最低的档位；
+        # m_rows 很小时也允许走小 M 档位（如 m64 k1024 n256），避免 1024 行空算。
+        best = None
+        k_eff = max(k, 1)
+        for (kind, km, kk, kn, cost, rk) in getattr(self, "_linear_opts", ()):
+            tiles = ((m_rows + km - 1) // km) * ((k_eff + kk - 1) // kk) * ((n + kn - 1) // kn)
+            est = tiles * cost
+            if best is None or est < best[0]:
+                best = (est, kind, km, kk, kn, rk)
+        use_kernel = None
+        relu_kernel = None
+        if best is not None:
+            _est, use_kernel, mt, kt, nt, relu_kernel = best
         mt_kernel = "linear_mtile" if "linear_mtile" in self._by_kind else None
-        if mt_kernel is not None and m_rows >= 4:
-            # 多行 tile：把 m_rows 行按 self.mt 行一块送入内核，bias/部分和
-            # 仍作为 (mt, nt) 运行期端口输入；权重始终在端口上，不编进 blob。
-            # 大 K/N 时优先使用 256 宽 K tile 的预编译内核，减少调用次数。
-            use_kernel = mt_kernel
-            if k >= 128 and n >= 128 and "linear_mtile_k256_n128" in self._by_kind:
-                use_kernel, kt, nt = "linear_mtile_k256_n128", 256, 128
-            elif k >= 128 and "linear_mtile_k256_n64" in self._by_kind:
-                use_kernel, kt, nt = "linear_mtile_k256_n64", 256, 64
-            mt = max(1, self.mt)
-            base_kernel = use_kernel
-            relu_kernel = None
-            if relu:
-                rk = base_kernel + "_relu"
-                if rk in self._by_kind:
-                    relu_kernel = rk
+        if use_kernel is not None and (m_rows >= 4 or mt <= 256):
+            mt = max(1, mt)
+            kt = max(1, kt)
+            nt = max(1, nt)
             for r0 in range(0, m_rows, mt):
                 rows = min(mt, m_rows - r0)
                 for n0 in range(0, n, nt):
@@ -341,19 +384,43 @@ class ZeroCompileRuntime:
                     acc = np.zeros((mt, nt), np.float32)
                     if bias_rows is not None:
                         acc[:rows, :nw] = bias_rows[r0:r0 + rows, n0:n0 + nw]
-                    for k0 in range(0, max(k, 1), kt):
-                        kk = min(kt, max(k - k0, 0))
+                    for k0 in range(0, k_eff, kt):
+                        kk_cur = min(kt, max(k - k0, 0))
                         xt = np.zeros((mt, kt), np.float32)
                         wt = np.zeros((kt, nt), np.float32)
-                        if kk > 0:
-                            xt[:rows, :kk] = x2[r0:r0 + rows, k0:k0 + kk]
-                            wt[:kk, :nw] = w[k0:k0 + kk, n0:n0 + nw]
+                        if kk_cur > 0:
+                            xt[:rows, :kk_cur] = x2[r0:r0 + rows, k0:k0 + kk_cur]
+                            wt[:kk_cur, :nw] = w[k0:k0 + kk_cur, n0:n0 + nw]
                         # ReLU 只在最后一个 K tile（完整部分和）上融合，避免跨 K 分块被提前截断。
-                        cur_kernel = relu_kernel if (relu_kernel and k0 + kt >= max(k, 1)) else base_kernel
+                        cur_kernel = (relu_kernel if (relu and relu_kernel and k0 + kt >= k_eff)
+                                      else use_kernel)
                         acc = self._call(cur_kernel, x=xt, w=wt, b=acc)
                     out[r0:r0 + rows, n0:n0 + nw] = acc[:rows, :nw]
             res = out.reshape(lead + (n,))
             if relu and relu_kernel is None:
+                res = self._unary("relu", res)
+            return res
+        # 回退：旧 manifest 无多行档位，或 m_rows<4 且只有大 M 档位时走单行 linear
+        if mt_kernel is not None and m_rows >= 4:
+            mt = max(1, self.mt)
+            for r0 in range(0, m_rows, mt):
+                rows = min(mt, m_rows - r0)
+                for n0 in range(0, n, nt):
+                    nw = min(nt, n - n0)
+                    acc = np.zeros((mt, nt), np.float32)
+                    if bias_rows is not None:
+                        acc[:rows, :nw] = bias_rows[r0:r0 + rows, n0:n0 + nw]
+                    for k0 in range(0, k_eff, kt):
+                        kk_cur = min(kt, max(k - k0, 0))
+                        xt = np.zeros((mt, kt), np.float32)
+                        wt = np.zeros((kt, nt), np.float32)
+                        if kk_cur > 0:
+                            xt[:rows, :kk_cur] = x2[r0:r0 + rows, k0:k0 + kk_cur]
+                            wt[:kk_cur, :nw] = w[k0:k0 + kk_cur, n0:n0 + nw]
+                        acc = self._call(mt_kernel, x=xt, w=wt, b=acc)
+                    out[r0:r0 + rows, n0:n0 + nw] = acc[:rows, :nw]
+            res = out.reshape(lead + (n,))
+            if relu:
                 res = self._unary("relu", res)
             return res
         for row in range(m_rows):
@@ -607,30 +674,45 @@ class ZeroCompileRuntime:
                 f"归约宽度为 0 暂不支持：shape={x.shape}, axes={axes}")
         rows = np.ascontiguousarray(work).reshape(-1, width)
         R = rows.shape[0]
-        # 多行归约内核：一次处理 up to self.mt 行 × VEC 宽（要求 width<=VEC），
-        # 调用次数远少于逐行 reduce 或沿宽度折叠（池化/GlobalPool 收益最大）。
+        # 多行归约内核（M=1024/4096/16384）：一次处理 M 行 × VEC 宽（要求
+        # width<=VEC），按“调用数 × 单次耗时”与宽向量折叠/逐行归约比较取最省。
         if 1 < width <= self.vec and mode in ("sum", "max", "min", "prod"):
-            mk = f"reduce_{mode}_mrow"
-            if mk in self._by_kind:
-                M = max(1, self.mt)
-                mrow_calls = (R + M - 1) // M
-                fold_calls_est = (width - 1) * ((R + self.elem_vec - 1) // self.elem_vec)
-                reduce_calls_est = R * ((width + self.vec - 1) // self.vec)
-                if mrow_calls < fold_calls_est and mrow_calls < reduce_calls_est:
-                    fill = {"sum": 0.0, "prod": 1.0,
-                            "max": -np.inf, "min": np.inf}[mode]
-                    flat = np.empty(R, np.float32)
-                    for r0 in range(0, R, M):
-                        rr = min(M, R - r0)
-                        bx = np.full((M, self.vec), fill, np.float32)
-                        bx[:rr, :width] = rows[r0:r0 + rr, :width]
-                        part = self._call(mk, x=bx)
-                        flat[r0:r0 + rr] = np.asarray(part, np.float32).reshape(M)[:rr]
-                    res = flat.reshape(kept_shape)
-                    if keepdims:
-                        kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
-                        res = res.reshape(kshape)
-                    return res
+            opts = getattr(self, "_mrow_opts", {}).get(mode) or []
+            fold_calls_est = (width - 1) * ((R + self.elem_vec - 1) // self.elem_vec)
+            reduce_calls_est = R * ((width + self.vec - 1) // self.vec)
+            best_mrow = None
+            for (km, mk, cost) in opts:
+                calls = (R + km - 1) // km
+                est = calls * cost
+                if best_mrow is None or est < best_mrow[0]:
+                    best_mrow = (est, km, mk, calls)
+            if (best_mrow is not None
+                    and best_mrow[0] < fold_calls_est * 0.59
+                    and best_mrow[0] < reduce_calls_est * 0.50):
+                _est, M, mk, _calls = best_mrow
+                fill = {"sum": 0.0, "prod": 1.0,
+                        "max": -np.inf, "min": np.inf}[mode]
+                # 复用按 (M, mode, width) 对齐的填充缓冲：未使用的列永久为 fill，
+                # 每次只覆盖有效列，省去反复 np.full(4MB) 的写入开销。
+                sc = getattr(self, "_mrow_scratch", None)
+                if sc is None:
+                    self._mrow_scratch = sc = {}
+                skey = (M, mode, int(width), self.vec)
+                bx = sc.get(skey)
+                if bx is None:
+                    bx = np.full((M, self.vec), fill, np.float32)
+                    sc[skey] = bx
+                flat = np.empty(R, np.float32)
+                for r0 in range(0, R, M):
+                    rr = min(M, R - r0)
+                    bx[:rr, :width] = rows[r0:r0 + rr, :width]
+                    part = self._call(mk, x=bx)
+                    flat[r0:r0 + rr] = np.asarray(part, np.float32).reshape(M)[:rr]
+                res = flat.reshape(kept_shape)
+                if keepdims:
+                    kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
+                    res = res.reshape(kshape)
+                return res
         # 选择调用次数更少的归约策略：逐行 reduce kernel，或沿宽度用逐元素
         # add/max/min/mul 宽向量内核折叠（大 R 小 width 时快几十倍）。
         reduce_calls = R * ((width + self.vec - 1) // self.vec)
@@ -923,7 +1005,8 @@ class ZeroCompileRuntime:
         return np.pad(y, tuple(zip(pos_beg, pos_end)), mode="constant",
                       constant_values=val)
 
-    def _conv2d(self, args: list, attrs: dict, relu: bool = False) -> np.ndarray:
+    def _conv2d(self, args: list, attrs: dict, relu: bool = False,
+                pretransposed: np.ndarray | None = None) -> np.ndarray:
         """Conv2D（NCHW × OIHW）：host 侧 im2col，矩阵乘走预编译 linear kernel。"""
         if len(args) < 2:
             raise UnsupportedOpError("Conv 需要 x/weight 两个输入")
@@ -988,19 +1071,19 @@ class ZeroCompileRuntime:
         out = np.empty((N, O, out_h, out_w), np.float32)
         for g in range(group):
             xg = xc[:, g * cin_g:(g + 1) * cin_g, :, :]
-            # cols[n, cin, kh, kw, oh, ow]，按 (n,oh,ow,cin,kh,kw) 展平成 M×K
-            cols = np.empty((N, cin_g, kH, kW, out_h, out_w), np.float32)
-            for i in range(kH):
-                hs = i * dh
-                for j in range(kW):
-                    ws = j * dw
-                    cols[:, :, i, j, :, :] = xg[
-                        :, :, hs:hs + out_h * sh:sh, ws:ws + out_w * sw:sw
-                    ]
-            patches = cols.transpose(0, 4, 5, 1, 2, 3).reshape(
-                N * out_h * out_w, cin_g * kH * kW)
-            wg = w[g * cout_g:(g + 1) * cout_g].reshape(
-                cout_g, cin_g * kH * kW).T
+            # 单次拷贝 im2col：sliding_window_view 不复制，transpose+reshape
+            # 直接写出连续的 (N*out_h*out_w, cin*kH*kW) patches。
+            swv = np.lib.stride_tricks.sliding_window_view(
+                xg, (eff_h, eff_w), axis=(2, 3))
+            sel = swv[:, :, 0:out_h * sh:sh, 0:out_w * sw:sw, ::dh, ::dw]
+            patches = np.ascontiguousarray(
+                sel.transpose(0, 2, 3, 1, 4, 5)
+            ).reshape(N * out_h * out_w, cin_g * kH * kW)
+            if group == 1 and pretransposed is not None:
+                wg = pretransposed
+            else:
+                wg = w[g * cout_g:(g + 1) * cout_g].reshape(
+                    cout_g, cin_g * kH * kW).T
             bg = None if bias is None else bias[g * cout_g:(g + 1) * cout_g]
             res = self._linear(patches, wg, bg, relu=relu)
             out[:, g * cout_g:(g + 1) * cout_g] = res.reshape(
@@ -1016,6 +1099,40 @@ class ZeroCompileRuntime:
         if len(conv_args) < 2 or len(bn_args) < 4:
             raise UnsupportedOpError(
                 f"Conv+BN 折叠参数不足：conv_args={len(conv_args)}, bn_args={len(bn_args)}")
+        eps = float(bn_attrs.get("epsilon", bn_attrs.get("eps", 1e-5)))
+        group = int(conv_attrs.get("group", 1) or 1)
+        # 权重集按“原数组对象身份 + 数据指针 + shape/strides/dtype + eps/group”缓存
+        # 折叠结果：热切换绑定新权重数组即缓存失效重算（仍零编译），同一权重多次推理
+        # 不再重复做 BN 折叠与转置。弱引用保证旧权重释放后缓存条目随之失效。
+        raw_src = [conv_args[1],
+                   conv_args[2] if len(conv_args) >= 3 else None,
+                   bn_args[0], bn_args[1], bn_args[2], bn_args[3]]
+        cacheable = isinstance(conv_args[1], np.ndarray) and all(
+            t is None or isinstance(t, np.ndarray) for t in raw_src)
+        cache = getattr(self, "_fold_cache", None)
+        if cache is None:
+            self._fold_cache = cache = {}
+        cache_key = None
+        if cacheable:
+            sig = []
+            refs = []
+            for t in raw_src:
+                if t is None:
+                    sig.append(None)
+                    continue
+                data_ptr = int(t.__array_interface__["data"][0]) if t.ndim else 0
+                sig.append((id(t), data_ptr, t.shape, t.strides, t.dtype.str))
+                refs.append(weakref.ref(t))
+            cache_key = (tuple(sig), int(group), eps)
+            ent = cache.get(cache_key)
+            if ent is not None:
+                if all(r() is not None for r in ent[0]):
+                    w_arg_c, pre_c, b_c = ent[1], ent[2], ent[3]
+                    w_arg_use = _f32(conv_args[1]) if w_arg_c is None else w_arg_c
+                    return self._conv2d(
+                        [conv_args[0], w_arg_use, b_c], conv_attrs, relu=relu,
+                        pretransposed=pre_c)
+                cache.pop(cache_key, None)
         w = _f32(conv_args[1])
         if w.ndim != 4:
             raise UnsupportedOpError(f"Conv+BN 折叠要求 4D 权重，得到 {w.shape}")
@@ -1024,11 +1141,24 @@ class ZeroCompileRuntime:
         bias_bn = _channel_param(bn_args[1], out_ch, 4)
         mean = _channel_param(bn_args[2], out_ch, 4)
         var = _channel_param(bn_args[3], out_ch, 4)
-        eps = float(bn_attrs.get("epsilon", bn_attrs.get("eps", 1e-5)))
         s64 = scale.astype(np.float64)
         inv64 = s64 / np.sqrt(var.astype(np.float64) + eps)
         inv32 = inv64.reshape(-1).astype(np.float32)
-        w_folded = np.ascontiguousarray(w * inv32.reshape(out_ch, 1, 1, 1), dtype=np.float32)
+        pretransposed = None
+        w_arg_cached = None
+        if group == 1:
+            # 直接把 BN 缩放与 OIHW→(cin*kH*kW, out_ch) 转置融合成一次写入，
+            # 免去 _linear 内部对非连续 wg 的 ascontiguousarray 拷贝。
+            out_ch, cin_ch, kh, kw = w.shape
+            w_kn = np.empty((cin_ch * kh * kw, out_ch), np.float32)
+            np.multiply(w.reshape(out_ch, -1).T,
+                        inv32.reshape(1, out_ch), out=w_kn)
+            pretransposed = w_kn
+            w_arg = w
+        else:
+            w_arg = np.ascontiguousarray(
+                w * inv32.reshape(out_ch, 1, 1, 1), dtype=np.float32)
+            w_arg_cached = w_arg
         shift = (bias_bn.astype(np.float64) - mean.astype(np.float64) * inv64).reshape(-1)
         shift32 = shift.astype(np.float32)
         conv_bias = conv_args[2] if len(conv_args) >= 3 and conv_args[2] is not None else None
@@ -1041,7 +1171,18 @@ class ZeroCompileRuntime:
             elif cb.shape != (out_ch,):
                 raise UnsupportedOpError(f"Conv bias 形状应为 [{out_ch}]，得到 {cb.shape}")
             b_folded = (cb.astype(np.float64) * inv64.reshape(-1) + shift).astype(np.float32)
-        return self._conv2d([conv_args[0], w_folded, b_folded], conv_attrs, relu=relu)
+        if cache_key is not None:
+            if len(cache) >= 64:
+                cache.pop(next(iter(cache)))
+            cache[cache_key] = (tuple(refs), w_arg_cached, pretransposed, b_folded)
+        return self._conv2d([conv_args[0], w_arg, b_folded], conv_attrs, relu=relu,
+                            pretransposed=pretransposed)
+
+    def clear_weight_cache(self) -> None:
+        """清空按权重数组身份缓存的折叠权重（权重被原地修改后可调用以强制重算）。"""
+        cache = getattr(self, "_fold_cache", None)
+        if cache:
+            cache.clear()
 
     def _pool2d(self, args: list, attrs: dict, mode: str) -> np.ndarray:
         """2D 池化（NCHW）：host 展开窗口，归约/除法走预编译 NPU kernel。"""
@@ -1964,6 +2105,41 @@ def _resize_coords(out_n: int, in_n: int, coord: str, nearest_mode: str,
     if nearest_mode == "round_prefer_ceil":
         return np.floor(src + 0.5).astype(np.int64)
     raise UnsupportedOpError(f"Resize nearest_mode={nearest_mode} 暂不支持")
+
+
+# 实测单次调用耗时（ms，3720）用于 linear tile 档位选择；未列出的形状用经验公式。
+_LINEAR_TILE_COST_MS = {
+    (1024, 64, 64): 0.75,
+    (1024, 256, 64): 0.88, (1024, 256, 128): 1.00,
+    (1024, 512, 64): 1.03, (1024, 512, 128): 1.24, (1024, 512, 256): 1.90,
+    (2048, 256, 64): 1.06, (2048, 256, 128): 1.66,
+    (2048, 512, 64): 1.60, (2048, 512, 128): 2.22,
+}
+for _mt3 in (64, 256):
+    for (_kt3, _nt3, _c3) in (
+        (256, 64, 0.60 if _mt3 == 64 else 0.70),
+        (256, 128, 0.64 if _mt3 == 64 else 0.72),
+        (256, 256, 0.73 if _mt3 == 64 else 0.80),
+        (512, 64, 0.68 if _mt3 == 64 else 0.70),
+        (512, 128, 0.73 if _mt3 == 64 else 0.79),
+        (512, 256, 0.85 if _mt3 == 64 else 0.93),
+        (1024, 128, 0.87 if _mt3 == 64 else 0.97),
+        (1024, 256, 1.01 if _mt3 == 64 else 1.26),
+    ):
+        _LINEAR_TILE_COST_MS[(_mt3, _kt3, _nt3)] = _c3
+
+
+def _linear_kernel_cost_ms(m: int, k: int, n: int) -> float:
+    c = _LINEAR_TILE_COST_MS.get((int(m), int(k), int(n)))
+    if c is not None:
+        return float(c)
+    # 经验公式：命令固定开销 ~0.55ms + 与计算量平方根相关的计算耗时
+    return 0.55 + 0.08 * ((int(m) * int(k) * int(n)) / 1e6) ** 0.5
+
+
+def _mrow_kernel_cost_ms(m: int) -> float:
+    # 实测单次调用耗时（ms，3720）
+    return {1024: 0.60, 4096: 1.10, 16384: 1.56}.get(int(m), 0.6 + 0.00006 * int(m))
 
 
 def _f32(x) -> np.ndarray:
