@@ -17,6 +17,8 @@ import os
 import sys
 import time
 
+import numpy as np
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
@@ -77,6 +79,60 @@ def _linear_tile(m, kt, nt, relu=False):
 def _linear_mtile_kn(kt, nt):
     """更大 K/N tile 的多行 linear 内核（历史 M_TILE=1024 档）。"""
     return _linear_tile(M_TILE, kt, nt, relu=False)
+
+
+def _gelu_tanh_kernel(gb):
+    """融合 GELU tanh 近似：y = 0.5*x*(1+tanh(sqrt(2/pi)*(x+0.044715*x^3)))。"""
+    gb.add_weight("c_three", np.array([3.0], np.float32)); c_three = "c_three"
+    gb.add_weight("c_c3", np.array([0.044715], np.float32)); c_c3 = "c_c3"
+    gb.add_weight("c_sqrt_2_over_pi", np.array([0.7978845608028654], np.float32)); c_sqrt_2_over_pi = "c_sqrt_2_over_pi"
+    gb.add_weight("c_one", np.array([1.0], np.float32)); c_one = "c_one"
+    gb.add_weight("c_half", np.array([0.5], np.float32)); c_half = "c_half"
+    gb.set_shape("x3", (1, EVEC), "float32")
+    gb.add_op("Pow", ["x", c_three], ["x3"])
+    gb.set_shape("t1", (1, EVEC), "float32")
+    gb.add_op("Mul", ["x3", c_c3], ["t1"])
+    gb.set_shape("t2", (1, EVEC), "float32")
+    gb.add_op("Add", ["x", "t1"], ["t2"])
+    gb.set_shape("t3", (1, EVEC), "float32")
+    gb.add_op("Mul", ["t2", c_sqrt_2_over_pi], ["t3"])
+    gb.set_shape("t4", (1, EVEC), "float32")
+    gb.add_op("Tanh", ["t3"], ["t4"])
+    gb.set_shape("t5", (1, EVEC), "float32")
+    gb.add_op("Add", ["t4", c_one], ["t5"])
+    gb.set_shape("t6", (1, EVEC), "float32")
+    gb.add_op("Mul", ["x", "t5"], ["t6"])
+    gb.set_shape("y", (1, EVEC), "float32")
+    gb.add_op("Mul", ["t6", c_half], ["y"])
+    gb.add_output("y", (1, EVEC), "float32")
+
+
+def _geglu_tanh_kernel(gb):
+    """融合 GEGLU tanh：y = val * gelu_tanh(gate)。"""
+    gb.add_weight("c_three", np.array([3.0], np.float32)); c_three = "c_three"
+    gb.add_weight("c_c3", np.array([0.044715], np.float32)); c_c3 = "c_c3"
+    gb.add_weight("c_sqrt_2_over_pi", np.array([0.7978845608028654], np.float32)); c_sqrt_2_over_pi = "c_sqrt_2_over_pi"
+    gb.add_weight("c_one", np.array([1.0], np.float32)); c_one = "c_one"
+    gb.add_weight("c_half", np.array([0.5], np.float32)); c_half = "c_half"
+    gb.set_shape("x3", (1, EVEC), "float32")
+    gb.add_op("Pow", ["gate", c_three], ["x3"])
+    gb.set_shape("t1", (1, EVEC), "float32")
+    gb.add_op("Mul", ["x3", c_c3], ["t1"])
+    gb.set_shape("t2", (1, EVEC), "float32")
+    gb.add_op("Add", ["gate", "t1"], ["t2"])
+    gb.set_shape("t3", (1, EVEC), "float32")
+    gb.add_op("Mul", ["t2", c_sqrt_2_over_pi], ["t3"])
+    gb.set_shape("t4", (1, EVEC), "float32")
+    gb.add_op("Tanh", ["t3"], ["t4"])
+    gb.set_shape("t5", (1, EVEC), "float32")
+    gb.add_op("Add", ["t4", c_one], ["t5"])
+    gb.set_shape("t6", (1, EVEC), "float32")
+    gb.add_op("Mul", ["gate", "t5"], ["t6"])
+    gb.set_shape("t7", (1, EVEC), "float32")
+    gb.add_op("Mul", ["t6", c_half], ["t7"])
+    gb.set_shape("y", (1, EVEC), "float32")
+    gb.add_op("Mul", ["val", "t7"], ["y"])
+    gb.add_output("y", (1, EVEC), "float32")
 
 
 def _affine_relu(gb):
@@ -239,6 +295,9 @@ KERNELS = {
     "div_f32_vec64": ("div", _binary("Div"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "relu_f32_vec64": ("relu", _unary("Relu"), {"x": [1, VEC]}, {"y": [1, VEC]}),
     "silu_f32_vec64": ("silu", _unary("Silu"), {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "gelu_tanh_f32_vec64": ("gelu_tanh", _gelu_tanh_kernel, {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "geglu_tanh_f32_vec64": ("geglu_tanh", _geglu_tanh_kernel,
+                             {"val": [1, VEC], "gate": [1, VEC]}, {"y": [1, VEC]}),
     "sigmoid_f32_vec64": ("sigmoid", _unary("Sigmoid"), {"x": [1, VEC]}, {"y": [1, VEC]}),
     "tanh_f32_vec64": ("tanh", _unary("Tanh"), {"x": [1, VEC]}, {"y": [1, VEC]}),
     "exp_f32_vec64": ("exp", _unary("Exp"), {"x": [1, VEC]}, {"y": [1, VEC]}),

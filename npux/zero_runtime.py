@@ -306,6 +306,25 @@ class ZeroCompileRuntime:
             out[i:i + m] = y.reshape(-1)[:m]
         return out.reshape(shape)
 
+    def _geglu_tanh(self, val: np.ndarray, gate: np.ndarray) -> np.ndarray:
+        """EVEC 宽融合 GEGLU tanh：val * gelu_tanh(gate)。"""
+        val, gate = np.broadcast_arrays(_f32(val), _f32(gate))
+        shape = val.shape
+        fv = np.ascontiguousarray(val).reshape(-1)
+        fg = np.ascontiguousarray(gate).reshape(-1)
+        n = fv.size
+        vec = self.elem_vec
+        out = np.empty(n, np.float32)
+        bv = self._scratch_buf("geglu_val", (1, vec))
+        bg = self._scratch_buf("geglu_gate", (1, vec))
+        for i in range(0, n, vec):
+            m = min(vec, n - i)
+            bv[0, :m] = fv[i:i + m]
+            bg[0, :m] = fg[i:i + m]
+            y = self._call("geglu_tanh", val=bv, gate=bg)
+            out[i:i + m] = y.reshape(-1)[:m]
+        return out.reshape(shape)
+
     def _binary(self, kind: str, a: np.ndarray, b: np.ndarray) -> np.ndarray:
         a, b = np.broadcast_arrays(_f32(a), _f32(b))
         shape = a.shape
@@ -1964,12 +1983,19 @@ class ZeroCompileRuntime:
         fuse_plan = {}
         conv_fold_plan = {}
         add_relu_plan = {}
+        act_plan = {}
         skip_idx = set()
         if len(ops) >= 2:
             consumers = {}
-            for op in ops:
+            consumers_ops = {}
+            for _i, op in enumerate(ops):
                 for name in op.inputs:
                     consumers[name] = consumers.get(name, 0) + 1
+                    consumers_ops.setdefault(name, []).append(_i)
+            producer_idx = {}
+            for _i, op in enumerate(ops):
+                for _oname in op.outputs:
+                    producer_idx[_oname] = _i
             out_names = {t.name for t in graph.outputs}
             # 1) Conv -> BN [-> Relu]
             for i in range(len(ops) - 2):
@@ -2024,8 +2050,124 @@ class ZeroCompileRuntime:
                             and list(nxt.inputs) == [add.outputs[0]]):
                         add_relu_plan[i] = nxt.outputs[0]
                         skip_idx.add(i + 1)
+            # 4) 激活融合：SiLU(Sigmoid+Mul)、GELU tanh 8 算子链 -> gelu_tanh、
+            #    GELU 输出再接 Mul -> geglu_tanh（均为单消费者静态窥孔，未命中则原样执行）。
+            def _scalar_eq(name, target, tol=1e-4):
+                if name not in vals:
+                    return False
+                arr = np.asarray(vals[name])
+                return arr.size == 1 and abs(float(arr.reshape(-1)[0]) - target) <= tol
+
+            def _is_mul_of(op, a, b):
+                return (getattr(op, "type", None) == "Mul"
+                        and len(op.inputs) == 2 and len(op.outputs) == 1
+                        and ((op.inputs[0] == a and op.inputs[1] == b)
+                             or (op.inputs[0] == b and op.inputs[1] == a)))
+
+            def _match_activation(i):
+                nops = len(ops)
+                if i in skip_idx:
+                    return None
+                if i + 1 < nops and "silu" in self._by_kind:
+                    o0, o1 = ops[i], ops[i + 1]
+                    if (getattr(o0, "type", None) == "Sigmoid" and len(o0.inputs) == 1
+                            and len(o0.outputs) == 1):
+                        x, sig = o0.inputs[0], o0.outputs[0]
+                        if (sig not in out_names
+                                and consumers_ops.get(sig) == [i + 1]
+                                and _is_mul_of(o1, x, sig)
+                                and x != sig
+                                and (i + 1) not in skip_idx):
+                            return ("silu", x, None, o1.outputs[0]), {i + 1}
+                if i + 7 >= nops or "gelu_tanh" not in self._by_kind:
+                    return None
+                chain = ops[i:i + 8]
+                if [getattr(o, "type", None) for o in chain] != [
+                        "Pow", "Mul", "Add", "Mul", "Tanh", "Add", "Mul", "Mul"]:
+                    return None
+                if any(len(o.outputs) != 1 for o in chain):
+                    return None
+                o0, o1, o2, o3, o4, o5, o6, o7 = chain
+                if len(o0.inputs) != 2:
+                    return None
+                x, exp_c = o0.inputs
+                if not (_scalar_eq(exp_c, 3.0) or _scalar_eq(x, 3.0)):
+                    return None
+                if not _scalar_eq(exp_c, 3.0):
+                    x, exp_c = exp_c, x
+                p3 = o0.outputs[0]
+                t1, t2, t3 = o1.outputs[0], o2.outputs[0], o3.outputs[0]
+                t4, t5, t6, gout = o4.outputs[0], o5.outputs[0], o6.outputs[0], o7.outputs[0]
+                if not (len(o1.inputs) == 2 and p3 in o1.inputs):
+                    return None
+                c3 = o1.inputs[0] if o1.inputs[1] == p3 else o1.inputs[1]
+                if not _scalar_eq(c3, 0.044715, 1e-6):
+                    return None
+                if len(o2.inputs) != 2 or set(o2.inputs) != {x, t1}:
+                    return None
+                if len(o3.inputs) != 2 or t2 not in o3.inputs:
+                    return None
+                csqrt = o3.inputs[0] if o3.inputs[1] == t2 else o3.inputs[1]
+                if not _scalar_eq(csqrt, 0.7978845608028654, 1e-6):
+                    return None
+                if o4.inputs != [t3]:
+                    return None
+                if len(o5.inputs) != 2 or t4 not in o5.inputs:
+                    return None
+                one = o5.inputs[0] if o5.inputs[1] == t4 else o5.inputs[1]
+                if not _scalar_eq(one, 1.0, 1e-6):
+                    return None
+                if not _is_mul_of(o6, x, t5):
+                    return None
+                if len(o7.inputs) != 2 or t6 not in o7.inputs:
+                    return None
+                half = o7.inputs[0] if o7.inputs[1] == t6 else o7.inputs[1]
+                if not _scalar_eq(half, 0.5, 1e-6):
+                    return None
+                inter = [(p3, i + 1), (t1, i + 2), (t2, i + 3), (t3, i + 4),
+                         (t4, i + 5), (t5, i + 6), (t6, i + 7)]
+                for nm, cidx in inter:
+                    if nm in out_names or consumers_ops.get(nm) != [cidx]:
+                        return None
+                if any(j in skip_idx for j in range(i + 1, i + 8)):
+                    return None
+                if "geglu_tanh" in self._by_kind and gout not in out_names:
+                    cs = consumers_ops.get(gout, [])
+                    if len(cs) == 1:
+                        cj = cs[0]
+                        cop = ops[cj]
+                        if (cj > i and cj not in skip_idx and not (i <= cj <= i + 7)
+                                and getattr(cop, "type", None) == "Mul"
+                                and len(cop.inputs) == 2 and len(cop.outputs) == 1
+                                and gout in cop.inputs):
+                            other = cop.inputs[0] if cop.inputs[1] == gout else cop.inputs[1]
+                            if (other != gout and producer_idx.get(other, -1) < i):
+                                return (("geglu_tanh", other, x, cop.outputs[0]),
+                                        {i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7, cj})
+                return ("gelu_tanh", x, None, gout), {i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7}
+
+            for i in range(len(ops)):
+                if i in skip_idx or i in act_plan:
+                    continue
+                matched = _match_activation(i)
+                if matched is not None:
+                    plan, skips = matched
+                    act_plan[i] = plan
+                    skip_idx.update(skips)
         for idx, op in enumerate(ops):
             if idx in skip_idx:
+                continue
+            if idx in act_plan:
+                kind, a_name, b_name, out_name = act_plan[idx]
+                if a_name not in vals:
+                    raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {a_name}")
+                if kind == "geglu_tanh":
+                    if b_name not in vals:
+                        raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {b_name}")
+                    res = self._geglu_tanh(vals[a_name], vals[b_name])
+                else:
+                    res = self._unary(kind, vals[a_name])
+                vals[out_name] = res
                 continue
             if idx in conv_fold_plan:
                 bn_op, relu_op = conv_fold_plan[idx]

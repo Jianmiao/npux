@@ -134,7 +134,7 @@ def test_manifest_kernel_library_metadata():
     assert doc["tile"] == {"vec": 64, "k": 64, "n": 64, "m": 1024, "elem_vec": 65536}
     kinds = {v["kind"] for v in doc["kernels"].values()}
     assert {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_mtile_k256_n64",
-            "add", "sub", "mul", "div", "relu", "silu", "sigmoid", "tanh",
+            "add", "sub", "mul", "div", "relu", "silu", "gelu_tanh", "geglu_tanh", "sigmoid", "tanh",
             "exp", "softmax", "layernorm", "reduce_sum", "reduce_max", "affine", "affine_wide", "affine_relu",
             "linear_mtile_k256_n128_relu", "linear_mtile_k256_n64_relu", "add_relu",
             "linear_mtile_k512_n128", "linear_mtile_m64_k1024_n256",
@@ -150,7 +150,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 113
+    assert len(doc["kernels"]) == 115
     assert {"bmm_20_k64_n64", "bmm_20_k64_n128", "bmm_20_k128_n64"} <= kinds
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
@@ -1300,6 +1300,59 @@ def test_conv_bn_relu_and_add_relu_fusion_zero_compile():
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
+
+
+def test_fused_silu_gelu_geglu_zero_compile():
+    """Z4-6：SiLU(Sigmoid+Mul)、GELU tanh 8 算子链、GEGLU(Mul) 静态融合，首次运行零编译。"""
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    from npux.frontend.torch_export import TorchExportRunner
+
+    class SiluMod(nn.Module):
+        def forward(self, x):
+            return F.silu(x)
+
+    class GeluMod(nn.Module):
+        def forward(self, x):
+            return F.gelu(x, approximate="tanh")
+
+    class GegluMod(nn.Module):
+        def forward(self, x, y):
+            return y * F.gelu(x, approximate="tanh")
+
+    rng = np.random.default_rng(20261221)
+    xs = torch.from_numpy(_f32(rng.standard_normal((3, 5, 7, 11))))
+    ys = torch.from_numpy(_f32(rng.standard_normal((3, 5, 7, 11))))
+    cases = [
+        ("silu", SiluMod().eval(), (xs,), "silu", {"sigmoid", "mul"}),
+        ("gelu_tanh", GeluMod().eval(), (xs,), "gelu_tanh", {"pow", "tanh", "mul", "add"}),
+        ("geglu_tanh", GegluMod().eval(), (xs, ys), "geglu_tanh", {"gelu_tanh", "pow", "tanh", "mul", "add"}),
+    ]
+    for name, mod, args, expected, forbidden in cases:
+        with torch.no_grad():
+            ref = mod(*args).numpy()
+        runner = TorchExportRunner.from_module(
+            mod, args, zero_compile=True, strict=False, bucketing=False)
+        try:
+            out = runner.run(*args).numpy()
+            assert out.shape == ref.shape, name
+            assert _cos(out, ref) > 0.9999, name
+            assert float(np.abs(out - ref).max()) < 5e-3, name
+            summary = runner.summary()
+            assert summary["zero_compile"] is True, name
+            zr = summary["zero_runtime"]
+            assert zr["compile_calls"] == 0, name
+            pk = zr["per_kind"]
+            assert pk.get(expected, 0) > 0, (name, pk)
+            for bad in forbidden:
+                assert pk.get(bad, 0) == 0, (name, bad, pk)
+            # 重复执行结果完全一致、无新图加载
+            out2 = runner.run(*args).numpy()
+            assert float(np.abs(out - out2).max()) == 0.0, name
+            assert runner.summary()["zero_runtime"]["graphs_loaded"] == zr["graphs_loaded"], name
+        finally:
+            runner.close()
 
 
 def test_conv_bn_fold_weight_swap_and_cache_invalidation():
