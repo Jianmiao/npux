@@ -8,9 +8,22 @@
 * **固定算子库 + host 侧调度**：内核按固定 tile 形状/dtype 预编译，权重是内核的
   运行期输入端口（不是编进 blob 的常量）；任意线性层/MLP 拓扑由 host 侧循环分块
   组合，大维度不重编、换权重不重编。
-* **覆盖边界**：当前算子库覆盖 MatMul/Gemm（带 bias）、Add/Sub/Mul、
-  Relu/Silu/Sigmoid/Tanh、Softmax(宽度=64)、LayerNormalization(宽度=64)。
+* **覆盖边界**：当前算子库覆盖 MatMul/Gemm（带 bias）、基础逐元素
+  （Add/Sub/Mul/Div/Max/Min/Pow、Relu/Silu/Sigmoid/Tanh/Exp/Abs/Neg/Sqrt/Log/
+  Erf/Reciprocal/Ceil/Floor/Round/Softsign/HardSwish/HardSigmoid/Elu/Selu/
+  LeakyRelu、Clip）、任意轴 ReduceSum/Mean/Max/Min/Prod/L2、任意轴/任意宽度
+  Softmax 与 LayerNormalization（任意尾部归一化宽度、任意 epsilon），以及
+  Reshape/Transpose/Squeeze/Unsqueeze/Flatten/Concat/Slice/Expand/Tile/Pad/
+  Gather/GatherElements/Cast/Conv2D（im2col + 预编译线性 kernel）/
+  ConvTranspose2D（线性 kernel + host col2im 累加）/
+  AveragePool/MaxPool/GlobalAveragePool/GlobalMaxPool（窗口展开 + 预编译归约 kernel）/
+  BatchNormalization/GroupNormalization/InstanceNormalization（归约/除/仿射 kernel）/
+  Mod/LogSoftmax/ArgMax/TopK/Trilu/ScatterND/Resize（nearest/linear）。
+  宽度不为 64 的 Norm/Softmax/Reduce 由固定 64 宽
+  Reduce/逐元素/affine 内核在 host 侧分块组合，padding 不参与归约。
   未覆盖算子显式抛 ``UnsupportedOpError``（不会偷偷调用编译器或回退 CPU）。
+  形状/索引搬运（Reshape/Transpose/Slice/Gather/Cast 等）走 host 侧 numpy
+  视图/拷贝，数学计算仍由预编译 NPU 内核完成。
 
 开发期预编译脚本：``bench/build_zero_kernels.py``。
 """
@@ -36,6 +49,36 @@ class KernelLibraryError(ZeroRuntimeError):
 
 class UnsupportedOpError(ZeroRuntimeError):
     """当前预编译内核库未覆盖该算子或形状。"""
+
+
+SUPPORTED_OPS = (
+    "Identity", "MatMul", "Gemm",
+    "Add", "Sub", "Mul", "Div", "Max", "Min", "Pow", "Clip",
+    "Relu", "Silu", "Sigmoid", "Tanh", "Exp", "Abs", "Neg", "Sqrt", "Log",
+    "Erf", "Reciprocal", "Ceil", "Floor", "Round", "Softsign", "HardSwish",
+    "HardSigmoid", "Elu", "Selu", "LeakyRelu", "Conv", "ConvTranspose",
+    "AveragePool", "MaxPool", "GlobalAveragePool", "GlobalMaxPool",
+    "Mod", "LogSoftmax", "ArgMax", "TopK", "Trilu", "ScatterND", "Resize",
+    "BatchNormalization", "GroupNormalization", "InstanceNormalization",
+    "ReduceSum", "ReduceMean", "ReduceMax", "ReduceMin", "ReduceProd", "ReduceL2",
+    "Softmax", "LayerNormalization",
+    "Reshape", "Transpose", "Squeeze", "Unsqueeze", "Flatten", "Concat",
+    "Slice", "Expand", "Tile", "Pad", "Gather", "GatherElements", "Cast",
+)
+"""当前零编译运行时直接接受的 IR 算子名（用于覆盖诊断/清单）。"""
+
+_UNARY_KINDS = {
+    "Relu": "relu", "Silu": "silu", "Sigmoid": "sigmoid", "Tanh": "tanh",
+    "Exp": "exp", "Abs": "abs", "Neg": "neg", "Sqrt": "sqrt", "Log": "log",
+    "Erf": "erf", "Reciprocal": "reciprocal", "Ceil": "ceil", "Floor": "floor",
+    "Round": "round", "Softsign": "softsign", "HardSwish": "hardswish",
+    "HardSigmoid": "hardsigmoid", "Elu": "elu", "Selu": "selu",
+    "LeakyRelu": "leakyrelu",
+}
+_BINARY_KINDS = {
+    "Add": "add", "Sub": "sub", "Mul": "mul", "Div": "div",
+    "Max": "max", "Min": "min", "Pow": "pow",
+}
 
 
 def default_kernel_dir() -> Path:
@@ -235,48 +278,1076 @@ class ZeroCompileRuntime:
                 out[row, n0:n0 + nw] = acc[0, :nw]
         return out.reshape(lead + (n,))
 
+    def _matmul(self, a: np.ndarray, b: np.ndarray, bias=None) -> np.ndarray:
+        """通用 MatMul/Gemm：2D 权重走线性 tiling，batched 激活×激活按 batch 广播拆行。"""
+        a, b = _f32(a), _f32(b)
+        if a.ndim < 1 or b.ndim < 1:
+            raise UnsupportedOpError(f"MatMul 输入不能是标量：{a.shape} x {b.shape}")
+        a_was_1d, b_was_1d = a.ndim == 1, b.ndim == 1
+        if a_was_1d:
+            a = a.reshape(1, -1)
+        if b_was_1d:
+            b = b.reshape(-1, 1)
+        bias_arr = _f32(bias) if bias is not None else None
+        if a.ndim == 2 and b.ndim == 2:
+            res = self._linear(a, b, bias_arr)
+        else:
+            batch_shape = np.broadcast_shapes(a.shape[:-2], b.shape[:-2])
+            A = np.broadcast_to(a, batch_shape + a.shape[-2:])
+            B = np.broadcast_to(b, batch_shape + b.shape[-2:])
+            m, n = a.shape[-2], b.shape[-1]
+            k = a.shape[-1]
+            if b.shape[-2] != k:
+                raise UnsupportedOpError(
+                    f"MatMul K 不匹配：{a.shape} x {b.shape}")
+            out = np.empty(batch_shape + (m, n), np.float32)
+            simple_bias = bias_arr is None
+            if bias_arr is not None:
+                if bias_arr.ndim == 0 or bias_arr.shape == (n,):
+                    simple_bias = True
+                elif bias_arr.shape not in (batch_shape + (n,), batch_shape + (m, n)):
+                    raise UnsupportedOpError(
+                        f"batched MatMul bias 形状不支持：bias={bias_arr.shape}, out={batch_shape + (m, n)}")
+            for idx in np.ndindex(batch_shape):
+                bslice = bias_arr
+                if bias_arr is not None and not simple_bias:
+                    bslice = bias_arr[idx]
+                out[idx] = self._linear(
+                    np.ascontiguousarray(A[idx]),
+                    np.ascontiguousarray(B[idx]),
+                    bslice,
+                )
+            res = out
+        if a_was_1d:
+            res = np.squeeze(res, axis=-2)
+        if b_was_1d:
+            res = np.squeeze(res, axis=-1)
+        return np.asarray(res, dtype=np.float32)
+
     def _softmax(self, x: np.ndarray, axis: int = -1) -> np.ndarray:
         x = _f32(x)
-        if axis < 0:
-            axis += x.ndim
-        if axis != x.ndim - 1:
-            raise UnsupportedOpError(f"softmax 当前只支持最后一维，得到 axis={axis}")
-        if x.shape[-1] != self.vec:
-            raise UnsupportedOpError(
-                f"softmax 当前只覆盖最后一维={self.vec}，得到 {x.shape}")
-        rows = x.reshape(-1, self.vec)
+        if x.ndim < 1:
+            raise UnsupportedOpError("softmax 输入至少需要 1 维")
+        axis = _norm_axis(axis, x.ndim)
+        work = x if axis == x.ndim - 1 else np.ascontiguousarray(np.moveaxis(x, axis, -1))
+        shape = work.shape
+        width = shape[-1]
+        if width <= 0:
+            raise UnsupportedOpError(f"softmax 归约宽度必须 >0，得到 {x.shape}")
+        rows = work.reshape(-1, width)
         out = np.empty_like(rows)
-        for i in range(rows.shape[0]):
-            out[i] = self._call("softmax", x=rows[i:i + 1]).reshape(self.vec)
-        return out.reshape(x.shape)
+        vec = self.vec
+        if width == vec:
+            # 常见 64 宽场景直接走预编译融合 softmax 内核（1 次 kernel 调用）。
+            for i in range(rows.shape[0]):
+                out[i] = self._call("softmax", x=rows[i:i + 1]).reshape(vec)
+        else:
+            # 任意宽度：按 64 宽 tile 拆分，由 reduce_max/sub/exp/reduce_sum/div
+            # 预编译通用内核组合；最后一块的 padding 在求和前清零，最大值用
+            # 该块首元素填充（保证全负输入时 padding 不会成为最大值）。
+            for i in range(rows.shape[0]):
+                row = rows[i]
+                row_max = -np.inf
+                for s in range(0, width, vec):
+                    chunk = row[s:s + vec]
+                    m = chunk.size
+                    bx = np.full((1, vec), float(chunk[0]), np.float32)
+                    bx[0, :m] = chunk
+                    part = float(self._call("reduce_max", x=bx).reshape(-1)[0])
+                    if part > row_max:
+                        row_max = part
+                exps = np.empty(width, np.float32)
+                total = 0.0
+                for s in range(0, width, vec):
+                    chunk = row[s:s + vec]
+                    m = chunk.size
+                    ba = np.zeros((1, vec), np.float32)
+                    ba[0, :m] = chunk
+                    bb = np.full((1, vec), row_max, np.float32)
+                    diff = self._call("sub", a=ba, b=bb).reshape(-1)
+                    bd = np.zeros((1, vec), np.float32)
+                    bd[0, :m] = diff[:m]
+                    e = self._call("exp", x=bd).reshape(-1)
+                    be = np.zeros((1, vec), np.float32)
+                    be[0, :m] = e[:m]
+                    total += float(self._call("reduce_sum", x=be).reshape(-1)[0])
+                    exps[s:s + m] = e[:m]
+                denom = np.full((1, vec), total, np.float32)
+                for s in range(0, width, vec):
+                    chunk = exps[s:s + vec]
+                    m = chunk.size
+                    ba = np.zeros((1, vec), np.float32)
+                    ba[0, :m] = chunk
+                    q = self._call("div", a=ba, b=denom).reshape(-1)
+                    out[i, s:s + m] = q[:m]
+        res = out.reshape(shape)
+        if axis != x.ndim - 1:
+            res = np.moveaxis(res, -1, axis)
+        return np.ascontiguousarray(res)
+
+    def _norm_params(self, scale, bias, x: np.ndarray, rows: int, width: int):
+        def _one(p, name: str) -> np.ndarray:
+            p = _f32(p)
+            if p.ndim == 0 or p.size == 1:
+                return np.full((rows, width), float(p.reshape(-1)[0]), np.float32)
+            if p.size == width:
+                return np.broadcast_to(p.reshape(1, width), (rows, width))
+            if p.shape == x.shape:
+                return p.reshape(rows, width)
+            if p.shape == (rows, width):
+                return p
+            raise UnsupportedOpError(
+                f"layernorm {name} 形状不支持：{p.shape}，x={x.shape}，归一化宽度={width}")
+        return _one(scale, "scale"), _one(bias, "bias")
 
     def _layernorm(self, x: np.ndarray, scale: np.ndarray, bias: np.ndarray,
                    axis: int = -1, epsilon: float = 1e-5) -> np.ndarray:
         x = _f32(x)
+        if x.ndim < 1:
+            raise UnsupportedOpError("layernorm 输入至少需要 1 维")
+        axis = _norm_axis(axis, x.ndim)
+        # LayerNormalization 的 axis 是 normalized_shape 的起始维：axis..end 全部
+        # 拉平为归约宽度，前面各维作为独立行。
+        width = int(np.prod(x.shape[axis:]))
+        if width <= 0:
+            raise UnsupportedOpError(f"layernorm 归一化宽度必须 >0，得到 {x.shape}")
+        rows = x.reshape(-1, width)
+        scale_rows, bias_rows = self._norm_params(scale, bias, x, rows.shape[0], width)
+        out = np.empty_like(rows)
+        vec = self.vec
+        eps = float(epsilon)
+        if width == vec and abs(eps - 1e-5) <= 1e-12:
+            # 64 宽 + 默认 eps 走预编译融合 LayerNormalization 内核。
+            for i in range(rows.shape[0]):
+                out[i] = self._call(
+                    "layernorm", x=rows[i:i + 1],
+                    scale=scale_rows[i].reshape(vec),
+                    bias=bias_rows[i].reshape(vec),
+                ).reshape(vec)
+            return out.reshape(x.shape)
+        # 任意宽度/任意 epsilon：用固定 64 宽 reduce_sum/sub/mul/affine 内核组合。
+        # 归约在 NPU 上完成，host 只把各 tile 的标量部分和/最大值做标量合并。
+        for i in range(rows.shape[0]):
+            row = rows[i]
+            acc = 0.0
+            for s in range(0, width, vec):
+                chunk = row[s:s + vec]
+                m = chunk.size
+                bx = np.zeros((1, vec), np.float32)
+                bx[0, :m] = chunk
+                acc += float(self._call("reduce_sum", x=bx).reshape(-1)[0])
+            mean = np.float32(acc / width)
+            centered = np.empty(width, np.float32)
+            sq_acc = 0.0
+            for s in range(0, width, vec):
+                chunk = row[s:s + vec]
+                m = chunk.size
+                ba = np.zeros((1, vec), np.float32)
+                ba[0, :m] = chunk
+                bb = np.full((1, vec), mean, np.float32)
+                c = self._call("sub", a=ba, b=bb).reshape(-1)[:m]
+                centered[s:s + m] = c
+                bc = np.zeros((1, vec), np.float32)
+                bc[0, :m] = c
+                sq = self._call("mul", a=bc, b=bc).reshape(-1)
+                bsq = np.zeros((1, vec), np.float32)
+                bsq[0, :m] = sq[:m]
+                sq_acc += float(self._call("reduce_sum", x=bsq).reshape(-1)[0])
+            var = max(sq_acc / width, 0.0)
+            inv_std = np.float32(1.0 / np.sqrt(var + eps))
+            sc_row, bi_row = scale_rows[i], bias_rows[i]
+            for s in range(0, width, vec):
+                c = centered[s:s + vec]
+                m = c.size
+                bx = np.zeros((1, vec), np.float32)
+                bx[0, :m] = c
+                bs = np.zeros((1, vec), np.float32)
+                bs[0, :m] = sc_row[s:s + m] * inv_std
+                bb = np.zeros((1, vec), np.float32)
+                bb[0, :m] = bi_row[s:s + m]
+                y = self._call("affine", x=bx, scale=bs, bias=bb).reshape(-1)
+                out[i, s:s + m] = y[:m]
+        return out.reshape(x.shape)
+
+    # ------------------------------------------------------------ 归约/形状/索引原语
+    def _check_unary_attrs(self, t: str, attrs: dict):
+        if t == "HardSigmoid":
+            alpha = float(attrs.get("alpha", 1.0 / 6.0))
+            beta = float(attrs.get("beta", 0.5))
+            if abs(alpha - 1.0 / 6.0) > 1e-6 or abs(beta - 0.5) > 1e-6:
+                raise UnsupportedOpError(
+                    f"HardSigmoid alpha/beta 当前只支持 1/6, 0.5，得到 {alpha}/{beta}")
+        elif t == "LeakyRelu":
+            alpha = float(attrs.get("alpha", 0.01))
+            if abs(alpha - 0.01) > 1e-6:
+                raise UnsupportedOpError(f"LeakyRelu alpha 当前只支持 0.01，得到 {alpha}")
+        elif t == "Elu":
+            alpha = float(attrs.get("alpha", 1.0))
+            if abs(alpha - 1.0) > 1e-6:
+                raise UnsupportedOpError(f"Elu alpha 当前只支持 1.0，得到 {alpha}")
+        elif t == "Selu":
+            alpha = float(attrs.get("alpha", 1.6732632423543772))
+            gamma = float(attrs.get("gamma", 1.0507009873554805))
+            if (abs(alpha - 1.6732632423543772) > 1e-5
+                    or abs(gamma - 1.0507009873554805) > 1e-5):
+                raise UnsupportedOpError(f"Selu alpha/gamma 非标准值：{alpha}/{gamma}")
+
+    def _clip(self, x: np.ndarray, attrs: dict) -> np.ndarray:
+        y = _f32(x)
+        lo = attrs.get("min", None)
+        hi = attrs.get("max", None)
+        if lo is not None:
+            y = self._binary("max", y, np.float32(lo))
+        if hi is not None:
+            y = self._binary("min", y, np.float32(hi))
+        return y.copy() if lo is None and hi is None else y
+
+    def _reduce_with_axes(self, x: np.ndarray, axes: list[int], keepdims: int,
+                          mode: str) -> np.ndarray:
+        x = _f32(x)
+        ndim = x.ndim
+        if not axes:
+            # 标量 / 无归约轴：恒等（ReduceMean count=1）
+            return x.copy()
+        kept = [i for i in range(ndim) if i not in set(axes)]
+        perm = kept + list(axes)
+        work = x if perm == list(range(ndim)) else np.transpose(x, perm)
+        kept_shape = tuple(x.shape[i] for i in kept)
+        width = int(np.prod([x.shape[i] for i in axes]))
+        if width <= 0:
+            raise UnsupportedOpError(
+                f"归约宽度为 0 暂不支持：shape={x.shape}, axes={axes}")
+        rows = np.ascontiguousarray(work).reshape(-1, width)
+        kind = {"sum": "reduce_sum", "max": "reduce_max",
+                "min": "reduce_min", "prod": "reduce_prod"}[mode]
+        out = np.empty(rows.shape[0], np.float32)
+        vec = self.vec
+        for r in range(rows.shape[0]):
+            row = rows[r]
+            if mode == "sum":
+                acc, pad = 0.0, 0.0
+            elif mode == "prod":
+                acc, pad = 1.0, 1.0
+            elif mode == "max":
+                acc, pad = -np.inf, None
+            else:
+                acc, pad = np.inf, None
+            for s in range(0, width, vec):
+                chunk = row[s:s + vec]
+                m = chunk.size
+                fill = float(chunk[0]) if pad is None else pad
+                b = np.full((1, vec), fill, np.float32)
+                b[0, :m] = chunk
+                v = float(self._call(kind, x=b).reshape(-1)[0])
+                if mode == "sum":
+                    acc += v
+                elif mode == "prod":
+                    acc *= v
+                elif mode == "max":
+                    if v > acc:
+                        acc = v
+                else:
+                    if v < acc:
+                        acc = v
+            out[r] = np.float32(acc)
+        res = out.reshape(kept_shape)
+        if keepdims:
+            kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
+            res = res.reshape(kshape)
+        return res
+
+    def _reduce_op(self, t: str, x: np.ndarray, attrs: dict) -> np.ndarray:
+        x = _f32(x)
+        raw_axes = attrs.get("axes", attrs.get("axis", None))
+        axes = _resolve_axes(raw_axes, x.ndim)
+        keep = int(attrs.get("keepdims", attrs.get("keepdim", 1)))
+        if t == "ReduceSum":
+            return self._reduce_with_axes(x, axes, keep, "sum")
+        if t == "ReduceMax":
+            return self._reduce_with_axes(x, axes, keep, "max")
+        if t == "ReduceMin":
+            return self._reduce_with_axes(x, axes, keep, "min")
+        if t == "ReduceProd":
+            return self._reduce_with_axes(x, axes, keep, "prod")
+        if t == "ReduceMean":
+            y = self._reduce_with_axes(x, axes, keep, "sum")
+            count = int(np.prod([x.shape[i] for i in axes])) if axes else 1
+            return self._binary("div", y, np.full(y.shape, float(count), np.float32))
+        if t == "ReduceL2":
+            sq = self._binary("mul", x, x)
+            y = self._reduce_with_axes(sq, axes, keep, "sum")
+            return self._unary("sqrt", y)
+        raise UnsupportedOpError(f"未知归约算子 {t}")
+
+    def _reshape(self, x: np.ndarray, shape) -> np.ndarray:
+        if shape is None:
+            raise UnsupportedOpError("Reshape 缺少目标 shape")
+        dims = _as_int_list(shape)
+        out = []
+        infer_idx = -1
+        for i, d in enumerate(dims):
+            d = int(d)
+            if d == 0:
+                if i >= x.ndim:
+                    raise UnsupportedOpError(
+                        f"Reshape 第 {i} 维为 0 但输入 rank={x.ndim}：{dims}")
+                d = int(x.shape[i])
+            if d == -1:
+                if infer_idx >= 0:
+                    raise UnsupportedOpError(f"Reshape 多个 -1：{dims}")
+                infer_idx = len(out)
+            out.append(d)
+        total = int(x.size)
+        if infer_idx >= 0:
+            known = 1
+            for d in out:
+                if d != -1:
+                    known *= d
+            if known == 0 or total % known != 0:
+                raise UnsupportedOpError(f"Reshape 无法推断 -1：x={x.shape}, shape={dims}")
+            out[infer_idx] = total // known
+        if int(np.prod(out)) != total:
+            raise UnsupportedOpError(f"Reshape 元素数不匹配：x={x.shape}, shape={dims}")
+        return x.reshape(tuple(out))
+
+    def _transpose(self, x: np.ndarray, attrs: dict) -> np.ndarray:
+        if x.ndim == 0:
+            return x
+        perm_raw = attrs.get("perm", None)
+        perm = list(reversed(range(x.ndim))) if perm_raw is None else _as_int_list(perm_raw)
+        norm = []
+        for p in perm:
+            p = int(p)
+            if p < 0:
+                p += x.ndim
+            if p < 0 or p >= x.ndim:
+                raise UnsupportedOpError(f"Transpose perm 越界：{perm}")
+            norm.append(p)
+        if sorted(norm) != list(range(x.ndim)):
+            raise UnsupportedOpError(f"Transpose perm 非合法排列：{perm}")
+        return np.transpose(x, tuple(norm))
+
+    def _squeeze(self, x: np.ndarray, attrs: dict) -> np.ndarray:
+        raw = attrs.get("axes", attrs.get("axis", None))
+        if raw is None or len(_as_int_list(raw)) == 0:
+            return np.squeeze(x)
+        axes = _resolve_axes(raw, x.ndim)
+        for a in axes:
+            if x.shape[a] != 1:
+                raise UnsupportedOpError(
+                    f"Squeeze 轴 {a} 大小不是 1：x={x.shape}, axes={axes}")
+        return np.squeeze(x, axis=tuple(axes))
+
+    def _unsqueeze(self, x: np.ndarray, attrs: dict) -> np.ndarray:
+        raw = attrs.get("axes", attrs.get("axis", None))
+        if raw is None:
+            raise UnsupportedOpError("Unsqueeze 缺少 axes")
+        raw_axes = _as_int_list(raw)
+        out_ndim = x.ndim + len(raw_axes)
+        if out_ndim == 0:
+            return x.reshape((1,) * len(raw_axes))
+        norm = []
+        for a in raw_axes:
+            a = int(a)
+            if a < 0:
+                a += out_ndim
+            if a < 0 or a >= out_ndim:
+                raise UnsupportedOpError(
+                    f"Unsqueeze 轴越界：axes={raw_axes}, out_ndim={out_ndim}")
+            if a in norm:
+                raise UnsupportedOpError(f"Unsqueeze 轴重复：{raw_axes}")
+            norm.append(a)
+        return np.expand_dims(x, axis=tuple(sorted(norm)))
+
+    def _flatten(self, x: np.ndarray, attrs: dict) -> np.ndarray:
+        axis = int(attrs.get("axis", 1))
         if axis < 0:
             axis += x.ndim
+        if axis < 0 or axis > x.ndim:
+            raise UnsupportedOpError(f"Flatten axis 越界：axis={axis}, ndim={x.ndim}")
+        tail = int(np.prod(x.shape[axis:])) if axis < x.ndim else 1
+        return x.reshape(tuple(x.shape[:axis]) + (tail,))
+
+    def _concat(self, args: list, attrs: dict) -> np.ndarray:
+        if not args:
+            raise UnsupportedOpError("Concat 输入为空")
+        if len(args) == 1:
+            return np.array(args[0], copy=True)
+        x0 = np.asarray(args[0])
+        axis = int(attrs.get("axis", 0))
+        if x0.ndim == 0:
+            raise UnsupportedOpError("Concat 输入不能是标量")
+        if axis < 0:
+            axis += x0.ndim
+        if axis < 0 or axis >= x0.ndim:
+            raise UnsupportedOpError(f"Concat axis 越界：axis={axis}")
+        try:
+            return np.concatenate([np.asarray(a) for a in args], axis=axis)
+        except ValueError as exc:
+            raise UnsupportedOpError(f"Concat 输入形状不兼容：{[np.asarray(a).shape for a in args]}，axis={axis}") from exc
+
+    def _slice(self, x: np.ndarray, args: list, attrs: dict) -> np.ndarray:
+        def pick(key, idx):
+            if key in attrs and attrs[key] is not None:
+                return attrs[key]
+            if len(args) > idx and args[idx] is not None:
+                return args[idx]
+            return None
+        starts = pick("starts", 1)
+        ends = pick("ends", 2)
+        axes_raw = pick("axes", 3)
+        steps_raw = pick("steps", 4)
+        if starts is None or ends is None:
+            raise UnsupportedOpError("Slice 缺少 starts/ends")
+        starts_l = _as_int_list(starts)
+        ends_l = _as_int_list(ends)
+        axes_l = (_as_int_list(axes_raw) if axes_raw is not None
+                  else list(range(len(starts_l))))
+        steps_l = (_as_int_list(steps_raw) if steps_raw is not None
+                   else [1] * len(starts_l))
+        if not (len(starts_l) == len(ends_l) == len(axes_l) == len(steps_l)):
+            raise UnsupportedOpError(
+                f"Slice 参数长度不一致：{len(starts_l)}/{len(ends_l)}/"
+                f"{len(axes_l)}/{len(steps_l)}")
+        sl = [slice(None)] * x.ndim
+        for start, end, axis, step in zip(starts_l, ends_l, axes_l, steps_l):
+            axis = int(axis)
+            if axis < 0:
+                axis += x.ndim
+            if axis < 0 or axis >= x.ndim:
+                raise UnsupportedOpError(f"Slice axis 越界：{axis}, ndim={x.ndim}")
+            step = int(step)
+            if step <= 0:
+                raise UnsupportedOpError(f"Slice 当前只支持正 step，得到 {step}")
+            dim = x.shape[axis]
+            start, end = int(start), int(end)
+            if start < 0:
+                start += dim
+            if end < 0:
+                end += dim
+            start = max(0, min(start, dim))
+            end = max(0, min(end, dim))
+            if end < start:
+                end = start
+            sl[axis] = slice(start, end, step)
+        return np.asarray(x)[tuple(sl)]
+
+    def _expand(self, x: np.ndarray, shape) -> np.ndarray:
+        if shape is None:
+            raise UnsupportedOpError("Expand 缺少目标 shape")
+        dims = _as_int_list(shape)
+        nd = max(x.ndim, len(dims))
+        xs = [1] * (nd - x.ndim) + list(x.shape)
+        ds = [1] * (nd - len(dims)) + [int(d) for d in dims]
+        out = []
+        for a, b in zip(xs, ds):
+            if b == -1:
+                out.append(a)
+            elif a == 1:
+                out.append(b)
+            elif b == 1 or a == b:
+                out.append(a)
+            else:
+                raise UnsupportedOpError(f"Expand 形状不可广播：x={x.shape}, shape={dims}")
+        try:
+            return np.array(np.broadcast_to(x.reshape(tuple(xs)), tuple(out)))
+        except ValueError as exc:
+            raise UnsupportedOpError(f"Expand 形状不可广播：x={x.shape}, shape={dims}") from exc
+
+    def _tile(self, x: np.ndarray, reps) -> np.ndarray:
+        if reps is None:
+            raise UnsupportedOpError("Tile 缺少 repeats")
+        return np.tile(x, _as_int_list(reps))
+
+    def _pad(self, x: np.ndarray, args: list, attrs: dict) -> np.ndarray:
+        pads_raw = attrs.get("pads", args[1] if len(args) > 1 else None)
+        if pads_raw is None:
+            raise UnsupportedOpError("Pad 缺少 pads")
+        pads = _as_int_list(pads_raw)
+        mode = str(attrs.get("mode", "constant"))
+        if mode != "constant":
+            raise UnsupportedOpError(f"Pad mode={mode!r} 当前只支持 constant")
+        if len(pads) != 2 * x.ndim:
+            raise UnsupportedOpError(f"Pad pads 长度应为 {2 * x.ndim}，得到 {len(pads)}")
+        val_raw = attrs.get("value", None)
+        if val_raw is None and len(args) > 2:
+            val_raw = args[2]
+        val = float(np.asarray(val_raw).reshape(-1)[0]) if val_raw is not None else 0.0
+        nd = x.ndim
+        begins, ends = pads[:nd], pads[nd:]
+        crop = []
+        pos_beg, pos_end = [], []
+        for i, (b, e) in enumerate(zip(begins, ends)):
+            b, e = int(b), int(e)
+            c0, c1 = max(-b, 0), max(-e, 0)
+            dim = x.shape[i]
+            if c0 or c1:
+                if c0 + c1 > dim:
+                    raise UnsupportedOpError(f"Pad 负 padding 过度裁剪：dim={dim}, pads=({b},{e})")
+                crop.append(slice(c0, dim - c1 if c1 else dim))
+            else:
+                crop.append(slice(None))
+            pos_beg.append(max(b, 0))
+            pos_end.append(max(e, 0))
+        y = np.asarray(x)[tuple(crop)]
+        return np.pad(y, tuple(zip(pos_beg, pos_end)), mode="constant",
+                      constant_values=val)
+
+    def _conv2d(self, args: list, attrs: dict) -> np.ndarray:
+        """Conv2D（NCHW × OIHW）：host 侧 im2col，矩阵乘走预编译 linear kernel。"""
+        if len(args) < 2:
+            raise UnsupportedOpError("Conv 需要 x/weight 两个输入")
+        x = _f32(args[0])
+        w = _f32(args[1])
+        bias = _f32(args[2]) if len(args) >= 3 and args[2] is not None else None
+        if x.ndim != 4 or w.ndim != 4:
+            raise UnsupportedOpError(f"Conv 当前只支持 4D NCHW/OIHW：x={x.shape}, w={w.shape}")
+        auto_pad = str(attrs.get("auto_pad", "NOTSET") or "NOTSET")
+        if auto_pad not in ("NOTSET", ""):
+            raise UnsupportedOpError(f"Conv auto_pad={auto_pad} 暂不支持")
+        strides = _as_int_list(attrs.get("strides", [1, 1]))
+        dilations = _as_int_list(attrs.get("dilations", [1, 1]))
+        pads_raw = _as_int_list(attrs.get("pads", [0, 0, 0, 0]))
+        if len(strides) == 1:
+            strides *= 2
+        if len(dilations) == 1:
+            dilations *= 2
+        if len(strides) != 2 or len(dilations) != 2:
+            raise UnsupportedOpError(f"Conv strides/dilations 非 2 元：{strides}/{dilations}")
+        if len(pads_raw) == 2:
+            pads_raw = [pads_raw[0], pads_raw[1], pads_raw[0], pads_raw[1]]
+        if len(pads_raw) != 4:
+            raise UnsupportedOpError(f"Conv pads 应为 4 元，得到 {pads_raw}")
+        group = int(attrs.get("group", 1) or 1)
+        if group < 1:
+            raise UnsupportedOpError(f"Conv group 非法：{group}")
+        N, C, H, W = x.shape
+        O, Cg, kH, kW = w.shape
+        if C % group != 0 or O % group != 0 or Cg != C // group:
+            raise UnsupportedOpError(
+                f"Conv 通道不匹配：x={x.shape}, w={w.shape}, group={group}")
+        sh, sw = strides
+        dh, dw = dilations
+        if sh <= 0 or sw <= 0 or dh <= 0 or dw <= 0:
+            raise UnsupportedOpError(f"Conv strides/dilations 必须 >0：{strides}/{dilations}")
+        pt, pl, pb, pr = pads_raw
+        # 负 padding 先裁剪再补零（与 Pad 运算符一致）
+        ht, hb = max(-pt, 0), max(-pb, 0)
+        wl, wr = max(-pl, 0), max(-pr, 0)
+        if ht + hb > H or wl + wr > W:
+            raise UnsupportedOpError(f"Conv 负 padding 过度裁剪：x={x.shape}, pads={pads_raw}")
+        xc = x[:, :, ht:H - hb if hb else H, wl:W - wr if wr else W]
+        ptp, pbp, plp, prp = max(pt, 0), max(pb, 0), max(pl, 0), max(pr, 0)
+        if ptp or pbp or plp or prp:
+            xc = np.pad(xc, ((0, 0), (0, 0), (ptp, pbp), (plp, prp)),
+                        mode="constant", constant_values=0.0)
+        Hp, Wp = xc.shape[2], xc.shape[3]
+        eff_h = (kH - 1) * dh + 1
+        eff_w = (kW - 1) * dw + 1
+        if Hp < eff_h or Wp < eff_w:
+            raise UnsupportedOpError(
+                f"Conv 输入补零后尺寸不足：Hp={Hp}, Wp={Wp}, kernel=({kH},{kW}), dilation=({dh},{dw})")
+        out_h = (Hp - eff_h) // sh + 1
+        out_w = (Wp - eff_w) // sw + 1
+        if bias is not None:
+            if bias.ndim == 0 or bias.size == 1:
+                bias = np.full(O, float(bias.reshape(-1)[0]), np.float32)
+            elif bias.shape != (O,):
+                raise UnsupportedOpError(f"Conv bias 形状应为 [{O}]，得到 {bias.shape}")
+        cin_g, cout_g = C // group, O // group
+        out = np.empty((N, O, out_h, out_w), np.float32)
+        for g in range(group):
+            xg = xc[:, g * cin_g:(g + 1) * cin_g, :, :]
+            # cols[n, cin, kh, kw, oh, ow]，按 (n,oh,ow,cin,kh,kw) 展平成 M×K
+            cols = np.empty((N, cin_g, kH, kW, out_h, out_w), np.float32)
+            for i in range(kH):
+                hs = i * dh
+                for j in range(kW):
+                    ws = j * dw
+                    cols[:, :, i, j, :, :] = xg[
+                        :, :, hs:hs + out_h * sh:sh, ws:ws + out_w * sw:sw
+                    ]
+            patches = cols.transpose(0, 4, 5, 1, 2, 3).reshape(
+                N * out_h * out_w, cin_g * kH * kW)
+            wg = w[g * cout_g:(g + 1) * cout_g].reshape(
+                cout_g, cin_g * kH * kW).T
+            bg = None if bias is None else bias[g * cout_g:(g + 1) * cout_g]
+            res = self._linear(patches, wg, bg)
+            out[:, g * cout_g:(g + 1) * cout_g] = res.reshape(
+                N, out_h, out_w, cout_g).transpose(0, 3, 1, 2)
+        return out
+
+    def _pool2d(self, args: list, attrs: dict, mode: str) -> np.ndarray:
+        """2D 池化（NCHW）：host 展开窗口，归约/除法走预编译 NPU kernel。"""
+        if len(args) != 1:
+            raise UnsupportedOpError(f"{mode} 需要 1 个输入，得到 {len(args)}")
+        x = _f32(args[0])
+        if x.ndim != 4:
+            raise UnsupportedOpError(f"{mode} 当前只支持 4D NCHW，得到 {x.shape}")
+        auto_pad = str(attrs.get("auto_pad", "NOTSET") or "NOTSET")
+        if auto_pad not in ("NOTSET", ""):
+            raise UnsupportedOpError(f"{mode} auto_pad={auto_pad} 暂不支持")
+        kernel = _as_int_list(attrs.get("kernel_shape", attrs.get("kernel_size", [])))
+        if len(kernel) != 2 or min(kernel) <= 0:
+            raise UnsupportedOpError(f"{mode} kernel_shape 非法：{kernel}")
+        kh, kw = int(kernel[0]), int(kernel[1])
+        strides_raw = attrs.get("strides", attrs.get("stride", None))
+        strides = list(kernel) if strides_raw is None else _as_int_list(strides_raw)
+        if len(strides) == 1:
+            strides *= 2
+        if len(strides) != 2 or min(strides) <= 0:
+            raise UnsupportedOpError(f"{mode} strides 非法：{strides_raw}")
+        sh, sw = int(strides[0]), int(strides[1])
+        pads_raw = _as_int_list(attrs.get("pads", attrs.get("padding", [0, 0, 0, 0])))
+        if len(pads_raw) == 0:
+            pads_raw = [0, 0, 0, 0]
+        if len(pads_raw) == 2:
+            pads_raw = [pads_raw[0], pads_raw[1], pads_raw[0], pads_raw[1]]
+        if len(pads_raw) != 4:
+            raise UnsupportedOpError(f"{mode} pads 应为 4 元，得到 {pads_raw}")
+        if any(int(p) < 0 for p in pads_raw):
+            raise UnsupportedOpError(f"{mode} 负 padding 暂不支持：{pads_raw}")
+        pt, pl, pb, pr = (int(v) for v in pads_raw)
+        dil_raw = attrs.get("dilations", attrs.get("dilation", [1, 1]))
+        dilations = _as_int_list(dil_raw)
+        if len(dilations) == 1:
+            dilations *= 2
+        if len(dilations) == 0:
+            dilations = [1, 1]
+        if len(dilations) != 2 or min(dilations) <= 0:
+            raise UnsupportedOpError(f"{mode} dilations 非法：{dil_raw}")
+        dh, dw = int(dilations[0]), int(dilations[1])
+        if mode == "AveragePool" and (dh != 1 or dw != 1):
+            raise UnsupportedOpError(f"AveragePool dilation={dilations} 暂不支持")
+        N, C, H, W = x.shape
+        if pt + pb >= H + 1 or pl + pr >= W + 1:
+            raise UnsupportedOpError(
+                f"{mode} padding 过大：x={x.shape}, pads={pads_raw}")
+        fill = -np.inf if mode == "MaxPool" else 0.0
+        if pt or pl or pb or pr:
+            xp = np.pad(x, ((0, 0), (0, 0), (pt, pb), (pl, pr)),
+                        mode="constant", constant_values=fill)
+        else:
+            xp = x
+        Hp, Wp = xp.shape[2], xp.shape[3]
+        eff_h = (kh - 1) * dh + 1
+        eff_w = (kw - 1) * dw + 1
+        if Hp < eff_h or Wp < eff_w:
+            raise UnsupportedOpError(
+                f"{mode} 输入尺寸不足：Hp={Hp}, Wp={Wp}, kernel=({kh},{kw}), dilation=({dh},{dw})")
+        out_h = (Hp - eff_h) // sh + 1
+        out_w = (Wp - eff_w) // sw + 1
+        # 窗口展开：cols[n,c,kh,kw,oh,ow] → rows=(N,C,oh,ow)，每行 kh*kw 个元素
+        cols = np.empty((N, C, kh, kw, out_h, out_w), np.float32)
+        for i in range(kh):
+            hs = i * dh
+            for j in range(kw):
+                ws = j * dw
+                cols[:, :, i, j, :, :] = xp[
+                    :, :, hs:hs + out_h * sh:sh, ws:ws + out_w * sw:sw
+                ]
+        rows = np.ascontiguousarray(
+            cols.transpose(0, 1, 4, 5, 2, 3)).reshape(N * C * out_h * out_w, kh * kw)
+        if mode == "MaxPool":
+            red = self._reduce_with_axes(rows, [1], 0, "max")
+            return red.reshape(N, C, out_h, out_w)
+        # AveragePool：求和后除以 count_include_pad 对应的分母
+        summed = self._reduce_with_axes(rows, [1], 0, "sum")
+        count_include_pad = int(attrs.get("count_include_pad", 0) or 0)
+        if count_include_pad or not (pt or pl or pb or pr):
+            denom = np.full(summed.shape, float(kh * kw), np.float32)
+        else:
+            mask = np.ones((1, 1, Hp, Wp), np.float32)
+            if pt or pl or pb or pr:
+                mask[:, :, :pt, :] = 0.0
+                mask[:, :, Hp - pb:, :] = 0.0
+                mask[:, :, :, :pl] = 0.0
+                mask[:, :, :, Wp - pr:] = 0.0
+            mcols = np.empty((1, 1, kh, kw, out_h, out_w), np.float32)
+            for i in range(kh):
+                hs = i * dh
+                for j in range(kw):
+                    ws = j * dw
+                    mcols[:, :, i, j, :, :] = mask[
+                        :, :, hs:hs + out_h * sh:sh, ws:ws + out_w * sw:sw
+                    ]
+            mrows = np.ascontiguousarray(
+                mcols.transpose(0, 1, 4, 5, 2, 3)).reshape(out_h * out_w, kh * kw)
+            denom = np.maximum(
+                self._reduce_with_axes(mrows, [1], 0, "sum"), 1.0)
+            denom = np.tile(denom, N * C)
+        avg = self._binary("div", summed, denom)
+        return avg.reshape(N, C, out_h, out_w)
+
+    def _global_pool(self, args: list, attrs: dict, mode: str) -> np.ndarray:
+        """GlobalAveragePool / GlobalMaxPool：空间轴归约走 NPU kernel。"""
+        if len(args) != 1:
+            raise UnsupportedOpError(f"{mode} 需要 1 个输入，得到 {len(args)}")
+        x = _f32(args[0])
+        if x.ndim < 3:
+            raise UnsupportedOpError(f"{mode} 需要至少 3D 输入，得到 {x.shape}")
+        axes = list(range(2, x.ndim))
+        keep = int(attrs.get("keep_dims", attrs.get("keepdims", 1)))
+        if mode == "GlobalMaxPool":
+            return self._reduce_with_axes(x, axes, keep, "max")
+        y = self._reduce_with_axes(x, axes, keep, "sum")
+        count = int(np.prod([x.shape[a] for a in axes]))
+        return self._binary("div", y, np.full(y.shape, float(count), np.float32))
+
+    def _mod(self, args: list, attrs: dict) -> np.ndarray:
+        """Mod：fmod=1（截断余数）直接用 mod kernel；fmod=0（向下取整余数）组合。"""
+        if len(args) != 2:
+            raise UnsupportedOpError(f"Mod 需要 2 个输入，得到 {len(args)}")
+        a, b = _f32(args[0]), _f32(args[1])
+        fmod = int(attrs.get("fmod", 0) or 0)
+        if fmod:
+            return self._binary("mod", a, b)
+        q = self._binary("div", a, b)
+        qf = self._unary("floor", q)
+        return self._binary("sub", a, self._binary("mul", qf, b))
+
+    def _logsoftmax(self, x: np.ndarray, axis: int = -1) -> np.ndarray:
+        x = _f32(x)
+        if x.ndim < 1:
+            raise UnsupportedOpError("LogSoftmax 输入至少需要 1 维")
+        axis = _norm_axis(axis, x.ndim)
+        work = x if axis == x.ndim - 1 else np.ascontiguousarray(np.moveaxis(x, axis, -1))
+        shape = work.shape
+        width = shape[-1]
+        if width <= 0:
+            raise UnsupportedOpError(f"LogSoftmax 宽度必须 >0，得到 {x.shape}")
+        rows = work.reshape(-1, width)
+        m = self._reduce_with_axes(rows, [1], 1, "max")
+        shifted = self._binary("sub", rows, m)
+        ex = self._unary("exp", shifted)
+        s = self._reduce_with_axes(ex, [1], 1, "sum")
+        lse = self._unary("log", s)
+        out = self._binary("sub", shifted, lse).reshape(shape)
         if axis != x.ndim - 1:
-            raise UnsupportedOpError(f"layernorm 当前只支持最后一维，得到 axis={axis}")
-        if x.shape[-1] != self.vec:
+            out = np.ascontiguousarray(np.moveaxis(out, -1, axis))
+        return out
+
+    def _argmax(self, x: np.ndarray, attrs: dict) -> np.ndarray:
+        x = _f32(x)
+        if x.ndim < 1:
+            raise UnsupportedOpError("ArgMax 输入至少需要 1 维")
+        axis = _norm_axis(int(attrs.get("axis", attrs.get("dim", -1))), x.ndim)
+        keep = int(attrs.get("keepdims", attrs.get("keepdim", 0)) or 0)
+        if x.shape[axis] <= 0:
+            raise UnsupportedOpError(f"ArgMax 轴长度为 0：{x.shape}, axis={axis}")
+        idx = np.argmax(x, axis=axis)
+        if keep:
+            idx = np.expand_dims(idx, axis)
+        return idx.astype(np.int32)
+
+    def _topk(self, args: list, attrs: dict):
+        if not args:
+            raise UnsupportedOpError("TopK 缺少输入")
+        x = _f32(args[0])
+        if x.ndim < 1:
+            raise UnsupportedOpError("TopK 输入至少需要 1 维")
+        if len(args) >= 2:
+            k = int(np.asarray(args[1]).reshape(-1)[0])
+        else:
+            k = int(attrs.get("k", 0))
+        axis = _norm_axis(int(attrs.get("axis", attrs.get("dim", -1))), x.ndim)
+        largest = int(attrs.get("largest", 1) or 0)
+        if k < 0 or k > x.shape[axis]:
+            raise UnsupportedOpError(f"TopK k={k} 越界：axis={axis}, size={x.shape[axis]}")
+        work = x if axis == x.ndim - 1 else np.moveaxis(x, axis, -1)
+        if largest:
+            order = np.argsort(-work, axis=-1, kind="stable")[..., :k]
+        else:
+            order = np.argsort(work, axis=-1, kind="stable")[..., :k]
+        vals = np.take_along_axis(work, order, axis=-1).astype(np.float32)
+        inds = order.astype(np.int32)
+        if axis != x.ndim - 1:
+            vals = np.moveaxis(vals, -1, axis)
+            inds = np.moveaxis(inds, -1, axis)
+        return np.ascontiguousarray(vals), np.ascontiguousarray(inds)
+
+    def _trilu(self, args: list, attrs: dict) -> np.ndarray:
+        if not args:
+            raise UnsupportedOpError("Trilu 缺少输入")
+        x = _f32(args[0])
+        if x.ndim < 2:
+            raise UnsupportedOpError(f"Trilu 需要 >=2D 输入，得到 {x.shape}")
+        k = int(np.asarray(args[1]).reshape(-1)[0]) if len(args) >= 2 else 0
+        upper = int(attrs.get("upper", 1) or 0)
+        rows, cols = x.shape[-2], x.shape[-1]
+        r = np.arange(rows)[:, None]
+        c = np.arange(cols)[None, :]
+        mask = (c >= r + k) if upper else (c <= r + k)
+        return np.where(mask, x, np.float32(0.0)).astype(np.float32)
+
+    def _scatter_nd(self, args: list, attrs: dict) -> np.ndarray:
+        if len(args) < 3:
+            raise UnsupportedOpError(f"ScatterND 需要 x/indices/updates 三个输入，得到 {len(args)}")
+        x = _f32(args[0])
+        idx = np.asarray(args[1])
+        upd = _f32(args[2])
+        if idx.ndim < 1 or idx.shape[-1] < 1 or idx.shape[-1] > x.ndim:
             raise UnsupportedOpError(
-                f"layernorm 当前只覆盖最后一维={self.vec}，得到 {x.shape}")
-        if abs(float(epsilon) - 1e-5) > 1e-12:
+                f"ScatterND indices 最后一维应为 1..rank={x.ndim}，得到 {idx.shape}")
+        out = x.copy()
+        k = int(idx.shape[-1])
+        prefix = idx.shape[:-1]
+        coords = idx.reshape(-1, k).astype(np.int64)
+        tail = x.shape[k:]
+        if tail:
+            ub = np.full(prefix + tail, float(upd.reshape(-1)[0]), np.float32) \
+                if upd.ndim == 0 else np.broadcast_to(upd, prefix + tail)
+            uf = np.ascontiguousarray(ub).reshape(-1, *tail)
+            for i in range(coords.shape[0]):
+                c = tuple(int(v) if v >= 0 else int(v) + x.shape[d]
+                          for d, v in enumerate(coords[i]))
+                out[c] = uf[i]
+        else:
+            if upd.ndim == 0:
+                vals = np.full(prefix, float(upd), np.float32).reshape(-1)
+            else:
+                vals = np.broadcast_to(upd, prefix).reshape(-1)
+            for i in range(coords.shape[0]):
+                c = tuple(int(v) if v >= 0 else int(v) + x.shape[d]
+                          for d, v in enumerate(coords[i]))
+                out[c] = vals[i]
+        return out
+
+    def _batchnorm(self, args: list, attrs: dict) -> np.ndarray:
+        if len(args) < 5:
             raise UnsupportedOpError(
-                f"layernorm 内核固定 epsilon=1e-5，得到 {epsilon}")
-        sc = np.broadcast_to(_f32(scale), (self.vec,)).reshape(1, self.vec)
-        bi = np.broadcast_to(_f32(bias), (self.vec,)).reshape(1, self.vec)
-        rows = x.reshape(-1, self.vec)
-        out = np.empty_like(rows)
-        for i in range(rows.shape[0]):
-            out[i] = self._call("layernorm", x=rows[i:i + 1],
-                                scale=sc, bias=bi).reshape(self.vec)
-        return out.reshape(x.shape)
+                f"BatchNormalization 需要 x/scale/bias/mean/var 五个输入，得到 {len(args)}")
+        x = _f32(args[0])
+        if x.ndim < 2:
+            raise UnsupportedOpError(f"BatchNormalization 需要 >=2D 输入，得到 {x.shape}")
+        c = x.shape[1]
+        scale = _channel_param(args[1], c, x.ndim)
+        bias = _channel_param(args[2], c, x.ndim)
+        mean = _channel_param(args[3], c, x.ndim)
+        var = _channel_param(args[4], c, x.ndim)
+        eps = float(attrs.get("epsilon", attrs.get("eps", 1e-5)))
+        centered = self._binary("sub", x, mean)
+        denom = self._unary("sqrt", self._binary("add", var, np.float32(eps)))
+        y = self._binary("div", centered, denom)
+        y = self._binary("mul", y, scale)
+        return self._binary("add", y, bias)
+
+    def _group_norm(self, args: list, attrs: dict, instance: bool = False) -> np.ndarray:
+        if not args:
+            raise UnsupportedOpError("GroupNormalization 缺少输入")
+        x = _f32(args[0])
+        if x.ndim < 2:
+            raise UnsupportedOpError(f"GroupNormalization 需要 >=2D 输入，得到 {x.shape}")
+        n, c = int(x.shape[0]), int(x.shape[1])
+        groups = c if instance else int(attrs.get("num_groups", attrs.get("groups", 1)) or 1)
+        if groups < 1 or c % groups != 0:
+            raise UnsupportedOpError(f"GroupNormalization groups={groups} 不整除 C={c}")
+        eps = float(attrs.get("epsilon", attrs.get("eps", 1e-5)))
+        spatial = int(np.prod(x.shape[2:])) if x.ndim > 2 else 1
+        inner = (c // groups) * spatial
+        if inner <= 0:
+            raise UnsupportedOpError(f"GroupNormalization 归一化维度为空：{x.shape}")
+        work = x.reshape(n, groups, inner)
+        mean = self._binary("div", self._reduce_with_axes(work, [2], 1, "sum"),
+                            np.float32(inner))
+        centered = self._binary("sub", work, mean)
+        var = self._binary("div",
+                           self._reduce_with_axes(self._binary("mul", centered, centered),
+                                                  [2], 1, "sum"),
+                           np.float32(inner))
+        denom = self._unary("sqrt", self._binary("add", var, np.float32(eps)))
+        y = self._binary("div", centered, denom).reshape(x.shape)
+        if len(args) >= 3:
+            scale = _channel_param(args[1], c, x.ndim)
+            bias = _channel_param(args[2], c, x.ndim)
+            y = self._binary("mul", y, scale)
+            y = self._binary("add", y, bias)
+        return y
+
+    def _conv_transpose2d(self, args: list, attrs: dict) -> np.ndarray:
+        """ConvTranspose2D：预编译 linear kernel 做逐像素投影，host 按 kernel tap 累加。"""
+        if len(args) < 2:
+            raise UnsupportedOpError("ConvTranspose 需要 x/weight 两个输入")
+        x = _f32(args[0])
+        w = _f32(args[1])
+        if x.ndim != 4 or w.ndim != 4:
+            raise UnsupportedOpError(
+                f"ConvTranspose 当前只支持 4D NCHW/IOHW：x={x.shape}, w={w.shape}")
+        strides = _as_int_list(attrs.get("strides", [1, 1]))
+        dilations = _as_int_list(attrs.get("dilations", [1, 1]))
+        pb = _as_int_list(attrs.get("pads_begin", attrs.get("pads", [0, 0])))
+        pe = _as_int_list(attrs.get("pads_end", attrs.get("pads", [0, 0])))
+        op = _as_int_list(attrs.get("output_padding", [0, 0]))
+        for lst, name in ((strides, "strides"), (dilations, "dilations"),
+                          (pb, "pads_begin"), (pe, "pads_end"), (op, "output_padding")):
+            if len(lst) == 1:
+                lst *= 2
+            if len(lst) != 2:
+                raise UnsupportedOpError(f"ConvTranspose {name} 非 2 元：{lst}")
+        sh, sw = (int(v) for v in strides)
+        dh, dw = (int(v) for v in dilations)
+        pt, pl = int(pb[0]), int(pb[1])
+        pbt, pr = int(pe[0]), int(pe[1])
+        oph, opw = int(op[0]), int(op[1])
+        if min(sh, sw, dh, dw) <= 0 or any(v < 0 for v in (pt, pl, pbt, pr, oph, opw)):
+            raise UnsupportedOpError(
+                f"ConvTranspose 参数非法：s={strides}, d={dilations}, pb={pb}, pe={pe}, op={op}")
+        group = int(attrs.get("group", 1) or 1)
+        n, cin, hin, win = x.shape
+        cin_w, cout_g, kh, kw = w.shape
+        if group < 1 or cin % group != 0 or cin_w != cin:
+            raise UnsupportedOpError(
+                f"ConvTranspose 权重/分组不匹配：x={x.shape}, w={w.shape}, group={group}")
+        cin_g = cin // group
+        cout = cout_g * group
+        oh = (hin - 1) * sh - pt - pbt + dh * (kh - 1) + 1 + oph
+        ow = (win - 1) * sw - pl - pr + dw * (kw - 1) + 1 + opw
+        if oh <= 0 or ow <= 0:
+            raise UnsupportedOpError(f"ConvTranspose 输出尺寸非法：oh={oh}, ow={ow}")
+        out = np.empty((n, cout, oh, ow), np.float32)
+        for g in range(group):
+            xg = np.ascontiguousarray(x[:, g * cin_g:(g + 1) * cin_g])
+            wg = np.ascontiguousarray(w[g * cin_g:(g + 1) * cin_g] if group > 1 else w)
+            w2 = wg.reshape(cin_g, cout_g * kh * kw)
+            rows = np.ascontiguousarray(xg.transpose(0, 2, 3, 1)).reshape(
+                n * hin * win, cin_g)
+            contrib = self._linear(rows, w2).reshape(n, hin, win, cout_g, kh, kw)
+            contrib = contrib.transpose(0, 3, 4, 5, 1, 2)  # n,cout_g,kh,kw,hin,win
+            acc = np.zeros((n, cout_g, oh, ow), np.float32)
+            for ki in range(kh):
+                base_h = ki * dh - pt
+                ih0 = max(0, -(-((pt - ki * dh)) // sh))
+                ih1 = min(hin, max(0, -((-(oh + pt - ki * dh)) // sh)))
+                if ih1 <= ih0:
+                    continue
+                for kj in range(kw):
+                    base_w = kj * dw - pl
+                    iw0 = max(0, -(-((pl - kj * dw)) // sw))
+                    iw1 = min(win, max(0, -((-(ow + pl - kj * dw)) // sw)))
+                    if iw1 <= iw0:
+                        continue
+                    t_oh = base_h + ih0 * sh
+                    t_ow = base_w + iw0 * sw
+                    sl_h = slice(t_oh, t_oh + (ih1 - ih0) * sh, sh)
+                    sl_w = slice(t_ow, t_ow + (iw1 - iw0) * sw, sw)
+                    src = contrib[:, :, ki, kj, ih0:ih1, iw0:iw1]
+                    tgt = acc[:, :, sl_h, sl_w]
+                    acc[:, :, sl_h, sl_w] = self._binary("add", tgt, src)
+            out[:, g * cout_g:(g + 1) * cout_g] = acc
+        return out
+
+    def _resize(self, args: list, attrs: dict) -> np.ndarray:
+        """Resize：nearest / linear（逐轴线性插值），坐标计算在 host，线性组合走 kernel。"""
+        if len(args) < 2:
+            raise UnsupportedOpError("Resize 需要 x/scales 两个输入")
+        x = _f32(args[0])
+        scales = _f32(args[1]).reshape(-1)
+        if scales.size != x.ndim:
+            raise UnsupportedOpError(
+                f"Resize scales 长度 {scales.size} 与输入 rank {x.ndim} 不一致")
+        if np.any(scales <= 0):
+            raise UnsupportedOpError(f"Resize scales 必须 >0：{scales}")
+        mode = str(attrs.get("mode", "nearest") or "nearest")
+        coord = str(attrs.get("coordinate_transformation_mode", "half_pixel") or "half_pixel")
+        nearest_mode = str(attrs.get("nearest_mode", "floor") or "floor")
+        if mode not in ("nearest", "linear"):
+            raise UnsupportedOpError(f"Resize mode={mode} 暂不支持（仅 nearest/linear）")
+        out_shape = tuple(max(1, int(round(float(x.shape[d]) * float(scales[d]))))
+                          for d in range(x.ndim))
+        work = x
+        for d in range(x.ndim):
+            in_n, out_n = int(x.shape[d]), int(out_shape[d])
+            if out_n == in_n:
+                continue
+            sc = float(scales[d])
+            if mode == "nearest":
+                src = _resize_coords(out_n, in_n, coord, nearest_mode, sc)
+                idx = np.clip(src, 0, in_n - 1).astype(np.int64)
+                work = np.take(work, idx, axis=d).astype(np.float32)
+            else:
+                src = _resize_coords(out_n, in_n, coord, "round_prefer_floor", sc,
+                                     linear=True)
+                src = np.clip(src, 0.0, in_n - 1.0)
+                lo = np.floor(src).astype(np.int64)
+                hi = np.minimum(lo + 1, in_n - 1)
+                w1 = (src - lo).astype(np.float32)
+                w0 = (1.0 - w1).astype(np.float32)
+                a = np.take(work, lo, axis=d).astype(np.float32)
+                b = np.take(work, hi, axis=d).astype(np.float32)
+                bshape = [1] * work.ndim
+                bshape[d] = out_n
+                w0b = w0.reshape(bshape)
+                w1b = w1.reshape(bshape)
+                work = self._binary("add", self._binary("mul", a, w0b),
+                                    self._binary("mul", b, w1b))
+        return np.ascontiguousarray(work, dtype=np.float32)
+
+    def _gather(self, args: list, attrs: dict) -> np.ndarray:
+        if len(args) < 2:
+            raise UnsupportedOpError("Gather 需要 data/indices 两个输入")
+        data = np.asarray(args[0])
+        idx = _as_indices(args[1])
+        if data.ndim == 0:
+            raise UnsupportedOpError("Gather 数据不能是标量")
+        batch_dims = int(attrs.get("batch_dims", 0) or 0)
+        if batch_dims != 0:
+            raise UnsupportedOpError(f"Gather batch_dims={batch_dims} 暂不支持")
+        axis = int(attrs.get("axis", 0))
+        if axis < 0:
+            axis += data.ndim
+        if axis < 0 or axis >= data.ndim:
+            raise UnsupportedOpError(f"Gather axis 越界：{axis}, ndim={data.ndim}")
+        dim = data.shape[axis]
+        idx = np.where(idx < 0, idx + dim, idx)
+        if idx.size and (idx.min() < 0 or idx.max() >= dim):
+            raise UnsupportedOpError(
+                f"Gather 索引越界：axis={axis}, dim={dim}, "
+                f"范围=[{int(idx.min())}, {int(idx.max())}]")
+        return np.take(data, idx, axis=axis)
+
+    def _gather_elements(self, args: list, attrs: dict) -> np.ndarray:
+        if len(args) < 2:
+            raise UnsupportedOpError("GatherElements 需要 data/indices 两个输入")
+        data = np.asarray(args[0])
+        idx = _as_indices(args[1])
+        if data.ndim == 0 or idx.ndim != data.ndim:
+            raise UnsupportedOpError(
+                f"GatherElements 需要同秩张量：data={data.shape}, idx={idx.shape}")
+        axis = int(attrs.get("axis", 0))
+        if axis < 0:
+            axis += data.ndim
+        if axis < 0 or axis >= data.ndim:
+            raise UnsupportedOpError(f"GatherElements axis 越界：{axis}")
+        dim = data.shape[axis]
+        idx = np.where(idx < 0, idx + dim, idx)
+        if idx.size and (idx.min() < 0 or idx.max() >= dim):
+            raise UnsupportedOpError(
+                f"GatherElements 索引越界：axis={axis}, dim={dim}")
+        try:
+            return np.take_along_axis(data, idx, axis=axis)
+        except ValueError as exc:
+            raise UnsupportedOpError(
+                f"GatherElements 形状不兼容：data={data.shape}, idx={idx.shape}, axis={axis}") from exc
+
+    def _cast(self, x: np.ndarray, attrs: dict) -> np.ndarray:
+        to = int(attrs.get("to", 1))
+        arr = np.asarray(x)
+        if to in (1, 10, 11):  # float32 / float16 / float64（内部统一 f32）
+            return _f32(arr)
+        table = {2: np.uint8, 3: np.int8, 5: np.int16, 6: np.int32, 7: np.int64}
+        if to in table:
+            return arr.astype(table[to])
+        if to == 9:
+            return arr != 0
+        raise UnsupportedOpError(f"Cast to={to} 暂不支持")
 
     # ------------------------------------------------------------ 图解释
     def _run_op(self, op, args):
         t = op.type
         attrs = getattr(op, "attrs", None) or {}
         if t == "Identity":
+            if len(args) != 1:
+                raise UnsupportedOpError(f"Identity 需要 1 个输入，得到 {len(args)}")
             return args[0]
         if t in ("MatMul", "Gemm"):
             if len(args) < 2:
@@ -288,21 +1359,62 @@ class ZeroCompileRuntime:
                     raise UnsupportedOpError(
                         f"Gemm alpha/beta 当前只支持 1.0，得到 {alpha}/{beta}")
             x, w = args[0], args[1]
-            if int(attrs.get("transA", 0) or 0):
-                x = np.swapaxes(x, -2, -1) if x.ndim >= 2 else x
-            if int(attrs.get("transB", 0) or 0):
-                w = w.T
+            if int(attrs.get("transA", 0) or 0) and x.ndim >= 2:
+                x = np.swapaxes(x, -2, -1)
+            if int(attrs.get("transB", 0) or 0) and w.ndim >= 2:
+                w = np.swapaxes(w, -2, -1)
             bias = args[2] if len(args) >= 3 else None
-            return self._linear(x, w, bias)
-        if t in ("Add", "Sub", "Mul"):
+            return self._matmul(x, w, bias)
+        if t == "Mod":
+            return self._mod(args, attrs)
+        if t in _BINARY_KINDS:
             if len(args) != 2:
                 raise UnsupportedOpError(f"{t} 需要 2 个输入，得到 {len(args)}")
-            return self._binary(t.lower(), args[0], args[1])
-        if t in ("Relu", "Silu", "Sigmoid", "Tanh"):
+            return self._binary(_BINARY_KINDS[t], args[0], args[1])
+        if t in _UNARY_KINDS:
             if len(args) != 1:
                 raise UnsupportedOpError(f"{t} 需要 1 个输入，得到 {len(args)}")
-            return self._unary(t.lower(), args[0])
+            self._check_unary_attrs(t, attrs)
+            return self._unary(_UNARY_KINDS[t], args[0])
+        if t == "Clip":
+            if len(args) != 1:
+                raise UnsupportedOpError(f"Clip 需要 1 个输入，得到 {len(args)}")
+            return self._clip(args[0], attrs)
+        if t == "Conv":
+            return self._conv2d(args, attrs)
+        if t == "ConvTranspose":
+            return self._conv_transpose2d(args, attrs)
+        if t in ("AveragePool", "MaxPool"):
+            return self._pool2d(args, attrs, t)
+        if t in ("GlobalAveragePool", "GlobalMaxPool"):
+            return self._global_pool(args, attrs, t)
+        if t == "BatchNormalization":
+            return self._batchnorm(args, attrs)
+        if t == "GroupNormalization":
+            return self._group_norm(args, attrs, instance=False)
+        if t == "InstanceNormalization":
+            return self._group_norm(args, attrs, instance=True)
+        if t == "LogSoftmax":
+            if len(args) != 1:
+                raise UnsupportedOpError(
+                    f"LogSoftmax 需要 1 个输入，得到 {len(args)}")
+            return self._logsoftmax(args[0], int(attrs.get("axis", -1)))
+        if t == "ArgMax":
+            if len(args) != 1:
+                raise UnsupportedOpError(f"ArgMax 需要 1 个输入，得到 {len(args)}")
+            return self._argmax(args[0], attrs)
+        if t == "TopK":
+            vals, inds = self._topk(args, attrs)
+            return vals if len(op.outputs) == 1 else (vals, inds)
+        if t == "Trilu":
+            return self._trilu(args, attrs)
+        if t == "ScatterND":
+            return self._scatter_nd(args, attrs)
+        if t == "Resize":
+            return self._resize(args, attrs)
         if t == "Softmax":
+            if len(args) != 1:
+                raise UnsupportedOpError(f"Softmax 需要 1 个输入，得到 {len(args)}")
             return self._softmax(args[0], int(attrs.get("axis", -1)))
         if t == "LayerNormalization":
             if len(args) != 3:
@@ -311,12 +1423,60 @@ class ZeroCompileRuntime:
             return self._layernorm(args[0], args[1], args[2],
                                    int(attrs.get("axis", -1)),
                                    float(attrs.get("epsilon", 1e-5)))
-        if t in ("Reshape",):
-            # IR 里 Reshape 可能把目标形状放 attrs["shape"] 或第二输入；
-            # 这里只处理纯视图重排，不改变元素顺序。
-            if "shape" in attrs:
-                return args[0].reshape(tuple(int(d) for d in attrs["shape"]))
-            raise UnsupportedOpError("Reshape 缺少 attrs['shape']，当前零编译运行时未覆盖")
+        if t in ("ReduceSum", "ReduceMean", "ReduceMax", "ReduceMin",
+                 "ReduceProd", "ReduceL2"):
+            if len(args) != 1:
+                raise UnsupportedOpError(f"{t} 需要 1 个输入，得到 {len(args)}")
+            return self._reduce_op(t, args[0], attrs)
+        if t == "Reshape":
+            if not args:
+                raise UnsupportedOpError("Reshape 缺少输入")
+            shape = attrs.get("shape", args[1] if len(args) >= 2 else None)
+            return self._reshape(np.asarray(args[0]), shape)
+        if t == "Transpose":
+            if len(args) != 1:
+                raise UnsupportedOpError(f"Transpose 需要 1 个输入，得到 {len(args)}")
+            return self._transpose(np.asarray(args[0]), attrs)
+        if t == "Squeeze":
+            if len(args) != 1:
+                raise UnsupportedOpError(f"Squeeze 需要 1 个输入，得到 {len(args)}")
+            return self._squeeze(np.asarray(args[0]), attrs)
+        if t == "Unsqueeze":
+            if len(args) != 1:
+                raise UnsupportedOpError(f"Unsqueeze 需要 1 个输入，得到 {len(args)}")
+            return self._unsqueeze(np.asarray(args[0]), attrs)
+        if t == "Flatten":
+            if len(args) != 1:
+                raise UnsupportedOpError(f"Flatten 需要 1 个输入，得到 {len(args)}")
+            return self._flatten(np.asarray(args[0]), attrs)
+        if t == "Concat":
+            return self._concat(args, attrs)
+        if t == "Slice":
+            if not args:
+                raise UnsupportedOpError("Slice 缺少输入")
+            return self._slice(np.asarray(args[0]), args, attrs)
+        if t == "Expand":
+            if not args:
+                raise UnsupportedOpError("Expand 缺少输入")
+            shape = attrs.get("shape", args[1] if len(args) >= 2 else None)
+            return self._expand(np.asarray(args[0]), shape)
+        if t == "Tile":
+            if not args:
+                raise UnsupportedOpError("Tile 缺少输入")
+            reps = attrs.get("repeats", args[1] if len(args) >= 2 else None)
+            return self._tile(np.asarray(args[0]), reps)
+        if t == "Pad":
+            if not args:
+                raise UnsupportedOpError("Pad 缺少输入")
+            return self._pad(np.asarray(args[0]), args, attrs)
+        if t == "Gather":
+            return self._gather(args, attrs)
+        if t == "GatherElements":
+            return self._gather_elements(args, attrs)
+        if t == "Cast":
+            if len(args) != 1:
+                raise UnsupportedOpError(f"Cast 需要 1 个输入，得到 {len(args)}")
+            return self._cast(args[0], attrs)
         raise UnsupportedOpError(
             f"算子 {t!r} 不在预编译内核库覆盖范围（zero-compile runtime 不调用编译器）")
 
@@ -334,10 +1494,17 @@ class ZeroCompileRuntime:
                     raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {name}")
                 args.append(vals[name])
             res = self._run_op(op, args)
-            if len(op.outputs) != 1:
-                raise UnsupportedOpError(
-                    f"算子 {op.name} 多输出 ({len(op.outputs)}) 当前未覆盖")
-            vals[op.outputs[0]] = res
+            if len(op.outputs) == 1:
+                vals[op.outputs[0]] = res
+            elif len(op.outputs) > 1:
+                if not isinstance(res, (tuple, list)) or len(res) != len(op.outputs):
+                    raise UnsupportedOpError(
+                        f"算子 {op.name} 多输出数量不匹配：期望 {len(op.outputs)}，"
+                        f"得到 {res!r}")
+                for oname, oval in zip(op.outputs, res):
+                    vals[oname] = oval
+            else:
+                raise UnsupportedOpError(f"算子 {op.name} 没有输出")
         out = {}
         for t in graph.outputs:
             if t.name not in vals:
@@ -347,5 +1514,90 @@ class ZeroCompileRuntime:
         return out
 
 
+def _channel_param(p, channels: int, ndim: int) -> np.ndarray:
+    """把归一化的按通道参数整理成可广播到 (N, C, ...) 的形状。"""
+    p = _f32(p)
+    if p.ndim == 0 or p.size == 1:
+        return np.full((1, channels) + (1,) * (ndim - 2),
+                       float(p.reshape(-1)[0]) if p.size else 0.0, np.float32)
+    if p.size != channels:
+        raise UnsupportedOpError(
+            f"归一化参数长度 {p.shape} 与通道数 C={channels} 不匹配")
+    return p.reshape((1, channels) + (1,) * (ndim - 2))
+
+
+def _resize_coords(out_n: int, in_n: int, coord: str, nearest_mode: str,
+                   scale: float, linear: bool = False) -> np.ndarray:
+    i = np.arange(out_n, dtype=np.float64)
+    if coord == "align_corners":
+        src = (i * (in_n - 1) / (out_n - 1)) if out_n > 1 else np.zeros_like(i)
+    elif coord == "asymmetric":
+        src = i / scale
+    elif coord == "tf_half_pixel_for_nn":
+        src = (i + 0.5) / scale
+    elif coord in ("half_pixel", "pytorch_half_pixel"):
+        src = (i + 0.5) / scale - 0.5
+    else:
+        raise UnsupportedOpError(
+            f"Resize coordinate_transformation_mode={coord} 暂不支持")
+    if linear:
+        return src
+    if nearest_mode == "floor":
+        return np.floor(src).astype(np.int64)
+    if nearest_mode == "ceil":
+        return np.ceil(src).astype(np.int64)
+    if nearest_mode == "round_prefer_floor":
+        return np.ceil(src - 0.5).astype(np.int64)
+    if nearest_mode == "round_prefer_ceil":
+        return np.floor(src + 0.5).astype(np.int64)
+    raise UnsupportedOpError(f"Resize nearest_mode={nearest_mode} 暂不支持")
+
+
 def _f32(x) -> np.ndarray:
-    return np.ascontiguousarray(np.asarray(x, dtype=np.float32))
+    arr = np.asarray(x, dtype=np.float32)
+    # np.ascontiguousarray 会把 0-D 标量抬成 shape=(1,)，归约标量必须保留 0-D
+    return arr if arr.ndim == 0 else np.ascontiguousarray(arr)
+
+
+def _norm_axis(axis, ndim: int) -> int:
+    try:
+        a = int(axis)
+    except (TypeError, ValueError) as exc:
+        raise UnsupportedOpError(f"axis 不是单个整数：{axis!r}") from exc
+    if a < -ndim or a >= ndim:
+        raise UnsupportedOpError(f"axis={a} 超出输入维度 ndim={ndim}")
+    return a % ndim
+
+
+def _as_int_list(v) -> list[int]:
+    if isinstance(v, (list, tuple)):
+        return [int(x) for x in v]
+    arr = np.asarray(v)
+    if arr.ndim == 0:
+        return [int(arr)]
+    return [int(x) for x in arr.reshape(-1).tolist()]
+
+
+def _as_indices(v) -> np.ndarray:
+    arr = np.asarray(v)
+    if arr.dtype.kind in "iub":
+        return arr.astype(np.int64)
+    return np.rint(arr.astype(np.float64)).astype(np.int64)
+
+
+def _resolve_axes(raw, ndim: int) -> list[int]:
+    if raw is None:
+        return list(range(ndim))
+    vals = _as_int_list(raw)
+    if not vals:
+        return list(range(ndim))
+    out = []
+    for v in vals:
+        a = int(v)
+        if a < 0:
+            a += ndim
+        if a < 0 or a >= ndim:
+            raise UnsupportedOpError(f"axes={vals} 超出输入维度 ndim={ndim}")
+        if a not in out:
+            out.append(a)
+    return sorted(out)

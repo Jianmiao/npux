@@ -50,11 +50,11 @@ def _binary(op):
     return build
 
 
-def _unary(op):
+def _unary(op, **attrs):
     def build(gb):
         gb.add_input("x", (1, VEC), "float32")
         gb.set_shape("y", (1, VEC), "float32")
-        gb.add_op(op, ["x"], ["y"])
+        gb.add_op(op, ["x"], ["y"], **attrs)
         gb.add_output("y", (1, VEC), "float32")
     return build
 
@@ -76,6 +76,28 @@ def _layernorm(gb):
     gb.add_output("y", (1, VEC), "float32")
 
 
+def _reduce_chunk(op):
+    def build(gb):
+        gb.add_input("x", (1, VEC), "float32")
+        gb.set_shape("y", (1, 1), "float32")
+        gb.add_op(op, ["x"], ["y"], axes=[1], keepdims=1)
+        gb.add_output("y", (1, 1), "float32")
+    return build
+
+
+def _affine(gb):
+    # 64 宽 tile 的 y = x * scale + bias；scale/bias 都是运行期端口，
+    # 由 host 在分块时按宽度/归一化系数拼好，不编进 blob。
+    gb.add_input("x", (1, VEC), "float32")
+    gb.add_input("scale", (1, VEC), "float32")
+    gb.add_input("bias", (1, VEC), "float32")
+    gb.set_shape("h", (1, VEC), "float32")
+    gb.add_op("Mul", ["x", "scale"], ["h"])
+    gb.set_shape("y", (1, VEC), "float32")
+    gb.add_op("Add", ["h", "bias"], ["y"])
+    gb.add_output("y", (1, VEC), "float32")
+
+
 # key -> (IR op kind, graph builder, input port shapes, output port shape)
 KERNELS = {
     "linear_f32_tile64": ("linear", _linear,
@@ -83,13 +105,56 @@ KERNELS = {
     "add_f32_vec64": ("add", _binary("Add"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "sub_f32_vec64": ("sub", _binary("Sub"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "mul_f32_vec64": ("mul", _binary("Mul"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
+    "div_f32_vec64": ("div", _binary("Div"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "relu_f32_vec64": ("relu", _unary("Relu"), {"x": [1, VEC]}, {"y": [1, VEC]}),
     "silu_f32_vec64": ("silu", _unary("Silu"), {"x": [1, VEC]}, {"y": [1, VEC]}),
     "sigmoid_f32_vec64": ("sigmoid", _unary("Sigmoid"), {"x": [1, VEC]}, {"y": [1, VEC]}),
     "tanh_f32_vec64": ("tanh", _unary("Tanh"), {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "exp_f32_vec64": ("exp", _unary("Exp"), {"x": [1, VEC]}, {"y": [1, VEC]}),
     "softmax_f32_vec64": ("softmax", _softmax, {"x": [1, VEC]}, {"y": [1, VEC]}),
     "layernorm_f32_vec64": ("layernorm", _layernorm,
                             {"x": [1, VEC], "scale": [VEC], "bias": [VEC]}, {"y": [1, VEC]}),
+    "reduce_sum_f32_vec64": ("reduce_sum", _reduce_chunk("ReduceSum"),
+                             {"x": [1, VEC]}, {"y": [1, 1]}),
+    "reduce_max_f32_vec64": ("reduce_max", _reduce_chunk("ReduceMax"),
+                             {"x": [1, VEC]}, {"y": [1, 1]}),
+    "affine_f32_vec64": ("affine", _affine,
+                         {"x": [1, VEC], "scale": [1, VEC], "bias": [1, VEC]},
+                         {"y": [1, VEC]}),
+    "reduce_min_f32_vec64": ("reduce_min", _reduce_chunk("ReduceMin"),
+                             {"x": [1, VEC]}, {"y": [1, 1]}),
+    "reduce_prod_f32_vec64": ("reduce_prod", _reduce_chunk("ReduceProd"),
+                              {"x": [1, VEC]}, {"y": [1, 1]}),
+    # 基础逐元素一元算子（任意元素数由 host 按 64 宽分块）
+    "abs_f32_vec64": ("abs", _unary("Abs"), {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "neg_f32_vec64": ("neg", _unary("Neg"), {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "sqrt_f32_vec64": ("sqrt", _unary("Sqrt"), {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "log_f32_vec64": ("log", _unary("Log"), {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "erf_f32_vec64": ("erf", _unary("Erf"), {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "reciprocal_f32_vec64": ("reciprocal", _unary("Reciprocal"),
+                             {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "ceil_f32_vec64": ("ceil", _unary("Ceil"), {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "floor_f32_vec64": ("floor", _unary("Floor"), {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "round_f32_vec64": ("round", _unary("Round"), {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "softsign_f32_vec64": ("softsign", _unary("Softsign"),
+                           {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "hardswish_f32_vec64": ("hardswish", _unary("HardSwish"),
+                            {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "hardsigmoid_f32_vec64": ("hardsigmoid",
+                              _unary("HardSigmoid", alpha=1.0 / 6.0, beta=0.5),
+                              {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "elu_f32_vec64": ("elu", _unary("Elu", alpha=1.0),
+                      {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "selu_f32_vec64": ("selu",
+                       _unary("Selu", alpha=1.6732632423543772, gamma=1.0507009873554805),
+                       {"x": [1, VEC]}, {"y": [1, VEC]}),
+    "leakyrelu_f32_vec64": ("leakyrelu", _unary("LeakyRelu", alpha=0.01),
+                            {"x": [1, VEC]}, {"y": [1, VEC]}),
+    # 基础逐元素二元算子
+    "max_f32_vec64": ("max", _binary("Max"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
+    "min_f32_vec64": ("min", _binary("Min"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
+    "pow_f32_vec64": ("pow", _binary("Pow"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
+    "mod_f32_vec64": ("mod", _binary("Mod"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
 }
 
 

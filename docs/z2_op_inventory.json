@@ -1,0 +1,889 @@
+{
+  "stage": "Z2-0",
+  "title": "X 前端 ATen lowering → IR 算子盘点",
+  "created": "2026-12-20 20:55:09",
+  "sources": {
+    "aten_lowering": "npux/frontend/aten_lowering.py",
+    "x60_capability": "docs/x60_target_capability.json",
+    "x13_real_model_cases": "docs/x13_op_probe.json",
+    "zero_runtime": "npux/zero_runtime.py"
+  },
+  "aten_registry_entries": 521,
+  "lowering_functions": 238,
+  "ir_ops_total": 69,
+  "z2_supported_now": [
+    "Abs",
+    "Add",
+    "ArgMax",
+    "AveragePool",
+    "BatchNormalization",
+    "Cast",
+    "Ceil",
+    "Clip",
+    "Concat",
+    "Conv",
+    "ConvTranspose",
+    "Div",
+    "Elu",
+    "Erf",
+    "Exp",
+    "Expand",
+    "Flatten",
+    "Floor",
+    "Gather",
+    "GatherElements",
+    "Gemm",
+    "GlobalAveragePool",
+    "GlobalMaxPool",
+    "GroupNormalization",
+    "HardSigmoid",
+    "HardSwish",
+    "Identity",
+    "InstanceNormalization",
+    "LayerNormalization",
+    "LeakyRelu",
+    "Log",
+    "LogSoftmax",
+    "MatMul",
+    "Max",
+    "MaxPool",
+    "Min",
+    "Mod",
+    "Mul",
+    "Neg",
+    "Pad",
+    "Pow",
+    "Reciprocal",
+    "ReduceL2",
+    "ReduceMax",
+    "ReduceMean",
+    "ReduceMin",
+    "ReduceProd",
+    "ReduceSum",
+    "Relu",
+    "Reshape",
+    "Resize",
+    "Round",
+    "ScatterND",
+    "Selu",
+    "Sigmoid",
+    "Silu",
+    "Slice",
+    "Softmax",
+    "Softsign",
+    "Sqrt",
+    "Squeeze",
+    "Sub",
+    "Tanh",
+    "Tile",
+    "TopK",
+    "Transpose",
+    "Trilu",
+    "Unsqueeze"
+  ],
+  "z2_supported_now_count": 68,
+  "x60_probe_ops": 68,
+  "x60_targets": {
+    "3720": {
+      "supported_count": 67,
+      "failed": [
+        "ReduceL2"
+      ]
+    },
+    "4000": {
+      "supported_count": 67,
+      "failed": [
+        "ReduceL2"
+      ]
+    },
+    "5010": {
+      "supported_count": 67,
+      "failed": [
+        "ReduceL2"
+      ]
+    },
+    "5020": {
+      "supported_count": 67,
+      "failed": [
+        "ReduceL2"
+      ]
+    }
+  },
+  "categories": {
+    "elementwise": [
+      "Mul",
+      "Add",
+      "Sub",
+      "Clip",
+      "Identity",
+      "Cast",
+      "Abs",
+      "Div",
+      "Floor",
+      "Mod",
+      "Ceil",
+      "Round",
+      "Exp",
+      "Sqrt",
+      "Log",
+      "Neg",
+      "Max",
+      "Relu",
+      "Erf",
+      "Sigmoid",
+      "Min",
+      "Tanh",
+      "Pow",
+      "LeakyRelu",
+      "Reciprocal",
+      "Elu",
+      "HardSigmoid",
+      "HardSwish",
+      "Selu",
+      "Softsign",
+      "Silu",
+      "Softplus"
+    ],
+    "indexing": [
+      "Gather",
+      "TopK",
+      "GatherElements",
+      "ScatterND",
+      "Trilu"
+    ],
+    "linear": [
+      "Conv",
+      "MatMul",
+      "ConvTranspose",
+      "Gemm"
+    ],
+    "norm_reduce": [
+      "ReduceMean",
+      "ArgMax",
+      "ReduceMax",
+      "Softmax",
+      "BatchNormalization",
+      "GroupNormalization",
+      "InstanceNormalization",
+      "LayerNormalization",
+      "ReduceProd",
+      "ReduceSum",
+      "LogSoftmax",
+      "ReduceL2",
+      "ReduceMin"
+    ],
+    "other": [
+      "GlobalMaxPool"
+    ],
+    "pool": [
+      "AveragePool",
+      "MaxPool",
+      "GlobalAveragePool"
+    ],
+    "shape_layout": [
+      "Resize",
+      "Concat",
+      "Pad",
+      "Slice",
+      "Reshape",
+      "Transpose",
+      "Tile",
+      "Unsqueeze",
+      "Squeeze",
+      "Expand",
+      "Flatten"
+    ]
+  },
+  "category_counts": {
+    "elementwise": 32,
+    "indexing": 5,
+    "linear": 4,
+    "norm_reduce": 13,
+    "other": 1,
+    "pool": 3,
+    "shape_layout": 11
+  },
+  "priority_order": [
+    "Softplus"
+  ],
+  "ops": {
+    "Abs": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 26,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 36
+    },
+    "Add": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 92,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 102
+    },
+    "ArgMax": {
+      "category": "norm_reduce",
+      "x13_cases": 1,
+      "x13_groups": [
+        "reduce"
+      ],
+      "emit_sites": 3,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 28
+    },
+    "AveragePool": {
+      "category": "pool",
+      "x13_cases": 2,
+      "x13_groups": [
+        "pool"
+      ],
+      "emit_sites": 5,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 40
+    },
+    "BatchNormalization": {
+      "category": "norm_reduce",
+      "x13_cases": 1,
+      "x13_groups": [
+        "norm"
+      ],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 26
+    },
+    "Cast": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 38,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 48
+    },
+    "Ceil": {
+      "category": "elementwise",
+      "x13_cases": 1,
+      "x13_groups": [
+        "elementwise"
+      ],
+      "emit_sites": 2,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 27
+    },
+    "Clip": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 45,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 55
+    },
+    "Concat": {
+      "category": "shape_layout",
+      "x13_cases": 1,
+      "x13_groups": [
+        "shape"
+      ],
+      "emit_sites": 17,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 42
+    },
+    "Conv": {
+      "category": "linear",
+      "x13_cases": 3,
+      "x13_groups": [
+        "conv"
+      ],
+      "emit_sites": 3,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 48
+    },
+    "ConvTranspose": {
+      "category": "linear",
+      "x13_cases": 1,
+      "x13_groups": [
+        "conv"
+      ],
+      "emit_sites": 4,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 29
+    },
+    "Div": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 24,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 34
+    },
+    "Elu": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 11
+    },
+    "Erf": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 5,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 15
+    },
+    "Exp": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 13,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 23
+    },
+    "Expand": {
+      "category": "shape_layout",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 8,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 18
+    },
+    "Flatten": {
+      "category": "shape_layout",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 11
+    },
+    "Floor": {
+      "category": "elementwise",
+      "x13_cases": 1,
+      "x13_groups": [
+        "elementwise"
+      ],
+      "emit_sites": 7,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 32
+    },
+    "Gather": {
+      "category": "indexing",
+      "x13_cases": 2,
+      "x13_groups": [
+        "index"
+      ],
+      "emit_sites": 12,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 47
+    },
+    "GatherElements": {
+      "category": "indexing",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 2,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 12
+    },
+    "Gemm": {
+      "category": "linear",
+      "x13_cases": 1,
+      "x13_groups": [
+        "matmul"
+      ],
+      "emit_sites": 3,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 28
+    },
+    "GlobalAveragePool": {
+      "category": "pool",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 11
+    },
+    "GlobalMaxPool": {
+      "category": "other",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 0,
+      "in_x60_capability": false,
+      "z2_supported_now": true,
+      "priority_score": 0
+    },
+    "GroupNormalization": {
+      "category": "norm_reduce",
+      "x13_cases": 1,
+      "x13_groups": [
+        "norm"
+      ],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 26
+    },
+    "HardSigmoid": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 11
+    },
+    "HardSwish": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 11
+    },
+    "Identity": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 42,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 52
+    },
+    "InstanceNormalization": {
+      "category": "norm_reduce",
+      "x13_cases": 1,
+      "x13_groups": [
+        "norm"
+      ],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 26
+    },
+    "LayerNormalization": {
+      "category": "norm_reduce",
+      "x13_cases": 1,
+      "x13_groups": [
+        "norm"
+      ],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 26
+    },
+    "LeakyRelu": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 2,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 12
+    },
+    "Log": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 11,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 21
+    },
+    "LogSoftmax": {
+      "category": "norm_reduce",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 11
+    },
+    "MatMul": {
+      "category": "linear",
+      "x13_cases": 1,
+      "x13_groups": [
+        "reduce"
+      ],
+      "emit_sites": 16,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 41
+    },
+    "Max": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 9,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 19
+    },
+    "MaxPool": {
+      "category": "pool",
+      "x13_cases": 1,
+      "x13_groups": [
+        "pool"
+      ],
+      "emit_sites": 3,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 28
+    },
+    "Min": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 4,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 14
+    },
+    "Mod": {
+      "category": "elementwise",
+      "x13_cases": 1,
+      "x13_groups": [
+        "elementwise"
+      ],
+      "emit_sites": 3,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 28
+    },
+    "Mul": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 153,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 163
+    },
+    "Neg": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 11,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 21
+    },
+    "Pad": {
+      "category": "shape_layout",
+      "x13_cases": 1,
+      "x13_groups": [
+        "pad"
+      ],
+      "emit_sites": 15,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 40
+    },
+    "Pow": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 3,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 13
+    },
+    "Reciprocal": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 2,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 12
+    },
+    "ReduceL2": {
+      "category": "norm_reduce",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 0,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 10
+    },
+    "ReduceMax": {
+      "category": "norm_reduce",
+      "x13_cases": 1,
+      "x13_groups": [
+        "reduce"
+      ],
+      "emit_sites": 3,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 28
+    },
+    "ReduceMean": {
+      "category": "norm_reduce",
+      "x13_cases": 1,
+      "x13_groups": [
+        "reduce"
+      ],
+      "emit_sites": 8,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 33
+    },
+    "ReduceMin": {
+      "category": "norm_reduce",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 0,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 10
+    },
+    "ReduceProd": {
+      "category": "norm_reduce",
+      "x13_cases": 1,
+      "x13_groups": [
+        "reduce"
+      ],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 26
+    },
+    "ReduceSum": {
+      "category": "norm_reduce",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 10,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 20
+    },
+    "Relu": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 8,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 18
+    },
+    "Reshape": {
+      "category": "shape_layout",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 25,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 35
+    },
+    "Resize": {
+      "category": "shape_layout",
+      "x13_cases": 4,
+      "x13_groups": [
+        "upsample"
+      ],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 56
+    },
+    "Round": {
+      "category": "elementwise",
+      "x13_cases": 1,
+      "x13_groups": [
+        "elementwise"
+      ],
+      "emit_sites": 2,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 27
+    },
+    "ScatterND": {
+      "category": "indexing",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 2,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 12
+    },
+    "Selu": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 11
+    },
+    "Sigmoid": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 5,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 15
+    },
+    "Silu": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 0,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 10
+    },
+    "Slice": {
+      "category": "shape_layout",
+      "x13_cases": 2,
+      "x13_groups": [
+        "shape"
+      ],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 36
+    },
+    "Softmax": {
+      "category": "norm_reduce",
+      "x13_cases": 1,
+      "x13_groups": [
+        "elementwise"
+      ],
+      "emit_sites": 2,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 27
+    },
+    "Softplus": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 0,
+      "in_x60_capability": true,
+      "z2_supported_now": false,
+      "priority_score": 10
+    },
+    "Softsign": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 11
+    },
+    "Sqrt": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 13,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 23
+    },
+    "Squeeze": {
+      "category": "shape_layout",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 9,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 19
+    },
+    "Sub": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 88,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 98
+    },
+    "Tanh": {
+      "category": "elementwise",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 4,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 14
+    },
+    "Tile": {
+      "category": "shape_layout",
+      "x13_cases": 1,
+      "x13_groups": [
+        "shape"
+      ],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 26
+    },
+    "TopK": {
+      "category": "indexing",
+      "x13_cases": 1,
+      "x13_groups": [
+        "reduce"
+      ],
+      "emit_sites": 7,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 32
+    },
+    "Transpose": {
+      "category": "shape_layout",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 25,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 35
+    },
+    "Trilu": {
+      "category": "indexing",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 1,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 11
+    },
+    "Unsqueeze": {
+      "category": "shape_layout",
+      "x13_cases": 0,
+      "x13_groups": [],
+      "emit_sites": 14,
+      "in_x60_capability": true,
+      "z2_supported_now": true,
+      "priority_score": 24
+    }
+  },
+  "notes": [
+    "521 个 ATen lowering 注册键最终收敛到上表的 IR 算子集合；IR 算子不是 521 个内核。",
+    "priority_score = x13_cases*10 + x13_groups*5 + emit_sites + (in_x60?10:0)，仅作排序启发式。",
+    "z2_supported_now 仅表示当前 npux.zero_runtime 直接接受；部分算子仍需 Z2 批次扩展。"
+  ]
+}

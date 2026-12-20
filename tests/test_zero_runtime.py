@@ -133,8 +133,13 @@ def test_manifest_kernel_library_metadata():
     assert doc["format"] == 1
     assert doc["tile"] == {"vec": 64, "k": 64, "n": 64}
     kinds = {v["kind"] for v in doc["kernels"].values()}
-    assert {"linear", "add", "sub", "mul", "relu", "silu", "sigmoid", "tanh",
-            "softmax", "layernorm"} <= kinds
+    assert {"linear", "add", "sub", "mul", "div", "relu", "silu", "sigmoid", "tanh",
+            "exp", "softmax", "layernorm", "reduce_sum", "reduce_max", "affine",
+            "reduce_min", "reduce_prod", "abs", "neg", "sqrt", "log", "erf",
+            "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
+            "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
+            "mod"} <= kinds
+    assert len(doc["kernels"]) == 36
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
         assert len(rec["sha256"]) == 64
@@ -180,28 +185,705 @@ def test_unseen_topologies_zero_compile_and_weight_swap():
         assert s2["graphs_loaded"] == 8  # +sigmoid/mul/layernorm/softmax 共 4 个新 kind
         assert s2["kernel_calls"] > calls_after_a
 
-        # 未覆盖算子（Erf）明确失败，不偷偷编译/回退
+        # 未覆盖算子（Softplus）明确失败，不偷偷编译/回退
         bad = GraphBuilder("unsupported")
         bad.add_input("x", (1, 64), "float32")
         bad.set_shape("y", (1, 64), "float32")
-        bad.add_op("Erf", ["x"], ["y"])
+        bad.add_op("Softplus", ["x"], ["y"])
         bad.add_output("y", (1, 64), "float32")
         with pytest.raises(UnsupportedOpError):
             rt.execute(bad.build(), {"x": np.zeros((1, 64), np.float32)})
         assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
 
-        # 宽维度非 64 的 LayerNormalization 应显式报边界，不静默给错误结果
-        bad2 = GraphBuilder("ln_width_32")
-        bad2.add_input("x", (1, 32), "float32")
-        bad2.add_input("s", (32,), "float32")
-        bad2.add_input("b", (32,), "float32")
-        bad2.set_shape("y", (1, 32), "float32")
-        bad2.add_op("LayerNormalization", ["x", "s", "b"], ["y"], axis=-1, epsilon=1e-5)
-        bad2.add_output("y", (1, 32), "float32")
+
+def _ref_softmax(x, axis):
+    x = np.asarray(x, dtype=np.float64)
+    m = x.max(axis=axis, keepdims=True)
+    e = np.exp(x - m)
+    return (e / e.sum(axis=axis, keepdims=True)).astype(np.float32)
+
+
+def _ref_layernorm(x, scale, bias, axis, eps):
+    x64 = np.asarray(x, dtype=np.float64)
+    shape = x64.shape
+    width = int(np.prod(shape[axis:]))
+    rows = x64.reshape(-1, width)
+    mu = rows.mean(axis=1, keepdims=True)
+    var = ((rows - mu) ** 2).mean(axis=1, keepdims=True)
+    sc = np.asarray(scale, np.float64).reshape(1, width)
+    bi = np.asarray(bias, np.float64).reshape(1, width)
+    out = (rows - mu) / np.sqrt(var + eps) * sc + bi
+    return out.reshape(shape).astype(np.float32)
+
+
+def test_arbitrary_width_norm_softmax_zero_compile():
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(2026)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # 1) Softmax：任意宽度（非 64 倍数 / 整除 / 全负数 / 非末轴）
+        sm_cases = [
+            ((2, 3, 100), 2, "generic_partial_tile"),
+            ((2, 3, 100), 1, "generic_non_last_axis"),
+            ((4, 130), -1, "generic_130"),
+            ((7,), 0, "generic_1d"),
+            ((2, 5, 64), -1, "fused_vec64"),
+            ((2, 64, 3), 1, "fused_vec64_middle_axis"),
+            ((2, 3, 33), -1, "generic_33"),
+        ]
+        for shape, axis, tag in sm_cases:
+            # 全负数分布，验证 padding 不污染 ReduceMax（否则概率会偏小/错位）
+            x = _f32(rng.standard_normal(shape) * 3.0 - 20.0)
+            gb = GraphBuilder(f"sm_{tag}")
+            gb.add_input("x", shape, "float32")
+            gb.set_shape("y", shape, "float32")
+            gb.add_op("Softmax", ["x"], ["y"], axis=axis)
+            gb.add_output("y", shape, "float32")
+            y = rt.execute(gb.build(), {"x": x})["y"]
+            ref = _ref_softmax(x, axis)
+            assert y.shape == shape
+            assert _cos(y, ref) > 0.9999, tag
+            assert float(np.abs(y - ref).max()) < 5e-3, tag
+            assert float(np.abs(y.sum(axis=axis) - 1.0).max()) < 5e-3, tag
+            assert rt.stats()["compile_calls"] == 0
+
+        # 2) LayerNorm：任意宽度 / 任意 epsilon / 多尾维归一化 / 非零 bias
+        ln_cases = [
+            ((2, 3, 130), 2, 1e-5, (130,), (130,), "generic_130"),
+            ((2, 3, 129), 2, 1e-5, (129,), (129,), "generic_partial_tile"),
+            ((2, 48), 1, 1e-5, (48,), (48,), "generic_48"),
+            ((5,), 0, 1e-5, (5,), (5,), "generic_1d"),
+            ((3, 64), 1, 1e-5, (64,), (64,), "fused_vec64"),
+            ((3, 64), 1, 1e-3, (64,), (64,), "generic_vec64_eps1e-3"),
+            ((2, 4, 8), 1, 1e-5, (4, 8), (4, 8), "generic_multi_dim_norm"),
+        ]
+        for shape, axis, eps, wshape, bshape, tag in ln_cases:
+            x = _f32(rng.standard_normal(shape) * 2.0)
+            width = int(np.prod(shape[axis:]))
+            w = _f32(rng.uniform(0.5, 1.5, size=width)).reshape(wshape)
+            b = _f32(rng.standard_normal(width) * 0.1).reshape(bshape)
+            gb = GraphBuilder(f"ln_{tag}")
+            gb.add_input("x", shape, "float32")
+            gb.add_input("w", wshape, "float32")
+            gb.add_input("b", bshape, "float32")
+            gb.set_shape("y", shape, "float32")
+            gb.add_op("LayerNormalization", ["x", "w", "b"], ["y"],
+                      axis=axis, epsilon=eps)
+            gb.add_output("y", shape, "float32")
+            y = rt.execute(gb.build(), {"x": x, "w": w, "b": b})["y"]
+            ref = _ref_layernorm(x, w, b, axis, eps)
+            assert y.shape == shape
+            assert _cos(y, ref) > 0.9999, tag
+            assert float(np.abs(y - ref).max()) < 8e-3, tag
+            assert rt.stats()["compile_calls"] == 0
+
+        # 通用组合用到 7 个新 kind；64 宽融合内核用已有 2 个 kind
+        per_kind = rt.stats()["per_kind"]
+        for kind in ("reduce_max", "reduce_sum", "exp", "div", "mul", "affine",
+                     "softmax", "layernorm"):
+            assert per_kind.get(kind, 0) > 0, kind
+        loaded = rt.stats()["graphs_loaded"]
+        # 再次执行任意宽度图：加载内核图数量不再增长，compile_calls 恒 0
+        gb = GraphBuilder("sm_repeat")
+        gb.add_input("x", (2, 3, 100), "float32")
+        gb.set_shape("y", (2, 3, 100), "float32")
+        gb.add_op("Softmax", ["x"], ["y"], axis=-1)
+        gb.add_output("y", (2, 3, 100), "float32")
+        rt.execute(gb.build(), {"x": _f32(rng.standard_normal((2, 3, 100)))})
+        st = rt.stats()
+        assert st["graphs_loaded"] == loaded
+        assert st["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def _exec_single_op(rt, op, feeds, attrs=None, weights=None, out_shape=None):
+    from npux.ir import GraphBuilder
+
+    gb = GraphBuilder(f"z2_{op}")
+    names = []
+    for name, arr in feeds.items():
+        arr = np.asarray(arr)
+        gb.add_input(name, arr.shape, "float32")
+        names.append(name)
+    for name, arr in (weights or {}).items():
+        gb.add_weight(name, np.asarray(arr))
+        names.append(name)
+    if out_shape is None:
+        out_shape = next(iter(feeds.values())).shape
+    out_shape = tuple(out_shape)
+    gb.set_shape("y", out_shape, "float32")
+    gb.add_op(op, names, ["y"], **(attrs or {}))
+    gb.add_output("y", out_shape, "float32")
+    g = gb.build()
+    g.weights.update(weights or {})
+    return rt.execute(g, feeds)["y"]
+
+
+def test_basic_elementwise_reductions_shape_ops_zero_compile():
+    import math
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import UnsupportedOpError, ZeroCompileRuntime
+
+    rng = np.random.default_rng(31415)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # 1) 基础逐元素一元：任意元素数（3×70 = 210，非 64 倍数）分块
+        grid = np.array([-2.3, -1.7, -1.2, -0.7, -0.3, 0.3, 0.7, 1.2, 1.7, 2.3],
+                        np.float32)
+        x = np.resize(grid, (3, 70)).astype(np.float32)
+        pos = (np.abs(x) + 0.25).astype(np.float32)
+        unary = {
+            "Abs": (x, np.abs(x), False),
+            "Neg": (x, -x, False),
+            "Sqrt": (pos, np.sqrt(pos), False),
+            "Log": (pos, np.log(pos), False),
+            "Erf": (x, np.vectorize(math.erf)(x).astype(np.float32), False),
+            "Reciprocal": (pos, 1.0 / pos, False),
+            "Ceil": (x, np.ceil(x), True),
+            "Floor": (x, np.floor(x), True),
+            "Round": (x, np.round(x), True),
+            "Softsign": (x, x / (1.0 + np.abs(x)), False),
+            "HardSwish": (x, x * np.clip(x + 3.0, 0.0, 6.0) / 6.0, False),
+            "HardSigmoid": (x, np.clip(x / 6.0 + 0.5, 0.0, 1.0), False),
+            "Elu": (x, np.where(x > 0, x, np.expm1(x)), False),
+            "Selu": (x, 1.0507009873554805 * np.where(
+                x > 0, x, 1.6732632423543772 * np.expm1(x)), False),
+            "LeakyRelu": (x, np.where(x > 0, x, 0.01 * x), False),
+        }
+        for op, (inp, ref, exact) in unary.items():
+            y = _exec_single_op(rt, op, {"x": inp})
+            assert y.shape == inp.shape, op
+            if exact:
+                assert np.array_equal(y, ref.astype(np.float32)), op
+            else:
+                assert float(np.abs(y - ref).max()) < 8e-3, op
+
+        # 2) 基础逐元素二元 + Clip（广播形态）
+        a = _f32(rng.standard_normal((2, 3, 70)) * 1.5)
+        b = _f32(rng.standard_normal((1, 70)) * 1.5)
+        for op, ref in (("Max", np.maximum(a, b)), ("Min", np.minimum(a, b))):
+            y = _exec_single_op(rt, op, {"a": a, "b": b})
+            assert y.shape == a.shape and float(np.abs(y - ref).max()) < 5e-3, op
+        pa = _f32(rng.uniform(0.2, 2.0, (2, 3, 70)))
+        pb = _f32(rng.uniform(-1.0, 1.5, (1, 70)))
+        y = _exec_single_op(rt, "Pow", {"a": pa, "b": pb})
+        assert float(np.abs(y - np.power(pa, pb)).max()) < 2e-2
+        y = _exec_single_op(rt, "Clip", {"x": a}, attrs={"min": -0.5, "max": 0.7})
+        assert float(np.abs(y - np.clip(a, -0.5, 0.7)).max()) < 5e-3
+
+        # 3) 任意轴 ReduceSum/Mean/Max/Min/Prod/L2（宽度 70 非 64 倍数）
+        r = _f32(rng.uniform(0.85, 1.15, (2, 3, 70)))
+        reducers = {
+            "ReduceSum": lambda arr, axes, keep: np.sum(arr, axis=axes, keepdims=keep),
+            "ReduceMean": lambda arr, axes, keep: np.mean(arr, axis=axes, keepdims=keep),
+            "ReduceMax": lambda arr, axes, keep: np.max(arr, axis=axes, keepdims=keep),
+            "ReduceMin": lambda arr, axes, keep: np.min(arr, axis=axes, keepdims=keep),
+            "ReduceProd": lambda arr, axes, keep: np.prod(arr, axis=axes, keepdims=keep),
+        }
+        r64 = r.astype(np.float64)
+        for op, fn in reducers.items():
+            for axes in (None, [1], [0, 2], [-1]):
+                for keep in (0, 1):
+                    attrs = {"keepdims": keep}
+                    if axes is not None:
+                        attrs["axes"] = axes
+                    ref = np.asarray(fn(r64, tuple(axes) if axes is not None else None,
+                                        bool(keep))).astype(np.float32)
+                    y = _exec_single_op(rt, op, {"x": r}, attrs=attrs,
+                                        out_shape=ref.shape)
+                    assert y.shape == ref.shape, (op, axes, keep)
+                    denom = max(float(np.abs(ref).max()), 1e-6)
+                    assert float(np.abs(y - ref).max()) / denom < 2e-2, (op, axes, keep)
+        # ReduceL2 = sqrt(sum(x^2))，覆盖非 64 宽 + 多轴
+        for axes in ([1], [0, 2]):
+            ref = np.sqrt(np.sum(r64 * r64, axis=tuple(axes), keepdims=False)).astype(np.float32)
+            y = _exec_single_op(rt, "ReduceL2", {"x": r},
+                                attrs={"axes": axes, "keepdims": 0}, out_shape=ref.shape)
+            assert y.shape == ref.shape
+            assert _cos(y, ref) > 0.9999
+
+        # 4) 形状/布局/索引/类型转换（数据搬运走 host，数学仍走 NPU 内核）
+        x24 = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+        assert np.array_equal(
+            _exec_single_op(rt, "Reshape", {"x": x24},
+                            weights={"s": np.array([4, 6], np.float32)}, out_shape=(4, 6)),
+            x24.reshape(4, 6))
+        assert np.array_equal(
+            _exec_single_op(rt, "Reshape", {"x": x24},
+                            attrs={"shape": [0, -1]}, out_shape=(2, 12)),
+            x24.reshape(2, 12))
+        assert np.array_equal(
+            _exec_single_op(rt, "Transpose", {"x": x24},
+                            attrs={"perm": [2, 0, 1]}, out_shape=(4, 2, 3)),
+            np.transpose(x24, (2, 0, 1)))
+        xs = np.arange(6, dtype=np.float32).reshape(1, 2, 1, 3)
+        assert np.array_equal(
+            _exec_single_op(rt, "Squeeze", {"x": xs},
+                            attrs={"axes": [0, 2]}, out_shape=(2, 3)),
+            np.squeeze(xs, (0, 2)))
+        assert np.array_equal(
+            _exec_single_op(rt, "Squeeze", {"x": xs}, out_shape=(2, 3)),
+            np.squeeze(xs))
+        y = _exec_single_op(rt, "Unsqueeze", {"x": np.ones((2, 3), np.float32)},
+                            attrs={"axes": [0, 3]}, out_shape=(1, 2, 3, 1))
+        assert y.shape == (1, 2, 3, 1)
+        assert np.array_equal(
+            _exec_single_op(rt, "Flatten", {"x": x24},
+                            attrs={"axis": 1}, out_shape=(2, 12)),
+            x24.reshape(2, 12))
+        a23 = np.ones((2, 3), np.float32)
+        b25 = np.full((2, 5), 2.0, np.float32)
+        assert np.array_equal(
+            _exec_single_op(rt, "Concat", {"a": a23, "b": b25},
+                            attrs={"axis": 1}, out_shape=(2, 8)),
+            np.concatenate([a23, b25], axis=1))
+        s2103 = np.arange(2 * 10 * 3, dtype=np.float32).reshape(2, 10, 3)
+        assert np.array_equal(
+            _exec_single_op(rt, "Slice", {"x": s2103},
+                            attrs={"starts": [1, 2], "ends": [9, 8],
+                                   "axes": [1, 2], "steps": [2, 2]},
+                            out_shape=(2, 4, 1)),
+            s2103[:, 1:9:2, 2:8:2])
+        assert np.array_equal(
+            _exec_single_op(rt, "Slice", {"x": s2103},
+                            weights={"st": np.array([1], np.float32),
+                                     "en": np.array([9], np.float32),
+                                     "ax": np.array([1], np.float32),
+                                     "sp": np.array([2], np.float32)},
+                            out_shape=(2, 4, 3)),
+            s2103[:, 1:9:2, :])
+        e21 = np.array([[1.0], [2.0]], np.float32)
+        assert np.array_equal(
+            _exec_single_op(rt, "Expand", {"x": e21},
+                            weights={"shape": np.array([2, 3], np.float32)},
+                            out_shape=(2, 3)),
+            np.broadcast_to(e21, (2, 3)))
+        assert np.array_equal(
+            _exec_single_op(rt, "Tile", {"x": np.array([1, 2], np.float32)},
+                            weights={"reps": np.array([2, 3], np.float32)},
+                            out_shape=(2, 6)),
+            np.tile(np.array([1, 2], np.float32), [2, 3]))
+        p23 = np.arange(6, dtype=np.float32).reshape(2, 3)
+        assert np.array_equal(
+            _exec_single_op(rt, "Pad", {"x": p23},
+                            attrs={"pads": [1, 0, 0, 2], "mode": "constant", "value": 5.0},
+                            out_shape=(3, 5)),
+            np.pad(p23, ((1, 0), (0, 2)), constant_values=5.0))
+        emb = np.arange(5 * 4, dtype=np.float32).reshape(5, 4)
+        idx = np.array([[4, 0, 2]], np.float32)
+        assert np.array_equal(
+            _exec_single_op(rt, "Gather", {"w": emb}, weights={"i": idx},
+                            attrs={"axis": 0, "batch_dims": 0}, out_shape=(1, 3, 4)),
+            emb[idx.astype(np.int64)])
+        gd = np.arange(3 * 4, dtype=np.float32).reshape(3, 4)
+        gi = np.array([[0, 2], [3, 1], [2, 0]], np.float32)
+        assert np.array_equal(
+            _exec_single_op(rt, "GatherElements", {"d": gd}, weights={"i": gi},
+                            attrs={"axis": 1}, out_shape=(3, 2)),
+            np.take_along_axis(gd, gi.astype(np.int64), axis=1))
+        y = _exec_single_op(rt, "Cast", {"x": np.array([2.0, 0.0, 4.0], np.float32)},
+                            attrs={"to": 6}, out_shape=(3,))
+        assert y.dtype == np.int32 and np.array_equal(y, np.array([2, 0, 4]))
+
+        # 参数化激活超出预编译标准形态时显式拒绝
+        bad = GraphBuilder("leaky_bad")
+        bad.add_input("x", (1, 64), "float32")
+        bad.set_shape("y", (1, 64), "float32")
+        bad.add_op("LeakyRelu", ["x"], ["y"], alpha=0.2)
+        bad.add_output("y", (1, 64), "float32")
         with pytest.raises(UnsupportedOpError):
-            rt.execute(bad2.build(), {"x": np.zeros((1, 32), np.float32),
-                                      "s": np.ones(32, np.float32),
-                                      "b": np.zeros(32, np.float32)})
+            rt.execute(bad.build(), {"x": np.zeros((1, 64), np.float32)})
+
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["graphs_loaded"] <= len(json.load(open(
+            os.path.join(KDIR, "manifest.json"), encoding="utf-8"))["kernels"])
+    finally:
+        rt.close()
+
+
+def test_batched_attention_zero_compile():
+    """多头注意力核心链：batched MatMul + Transpose/Reshape + Softmax 零编译。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(515)
+    B, T, D, H, DH = 1, 2, 8, 2, 4
+    x = _f32(rng.standard_normal((B, T, D)))
+    w = {
+        "wq": _f32(rng.standard_normal((D, D)) * 0.2),
+        "wk": _f32(rng.standard_normal((D, D)) * 0.2),
+        "wv": _f32(rng.standard_normal((D, D)) * 0.2),
+    }
+    gb = GraphBuilder("batched_attn")
+
+    def op(t, ins, outs, out_shape, **attrs):
+        gb.set_shape(outs[0], tuple(out_shape), "float32")
+        gb.add_op(t, ins, outs, **attrs)
+
+    gb.add_input("x", (B, T, D), "float32")
+    for n in ("q", "k", "v"):
+        op("MatMul", ["x", f"w{n}"], [f"{n}0"], (B, T, D))
+        op("Reshape", [f"{n}0"], [f"{n}1"], (B, T, H, DH), shape=[B, T, H, DH])
+        op("Transpose", [f"{n}1"], [f"{n}h"], (B, H, T, DH), perm=[0, 2, 1, 3])
+    op("Transpose", ["kh"], ["kt"], (B, H, DH, T), perm=[0, 1, 3, 2])
+    op("MatMul", ["qh", "kt"], ["sc0"], (B, H, T, T))
+    op("Softmax", ["sc0"], ["p"], (B, H, T, T), axis=-1)
+    op("MatMul", ["p", "vh"], ["c0"], (B, H, T, DH))
+    op("Transpose", ["c0"], ["c1"], (B, T, H, DH), perm=[0, 2, 1, 3])
+    op("Reshape", ["c1"], ["y"], (B, T, D), shape=[B, T, D])
+    gb.add_output("y", (B, T, D), "float32")
+    g = gb.build()
+    g.weights.update(w)
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        y = rt.execute(g, {"x": x})["y"]
+        ref = _ref_batched_attention(x, w, B, T, D, H, DH)
+        assert y.shape == (B, T, D)
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 8e-3
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        # 宽度 2 的 Softmax 走通用组合（reduce_max/sub/exp/reduce_sum/div）
+        assert st["per_kind"].get("reduce_max", 0) > 0
+        assert st["per_kind"].get("exp", 0) > 0
+        assert st["per_kind"].get("linear", 0) > 0
+    finally:
+        rt.close()
+
+
+def _ref_batched_attention(x, w, B, T, D, H, DH):
+    x64 = x.astype(np.float64)
+    proj = {n: x64 @ w[f"w{n}"].astype(np.float64) for n in ("q", "k", "v")}
+    split = {n: v.reshape(B, T, H, DH).transpose(0, 2, 1, 3) for n, v in proj.items()}
+    sc = split["q"] @ split["k"].transpose(0, 1, 3, 2)
+    p = _ref_softmax(sc, axis=-1)
+    ctx = (p @ split["v"]).transpose(0, 2, 1, 3).reshape(B, T, D)
+    return ctx.astype(np.float32)
+
+
+def test_conv2d_zero_compile():
+    """Conv2D：普通/stride+pad/非对称 pad+dilation/depthwise/grouped 零编译对拍。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(909)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    cases = [
+        ("std_s2_p1", (2, 4, 7, 6), (8, 4, 3, 3), 1, [2, 2], [1, 1, 1, 1], [1, 1]),
+        ("asym_pad_dil2", (1, 3, 8, 8), (5, 3, 3, 3), 1, [1, 1], [1, 2, 0, 1], [2, 1]),
+        ("depthwise", (1, 4, 6, 5), (4, 1, 3, 3), 4, [1, 1], [1, 1, 1, 1], [1, 1]),
+        ("group2", (2, 6, 5, 5), (4, 3, 3, 3), 2, [1, 1], [0, 0, 0, 0], [1, 1]),
+    ]
+    try:
+        for name, xs, ws, group, strides, pads, dils in cases:
+            x = _f32(rng.standard_normal(xs))
+            w = _f32(rng.standard_normal(ws) * 0.2)
+            b = _f32(rng.standard_normal(ws[0]) * 0.1)
+            xt, wt, bt = torch.from_numpy(x), torch.from_numpy(w), torch.from_numpy(b)
+            sym = pads[0] == pads[2] and pads[1] == pads[3]
+            xin = xt if sym else F.pad(xt, (pads[1], pads[3], pads[0], pads[2]))
+            torch_pad = (pads[0], pads[1]) if sym else 0
+            ref = F.conv2d(xin, wt, bt, stride=strides, padding=torch_pad,
+                           dilation=dils, groups=group).numpy()
+            attrs = {"strides": strides, "pads": pads, "dilations": dils,
+                     "group": group, "kernel_shape": [ws[2], ws[3]],
+                     "auto_pad": "NOTSET"}
+            gb = GraphBuilder(f"conv_{name}")
+            gb.add_input("x", x.shape, "float32")
+            gb.add_weight("w", w)
+            gb.add_weight("b", b)
+            gb.set_shape("y", tuple(ref.shape), "float32")
+            gb.add_op("Conv", ["x", "w", "b"], ["y"], **attrs)
+            gb.add_output("y", tuple(ref.shape), "float32")
+            g = gb.build()
+            g.weights.update({"w": w, "b": b})
+            y = rt.execute(g, {"x": x})["y"]
+            assert y.shape == ref.shape, name
+            assert _cos(y, ref) > 0.9999, name
+            assert float(np.abs(y - ref).max()) < 5e-3, name
+            assert rt.stats()["compile_calls"] == 0
+        assert rt.stats()["per_kind"].get("linear", 0) > 0
+    finally:
+        rt.close()
+
+
+def test_pooling_zero_compile():
+    """MaxPool/AveragePool/GlobalAveragePool/GlobalMaxPool 零编译对拍。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(719)
+    x = _f32(rng.standard_normal((2, 3, 7, 6)))
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+
+    def run(op, attrs, out_shape):
+        gb = GraphBuilder(f"pool_{op}")
+        gb.add_input("x", x.shape, "float32")
+        gb.set_shape("y", out_shape, "float32")
+        gb.add_op(op, ["x"], ["y"], **attrs)
+        gb.add_output("y", out_shape, "float32")
+        return rt.execute(gb.build(), {"x": x})["y"]
+
+    try:
+        xt = torch.from_numpy(x)
+        for name, spec, attrs in [
+            ("max_p1", dict(kernel_size=(3, 3), stride=(2, 2), padding=(1, 1)),
+             {"kernel_shape": [3, 3], "strides": [2, 2], "pads": [1, 1, 1, 1],
+              "auto_pad": "NOTSET"}),
+            ("max_dil2", dict(kernel_size=(2, 2), stride=(1, 1), padding=(1, 1), dilation=(2, 2)),
+             {"kernel_shape": [2, 2], "strides": [1, 1], "pads": [1, 1, 1, 1],
+              "dilations": [2, 2], "auto_pad": "NOTSET"}),
+        ]:
+            ref = F.max_pool2d(xt, **spec).numpy()
+            y = run("MaxPool", attrs, ref.shape)
+            assert y.shape == ref.shape, name
+            assert float(np.abs(y - ref).max()) < 3e-3, name
+        for name, spec, attrs in [
+            ("avg_p1_incl", dict(kernel_size=(3, 3), stride=(2, 2), padding=(1, 1),
+                                 count_include_pad=True),
+             {"kernel_shape": [3, 3], "strides": [2, 2], "pads": [1, 1, 1, 1],
+              "count_include_pad": 1, "auto_pad": "NOTSET"}),
+            ("avg_p1_excl", dict(kernel_size=(3, 3), stride=(2, 2), padding=(1, 1),
+                                 count_include_pad=False),
+             {"kernel_shape": [3, 3], "strides": [2, 2], "pads": [1, 1, 1, 1],
+              "count_include_pad": 0, "auto_pad": "NOTSET"}),
+        ]:
+            ref = F.avg_pool2d(xt, **spec).numpy()
+            y = run("AveragePool", attrs, ref.shape)
+            assert y.shape == ref.shape, name
+            assert float(np.abs(y - ref).max()) < 3e-3, name
+        ref = F.adaptive_avg_pool2d(xt, (1, 1)).numpy()
+        y = run("GlobalAveragePool", {"keep_dims": 1}, ref.shape)
+        assert y.shape == ref.shape and float(np.abs(y - ref).max()) < 3e-3
+        ref = F.max_pool2d(xt, kernel_size=(7, 6)).numpy()
+        y = run("GlobalMaxPool", {"keep_dims": 1}, ref.shape)
+        assert y.shape == ref.shape and float(np.abs(y - ref).max()) < 3e-3
+        assert rt.stats()["compile_calls"] == 0
+        assert rt.stats()["per_kind"].get("reduce_max", 0) > 0
+    finally:
+        rt.close()
+
+
+def test_norm_mod_argmax_topk_trilu_scatter_zero_compile():
+    """归一化/Mod/LogSoftmax/ArgMax/TopK/Trilu/ScatterND 零编译对拍。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(421)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+
+    def run_single(op, x, consts, attrs, out_shape):
+        gb = GraphBuilder(op)
+        gb.add_input("x", x.shape, "float32")
+        for k, v in consts.items():
+            gb.add_weight(k, np.asarray(v))
+        gb.set_shape("y", out_shape, "float32")
+        gb.add_op(op, ["x"] + list(consts.keys()), ["y"], **attrs)
+        gb.add_output("y", out_shape, "float32")
+        g = gb.build()
+        g.weights.update({k: np.asarray(v) for k, v in consts.items()})
+        return rt.execute(g, {"x": x})["y"]
+
+    try:
+        x = _f32(rng.standard_normal((2, 5, 7)))
+        for axis in (1, -1):
+            y = run_single("LogSoftmax", x, {}, {"axis": axis}, x.shape)
+            ref = F.log_softmax(torch.from_numpy(x), dim=axis).numpy()
+            assert float(np.abs(y - ref).max()) < 5e-3
+        for axis in (1, -1):
+            for keep in (0, 1):
+                y = run_single("ArgMax", x, {}, {"axis": axis, "keepdims": keep}, x.shape)
+                ref = torch.argmax(torch.from_numpy(x), dim=axis, keepdim=bool(keep)).numpy()
+                assert y.shape == ref.shape
+                assert np.array_equal(y.astype(np.int64), ref)
+
+        xt = _f32(rng.standard_normal((2, 6)))
+        gb = GraphBuilder("topk")
+        gb.add_input("x", xt.shape, "float32")
+        gb.set_shape("v", (2, 3), "float32")
+        gb.set_shape("i", (2, 3), "int32")
+        gb.add_op("TopK", ["x", "k"], ["v", "i"], axis=-1, largest=1, sorted=1)
+        gb.add_output("v", (2, 3), "float32")
+        gb.add_output("i", (2, 3), "int32")
+        g = gb.build()
+        g.weights["k"] = np.asarray(3, np.int64)
+        out = rt.execute(g, {"x": xt})
+        rv, ri = torch.topk(torch.from_numpy(xt), 3, dim=-1)
+        assert float(np.abs(out["v"] - rv.numpy()).max()) < 1e-5
+        assert np.array_equal(out["i"].astype(np.int64), ri.numpy())
+
+        a = np.array([[-5.5, 5.5, -5.5, 5.5]], np.float32)
+        b = np.array([[2.0, 2.0, -2.0, -2.0]], np.float32)
+        for fmod in (0, 1):
+            gb = GraphBuilder("mod")
+            gb.add_input("x", a.shape, "float32")
+            gb.set_shape("y", a.shape, "float32")
+            gb.add_op("Mod", ["x", "b"], ["y"], fmod=fmod)
+            gb.add_output("y", a.shape, "float32")
+            g = gb.build()
+            g.weights["b"] = b
+            y = rt.execute(g, {"x": a})["y"]
+            ref = np.fmod(a, b) if fmod else np.remainder(a, b)
+            assert float(np.abs(y - ref).max()) < 1e-5
+
+        xt = _f32(rng.standard_normal((2, 4, 4)))
+        kk = np.asarray(1, np.int64)
+        for up in (0, 1):
+            y = run_single("Trilu", xt, {"k": kk}, {"upper": up}, xt.shape)
+            ref = (torch.triu(torch.from_numpy(xt), diagonal=1).numpy() if up
+                   else torch.tril(torch.from_numpy(xt), diagonal=1).numpy())
+            assert float(np.abs(y - ref).max()) < 1e-6
+
+        xz = np.zeros((4, 3), np.float32)
+        idx = np.array([[1], [3]], np.int64)
+        upd = np.array([[2., 3., 4.], [5., 6., 7.]], np.float32)
+        gb = GraphBuilder("scatternd")
+        gb.add_input("x", xz.shape, "float32")
+        gb.set_shape("y", xz.shape, "float32")
+        gb.add_op("ScatterND", ["x", "idx", "upd"], ["y"], axis=0)
+        gb.add_output("y", xz.shape, "float32")
+        g = gb.build()
+        g.weights.update({"idx": idx, "upd": upd})
+        y = rt.execute(g, {"x": xz})["y"]
+        ref = xz.copy()
+        ref[1] = upd[0]
+        ref[3] = upd[1]
+        assert float(np.abs(y - ref).max()) < 1e-6
+
+        # BatchNorm / GroupNorm / InstanceNorm
+        xb = _f32(rng.standard_normal((2, 4, 5, 6)))
+        c = 4
+        bn_params = {k: v.astype(np.float32) for k, v in {
+            "w": rng.standard_normal(c),
+            "b": rng.standard_normal(c),
+            "mean": rng.standard_normal(c),
+            "var": np.abs(rng.standard_normal(c)) + 0.1,
+        }.items()}
+        gb = GraphBuilder("bn")
+        gb.add_input("x", xb.shape, "float32")
+        for n, v in bn_params.items():
+            gb.add_weight(n, v)
+        gb.set_shape("y", xb.shape, "float32")
+        gb.add_op("BatchNormalization", ["x", "w", "b", "mean", "var"], ["y"],
+                  epsilon=1e-5)
+        gb.add_output("y", xb.shape, "float32")
+        g = gb.build()
+        g.weights.update(bn_params)
+        y = rt.execute(g, {"x": xb})["y"]
+        sh = (1, c, 1, 1)
+        ref = ((xb - bn_params["mean"].reshape(sh))
+               / np.sqrt(bn_params["var"].reshape(sh) + 1e-5)
+               * bn_params["w"].reshape(sh) + bn_params["b"].reshape(sh))
+        assert float(np.abs(y - ref).max()) < 1.5e-2
+
+        xg = _f32(rng.standard_normal((2, 4, 3, 5)))
+        w4 = _f32(rng.standard_normal(c))
+        b4 = _f32(rng.standard_normal(c))
+        for opname, attrs, ref_fn in [
+            ("GroupNormalization", {"num_groups": 2, "epsilon": 1e-5},
+             lambda: F.group_norm(torch.from_numpy(xg), 2,
+                                  torch.from_numpy(w4), torch.from_numpy(b4), 1e-5).numpy()),
+            ("InstanceNormalization", {"epsilon": 1e-5},
+             lambda: F.instance_norm(torch.from_numpy(xg), weight=torch.from_numpy(w4),
+                                     bias=torch.from_numpy(b4), eps=1e-5).numpy()),
+        ]:
+            gb = GraphBuilder(opname)
+            gb.add_input("x", xg.shape, "float32")
+            gb.add_weight("w", w4)
+            gb.add_weight("b", b4)
+            gb.set_shape("y", xg.shape, "float32")
+            gb.add_op(opname, ["x", "w", "b"], ["y"], **attrs)
+            gb.add_output("y", xg.shape, "float32")
+            g = gb.build()
+            g.weights.update({"w": w4, "b": b4})
+            y = rt.execute(g, {"x": xg})["y"]
+            assert float(np.abs(y - ref_fn()).max()) < 1e-2, opname
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_conv_transpose_and_resize_zero_compile():
+    """ConvTranspose2D（含分组/stride/output_padding）与 Resize nearest/linear 对拍。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(718)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        for name, cin, cout, g, h, w, k, s, p, opad in [
+            ("std", 3, 4, 1, 4, 5, 3, 2, 1, 1),
+            ("nog", 2, 3, 1, 3, 4, 4, 2, 0, 0),
+            ("depthwise", 4, 4, 4, 5, 4, 3, 1, 1, 0),
+            ("group2", 4, 6, 2, 4, 4, 3, 2, 0, 0),
+        ]:
+            x = _f32(rng.standard_normal((1, cin, h, w)))
+            wt = _f32(rng.standard_normal((cin, cout // g, k, k)) * 0.2)
+            ref = F.conv_transpose2d(torch.from_numpy(x), torch.from_numpy(wt),
+                                     stride=s, padding=p, output_padding=opad,
+                                     groups=g).numpy()
+            attrs = {"strides": [s, s], "pads_begin": [p, p], "pads_end": [p, p],
+                     "dilations": [1, 1], "group": g, "auto_pad": "explicit"}
+            if opad:
+                attrs["output_padding"] = [opad, opad]
+            gb = GraphBuilder(f"ct_{name}")
+            gb.add_input("x", x.shape, "float32")
+            gb.add_weight("w", wt)
+            gb.set_shape("y", tuple(ref.shape), "float32")
+            gb.add_op("ConvTranspose", ["x", "w"], ["y"], **attrs)
+            gb.add_output("y", tuple(ref.shape), "float32")
+            g = gb.build()
+            g.weights["w"] = wt
+            y = rt.execute(g, {"x": x})["y"]
+            assert y.shape == ref.shape, name
+            assert float(np.abs(y - ref).max()) < 5e-3, name
+
+        x = _f32(rng.standard_normal((1, 2, 3, 4)))
+        for name, out_shape, attrs, mode in [
+            ("nearest2x", (1, 2, 6, 8),
+             {"mode": "nearest", "coordinate_transformation_mode": "asymmetric",
+              "nearest_mode": "floor"}, "nearest"),
+            ("nearest_exact", (1, 2, 5, 7),
+             {"mode": "nearest", "coordinate_transformation_mode": "tf_half_pixel_for_nn",
+              "nearest_mode": "floor"}, "nearest-exact"),
+            ("bilinear_odd", (1, 2, 5, 7),
+             {"mode": "linear", "coordinate_transformation_mode": "half_pixel",
+              "nearest_mode": "round_prefer_floor"}, "bilinear"),
+            ("bilinear_align", (1, 2, 5, 7),
+             {"mode": "linear", "coordinate_transformation_mode": "align_corners",
+              "nearest_mode": "round_prefer_floor"}, "bilinear"),
+        ]:
+            scales = np.asarray([out_shape[d] / x.shape[d] for d in range(4)], np.float32)
+            gb = GraphBuilder(f"rz_{name}")
+            gb.add_input("x", x.shape, "float32")
+            gb.add_weight("sc", scales)
+            gb.set_shape("y", out_shape, "float32")
+            gb.add_op("Resize", ["x", "sc"], ["y"], **attrs)
+            gb.add_output("y", out_shape, "float32")
+            g = gb.build()
+            g.weights["sc"] = scales
+            y = rt.execute(g, {"x": x})["y"]
+            kw = {"align_corners": attrs["coordinate_transformation_mode"] == "align_corners"} \
+                if mode == "bilinear" else {}
+            ref = F.interpolate(torch.from_numpy(x), size=out_shape[2:], mode=mode, **kw).numpy()
+            assert y.shape == ref.shape, name
+            assert float(np.abs(y - ref).max()) < 4e-3, name
+        assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
 
@@ -228,6 +910,26 @@ g.weights.update({"w": w, "b": b})
 y = rt.execute(g, {"x": x})["y"]
 ref = np.maximum(x @ w + b, 0)
 cos = float((y.ravel() @ ref.ravel()) / (np.linalg.norm(y) * np.linalg.norm(ref) + 1e-12))
+# 再跑一个任意宽度（96）LayerNorm + Softmax 图，覆盖 Z2 通用组合内核
+gb2 = GraphBuilder("iso_norm")
+gb2.add_input("x", (2, 96), "float32")
+gb2.set_shape("ln", (2, 96), "float32")
+gb2.add_op("LayerNormalization", ["x", "ls", "lb"], ["ln"], axis=1, epsilon=1e-5)
+gb2.set_shape("p", (2, 96), "float32")
+gb2.add_op("Softmax", ["ln"], ["p"], axis=1)
+gb2.add_output("p", (2, 96), "float32")
+g2 = gb2.build()
+x2 = rng.standard_normal((2, 96), dtype=np.float32)
+ls = np.full(96, 1.0, np.float32)
+lb = np.zeros(96, np.float32)
+g2.weights.update({"ls": ls, "lb": lb})
+p = rt.execute(g2, {"x": x2})["p"]
+mu = x2.mean(1, keepdims=True)
+var = ((x2 - mu) ** 2).mean(1, keepdims=True)
+x2_ln = (x2 - mu) / np.sqrt(var + 1e-5)
+ref2 = np.exp(x2_ln - x2_ln.max(1, keepdims=True))
+ref2 = ref2 / ref2.sum(1, keepdims=True)
+cos2 = float((p.ravel() @ ref2.ravel()) / (np.linalg.norm(p) * np.linalg.norm(ref2) + 1e-12))
 st = rt.stats()
 print(json.dumps({
     "vcl_loaded": "npux.vcl" in sys.modules,
@@ -235,6 +937,7 @@ print(json.dumps({
     "compile_calls": st["compile_calls"],
     "kernel_calls": st["kernel_calls"],
     "cos": cos,
+    "cos_norm96": cos2,
 }))
 rt.close()
 """ % (ROOT, KDIR)
@@ -249,3 +952,4 @@ rt.close()
     assert rec["compile_calls"] == 0
     assert rec["kernel_calls"] > 0
     assert rec["cos"] > 0.9999
+    assert rec["cos_norm96"] > 0.9999

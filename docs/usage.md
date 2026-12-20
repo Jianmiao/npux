@@ -230,12 +230,15 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
 | 全新未见架构（走 `ZeroCompileRuntime` + 预编译通用算子内核库，算子在覆盖内） | **是** | 用户侧只加载预编译内核 blob，权重作为运行期端口，host 分块组合执行；见 §4.4 |
 | 修改 LoRA 列表（SDXL 插件） | 否（需重启） | 插件 LoRA 仍在启动时按配置固定；核心 `switch_unet_weights` 支持传入 `loras` 供调用方扩展 |
 
-### 4.4 零编译运行时（Z1：全新未见架构首次 0 编译）
+### 4.4 零编译运行时（Z2：全新未见架构首次 0 编译）
 
 `npux.zero_runtime.ZeroCompileRuntime` 是独立于 VCL 整图编译的新执行路径：开发/打包阶段用
-`bench/build_zero_kernels.py` 一次性预编译固定形状的通用算子内核（当前 10 个 f32 内核，tile=64，
-总 934,776 B），产物为 `artifacts/zero_kernels/manifest.json` + `*.blob`。用户侧运行时只读 manifest 与
-blob，通过 `npux.zero.Runtime` 在 NPU 上执行；**不 import `npux.vcl`，不调用编译器**。
+`bench/build_zero_kernels.py` 一次性预编译固定形状的通用算子内核（当前 **36 个 f32 内核**，tile=64，
+合计 3,220,576 B），产物为 `artifacts/zero_kernels/manifest.json` + `*.blob`。用户侧运行时只读 manifest 与
+blob，通过 `npux.zero.Runtime` 在 NPU 上执行；**不 import `npux.vcl`，不调用编译器**。IR 盘点 69 个算子中
+覆盖 68 个（唯一剩余 `Softplus` 在 lowering 中无发射点、会展开为现有算子），包含 Conv/ConvTranspose、
+MaxPool/AveragePool/GlobalPool、Resize(nearest/linear)、Batch/Group/Instance/LayerNorm、任意宽
+Softmax/LogSoftmax、任意轴归约、Shape/Index/Cast/TopK/ArgMax/ScatterND 等。
 
 ```python
 from npux.zero_runtime import ZeroCompileRuntime
@@ -250,9 +253,10 @@ rt.close()
 - 逐元素：`Add`/`Sub`/`Mul` 支持 numpy 广播后的逐元素分块；`Relu`/`Silu`/`Sigmoid`/`Tanh` 任意元素数分块。
 - `LayerNormalization`/`Softmax` 当前只覆盖最后一维=64；宽度不符或未覆盖算子（如 `Erf`）显式抛
   `UnsupportedOpError`，不编译、不偷偷回退 CPU。
-- 实测（3720，见 `docs/z1_zero_runtime_2026-12-20.md`）：未见拓扑 A 首次 0.1742s（cos 0.99999985）、
-  拓扑 B 首次 0.0597s（cos 0.99999952）、同拓扑换权 0.0203s；`compile_calls=0`，进程未加载 `npux.vcl`。
-  当前覆盖仍是核心子集（Conv/Attention/任意宽度归约/前端默认路由待 Z2），VCL 整图模板路径边界仍适用。
+- 实测（3720，见 `docs/z2_zero_runtime_2026-12-20.md`）：拓扑 C 首次 0.1415s（cos 0.999999952）、
+  Tiny Attention 首次 0.1633s（cos 0.999999663）、同拓扑换权 0.037–0.053s；`compile_calls=0`，进程未加载
+  `npux.vcl`。当前小 tile 性能仍不适用于 1080×1920 级 UNet/VAE；前端默认路由与未见真实模型首跑验收见
+  `docs/goal.md` 推进队列。
 
 ## 5. 支持范围
 
