@@ -1,0 +1,55 @@
+{
+  "stage": "Z4-4",
+  "title": "真实 SDXL UNet ResNetBlock 子图首次零编译实机验收",
+  "model": "SDXL middle_block.0 ResnetBlock2D (1280ch, latent8, 真实权重)",
+  "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
+  "weight_tensors": 10,
+  "input_seed": 20261221,
+  "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+  "time": "2026-12-21 01:45:06",
+  "vcl_loaded": false,
+  "compiler_backend_loaded": false,
+  "compile_calls": 0,
+  "export_build_s": 3.5796,
+  "torch_cpu_ms": 19.636,
+  "first_run_s": 0.3341,
+  "second_run_s": 0.1914,
+  "third_run_s": 0.1911,
+  "repeat_maxabs": 0.0,
+  "repeat3_maxabs": 0.0,
+  "cos": 0.9999996445798948,
+  "maxabs": 0.009952545166015625,
+  "zero_runtime": {
+    "coverage": 1.0,
+    "supported_count": 15,
+    "total_ops": 15,
+    "kernel_calls": 552,
+    "load_seconds": 0.13480889998027124,
+    "per_kind": {
+      "mul": 51,
+      "reduce_sum_mrow_m4096": 12,
+      "reduce_sum_mrow": 12,
+      "div": 24,
+      "sub": 12,
+      "add": 30,
+      "sqrt": 6,
+      "sigmoid": 15,
+      "linear_mtile_m64_k1024_n256": 390
+    },
+    "graphs_loaded": 9,
+    "vcl_loaded": false
+  },
+  "trace": [
+    {
+      "kind": "npu",
+      "segment": 0,
+      "backend": "zero",
+      "ms": 190.695,
+      "compute_ms": 190.561,
+      "boundary_ms": 0.132,
+      "reason": null
+    }
+  ],
+  "degraded": false,
+  "strict": false
+}

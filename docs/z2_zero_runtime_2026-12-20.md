@@ -78,6 +78,7 @@
 - **关联刷新**：`docs/z2_vae_bench.json` 首跑 **1.9049 s** / 二跑 1.7124 s / 三跑 1.7614 s（Z4-2 2.1727/1.9210/1.9422 s；torch CPU 152.8 ms），cos 0.99999200、maxabs 0.004110、coverage 159/159、graphs_loaded=21、load 0.1054 s、kernel_calls 4629 累计=1543/run；`docs/z2_real_model_bench.json` 0.4056/0.2442/0.2296 s（torch CPU 41.6ms）、cos 0.99999922、maxabs 0.005627、147 calls/run（波动范围内）；`docs/z2_attention_bench.json` 首跑 0.1049 s / 二跑 0.0359 s / 换权 0.0336 s、49 calls/run、cos 0.99999972、maxabs 0.002926；拓扑 C 与 Z1 基准未受本改动影响。
 - **试验（未切换主库）**：EVEC=131072 + 105 内核（临时目录 `artifacts/zero_kernels_e128_bmm`）UNet 10 层 calls 3342→2895/run，但耗时 6.49/6.09/6.12 s，与 EVEC=65536 持平；结合 bmm 只省 0.09s、线性大 tile 264 个也仅 5% 的事实，确认瓶颈是权重拷贝/2D MatMul 设备执行，而 EVEC 扩宽在 64×5120 等宽度下只带来少量调用数下降；主库保持 EVEC=65536。
 - **回归**：`tests/test_zero_runtime.py` 更新 manifest 105 内核与 3 个 bmm kind 断言、batched attention 允许 `linear` 或 `bmm`，**18 passed**；全量 pytest 见下方测试与门禁。
+- **Z4-4 真实 SDXL UNet ResNetBlock 子图验收**：新增 `bench/z2_unet_resblock_bench.py`，从 checkpoint `model.diffusion_model.middle_block.0.*` 懒加载 10 个真实 fp16→fp32 权重 tensor（1280 通道 ResnetBlock2D：GN×2 + Conv3×3×2 + SiLU + 时间嵌入 SiLU→Linear→broadcast add，in==out 无 shortcut），输入 `(1,1280,8,8)` + `temb(1,1280)`；导出 15 IR ops 单段全零编译（`coverage 15/15`，`compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`）；`docs/z2_unet_resblock_bench.json` 首跑 **0.3341 s** / 二跑 **0.1914 s** / 三跑 **0.1911 s**（torch CPU 19.6 ms），重复运行 maxabs 0，cos **0.9999996446**、maxabs **0.0099525**，kernel_calls 3 次合计 **1656（552/run）**（linear_mtile_m64_k1024_n256 390、mul 51、add 30、div 24、reduce_sum_mrow_m4096 12、reduce_sum_mrow 12、sub 12、sigmoid 15、sqrt 6），graphs_loaded=9、load_seconds=0.1348。ResBlock 路径仍以 im2col→大 linear tile 为主（390 次/run），相对 torch CPU 19.6ms 还有约 10× 优化空间，后续可与 conv 大线性 tile/融合路径一起压。
 
 ### Z4 实机基准（3720，均已刷新 docs 基准 JSON）
 
@@ -87,6 +88,7 @@
 - **Z1 拓扑 A/B**（`docs/z1_zero_runtime_bench.json`）：拓扑 A 首跑 0.0571 s / 二跑 0.0057 s（10 calls）、换权 0.0056 s、cos 0.99999985、maxabs 0.00163；拓扑 B 首跑 0.0163 s、cos 0.99999958、maxabs 9.42e-5。
 - **真实 SDXL VAE Decoder**（`docs/z2_vae_bench.json`）：首跑 1.9049 s、二跑 1.7124 s、三跑 1.7614 s、1543 calls/run、cos 0.99999200、maxabs 0.004110、`coverage 159/159`。
 - **真实 SDXL UNet SpatialTransformer（10 个 transformer_blocks）**（`docs/z2_unet_bench.json`）：首跑 3.4438 s、二跑 3.0575 s、三跑 2.9699 s、3342 calls/run、cos 0.99999350、maxabs 0.06909、`coverage 538/538`、`graphs_loaded=16`、load 0.3442 s。
+- **真实 SDXL UNet ResNetBlock（middle_block.0，1280ch）**（`docs/z2_unet_resblock_bench.json`）：首跑 0.3341 s、二跑 0.1914 s、三跑 0.1911 s、552 calls/run、cos 0.99999964、maxabs 0.00995、`coverage 15/15`、`graphs_loaded=9`、load 0.1348 s（torch CPU 19.6ms）。
 - 以上基准均 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`。
 
 ## Z2-3 项目入口接入（`ZeroCompileBackend` / `Engine` / `nf.load` / `TorchExportRunner`）
