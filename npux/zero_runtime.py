@@ -657,17 +657,46 @@ class ZeroCompileRuntime:
         if width <= 0:
             raise UnsupportedOpError(f"layernorm 归一化宽度必须 >0，得到 {x.shape}")
         rows = x.reshape(-1, width)
-        scale_rows, bias_rows = self._norm_params(scale, bias, x, rows.shape[0], width)
         vec = self.vec
         eps = float(epsilon)
         if width == vec and abs(eps - 1e-5) <= 1e-12 and rows.shape[0] == 1:
             # 单行 64 宽 + 默认 eps 走预编译融合 LayerNormalization 内核。
+            scale_rows, bias_rows = self._norm_params(scale, bias, x, 1, width)
             out = self._call(
                 "layernorm", x=rows,
                 scale=scale_rows[0].reshape(vec),
                 bias=bias_rows[0].reshape(vec),
             ).reshape(1, vec)
             return out.reshape(x.shape)
+        ln_kind = f"layernorm_w{width}"
+        if abs(eps - 1e-5) <= 1e-12 and ln_kind in self._by_kind:
+            # Z4-7：宽隐藏维常见桶走预编译融合 LayerNormalization（128 行/次），
+            # 仅行不变 scale/bias（标量或长度=width）适用；每行独立参数或其他宽度回退分解链。
+            def _row_const(p):
+                p = _f32(p)
+                if p.size == 1:
+                    return np.full((width,), float(p.reshape(-1)[0]), np.float32)
+                if p.size == width and (p.shape != x.shape or rows.shape[0] == 1):
+                    return np.ascontiguousarray(p.reshape(width))
+                return None
+            svec = _row_const(scale)
+            bvec = _row_const(bias)
+            rec = self._by_kind[ln_kind][1]
+            shape_in = rec.get("inputs", {}).get("x") or []
+            if (svec is not None and bvec is not None and len(shape_in) == 2
+                    and int(shape_in[1]) == width):
+                tile_rows = int(shape_in[0])
+                out = np.empty(rows.shape, np.float32)
+                bx = self._scratch_buf(f"layernorm_x_{width}", (tile_rows, width))
+                for r0 in range(0, rows.shape[0], tile_rows):
+                    rr = min(tile_rows, rows.shape[0] - r0)
+                    bx[:rr] = rows[r0:r0 + rr]
+                    if rr < tile_rows:
+                        bx[rr:] = 0.0
+                    y = self._call(ln_kind, x=bx, scale=svec, bias=bvec)
+                    out[r0:r0 + rr] = np.asarray(y, np.float32)[:rr]
+                return out.reshape(x.shape)
+        scale_rows, bias_rows = self._norm_params(scale, bias, x, rows.shape[0], width)
         # 任意宽度/任意 epsilon：整批行一起走分层多行归约 + 广播逐元素/仿射内核。
         # 相比逐行逐 64 宽 tile 组合，内核命令数从 O(rows*width/64) 降到个位数级。
         rsum = self._reduce_with_axes(rows, [1], 1, "sum")

@@ -150,8 +150,9 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 115
+    assert len(doc["kernels"]) == 128
     assert {"bmm_20_k64_n64", "bmm_20_k64_n128", "bmm_20_k128_n64"} <= kinds
+    assert {f"layernorm_w{w}" for w in (32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)} <= kinds
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
         assert len(rec["sha256"]) == 64
@@ -1353,6 +1354,53 @@ def test_fused_silu_gelu_geglu_zero_compile():
             assert runner.summary()["zero_runtime"]["graphs_loaded"] == zr["graphs_loaded"], name
         finally:
             runner.close()
+
+
+def test_fused_wide_layernorm_zero_compile():
+    """Z4-7：常见宽隐藏维 LayerNorm 单次融合内核（含多 128 行分块），其他宽度回退分解链。"""
+    import torch
+    import torch.nn as nn
+    from npux.frontend.torch_export import TorchExportRunner
+
+    rng = np.random.default_rng(20261222)
+    mod = nn.LayerNorm(1280).eval()
+    for shape in ((3, 5, 1280), (2, 80, 1280)):
+        xs = torch.from_numpy(_f32(rng.standard_normal(shape)))
+        with torch.no_grad():
+            ref = mod(xs).numpy()
+        runner = TorchExportRunner.from_module(
+            mod, (xs,), zero_compile=True, strict=False, bucketing=False)
+        try:
+            out = runner.run(xs).numpy()
+            assert out.shape == ref.shape
+            assert _cos(out, ref) > 0.9999
+            assert float(np.abs(out - ref).max()) < 0.015
+            summary = runner.summary()
+            assert summary["zero_compile"] is True
+            zr = summary["zero_runtime"]
+            assert zr["compile_calls"] == 0
+            pk = zr["per_kind"]
+            assert pk.get("layernorm_w1280", 0) > 0, pk
+            assert pk.get("reduce_sum", 0) == 0, pk
+        finally:
+            runner.close()
+
+    # 非桶宽度 100 → 分解链（任意宽度仍零编译）
+    mod2 = nn.LayerNorm(100).eval()
+    xs2 = torch.from_numpy(_f32(rng.standard_normal((4, 100))))
+    with torch.no_grad():
+        ref2 = mod2(xs2).numpy()
+    runner2 = TorchExportRunner.from_module(
+        mod2, (xs2,), zero_compile=True, strict=False, bucketing=False)
+    try:
+        out2 = runner2.run(xs2).numpy()
+        assert _cos(out2, ref2) > 0.9999
+        assert float(np.abs(out2 - ref2).max()) < 0.015
+        pk2 = runner2.summary()["zero_runtime"]["per_kind"]
+        assert pk2.get("layernorm_w100", 0) == 0
+        assert pk2.get("layernorm_w1280", 0) == 0 and sum(pk2.values()) > 0
+    finally:
+        runner2.close()
 
 
 def test_conv_bn_fold_weight_swap_and_cache_invalidation():

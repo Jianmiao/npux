@@ -185,6 +185,23 @@ def _layernorm(gb):
     gb.add_output("y", (1, VEC), "float32")
 
 
+# Z4-7：宽隐藏维融合 LayerNorm 内核（单次 LayerNormalization 算子处理 128 行）。
+LAYERNORM_ROW_TILE = 128
+LAYERNORM_WIDTHS = (32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)
+
+
+def _layernorm_rows(width, rows=LAYERNORM_ROW_TILE):
+    def build(gb):
+        gb.add_input("x", (rows, width), "float32")
+        gb.add_input("scale", (width,), "float32")
+        gb.add_input("bias", (width,), "float32")
+        gb.set_shape("y", (rows, width), "float32")
+        gb.add_op("LayerNormalization", ["x", "scale", "bias"], ["y"],
+                  axis=-1, epsilon=1e-5)
+        gb.add_output("y", (rows, width), "float32")
+    return build
+
+
 def _reduce_chunk(op):
     def build(gb):
         gb.add_input("x", (1, VEC), "float32")
@@ -356,6 +373,14 @@ KERNELS = {
 }
 
 
+for _lw in LAYERNORM_WIDTHS:
+    KERNELS[f"layernorm_rows_w{_lw}_f32"] = (
+        f"layernorm_w{_lw}", _layernorm_rows(_lw),
+        {"x": [LAYERNORM_ROW_TILE, _lw], "scale": [_lw], "bias": [_lw]},
+        {"y": [LAYERNORM_ROW_TILE, _lw]},
+    )
+
+
 # Z3-3：多 M/K/N tile 档位（小空间尺寸用小 M 内核、大矩阵用大 K/N 内核）。
 # 全部为无 ReLU 版（线性后接 ReLU 时由运行时在输出上补一次宽向量 relu）；
 # m1024 k256 历史档仍保留其 _relu 融合版。
@@ -400,7 +425,9 @@ _NON_ELEM_KINDS = {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_m
                    "reduce_sum", "reduce_max", "reduce_min", "reduce_prod",
                    "reduce_sum_mrow", "reduce_max_mrow", "reduce_min_mrow", "reduce_prod_mrow"}
 for _key, (_kind, _fn, _ins, _outs) in list(KERNELS.items()):
-    if _kind in _NON_ELEM_KINDS or _kind.startswith("linear") or _kind.startswith("bmm") or "_mrow" in _kind:
+    if (_kind in _NON_ELEM_KINDS or _kind.startswith("linear")
+            or _kind.startswith("bmm") or _kind.startswith("layernorm_w")
+            or "_mrow" in _kind):
         continue
     _new_ins = {n: ([1, EVEC] if s == [1, VEC] else s) for n, s in _ins.items()}
     _new_outs = {n: ([1, EVEC] if s == [1, VEC] else s) for n, s in _outs.items()}
