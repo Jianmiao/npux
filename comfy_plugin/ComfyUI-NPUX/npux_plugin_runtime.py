@@ -402,6 +402,12 @@ def _load_clip_vae_without_unet(ckpt_path, log=None):
         raise RuntimeError("CLIP/VAE 加载失败：checkpoint 中没有 CLIP 权重")
     if vae is None:
         raise RuntimeError("CLIP/VAE 加载失败：checkpoint 中没有 VAE 权重")
+    # 供设备选择节点在 NPU 模式下接管 CLIP/VAE 时定位原始权重文件
+    try:
+        clip._npux_ckpt_path = ckpt_path
+        vae._npux_ckpt_path = ckpt_path
+    except Exception:
+        pass
     del sd
     gc.collect()
     log(
@@ -475,15 +481,24 @@ def _start_gpu_warmup(patcher, unet, cfg, log):
         try:
             import torch
             dev = getattr(patcher, "load_device", None) or torch.device("xpu")
+            # 预热输入的 dtype 必须跟实际权重一致：--bf16-unet 时权重是 bf16，
+            # 而 patcher.get_dtype_inference() 仍返回 fp16，直接喂 fp16 输入会在
+            # 第一层 Linear 报 "mat1 and mat2 must have the same dtype"。
             dtype = None
-            fn = getattr(patcher, "get_dtype_inference", None)
-            if callable(fn):
-                try:
-                    dtype = fn()
-                except Exception:
-                    dtype = None
-            if dtype is None:
-                dtype = torch.float16
+            try:
+                dtype = next(unet.parameters()).dtype
+            except Exception:
+                dtype = None
+            if dtype is None or not getattr(dtype, "is_floating_point", False):
+                dtype = None
+                fn = getattr(patcher, "get_dtype_inference", None)
+                if callable(fn):
+                    try:
+                        dtype = fn()
+                    except Exception:
+                        dtype = None
+                if dtype is None:
+                    dtype = torch.float16
             lat_h = int(cfg.get("latent_height", 240))
             lat_w = int(cfg.get("latent_width", 135))
             with torch.no_grad():

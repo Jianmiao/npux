@@ -2,8 +2,8 @@
 
 节点：
   * NPUX SDXL 共享池加载器：MODEL(meta 池加载器) + CLIP + VAE（只实读 1.8GB CLIP/VAE）
-  * NPUX 推理模式切换：给 MODEL 挂/摘 NPU/GPU 并行采样 hook（配合标准 KSampler 使用）
-  * NPUX KSampler：把模式开关和标准 KSampler 合在一个节点里
+  * NPUX 推理设备选择：接在模型加载链之后，统一选择 GPU only / NPU only / NPU+GPU，
+    输出 MODEL / CLIP / VAE 给下游标准节点（CLIPTextEncode、KSampler、VAEDecode 等）
   * NPUX 状态：输出 prestartup 共享池状态文本
 """
 from __future__ import annotations
@@ -17,7 +17,13 @@ if _PLUGIN_DIR not in sys.path:
     sys.path.insert(0, _PLUGIN_DIR)
 
 import npux_plugin_runtime as npr  # noqa: E402
-from npux_generic_torch import NPUXGenericTorchRunner  # noqa: E402
+try:
+    from npux_generic_torch import NPUXGenericTorchRunner  # noqa: E402
+except Exception:  # noqa: BLE001 - 精简安装可只装设备选择节点
+    NPUXGenericTorchRunner = None
+
+
+DEVICE_CHOICES = ("GPU only", "NPU only", "NPU+GPU")
 
 
 def _checkpoint_choices():
@@ -31,32 +37,6 @@ def _checkpoint_choices():
     if want and want in cps:
         cps = [want] + [c for c in cps if c != want]
     return cps
-
-
-def _common_ksampler(model, seed, steps, cfg, sampler_name, scheduler,
-                     positive, negative, latent, denoise=1.0):
-    import torch
-    import comfy.sample
-    import comfy.utils
-    import latent_preview
-
-    latent_image = latent["samples"]
-    latent_image = comfy.sample.fix_empty_latent_channels(
-        model, latent_image, latent.get("downscale_ratio_spacial", None)
-    )
-    noise = comfy.sample.prepare_noise(latent_image, seed, latent.get("batch_index", None))
-    noise_mask = latent.get("noise_mask", None)
-    callback = latent_preview.prepare_callback(model, steps)
-    disable_pbar = not comfy.utils.PROGRESS_BAR_ENABLED
-    samples = comfy.sample.sample(
-        model, noise, steps, cfg, sampler_name, scheduler, positive, negative,
-        latent_image, denoise=denoise, noise_mask=noise_mask, callback=callback,
-        disable_pbar=disable_pbar, seed=seed,
-    )
-    out = latent.copy()
-    out.pop("downscale_ratio_spacial", None)
-    out["samples"] = samples
-    return out
 
 
 class NPUXLoadSDXL:
@@ -109,108 +89,122 @@ class NPUXLoadSDXL:
         return (patcher, clip, vae)
 
 
-class NPUXSetMode:
+class NPUXDeviceSwitch:
+    """唯一的推理设备切换节点：接在模型加载链之后，统一控制下游的 UNet 采样、CLIP 文本编码、VAE 编解码。
+    输出 MODEL / CLIP / VAE，下游继续使用 ComfyUI 原生节点（CLIPTextEncode / KSampler / VAEDecode）。
+    设备选项：
+      - GPU only：纯 GPU（共享池 staging），CLIP/VAE 原样透传
+      - NPU only：CLIP 文本编码、UNet 采样（正负 CFG 分支顺序）、VAE 编解码全走 NPU
+      - NPU+GPU：CLIP/VAE 走 NPU，UNet 采样正向 NPU 前缀 + GPU 尾段、负向 GPU，并行执行
+    """
+
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "model": ("MODEL",),
-                "enable_npu": (
-                    "BOOLEAN",
+                "model": (
+                    "MODEL",
+                    {"tooltip": "接模型加载链（NPUX 共享池加载器 / LoRA 等）输出的 MODEL。"},
+                ),
+                "device": (
+                    list(DEVICE_CHOICES),
                     {
-                        "default": False,
-                        "tooltip": "开=采样启用 NPU；关=纯 GPU（GPU 仍从共享 DRAM 池分块 staging 取权重）。",
+                        "default": "NPU+GPU",
+                        "tooltip": "后续推理使用的设备：GPU only / NPU only / NPU+GPU。",
                     },
                 ),
-                "npu_gpu_parallel": (
-                    "BOOLEAN",
-                    {
-                        "default": True,
-                        "tooltip": "仅 enable_npu=True 时有效。开=正向分支 NPU + 负向分支 GPU 并行；"
-                                   "关=正负两分支都顺序走 NPU（NPU only，较慢）。",
-                    },
+            },
+            "optional": {
+                "clip": (
+                    "CLIP",
+                    {"tooltip": "接模型加载链输出的 CLIP；NPU/NPU+GPU 模式下文本编码走 NPU。"},
                 ),
-            }
+                "vae": (
+                    "VAE",
+                    {"tooltip": "接模型加载链输出的 VAE；NPU/NPU+GPU 模式下编解码走 NPU。"},
+                ),
+            },
         }
 
-    RETURN_TYPES = ("MODEL",)
-    RETURN_NAMES = ("MODEL",)
+    RETURN_TYPES = ("MODEL", "CLIP", "VAE")
+    RETURN_NAMES = ("MODEL", "CLIP", "VAE")
+    OUTPUT_TOOLTIPS = (
+        "已按所选设备模式配置的 MODEL。",
+        "已按所选设备模式配置的 CLIP：NPU 模式下文本编码走 NPU，GPU only 原样透传。",
+        "已按所选设备模式配置的 VAE：NPU 模式下编解码走 NPU，GPU only 原样透传。",
+    )
     FUNCTION = "apply"
     CATEGORY = "NPUX"
     DESCRIPTION = (
-        "按开关克隆 MODEL 并挂载/移除 NPU+GPU 并行条件批处理 hook；"
-        "输出接标准 KSampler / SamplerCustom 即可。"
+        "唯一的 NPUX 推理设备选择节点：接在模型加载链之后，选择 GPU only / NPU only / "
+        "NPU+GPU；下游用 ComfyUI 原生 CLIPTextEncode、KSampler、VAEDecode/VAEEncode 即可。"
+        "GPU only=全原生 GPU；NPU only=CLIP/采样/VAE 全走 NPU；NPU+GPU=CLIP/VAE 走 NPU，"
+        "采样 NPU+GPU 并行。"
     )
 
-    def apply(self, model, enable_npu=False, npu_gpu_parallel=True):
-        return (npr.patch_model_with_mode(model, bool(enable_npu), bool(npu_gpu_parallel)),)
+    def apply(self, model, device="NPU+GPU", clip=None, vae=None):
+        mode = str(device).strip()
+        if mode == "GPU only":
+            enable_npu, parallel = False, False
+        elif mode == "NPU only":
+            enable_npu, parallel = True, False
+        elif mode == "NPU+GPU":
+            enable_npu, parallel = True, True
+        else:
+            raise ValueError(
+                f"未知的 NPUX 设备选项 {device!r}，可选: {', '.join(DEVICE_CHOICES)}"
+            )
 
+        patched = npr.patch_model_with_mode(model, enable_npu, parallel)
 
-class NPUXSampler:
-    @classmethod
-    def INPUT_TYPES(cls):
-        import comfy.samplers
+        clip_out, vae_out = clip, vae
+        ckpt_hint = None
+        if clip is not None:
+            ckpt_hint = getattr(clip, "_npux_ckpt_path", None) or ckpt_hint
+        if vae is not None:
+            ckpt_hint = getattr(vae, "_npux_ckpt_path", None) or ckpt_hint
+        if ckpt_hint is None:
+            cfg = npr.get_state().get("config") or {}
+            ckpt_hint = cfg.get("checkpoint")
 
-        return {
-            "required": {
-                "model": ("MODEL", {"tooltip": "接 NPUX SDXL 共享池加载器的 MODEL。"}),
-                "seed": (
-                    "INT",
-                    {"default": 0, "min": 0, "max": 0xffffffffffffffff,
-                     "control_after_generate": True},
-                ),
-                "steps": ("INT", {"default": 8, "min": 1, "max": 10000}),
-                "cfg": (
-                    "FLOAT",
-                    {"default": 1.8, "min": 0.0, "max": 100.0, "step": 0.1, "round": 0.01},
-                ),
-                "sampler_name": (comfy.samplers.KSampler.SAMPLERS,),
-                "scheduler": (comfy.samplers.KSampler.SCHEDULERS,),
-                "positive": ("CONDITIONING",),
-                "negative": ("CONDITIONING",),
-                "latent_image": ("LATENT",),
-                "denoise": (
-                    "FLOAT",
-                    {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01},
-                ),
-                "enable_npu": (
-                    "BOOLEAN",
-                    {
-                        "default": False,
-                        "tooltip": "开=采样启用 NPU；关=纯 GPU（GPU 仍从共享 DRAM 池分块 staging 取权重）。",
-                    },
-                ),
-                "npu_gpu_parallel": (
-                    "BOOLEAN",
-                    {
-                        "default": True,
-                        "tooltip": "仅 enable_npu=True 时有效。开=正向 NPU + 负向 GPU 并行；"
-                                   "关=正负两分支都顺序走 NPU（NPU only）。",
-                    },
-                ),
-            }
-        }
+        if enable_npu:
+            try:
+                from npux_npu_clip import enable_npu_clip
+                if clip is not None:
+                    clip_out = enable_npu_clip(clip, ckpt_hint, mode=mode)
+            except Exception as e:
+                if mode == "NPU only":
+                    raise
+                npr.plugin_log(f"NPUXDeviceSwitch: CLIP NPU 接管失败，回退原 CLIP: {e}")
+                clip_out = clip
+            try:
+                from npux_npu_vae import enable_npu_vae
+                if vae is not None:
+                    vae_out = enable_npu_vae(vae, ckpt_hint, mode=mode)
+            except Exception as e:
+                if mode == "NPU only":
+                    raise
+                npr.plugin_log(f"NPUXDeviceSwitch: VAE NPU 接管失败，回退原 VAE: {e}")
+                vae_out = vae
+        else:
+            for obj in (clip_out, vae_out):
+                if obj is not None:
+                    try:
+                        setattr(obj, "_npux_device_mode", mode)
+                    except Exception:
+                        pass
 
-    RETURN_TYPES = ("LATENT",)
-    RETURN_NAMES = ("LATENT",)
-    OUTPUT_TOOLTIPS = ("去噪后的 latent。",)
-    FUNCTION = "sample"
-    CATEGORY = "NPUX"
-    DESCRIPTION = (
-        "带 NPU 开关的 SDXL KSampler：可选纯 GPU（共享池）、NPU only、或 NPU+GPU 并行。"
-    )
-
-    def sample(self, model, seed, steps, cfg, sampler_name, scheduler,
-               positive, negative, latent_image, denoise=1.0,
-               enable_npu=False, npu_gpu_parallel=True):
-        patched = npr.patch_model_with_mode(
-            model, bool(enable_npu), bool(npu_gpu_parallel)
+        npr.plugin_log(
+            f"NPUXDeviceSwitch: device={mode} "
+            f"(enable_npu={enable_npu}, parallel={parallel}, "
+            f"clip={'NPU' if enable_npu and clip_out is not clip else 'GPU'}, "
+            f"vae={'NPU' if enable_npu and vae_out is not vae else 'GPU'})"
         )
-        out = _common_ksampler(
-            patched, seed, steps, cfg, sampler_name, scheduler,
-            positive, negative, latent_image, denoise=denoise,
-        )
-        return (out,)
+        return (patched, clip_out, vae_out)
+
+
+# 兼容旧节点类型名（已保存工作流里的 NPUXSetMode 仍可加载）
+NPUXSetMode = NPUXDeviceSwitch
 
 
 class NPUXStatus:
@@ -234,16 +228,16 @@ class NPUXStatus:
 
 NODE_CLASS_MAPPINGS = {
     "NPUXLoadSDXL": NPUXLoadSDXL,
-    "NPUXSetMode": NPUXSetMode,
-    "NPUXSampler": NPUXSampler,
+    "NPUXSetMode": NPUXDeviceSwitch,
     "NPUXStatus": NPUXStatus,
-    "NPUXGenericTorchRunner": NPUXGenericTorchRunner,
 }
+if NPUXGenericTorchRunner is not None:
+    NODE_CLASS_MAPPINGS["NPUXGenericTorchRunner"] = NPUXGenericTorchRunner
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "NPUXLoadSDXL": "NPUX SDXL 共享池加载器",
-    "NPUXSetMode": "NPUX 推理模式切换",
-    "NPUXSampler": "NPUX KSampler",
+    "NPUXSetMode": "NPUX 推理设备选择",
     "NPUXStatus": "NPUX 状态",
-    "NPUXGenericTorchRunner": "NPUX 通用 Torch 子模块",
 }
+if NPUXGenericTorchRunner is not None:
+    NODE_DISPLAY_NAME_MAPPINGS["NPUXGenericTorchRunner"] = "NPUX 通用 Torch 子模块"

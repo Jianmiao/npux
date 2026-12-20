@@ -1,8 +1,12 @@
 """NPUX ComfyUI 插件端到端 API 测试：提交真实工作流并保存出图。
 
-用法（先用 python main.py --port 8199 启动 ComfyUI）：
-  python comfy_plugin/comfy_plugin_api_test.py --port 8199 --enable-npu --steps 1 \
-      --out ..\\artifacts\\comfy_plugin_parallel_1step.png
+用法（ComfyUI 监听 8188 时）：
+  python comfy_plugin/comfy_plugin_api_test.py --device "NPU+GPU" --steps 1 \\
+      --out E:\\NPUX\\artifacts\\comfy_plugin_parallel_1step.png
+
+工作流：
+  NPUXLoadSDXL → NPUXSetMode(device, clip, vae) → CLIPTextEncode ×2 →
+  EmptyLatentImage → KSampler(原生) → VAEDecode(原生) → SaveImage
 """
 from __future__ import annotations
 
@@ -31,63 +35,42 @@ def _post_json(url, payload):
 
 
 def build_workflow(args):
-    sampling = {
-        "seed": args.seed,
-        "steps": args.steps,
-        "cfg": args.cfg,
-        "sampler_name": args.sampler,
-        "scheduler": args.scheduler,
-        "positive": ["2", 0],
-        "negative": ["3", 0],
-        "latent_image": ["4", 0],
-        "denoise": 1.0,
-    }
-    if args.use_setmode:
-        wf = {
-            "1": {"class_type": "NPUXLoadSDXL", "inputs": {"checkpoint": CKPT}},
-            "2": {"class_type": "CLIPTextEncode", "inputs": {"text": args.prompt, "clip": ["1", 1]}},
-            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": args.negative, "clip": ["1", 1]}},
-            "4": {
-                "class_type": "EmptyLatentImage",
-                "inputs": {"width": 1080, "height": 1920, "batch_size": 1},
-            },
-            "5a": {
-                "class_type": "NPUXSetMode",
-                "inputs": {
-                    "model": ["1", 0],
-                    "enable_npu": bool(args.enable_npu),
-                    "npu_gpu_parallel": not bool(args.no_parallel),
-                },
-            },
-            "5": {"class_type": "KSampler", "inputs": {"model": ["5a", 0], **sampling}},
-            "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
-            "7": {
-                "class_type": "SaveImage",
-                "inputs": {"images": ["6", 0], "filename_prefix": args.prefix},
-            },
-        }
-        return wf
     return {
         "1": {"class_type": "NPUXLoadSDXL", "inputs": {"checkpoint": CKPT}},
-        "2": {"class_type": "CLIPTextEncode", "inputs": {"text": args.prompt, "clip": ["1", 1]}},
-        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": args.negative, "clip": ["1", 1]}},
-        "4": {
-            "class_type": "EmptyLatentImage",
-            "inputs": {"width": 1080, "height": 1920, "batch_size": 1},
-        },
-        "5": {
-            "class_type": "NPUXSampler",
+        "2": {
+            "class_type": "NPUXSetMode",
             "inputs": {
                 "model": ["1", 0],
-                **sampling,
-                "enable_npu": bool(args.enable_npu),
-                "npu_gpu_parallel": not bool(args.no_parallel),
+                "device": args.device,
+                "clip": ["1", 1],
+                "vae": ["1", 2],
             },
         },
-        "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
-        "7": {
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": args.prompt, "clip": ["2", 1]}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": args.negative, "clip": ["2", 1]}},
+        "5": {
+            "class_type": "EmptyLatentImage",
+            "inputs": {"width": args.width, "height": args.height, "batch_size": 1},
+        },
+        "6": {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": args.seed,
+                "steps": args.steps,
+                "cfg": args.cfg,
+                "sampler_name": args.sampler,
+                "scheduler": args.scheduler,
+                "positive": ["3", 0],
+                "negative": ["4", 0],
+                "latent_image": ["5", 0],
+                "denoise": 1.0,
+                "model": ["2", 0],
+            },
+        },
+        "7": {"class_type": "VAEDecode", "inputs": {"samples": ["6", 0], "vae": ["2", 2]}},
+        "8": {
             "class_type": "SaveImage",
-            "inputs": {"images": ["6", 0], "filename_prefix": args.prefix},
+            "inputs": {"images": ["7", 0], "filename_prefix": args.prefix},
         },
     }
 
@@ -95,21 +78,20 @@ def build_workflow(args):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=8199)
+    ap.add_argument("--port", type=int, default=8188)
+    ap.add_argument("--device", default="NPU+GPU", choices=["GPU only", "NPU only", "NPU+GPU"])
     ap.add_argument("--steps", type=int, default=1)
     ap.add_argument("--cfg", type=float, default=1.8)
     ap.add_argument("--seed", type=int, default=20261214)
     ap.add_argument("--sampler", default="euler_ancestral")
     ap.add_argument("--scheduler", default="normal")
+    ap.add_argument("--width", type=int, default=1080)
+    ap.add_argument("--height", type=int, default=1920)
     ap.add_argument("--prompt", default=POS)
     ap.add_argument("--negative", default=NEG)
     ap.add_argument("--prefix", default="NPUX_plugin_test")
-    ap.add_argument("--enable-npu", action="store_true")
-    ap.add_argument("--no-parallel", action="store_true")
-    ap.add_argument("--use-setmode", action="store_true",
-                    help="用 NPUXSetMode + 标准 KSampler，而不是 NPUXSampler")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--timeout", type=float, default=360.0)
+    ap.add_argument("--timeout", type=float, default=600.0)
     args = ap.parse_args()
 
     base = f"http://{args.host}:{args.port}"
@@ -135,7 +117,7 @@ def main():
         raise SystemExit("timeout waiting history")
     status = hist.get("status", {})
     print("status:", status.get("status_str"), "completed=", status.get("completed"))
-    for msg in status.get("messages", [])[-6:]:
+    for msg in status.get("messages", [])[-8:]:
         print("  msg:", msg[0], str(msg[1])[:300])
     if status.get("status_str") != "success":
         raise SystemExit("execution failed")

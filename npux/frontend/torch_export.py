@@ -1493,6 +1493,72 @@ def _graph_signature(graph: Graph, dtype: str) -> str:
     return h.hexdigest()
 
 
+# 落盘 blob 缓存（可选）：前端图（CLIP / VAE 等小模型）一次编译要几分钟，
+# 重启进程后不想重编。默认关闭（测试里的编译计数断言依赖"冷启动必 miss"），
+# 设环境变量 NPUX_FRONTEND_CACHE_DIR=<目录> 开启；目录 / NPUX_BLOB_CACHE=0 可关。
+def _frontend_disk_cache_dir() -> str | None:
+    if os.environ.get("NPUX_BLOB_CACHE", "1") in ("0", "false", "off"):
+        return None
+    d = os.environ.get("NPUX_FRONTEND_CACHE_DIR", "").strip()
+    if not d:
+        return None
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        return None
+    return d
+
+
+def _disk_cache_paths(disk_dir: str, key: str) -> tuple[str, str]:
+    name = hashlib.sha256(key.encode("utf-8")).hexdigest()[:40]
+    return (os.path.join(disk_dir, name + ".blob"), os.path.join(disk_dir, name + ".json"))
+
+
+def _disk_cache_load(disk_dir: str, key: str):
+    import json as _json
+
+    blob_path, meta_path = _disk_cache_paths(disk_dir, key)
+    try:
+        if not (os.path.isfile(blob_path) and os.path.isfile(meta_path)):
+            return None
+        with open(meta_path, "r", encoding="utf-8") as f:
+            info = _json.load(f)
+        if info.get("key") != key:
+            return None
+        with open(blob_path, "rb") as f:
+            blob = f.read()
+        if len(blob) != int(info.get("blob_bytes", -1)):
+            return None
+        return blob, dict(info.get("meta") or {}), list(info["in_names"]), list(info["out_names"])
+    except Exception:
+        return None
+
+
+def _disk_cache_save(disk_dir: str, key: str, entry) -> None:
+    import json as _json
+
+    blob, meta, in_names, out_names = entry
+    blob_path, meta_path = _disk_cache_paths(disk_dir, key)
+    try:
+        tmp_blob = blob_path + f".tmp{os.getpid()}"
+        tmp_meta = meta_path + f".tmp{os.getpid()}"
+        with open(tmp_blob, "wb") as f:
+            f.write(blob)
+        info = {"key": key, "blob_bytes": len(blob), "meta": meta,
+                "in_names": list(in_names), "out_names": list(out_names)}
+        with open(tmp_meta, "w", encoding="utf-8") as f:
+            _json.dump(info, f, ensure_ascii=False)
+        os.replace(tmp_blob, blob_path)
+        os.replace(tmp_meta, meta_path)
+    except Exception:
+        for p in (blob_path + f".tmp{os.getpid()}", meta_path + f".tmp{os.getpid()}"):
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
+
+
 def _build_fallback_callable(seg: TorchSegment, nodes_by_name: dict[str, Any]):
     """把连续 fallback 节点组成一个 FX GraphModule（单次调用代替逐节点调度）。
 
@@ -1913,6 +1979,7 @@ class TorchExportRunner:
         self.compile_cache_keys: dict[int, str] = {}
         self.compile_cache_hits = 0
         self.compile_cache_misses = 0
+        self.compile_disk_hits = 0
         self.degraded = False
         self.degrade_reason: str | None = None
         self._fallback_all = False
@@ -2140,6 +2207,7 @@ class TorchExportRunner:
         self.compile_cache_keys = {}
         self.compile_cache_hits = 0
         self.compile_cache_misses = 0
+        self.compile_disk_hits = 0
         self.degraded = True
         self.degrade_reason = reason
         self._fallback_all = True
@@ -2305,7 +2373,12 @@ class TorchExportRunner:
             self.weight_copy_bytes_released = int(self.weight_stats.get("weight_copy_bytes", 0))
         self._weights_released = True
 
-    def compile(self):
+    def compile(self, allow_compile: bool = True):
+        """编译所有 NPU 段。
+
+        ``allow_compile=False`` 表示「免编译运行时」：只允许命中进程内缓存或
+        NPUX_FRONTEND_CACHE_DIR 里的预编译 blob；缺 blob 时直接报错，不调用编译器。
+        """
         if self._eager_module is not None:
             return self
         if self._fallback_all:
@@ -2323,6 +2396,7 @@ class TorchExportRunner:
             and hasattr(self.backend, "compile_blob")
             and hasattr(self.backend, "load_blob")
         )
+        disk_dir = _frontend_disk_cache_dir() if can_cache else None
         for seg in self.plan.npu_segments:
             if seg.index in self.compiled:
                 continue
@@ -2335,12 +2409,30 @@ class TorchExportRunner:
                         key = f"{key}:{tag}"
                     self.compile_cache_keys[seg.index] = key
                     entry = _COMPILE_CACHE.get(key)
+                    from_disk = False
+                    if entry is None and disk_dir is not None:
+                        entry = _disk_cache_load(disk_dir, key)
+                        if entry is not None:
+                            from_disk = True
                     if entry is not None:
                         blob, meta, in_names, out_names = entry
-                        _COMPILE_CACHE.move_to_end(key)
+                        if from_disk:
+                            _COMPILE_CACHE[key] = entry
+                            while len(_COMPILE_CACHE) > _COMPILE_CACHE_LIMIT:
+                                _COMPILE_CACHE.popitem(last=False)
+                        else:
+                            _COMPILE_CACHE.move_to_end(key)
                         cg = self.backend.load_blob(blob, meta, in_names, out_names)
                         self.compile_cache_hits += 1
+                        if from_disk:
+                            self.compile_disk_hits += 1
                     else:
+                        if not allow_compile:
+                            raise TorchExportError(
+                                f"segment {seg.index} 没有预编译 blob（key={key[:16]}…），"
+                                "请先离线运行 build_frontend_cache.py 预编译；"
+                                "或设 NPUX_ALLOW_RUNTIME_COMPILE=1 允许运行时编译"
+                            )
                         blob, meta, port_names = self.backend.compile_blob(
                             seg.graph, shapes=seg.graph.shapes, dtype=self.dtype
                         )
@@ -2349,6 +2441,8 @@ class TorchExportRunner:
                         _COMPILE_CACHE[key] = entry
                         while len(_COMPILE_CACHE) > _COMPILE_CACHE_LIMIT:
                             _COMPILE_CACHE.popitem(last=False)
+                        if disk_dir is not None:
+                            _disk_cache_save(disk_dir, key, entry)
                         blob, meta, in_names, out_names = entry
                         cg = self.backend.load_blob(blob, meta, in_names, out_names)
                 else:
