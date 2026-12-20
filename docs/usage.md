@@ -226,8 +226,33 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
 |---|---|---|
 | 同架构/同拓扑，换 checkpoint 权重（SDXL / LoRA 组合 / LLM 同分桶） | 是 | 原地重灌共享池；模板与已加载 NPU 图全部复用 |
 | 跨架构，目标架构模板已缓存/已落盘 | 是 | `RuntimeSwitcher` 复用模板/bundle；builder 触发编译会被 `require_zero_compile` 拒绝 |
-| 全新未见架构或新 shape/分桶 | 否（首次需编译） | 先编译并落盘模板，之后同模板可零编译切换；当前 VCL 整图编译不做运行时图解释 |
+| 全新未见架构或新 shape/分桶（VCL 整图模板路径） | 否（首次需编译） | 先编译并落盘模板，之后同模板可零编译切换 |
+| 全新未见架构（走 `ZeroCompileRuntime` + 预编译通用算子内核库，算子在覆盖内） | **是** | 用户侧只加载预编译内核 blob，权重作为运行期端口，host 分块组合执行；见 §4.4 |
 | 修改 LoRA 列表（SDXL 插件） | 否（需重启） | 插件 LoRA 仍在启动时按配置固定；核心 `switch_unet_weights` 支持传入 `loras` 供调用方扩展 |
+
+### 4.4 零编译运行时（Z1：全新未见架构首次 0 编译）
+
+`npux.zero_runtime.ZeroCompileRuntime` 是独立于 VCL 整图编译的新执行路径：开发/打包阶段用
+`bench/build_zero_kernels.py` 一次性预编译固定形状的通用算子内核（当前 10 个 f32 内核，tile=64，
+总 934,776 B），产物为 `artifacts/zero_kernels/manifest.json` + `*.blob`。用户侧运行时只读 manifest 与
+blob，通过 `npux.zero.Runtime` 在 NPU 上执行；**不 import `npux.vcl`，不调用编译器**。
+
+```python
+from npux.zero_runtime import ZeroCompileRuntime
+
+rt = ZeroCompileRuntime()                    # 读取 artifacts/zero_kernels 或 NPUX_ZERO_KERNEL_DIR
+out = rt.execute(ir_graph, {"x": x})         # 任意权重/新拓扑首次执行：compile_calls == 0
+print(rt.stats())                            # {"compile_calls": 0, "kernel_calls": ..., ...}
+rt.close()
+```
+
+- 线性层：K/N 任意，按 64 分块；K 累加通过把上次部分和作为下一 tile 的 bias 传回内核完成（算术在 NPU 上）。
+- 逐元素：`Add`/`Sub`/`Mul` 支持 numpy 广播后的逐元素分块；`Relu`/`Silu`/`Sigmoid`/`Tanh` 任意元素数分块。
+- `LayerNormalization`/`Softmax` 当前只覆盖最后一维=64；宽度不符或未覆盖算子（如 `Erf`）显式抛
+  `UnsupportedOpError`，不编译、不偷偷回退 CPU。
+- 实测（3720，见 `docs/z1_zero_runtime_2026-12-20.md`）：未见拓扑 A 首次 0.1742s（cos 0.99999985）、
+  拓扑 B 首次 0.0597s（cos 0.99999952）、同拓扑换权 0.0203s；`compile_calls=0`，进程未加载 `npux.vcl`。
+  当前覆盖仍是核心子集（Conv/Attention/任意宽度归约/前端默认路由待 Z2），VCL 整图模板路径边界仍适用。
 
 ## 5. 支持范围
 

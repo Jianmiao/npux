@@ -362,6 +362,7 @@ tests/              898 项收集（0 failed / 1 skipped）
   运行中可通过项目级 `npux.hot_switch` 热切同拓扑 SDXL checkpoint（原地重灌 5.12GB 池 + 刷新池外小权重 + CLIP/VAE 裸模板 bundle LRU
   `NPUX_BUNDLE_CACHE` 默认 2，零编译、无需重启；实机星↔NoobAI↔星输出与基线逐像素一致）。LoRA 列表仍随启动配置固定。
   跨架构热切仅当目标架构模板已缓存/落盘时零编译；全新未见架构仍需一次性编译模板（VCL 整图编译边界），详见 `docs/usage.md` §4.3。
+  另提供面向任意新拓扑的 Z1 零编译路径 `npux.zero_runtime.ZeroCompileRuntime`（预编译通用算子内核库 + host tiling，当前覆盖线性/逐元素/64 宽 LayerNorm+Softmax，实测首次运行 `compile_calls=0` 且不加载 `npux.vcl`）；完整覆盖与前端默认路由仍在推进，见 `docs/z1_zero_runtime_2026-12-20.md`。
 - Meteor Lake NPU **不支持动态 shape**，必须 bucketing；桶外默认回 CPU；If/Loop/Scan 走 CPU 回退。
 - `GridSample` / `NonMaxSuppression` 为 NPU 硬限制，`NonZero` / `Unique` / `MaskedSelect` / `Bincount` 等动态输出形态回退 PyTorch（`plan.dynamic_output_fallbacks` 可查询原因）；blob 只能用同一代编译器产
   （compatibility_string `compiler=8.4;npu=3720`）；NPU IO 不吃 int64，边界统一转 int32 再转回。

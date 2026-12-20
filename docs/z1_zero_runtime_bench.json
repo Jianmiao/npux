@@ -1,0 +1,45 @@
+{
+  "stage": "Z1",
+  "title": "全新未见拓扑首次零编译实机验收",
+  "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+  "time": "2026-12-20 19:35:08",
+  "vcl_loaded": false,
+  "compiler_backend_loaded": false,
+  "compile_calls": 0,
+  "topo_a": {
+    "desc": "40→96→40(SiLU+residual)→32→64(ReLU)",
+    "first_run_s": 0.1742,
+    "second_run_s": 0.0272,
+    "graphs_loaded_after_first": 4,
+    "kernel_calls_after_first": 15,
+    "cos": 0.9999998506934838,
+    "maxabs": 0.0010586977005004883,
+    "weight_swap_s": 0.0203,
+    "weight_swap_cos": 0.9999996795230722,
+    "weight_swap_graphs_loaded": 4
+  },
+  "topo_b": {
+    "desc": "48→80→48(Sigmoid*x)→64→LayerNorm→Softmax",
+    "first_run_s": 0.0597,
+    "cos": 0.9999995193798976,
+    "maxabs": 9.416788816452026e-05,
+    "prob_sum": 0.9998750686645508
+  },
+  "totals": {
+    "compile_calls": 0,
+    "graphs_loaded": 8,
+    "kernel_calls": 59,
+    "per_kind": {
+      "linear": 23,
+      "add": 22,
+      "silu": 6,
+      "relu": 3,
+      "sigmoid": 2,
+      "mul": 1,
+      "layernorm": 1,
+      "softmax": 1
+    },
+    "load_seconds": 0.20632909999403637,
+    "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels"
+  }
+}
