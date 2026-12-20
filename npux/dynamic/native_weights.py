@@ -417,8 +417,8 @@ def resolve_native_path(path: str, base_dir: str | None = None) -> str:
 
 
 def source_name_for_weight(w: dict) -> str:
-    """权重条目对应的原生张量名：native_name > ckpt > name。"""
-    return str(w.get("native_name") or w.get("ckpt") or w.get("name"))
+    """权重条目对应的原生张量名：native_name > ckpt > input（多段包原名）> name。"""
+    return str(w.get("native_name") or w.get("ckpt") or w.get("input") or w.get("name"))
 
 
 def mount_stats_init() -> dict:

@@ -119,6 +119,59 @@ def test_kv_cache_tensor_dict_roundtrip():
         KVCache.from_tensor_dict(d, layers=2, batch=1, kv_heads=1, head_dim=8, pos=99)
 
 
+def test_llm_pack_npu_refill_weights_zero_recompile(llm_pack):
+    """同拓扑 LLM WeightPack 在 NPU 共享池原地换权重：零编译、不重建图。"""
+    try:
+        ses = PackLLMSession(llm_pack, device="npu")
+    except Exception as e:  # noqa: BLE001
+        pytest.skip(f"NPU 不可用：{e}")
+    try:
+        runtime = ses.executor.runtime
+        graphs_before = {k: id(g) for k, g in runtime._graphs.items()}
+        x = np.random.default_rng(21).standard_normal((1, 3, 16)).astype(np.float32)
+        out_a = ses.prefill(x)
+        assert ses.stats["prefill_bucket"] == 4
+        sd_b = _sd(77)
+        pool_before = bytes(runtime.pool.array)
+        st = ses.refill_weights(sd_b)
+        assert st["mapped_weights"] == 13, st
+        assert st["generation"] == 1
+        assert bytes(runtime.pool.array) != pool_before
+        assert ses.cache is None  # 换权重默认清 KV cache
+
+        out_b = ses.prefill(x)
+        eng = LLMEngine(CFG, sd_b, _CPU, batch=1, buckets=(4, 8, 16), with_qkv_bias=True)
+        ref_b = eng.prefill(x)
+        eng.close()
+        assert _cos(out_b, ref_b) > 0.99999
+        assert _cos(out_a, out_b) < 0.99
+        assert {k: id(g) for k, g in runtime._graphs.items()} == graphs_before
+        # decode 桶照常可用
+        d = ses.decode(np.random.default_rng(22).standard_normal((1, 1, 16)).astype(np.float32))
+        assert d.shape == (1, 1, 16)
+
+        # 坏 shape / 缺 key：校验失败不得改池
+        snap = bytes(runtime.pool.array)
+        bad = dict(sd_b)
+        k2d = next(k for k, v in bad.items() if getattr(v, "ndim", 0) == 2)
+        bad[k2d] = bad[k2d].reshape(-1)
+        with pytest.raises(ValueError, match="shape"):
+            ses.refill_weights(bad, reset_cache=False)
+        assert bytes(runtime.pool.array) == snap
+        missing = {k: v for i, (k, v) in enumerate(sd_b.items()) if i != 0}
+        with pytest.raises(KeyError, match="缺少"):
+            ses.refill_weights(missing, reset_cache=False)
+        assert bytes(runtime.pool.array) == snap
+    finally:
+        ses.close()
+
+
+def test_llm_pack_cpu_executor_rejects_refill(llm_pack):
+    with PackLLMSession(llm_pack, device="cpu") as ses:
+        with pytest.raises(RuntimeError, match="NPU"):
+            ses.refill_weights(_sd(77))
+
+
 def test_session_rejects_non_llm_pack(tmp_path):
     # 非 LLM pack 应在打开会话时给出明确错误
     root = tmp_path / "plain"

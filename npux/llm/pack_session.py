@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 import numpy as np
 
@@ -160,7 +161,128 @@ class PackLLMSession:
         self.executor = executor
 
         self.cache: KVCache | None = None
-        self.stats = {"prefills": 0, "decodes": 0, "prefill_bucket": None, "decode_bucket": None}
+        self.stats = {"prefills": 0, "decodes": 0, "prefill_bucket": None, "decode_bucket": None,
+                      "refills": 0, "last_refill": None}
+
+    # ------------------------------------------------------------------ 热切换
+    @staticmethod
+    def _as_np_weight(value):
+        if isinstance(value, np.ndarray):
+            return value
+        if hasattr(value, "detach"):
+            return value.detach().cpu().numpy()
+        if hasattr(value, "cpu") and hasattr(value, "numpy"):
+            return value.cpu().numpy()
+        return np.asarray(value)
+
+    def _map_llm_state_dict(self, sd: dict) -> dict:
+        """把 HF/qwen 检查点权重名映射成 pack 内部权名（不含常量）。
+
+        当前覆盖 ``llama.build`` 生成的 LLaMA/Qwen2 pack：线性层权重需转置；
+        rmsnorm/linear 之外的小常量（rn.two/eps、rope、mask、scale 等）保持
+        模板原值，不随 checkpoint 改变。
+        """
+        if not isinstance(sd, dict):
+            raise TypeError("weight_values 必须是 state_dict 风格的字典")
+        # 兼容 {'state_dict': {...}, 'epoch': ...} 训练检查点包装
+        for wrap in ("state_dict", "model_state_dict"):
+            inner = sd.get(wrap)
+            if isinstance(inner, dict):
+                sd = inner
+                break
+        internal: set[str] = set()
+        for seg in self.pack.segments:
+            for w in seg.get("weights", []):
+                internal.add(str(w.get("input") or w.get("name")))
+        mapped: dict[str, np.ndarray] = {}
+        missing: list[str] = []
+        for name in sorted(internal):
+            candidates: tuple[str, ...] = ()
+            transpose = False
+            if name == "final_norm.weight":
+                candidates = ("model.norm.weight", "norm.weight")
+            else:
+                m = re.match(r"^L(\d+)\.([A-Za-z0-9_]+)\.(weight|bias)$", name)
+                if not m:
+                    continue
+                L, part, kind = m.groups()
+                if part == "rn1" and kind == "weight":
+                    candidates = (f"model.layers.{L}.input_layernorm.weight", f"L{L}.rn1.weight")
+                elif part == "rn2" and kind == "weight":
+                    candidates = (f"model.layers.{L}.post_attention_layernorm.weight", f"L{L}.rn2.weight")
+                elif part in ("q", "k", "v", "o"):
+                    proj = {"q": "q_proj", "k": "k_proj", "v": "v_proj", "o": "o_proj"}[part]
+                    if kind == "weight":
+                        candidates = (f"model.layers.{L}.self_attn.{proj}.weight",
+                                      f"L{L}.attn.{part}.weight")
+                        transpose = True
+                    else:
+                        candidates = (f"model.layers.{L}.self_attn.{proj}.bias",
+                                      f"L{L}.attn.{part}.bias")
+                elif part in ("gate", "up", "down"):
+                    proj = {"gate": "gate_proj", "up": "up_proj", "down": "down_proj"}[part]
+                    if kind == "weight":
+                        candidates = (f"model.layers.{L}.mlp.{proj}.weight",
+                                      f"L{L}.ff.{part}.weight")
+                        transpose = True
+                    else:
+                        candidates = (f"model.layers.{L}.mlp.{proj}.bias",
+                                      f"L{L}.ff.{part}.bias")
+                else:
+                    continue
+            hit = next((k for k in candidates if k in sd), None)
+            if hit is None and name in sd:
+                # 也接受直接按 pack 内部权名传入（如 L0.q.weight），此时已按池布局存好
+                hit = name
+                transpose = False
+            if hit is None:
+                missing.append(candidates[0])
+                continue
+            arr = self._as_np_weight(sd[hit])
+            if transpose:
+                arr = np.ascontiguousarray(arr.T)
+            mapped[name] = arr
+        if missing:
+            raise KeyError(
+                f"LLM state_dict 缺少 {len(missing)} 个模型权重（如 {missing[:3]}）；池未做任何改动"
+            )
+        if not mapped:
+            raise KeyError("LLM state_dict 没有匹配到 pack 内的任何模型权重；池未做任何改动")
+        return mapped
+
+    def refill_weights(self, weight_values: dict | None = None, *,
+                       native_weights: str | None = None, reset_cache: bool = True) -> dict:
+        """同拓扑原地换权重（NPU 池重灌，零编译、不重建已加载 blob）。
+
+        ``weight_values`` 可直接传 HF/Qwen2 的 state_dict（如
+        ``model.layers.0.self_attn.q_proj.weight``）；内部映射到 pack 线性层
+        并做转置，模板里的小常量（mask/rope/eps 等）保持原值。仅
+        ``device='npu'``（内部 DynamicModelRuntime）支持。换权重后旧 KV cache
+        已失去意义，默认 ``reset_cache=True`` 清掉。``native_weights`` 走底层
+        ``DynamicModelRuntime.refill_weights``，要求原生文件包含 pack 的全部
+        池权重条目（含模板常量），一般直接传 ``weight_values`` 更省事。
+        """
+        runtime = getattr(self.executor, "runtime", None)
+        if runtime is None or not hasattr(runtime, "refill_weights"):
+            raise RuntimeError(
+                "当前 PackLLMSession 使用 CPU IR 执行器，没有 NPU 共享池，不能原地换权重；"
+                "请用 device='npu' 打开 NPU 池，或新建会话/重建 pack"
+            )
+        if weight_values is not None and native_weights is not None:
+            raise ValueError("weight_values 与 native_weights 只能二选一")
+        if weight_values is None and native_weights is None:
+            raise ValueError("需要提供 weight_values 或 native_weights")
+        if native_weights is not None:
+            stats = runtime.refill_weights(native_weights=native_weights)
+        else:
+            mapped = self._map_llm_state_dict(weight_values)
+            stats = runtime.refill_weights(mapped, partial=True)
+            stats["mapped_weights"] = len(mapped)
+        if reset_cache:
+            self.reset()
+        self.stats["refills"] = int(self.stats.get("refills", 0)) + 1
+        self.stats["last_refill"] = stats
+        return stats
 
     # ------------------------------------------------------------------ 执行
     def _run(self, seg_name: str, feeds: dict) -> dict:

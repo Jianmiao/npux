@@ -49,7 +49,8 @@ _STATE = {
     "pool_generation": 0,
     "switch_count": 0,
     "last_switch_s": None,
-    "bundles": {},
+    "bundle_cache": None,
+    "switch_state": None,
 }
 
 _SAFE_DTYPE = {
@@ -331,6 +332,10 @@ def init_runtime_from_config():
             for p in list(te.parameters()) + list(le.parameters()):
                 p.requires_grad_(False)
 
+            from npux.hot_switch import HotSwitchState, RuntimeBundleCache
+            switch_state = HotSwitchState(active_path=ckpt)
+            bundle_cache = RuntimeBundleCache(max_size=None, release=_release_bundle_cached)
+
             resident = (sum(1 for g_ in rt.nets.values() if g_ is not None)
                         + sum(1 for grp in getattr(rt, "_shared", {}).values()
                               if grp.get("graph") is not None))
@@ -345,6 +350,8 @@ def init_runtime_from_config():
                 le=le,
                 active_ckpt=os.path.abspath(ckpt),
                 pool_generation=1,
+                bundle_cache=bundle_cache,
+                switch_state=switch_state,
                 init_time_s=round(time.perf_counter() - t_all, 2),
                 pool_fill_s=round(float(getattr(rt, "pool_fill_time", 0.0)), 2),
                 graph_load_s=round(float(getattr(rt, "graph_load_time", 0.0)), 2),
@@ -478,58 +485,65 @@ def _release_bundle(bundle):
         pass
 
 
-def _evict_bundles(keep=None):
-    """bundle 缓存 LRU：保留 active + 最近 keep-1 个旧 checkpoint（NPUX_BUNDLE_CACHE，默认 2）。
+def _release_bundle_cached(key, bundle):
+    """RuntimeBundleCache 的 release 回调（key 为归一化 checkpoint 键）。"""
+    _release_bundle(bundle)
 
-    每个缓存 bundle 持有该 checkpoint 的 CLIP/VAE CPU f16 权重与 NPU host 池
-    （约 3GB），keep 过大很吃内存；被淘汰的 bundle 显式 close 掉 NPU 图与 host 池。
-    """
-    if keep is None:
-        try:
-            keep = int(os.environ.get("NPUX_BUNDLE_CACHE", "2"))
-        except Exception:
-            keep = 2
-    keep = max(1, keep)
-    bundles = _STATE.get("bundles") or {}
-    active = _STATE.get("active_ckpt") or ""
-    active_key = os.path.normcase(os.path.abspath(active)) if active else None
-    while len(bundles) > keep:
-        victim = None
-        for k in list(bundles.keys()):
-            if k != active_key:
-                victim = k
-                break
-        if victim is None:
-            break
-        b = bundles.pop(victim)
-        _release_bundle(b)
-        plugin_log(f"bundle evict: {os.path.basename(victim)} (cache max={keep})")
+
+def _evict_bundles(keep=None):
+    """按 NPUX_BUNDLE_CACHE（默认 2）做 LRU 淘汰（核心 RuntimeBundleCache）。"""
+    cache = _STATE.get("bundle_cache")
+    if cache is None:
+        return []
+    evicted = cache.evict(keep)
+    for k in evicted:
+        plugin_log(f"bundle evict: {os.path.basename(k)} (cache max={cache.limit(keep)})")
+    return evicted
 
 
 def _hot_switch_pool(ckpt_path, log):
-    """把共享池权重原地换成新 checkpoint（同拓扑、零编译、不重建 NPU 图）。"""
+    """把共享池权重原地换成新 checkpoint（同拓扑、零编译、不重建 NPU 图）。
+
+    核心逻辑走项目级 ``npux.hot_switch.switch_unet_weights``（npu_lock 串行、
+    池外 TE/LE 刷新、失败回滚），插件只负责同步 ``_STATE`` 与日志。
+    """
+    from npux.hot_switch import switch_unet_weights
+
     cfg = _STATE.get("config") or {}
     rt = _STATE.get("rt")
     if rt is None:
         raise RuntimeError("NPUX 共享池运行时未就绪")
-    t0 = time.perf_counter()
     log(
         f"hot-switch: 开始切权重 {os.path.basename(ckpt_path)} "
         f"(零编译：模板/NPU 图复用，原地重灌 {(_STATE.get('pool_bytes') or 0) / 1e6:.1f}MB 共享池)..."
     )
-    with _STATE["npu_lock"]:
-        info = rt.refill_weights(ckpt_path, loras=cfg.get("loras") or None)
+    state = _STATE.get("switch_state")
+    t0 = time.perf_counter()
+    info = switch_unet_weights(
+        rt,
+        ckpt_path,
+        loras=cfg.get("loras") or None,
+        extra_refresh=_refresh_te_le,
+        state=state,
+        lock=_STATE["npu_lock"],
+        log=log,
+    )
     t_refill = time.perf_counter() - t0
-    _refresh_te_le(ckpt_path)
     with _STATE_LOCK:
-        _STATE["active_ckpt"] = os.path.abspath(ckpt_path)
-        _STATE["pool_generation"] = int(_STATE.get("pool_generation") or 0) + 1
+        _STATE["active_ckpt"] = info.get("active_ckpt") or os.path.abspath(ckpt_path)
+        if state is not None:
+            snap = state.snapshot()
+            _STATE["pool_generation"] = snap["generation"]
+            _STATE["switch_count"] = snap["switch_count"]
+            _STATE["last_switch_s"] = snap["last_switch_s"]
+        else:
+            _STATE["pool_generation"] = int(_STATE.get("pool_generation") or 0) + 1
+            _STATE["switch_count"] = int(_STATE.get("switch_count") or 0) + 1
+            _STATE["last_switch_s"] = round(t_refill, 2)
         _STATE["pool_fill_s"] = round(float(info.get("fill_s", t_refill)), 2)
-        _STATE["switch_count"] = int(_STATE.get("switch_count") or 0) + 1
-        _STATE["last_switch_s"] = round(time.perf_counter() - t0, 2)
     log(
         f"hot-switch: 共享池已就地切到 {os.path.basename(ckpt_path)} "
-        f"refill={t_refill:.2f}s weights={info.get('n_weights')} lora_hits={info.get('lora_hits')} "
+        f"refill={info.get('fill_s')}s weights={info.get('n_weights')} lora_hits={info.get('lora_hits')} "
         f"（模板与 NPU 图全部复用，未编译任何 blob）"
     )
 
@@ -548,8 +562,10 @@ def load_model_bundle(ckpt_path, log=None):
         log = log or (lambda m: plugin_log(m, cfg))
         actual = os.path.abspath(ckpt_path)
         key = os.path.normcase(actual)
-        active = _STATE.get("active_ckpt")
-        active_key = os.path.normcase(os.path.abspath(active)) if active else None
+        state = _STATE.get("switch_state")
+        active = state.active_path if state is not None else _STATE.get("active_ckpt")
+        active_key = (state.active_key if state is not None
+                      else (os.path.normcase(os.path.abspath(active)) if active else None))
         if active_key != key:
             try:
                 _hot_switch_pool(actual, log)
@@ -559,8 +575,13 @@ def load_model_bundle(ckpt_path, log=None):
                     f"{os.path.basename(active or '')}）：{e}"
                 ) from e
 
-        bundles = _STATE["bundles"]
-        bundle = bundles.get(key)
+        cache = _STATE.get("bundle_cache")
+        if cache is None:
+            from npux.hot_switch import RuntimeBundleCache
+            cache = RuntimeBundleCache(max_size=None, release=_release_bundle_cached)
+            _STATE["bundle_cache"] = cache
+        cache.set_active(key)
+        bundle = cache.get(key)
         if bundle is not None:
             log(
                 f"MODEL+CLIP+VAE 复用缓存 bundle: {os.path.basename(actual)} "
@@ -584,8 +605,9 @@ def load_model_bundle(ckpt_path, log=None):
             _start_gpu_warmup(patcher, unet, cfg, log)
         clip, vae = _load_clip_vae_without_unet(actual, log=log)
         bundle = (patcher, clip, vae, info)
-        bundles[key] = bundle
-        _evict_bundles()
+        evicted = cache.put(key, bundle)
+        for vk in evicted:
+            log(f"bundle evict: {os.path.basename(vk)} (cache max={cache.limit()})")
         log(
             f"MODEL+CLIP+VAE 就绪 total={time.perf_counter() - t0:.2f}s "
             f"active_ckpt={os.path.basename(actual)}"

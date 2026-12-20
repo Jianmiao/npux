@@ -193,6 +193,42 @@ thin = SDXLThinRuntime.from_pack(pack, runtime=rt)
 out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb:(1,1280)
 ```
 
+### 4.3 热切换（项目级 API，不依赖 ComfyUI）
+
+核心模块 `npux.hot_switch` 把权重热切换从插件下沉为项目级能力：
+
+- `HotSwitchState`：记录 active checkpoint / generation / switch_count / last_error / architecture 等统一状态；失败不改 active。
+- `RuntimeBundleCache`：固定保护 active + LRU 缓存其余 bundle；上限 `NPUX_BUNDLE_CACHE`（默认 2），支持 release 回调清理。
+- `switch_unet_weights(rt, ckpt_path, loras=..., extra_refresh=..., state=..., lock=...)`：
+  对 `DynamicUNetRuntime` 原地重灌共享池（两遍校验，失败池不变）；`extra_refresh` 回调刷新池外小权重/CLIP/VAE，
+  回调失败会尝试回滚旧 checkpoint + 旧 LoRA 并再次刷新。返回统一统计（fill/total s、weights、lora_hits、generation）。
+- CLI：`python -m npux.hot_switch unet --index <index.json> --from-ckpt <old> --to-ckpt <new> [--lora path:scale ...] [--json]`
+  （先建池再切换，日志走 stderr）。
+- `RuntimeSwitcher`：跨架构/跨 bundle 切换编排。`activate(architecture, ckpt, builder=..., require_zero_compile=True)`
+  命中缓存直接复用 bundle（不调用 builder、0 编译）；未命中调用 builder，若 builder 触发了模板编译则默认拒绝切换并保留原 active bundle。
+  因此**跨架构 0 编译热切的前提是该架构的模板 blob 已缓存或已落盘**；全新未见架构仍需先完成一次模板编译（VCL 整图编译架构边界，不是只换个权重）。
+- `TorchExportRunner.refill_external_weights(weights)`：`external_weights=True` 时对已编译 runner 原地重绑外置权重池，
+  不重建图/不重新编译；先整体校验 key/shape/dtype/字节数，失败不改池；支持 bucket 子 runner 递归；
+  `external_weight_specs()` / `external_weight_names()` / `read_external_weight(name)` 可查布局与旧值；
+  `summary()` 增加 `external_refill_count` / `last_external_refill`。
+- **LLM / WeightPack 路径**：WeightPack 的 NPU blob 本身就把权重放在共享池绑定端口上。`PackLLMSession(device="npu")`
+  提供 `refill_weights(state_dict, reset_cache=True)`：直接传 HF/Qwen2 风格 state_dict，内部映射到 pack 内 LLaMA/Qwen2
+  线性层并转置，模板常量（rope/mask/eps/scale 等）保留；原地重灌共享池，零编译、不重建已加载图，默认清 KV cache。
+  `DynamicModelRuntime.refill_weights(weight_values=..., native_weights=..., partial=False)` 是更底层的通用入口
+  （两遍校验，支持原生 safetensors/gguf/ckpt 挂载源）。CPU `PackLLMSession`（IRSegmentExecutor）没有 NPU 共享池，
+  调用会明确报错；LLM pack 的层数/桶布局固定，换架构或换分桶仍需重新生成模板 pack。当前 `PackLLMSession.refill_weights`
+  的 state_dict 映射覆盖 `llama.build` 生成的 LLaMA/Qwen2 pack；其他 WeightPack 可用底层 `DynamicModelRuntime.refill_weights`
+  显式按权名重灌。
+
+**零编译边界总结**
+
+| 场景 | 是否零编译 | 说明 |
+|---|---|---|
+| 同架构/同拓扑，换 checkpoint 权重（SDXL / LoRA 组合 / LLM 同分桶） | 是 | 原地重灌共享池；模板与已加载 NPU 图全部复用 |
+| 跨架构，目标架构模板已缓存/已落盘 | 是 | `RuntimeSwitcher` 复用模板/bundle；builder 触发编译会被 `require_zero_compile` 拒绝 |
+| 全新未见架构或新 shape/分桶 | 否（首次需编译） | 先编译并落盘模板，之后同模板可零编译切换；当前 VCL 整图编译不做运行时图解释 |
+| 修改 LoRA 列表（SDXL 插件） | 否（需重启） | 插件 LoRA 仍在启动时按配置固定；核心 `switch_unet_weights` 支持传入 `loras` 供调用方扩展 |
+
 ## 5. 支持范围
 
 | 维度 | 支持情况 |

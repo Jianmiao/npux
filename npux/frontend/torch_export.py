@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -1489,6 +1490,39 @@ def _move_tensors(value, device, import_torch=True):
 _COMPILE_CACHE: "OrderedDict[str, tuple[bytes, dict, list, list]]" = OrderedDict()
 _COMPILE_CACHE_LIMIT = 32
 
+_EXT_WEIGHT_ALIGN = 64
+
+
+def _external_weight_entries(specs):
+    """按 backend.bind_external_weights 的同一对齐规则算出池内布局。"""
+    entries = []
+    off = 0
+    for sp in specs:
+        n = int(sp["nbytes"])
+        entries.append({
+            "name": sp["name"],
+            "shape": tuple(int(d) for d in sp["shape"]),
+            "dtype": str(sp["dtype"]),
+            "nbytes": n,
+            "offset": off,
+        })
+        off += (n + _EXT_WEIGHT_ALIGN - 1) // _EXT_WEIGHT_ALIGN * _EXT_WEIGHT_ALIGN
+    return entries, off
+
+
+def _as_numpy_weight(value):
+    """把 torch.Tensor / numpy 数组统一成 numpy 数组（不改原对象）。"""
+    if hasattr(value, "detach"):
+        value = value.detach()
+    if hasattr(value, "cpu"):
+        value = value.cpu()
+    if hasattr(value, "numpy"):
+        try:
+            return np.asarray(value.numpy())
+        except Exception:
+            return np.asarray(value.float().numpy())
+    return np.asarray(value)
+
 
 def _graph_signature(graph: Graph, dtype: str, external_weights=None) -> str:
     """图签名 = blob 缓存 key。
@@ -1975,7 +2009,11 @@ class TorchExportRunner:
         # 裸权重模板 blob 按拓扑缓存，运行期绑到 host DRAM 池 → 换任意权重免重编。
         self.external_weights = bool(external_weights)
         self._weight_pools: dict[int, Any] = {}
+        self._ext_weight_meta: dict[int, dict] = {}
+        self._weight_lock = threading.RLock()
         self.external_weight_bytes = 0
+        self.external_refill_count = 0
+        self.last_external_refill = None
         self.allow_training = bool(allow_training)
         self._cost_aware = bool(cost_aware)
         self._npu_saving_ms_per_node = float(npu_saving_ms_per_node)
@@ -2222,8 +2260,12 @@ class TorchExportRunner:
         self.allow_training = bool(kwargs.get("allow_training", False))
         self.external_weights = bool(kwargs.get("external_weights", False))
         self._weight_pools = {}
+        self._ext_weight_meta = {}
         self._ext_weight_names = {}
+        self._weight_lock = threading.RLock()
         self.external_weight_bytes = 0
+        self.external_refill_count = 0
+        self.last_external_refill = None
         self._cost_aware = bool(kwargs.get("cost_aware", True))
         self._npu_saving_ms_per_node = 0.5
         self._boundary_cost_ms = 0.5
@@ -2408,6 +2450,156 @@ class TorchExportRunner:
                     pass
             pools.clear()
             self.external_weight_bytes = 0
+        meta = getattr(self, "_ext_weight_meta", None)
+        if meta is not None:
+            meta.clear()
+
+    # ------------------------------------------------------------ 外置权重热更新
+    def _external_refill_runners(self):
+        """当前 runner 及其 bucket 子 runner（去重，按 id）。"""
+        out = [self]
+        for entry in getattr(self, "_buckets", {}).values():
+            child = entry.get("runner") if isinstance(entry, dict) else None
+            if child is not None and child is not self:
+                out.extend(child._external_refill_runners())
+        seen: set[int] = set()
+        uniq = []
+        for r in out:
+            if id(r) not in seen:
+                seen.add(id(r))
+                uniq.append(r)
+        return uniq
+
+    def external_weight_specs(self) -> list[dict]:
+        """列出所有已编译 NPU 段的外置权重清单（名字/形状/精度/字节数）。"""
+        out: list[dict] = []
+        for r in self._external_refill_runners():
+            metas = getattr(r, "_ext_weight_meta", {}) or {}
+            for seg_idx, meta in metas.items():
+                for e in meta.get("entries", []):
+                    out.append({
+                        "segment": seg_idx,
+                        "name": e["name"],
+                        "shape": tuple(e["shape"]),
+                        "dtype": e["dtype"],
+                        "nbytes": int(e["nbytes"]),
+                    })
+        return out
+
+    def external_weight_names(self) -> list[str]:
+        """所有外置权重名（去重排序）。"""
+        names = set()
+        for r in self._external_refill_runners():
+            for meta in (getattr(r, "_ext_weight_meta", {}) or {}).values():
+                for e in meta.get("entries", []):
+                    names.add(e["name"])
+        return sorted(names)
+
+    def read_external_weight(self, name: str):
+        """读取某个外置权重当前在 host 池中的值（拷贝，用于校验/调试）。"""
+        for r in self._external_refill_runners():
+            for meta in (getattr(r, "_ext_weight_meta", {}) or {}).values():
+                pool = meta.get("pool")
+                if pool is None:
+                    continue
+                for e in meta.get("entries", []):
+                    if e["name"] == name:
+                        dt = np.dtype(e["dtype"])
+                        off = int(e["offset"])
+                        n = int(e["nbytes"])
+                        return np.array(
+                            pool.array[off:off + n].view(dt).reshape(tuple(e["shape"]))
+                        )
+        raise KeyError(name)
+
+    def refill_external_weights(self, weights) -> dict:
+        """原地重灌外置权重（零编译热更新，池地址与已绑定的 NPU 图不变）。
+
+        ``weights``：{外置权重名: np.ndarray | torch.Tensor}。先对所有段做完整
+        元数据校验（缺项/shape 不符直接抛错，所有池保持原样），通过后再写入既有
+        host DRAM 池；不重新导出、不重新编译、不重建 NPU 图。
+        """
+        if not self.external_weights:
+            raise TorchExportError(
+                "refill_external_weights 仅适用于 external_weights=True 的 runner")
+        if not isinstance(weights, dict):
+            try:
+                weights = dict(weights)
+            except Exception as exc:
+                raise TypeError("weights 必须是 {名称: 数组/张量} 映射") from exc
+        lock = getattr(self, "_weight_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._weight_lock = lock
+        with lock:
+            runners = self._external_refill_runners()
+            plans = []
+            missing: list[str] = []
+            bad: list[str] = []
+            used_names: set[str] = set()
+            total_bytes = 0
+            source_ids: set[tuple[int, int]] = set()
+            for r in runners:
+                metas = getattr(r, "_ext_weight_meta", {}) or {}
+                for seg_idx, meta in metas.items():
+                    pool = meta.get("pool")
+                    if pool is None:
+                        continue
+                    for e in meta.get("entries", []):
+                        nm = e["name"]
+                        if nm not in weights:
+                            missing.append(nm)
+                            continue
+                        try:
+                            arr = _as_numpy_weight(weights[nm])
+                        except Exception as exc:
+                            bad.append(f"{nm}: 无法转换为数组 ({exc})")
+                            continue
+                        dt = np.dtype(e["dtype"])
+                        shape = tuple(int(d) for d in e["shape"])
+                        if tuple(arr.shape) != shape:
+                            bad.append(f"{nm}: {tuple(arr.shape)} != {shape}")
+                            continue
+                        try:
+                            arr = np.ascontiguousarray(arr.astype(dt, copy=False))
+                        except Exception as exc:
+                            bad.append(f"{nm}: dtype 转换失败 ({exc})")
+                            continue
+                        if arr.nbytes != int(e["nbytes"]):
+                            bad.append(f"{nm}: nbytes {arr.nbytes} != {e['nbytes']}")
+                            continue
+                        plans.append((pool, e, arr, dt))
+                        used_names.add(nm)
+                        total_bytes += int(e["nbytes"])
+                        source_ids.add((id(r), int(seg_idx)))
+            if not plans and not missing and not bad:
+                raise TorchExportError(
+                    "没有可更新的外置权重池（尚未 compile() 或已 close()）")
+            if missing or bad:
+                msg = (f"外置权重校验失败（未改动任何池）：缺 {len(missing)} 个"
+                       + (f" 例: {missing[:3]}" if missing else "")
+                       + f"；不合法 {len(bad)} 个"
+                       + (f" 例: {bad[:3]}" if bad else ""))
+                if missing:
+                    raise KeyError(msg)
+                raise ValueError(msg)
+            # 全部校验通过后才写入：任何失败都不会留下半更新状态
+            for pool, e, arr, dt in plans:
+                off = int(e["offset"])
+                n = int(e["nbytes"])
+                shape = tuple(int(d) for d in e["shape"])
+                view = pool.array[off:off + n].view(dt).reshape(shape)
+                view[...] = arr.reshape(shape)
+            self.external_refill_count = int(getattr(self, "external_refill_count", 0)) + 1
+            info = {
+                "segments": len(source_ids),
+                "tensors": len(plans),
+                "bytes": int(total_bytes),
+                "names": sorted(used_names),
+                "count": self.external_refill_count,
+            }
+            self.last_external_refill = info
+            return dict(info)
 
     def _degrade(self, reason: str):
         self.degraded = True
@@ -2532,12 +2724,20 @@ class TorchExportRunner:
                     raise
                 if pool is not None:
                     old = self._weight_pools.pop(seg.index, None)
+                    self._ext_weight_meta.pop(seg.index, None)
                     if old is not None:
                         try:
                             old.free(self.backend.runtime)
                         except Exception:
                             pass
                     self._weight_pools[seg.index] = pool
+                    entries, total_bytes = _external_weight_entries(specs)
+                    self._ext_weight_meta[seg.index] = {
+                        "specs": [dict(s) for s in specs],
+                        "entries": entries,
+                        "pool": pool,
+                        "total_bytes": total_bytes,
+                    }
                     self.external_weight_bytes += int(pool.nbytes)
                 self.compile_ms[seg.index] = (perf_counter() - t0) * 1000.0
                 self.compiled[seg.index] = cg
@@ -2923,6 +3123,8 @@ class TorchExportRunner:
             ),
             "disk_weight_bytes_written": 0,
             "weight_files_written": 0,
+            "external_refill_count": int(getattr(self, "external_refill_count", 0)),
+            "last_external_refill": getattr(self, "last_external_refill", None),
             "last_trace": list(self.last_trace),
         }
 

@@ -163,6 +163,8 @@ class DynamicModelRuntime:
                     f"缺少权重池文件 {pool_path}，也没有提供 weight_values 或可挂载的原生权重"
                 )
         self.pool_load_s = time.perf_counter() - t0
+        self.weight_generation = 0
+        self.last_refill: dict | None = None
 
         self._graphs: dict[str, zero.Graph] = {}
         self._in_map: dict[str, dict[str, str]] = {}
@@ -289,6 +291,182 @@ class DynamicModelRuntime:
             raise KeyError(f"没有写入权重 {name!r}")
         # 简单校验：调用方若把 shape 写错，_apply_weight_values 会先抛错。
         return None
+
+    def _unique_weight_layout(self) -> list[tuple[str, dict]]:
+        """按 (存储名, offset, nbytes) 去重后的权重布局条目列表。"""
+        seen: set[tuple] = set()
+        out: list[tuple[str, dict]] = []
+        for sname, seg in self.segments.items():
+            for w in seg.get("weights", []):
+                key = (w.get("name"), int(w.get("offset", 0)), int(w.get("nbytes", 0)))
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append((sname, w))
+        return out
+
+    def refill_weights(self, weight_values: dict | None = None, *,
+                       native_weights: str | None = None,
+                       native_desc: dict | None = None,
+                       partial: bool = False) -> dict:
+        """原地重灌共享 DRAM 池（同拓扑权重热更新，零编译、不重建图）。
+
+        两种来源二选一：
+        - ``weight_values``：``{权重名: 数组}``。键优先按 manifest 的 ``input``
+          （多段包的原权重名，如 LLM 的 ``model.layers.0...``），也接受 manifest
+          里的完整存储名 ``seg::orig``。先完整校验（缺失/形状/字节数）再写池，
+          校验失败不改动池内任何字节。
+        - ``native_weights``：原生 safetensors/gguf/ckpt 路径，先确认所有目标
+          权重存在且变换后形状匹配，再调用挂载灌池逻辑原地覆盖。
+
+        权重池地址不变、已加载的 blob 图不重新绑定/不重编译；KV cache 与调用方
+        持有的视图仍然有效（但 ``weight_view`` 会反映新权重）。
+        """
+        if (weight_values is None) == (native_weights is None):
+            raise ValueError("refill_weights 需要且只能提供 weight_values 或 native_weights 之一")
+        t0 = time.perf_counter()
+        entries = self._unique_weight_layout()
+        if not entries:
+            raise ValueError("manifest 没有任何可重灌的池权重")
+        from .native_weights import NativeWeightSource, source_name_for_weight
+
+        if weight_values is not None:
+            if not isinstance(weight_values, dict):
+                raise TypeError("weight_values 必须是 {权重名: 数组} 字典")
+            plan: list[tuple[int, int, bytes]] = []
+            missing: list[str] = []
+            total_bytes = 0
+            for sname, w in entries:
+                src = source_name_for_weight(w)
+                if src in weight_values:
+                    val = weight_values[src]
+                elif w["name"] in weight_values:
+                    val = weight_values[w["name"]]
+                else:
+                    missing.append(src)
+                    continue
+                if val is None:
+                    missing.append(src)
+                    continue
+                shape = tuple(int(x) for x in w.get("shape", []))
+                a = _to_numpy(val)
+                dtype_name = str(w.get("dtype") or self.weight_dtype).lower()
+                if dtype_name == "float16":
+                    a = np.ascontiguousarray(a, dtype=np.float16)
+                elif dtype_name == "float32":
+                    a = np.ascontiguousarray(a, dtype=np.float32)
+                elif dtype_name == "bfloat16":
+                    from .weight_codec import f32_to_bf16_u16
+
+                    a = np.ascontiguousarray(a, dtype=np.float32)
+                    if shape and tuple(a.shape) != shape:
+                        raise ValueError(
+                            f"权重 {src}（段 {sname}）shape={shape}，收到 {tuple(a.shape)}"
+                        )
+                    raw = np.ascontiguousarray(f32_to_bf16_u16(a)).tobytes()
+                    nbytes = int(w["nbytes"])
+                    if len(raw) != nbytes:
+                        raise ValueError(f"权重 {src} 字节数不匹配：期望 {nbytes}，收到 {len(raw)}")
+                    off = int(w["offset"])
+                    plan.append((off, nbytes, raw))
+                    total_bytes += nbytes
+                    continue
+                elif dtype_name == "int8":
+                    a = np.ascontiguousarray(a, dtype=np.int8)
+                else:
+                    raise ValueError(f"权重 {src} 的池 dtype {dtype_name!r} 不支持原地重灌")
+                if shape and tuple(a.shape) != shape:
+                    raise ValueError(
+                        f"权重 {src}（段 {sname}）shape={shape}，收到 {tuple(a.shape)}"
+                    )
+                raw = a.tobytes()
+                nbytes = int(w["nbytes"])
+                if len(raw) != nbytes:
+                    raise ValueError(f"权重 {src} 字节数不匹配：期望 {nbytes}，收到 {len(raw)}")
+                off = int(w["offset"])
+                plan.append((off, nbytes, raw))
+                total_bytes += nbytes
+            if missing and not partial:
+                uniq = list(dict.fromkeys(missing))
+                raise KeyError(
+                    f"refill_weights 缺少 {len(uniq)} 个权重（如 {uniq[:3]}）；池未做任何改动"
+                )
+            # 校验全部通过后才写池：中途不会因数据问题失败。
+            for off, nbytes, raw in plan:
+                self.pool.array[off:off + nbytes] = np.frombuffer(raw, dtype=np.uint8)
+            mode = "values"
+            source_desc = None
+        else:
+            from .native_weights import resolve_native_path
+
+            desc = native_desc or {"path": native_weights}
+            npath = resolve_native_path(str(native_weights), self.base_dir)
+            src = NativeWeightSource(npath)
+            ns = self.manifest.get("native_source") if isinstance(self.manifest.get("native_source"), dict) else {}
+            src_meta = self.manifest.get("source") or {}
+            default_transform = desc.get("transform") or ns.get("transform")
+            if default_transform is None and (desc.get("spatial_transpose_3x3") or ns.get("spatial_transpose_3x3")
+                                              or src_meta.get("spatial_transpose_3x3")):
+                default_transform = "spatial_transpose_3x3"
+            missing_n: list[str] = []
+            bad_shape: list[str] = []
+            bad_dtype: list[str] = []
+            total_bytes = 0
+            try:
+                for sname, w in entries:
+                    sname_src = source_name_for_weight(w)
+                    if sname_src not in src:
+                        missing_n.append(sname_src)
+                        continue
+                    info = src.info(sname_src)
+                    transform = w.get("native_transform") or default_transform
+                    try:
+                        expected = NativeWeightSource.transformed_shape(info["shape"], transform)
+                    except Exception as e:  # noqa: BLE001
+                        bad_shape.append(f"{sname_src}: {e}")
+                        continue
+                    shape = tuple(int(x) for x in w.get("shape", []))
+                    if shape and expected != shape:
+                        bad_shape.append(f"{sname_src}: 源变换后 {expected} != 池 {shape}")
+                    dtype_name = str(w.get("dtype") or self.weight_dtype).lower()
+                    if dtype_name not in ("float16", "float32", "bfloat16", "int8"):
+                        bad_dtype.append(f"{sname_src}: {dtype_name}")
+                    total_bytes += int(w["nbytes"])
+            finally:
+                src.close()
+            if missing_n:
+                raise KeyError(
+                    f"refill_weights 原生源缺少 {len(missing_n)} 个权重（如 {missing_n[:3]}）；池未做任何改动"
+                )
+            if bad_shape:
+                raise ValueError(
+                    f"refill_weights 原生源形状不匹配 {len(bad_shape)} 个（如 {bad_shape[:3]}）；池未做任何改动"
+                )
+            if bad_dtype:
+                raise ValueError(f"refill_weights 不支持的池 dtype：{bad_dtype[:3]}；池未做任何改动")
+            n_weights = len(entries)
+            self._fill_pool_from_native(npath, desc)
+            mode = "native"
+            source_desc = npath
+            elapsed = time.perf_counter() - t0
+            stats = {
+                "mode": mode, "weights": n_weights, "bytes": total_bytes,
+                "seconds": round(elapsed, 4), "source": source_desc,
+                "generation": self.weight_generation + 1,
+            }
+            self.weight_generation += 1
+            self.last_refill = stats
+            return stats
+        n_weights = len(plan)
+        elapsed = time.perf_counter() - t0
+        stats = {
+            "mode": mode, "weights": n_weights, "bytes": total_bytes,
+            "seconds": round(elapsed, 4), "source": source_desc,
+            "generation": self.weight_generation + 1,
+        }
+        self.weight_generation += 1
+        self.last_refill = stats
+        return stats
 
     def weight_pool_snapshot(self) -> np.ndarray:
         """返回池的字节视图（只读用途，不要直接改除非知道自己在做什么）。"""

@@ -36,6 +36,14 @@ def _out(runner, x):
     return np.asarray(out[0] if isinstance(out, (tuple, list)) else out)
 
 
+def _module_weights(module):
+    """把 state_dict 映射成 TorchExportRunner 的外置权重名（p_ + 参数路径）。"""
+    return {
+        "p_" + k.replace(".", "_"): v.detach().cpu().numpy()
+        for k, v in module.state_dict().items()
+    }
+
+
 class TinyMLP(nn.Module):
     def __init__(self):
         super().__init__()
@@ -100,6 +108,41 @@ def main():
     print("[2] 换权命同模板 miss=0 hit=1 cos=%.8f (旧权重 %.4f)" % (
         _cos(o2, ref2), _cos(o2, ref1)))
 
+    # ---------- 2b) 同一个 runner 原地重绑外置权重（零编译，池地址不变） ----------
+    specs = r1.external_weight_specs()
+    assert sorted(s["name"] for s in specs) == [
+        "p_fc1_bias", "p_fc1_weight", "p_fc2_bias", "p_fc2_weight"], specs
+    assert r1.external_weight_names() == [
+        "p_fc1_bias", "p_fc1_weight", "p_fc2_bias", "p_fc2_weight"]
+    # 失败路径：shape 不符必须报错且不改动任何池
+    bad = _module_weights(m)
+    bad["p_fc1_weight"] = np.zeros((7, 7), np.float32)
+    try:
+        r1.refill_external_weights(bad)
+        raise AssertionError("shape 不符应当抛 ValueError")
+    except ValueError:
+        pass
+    assert np.max(np.abs(_out(r1, x) - ref1)) < 1e-3  # 池里仍是旧权重
+    # 缺 key 也报错且不改池
+    try:
+        r1.refill_external_weights({"p_fc1_weight": _module_weights(m)["p_fc1_weight"]})
+        raise AssertionError("缺 key 应当抛 KeyError")
+    except KeyError:
+        pass
+    assert np.max(np.abs(_out(r1, x) - ref1)) < 1e-3
+    # 成功路径：原地写入 m 当前权重，不重新 compile，输出与 ref2 一致
+    info = r1.refill_external_weights(_module_weights(m))
+    assert info["tensors"] == 4 and info["bytes"] == 848, info
+    o2b = _out(r1, x)
+    assert np.max(np.abs(o2b - ref2)) < 2e-3 and _cos(o2b, ref2) > 0.9999
+    assert _cos(o2b, ref1) < 0.99
+    assert r1.compile_cache_misses == 1 and r1.compile_cache_hits == 0
+    assert r1.compile_cache_keys[0] == key1
+    assert np.allclose(r1.read_external_weight("p_fc1_weight"),
+                       _module_weights(m)["p_fc1_weight"])
+    print("[2b] 同 runner 原地重绑：tensors=%d bytes=%d cos=%.8f 未重编" % (
+        info["tensors"], info["bytes"], _cos(o2b, ref2)))
+
     # ---------- 3) 清进程内缓存：磁盘模板命中（模拟重启进程） ----------
     with torch.no_grad():
         m.fc2.weight.mul_(2.0)
@@ -144,6 +187,17 @@ def main():
     assert np.max(np.abs(oc2 - refc2)) < 5e-3 and _cos(oc2, refc2) > 0.9999
     print("[4] Conv+GroupNorm 换权命同模板 miss=0 hit=1 cos=%.8f" % _cos(oc2, refc2))
 
+    # ---------- 4b) Conv/GroupNorm runner 原地重绑 ----------
+    infoc = rc.refill_external_weights(_module_weights(mc))
+    assert infoc["tensors"] == 6, infoc
+    assert rc.compile_cache_misses == 1 and rc.compile_cache_hits == 0
+    assert rc.compile_cache_keys[0] == keyc
+    oc2b = _out(rc, xc).astype(np.float32)
+    assert np.max(np.abs(oc2b - refc2)) < 5e-3 and _cos(oc2b, refc2) > 0.9999
+    assert _cos(oc2b, refc) < 0.99
+    print("[4b] Conv+GroupNorm 同 runner 原地重绑：tensors=%d cos=%.8f 未重编" % (
+        infoc["tensors"], _cos(oc2b, refc2)))
+
     # 默认（external_weights=False）口径不变：权重仍编进 blob，key 随权重变
     te._COMPILE_CACHE.clear()
     rn = te.TorchExportRunner.from_module(
@@ -162,6 +216,11 @@ def main():
     assert rn2.compile_cache_misses == 1
     print("[5] 默认路径（外部化关闭）行为不变：ext_names={} 权重变则 key 变(重编)".format(
         rn._ext_weight_names))
+    try:
+        rn.refill_external_weights({})
+        raise AssertionError("external_weights=False 应当抛 TorchExportError")
+    except te.TorchExportError:
+        pass
     print("ALL PASS")
 
 

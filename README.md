@@ -358,8 +358,10 @@ tests/              898 项收集（0 failed / 1 skipped）
 - 通用路径的自动 RoutePlan 已接 S5 代价模型 + 自动 profile（`--plan auto` 缺 profile 的未知模型自动采集，
   模型指纹校验缓存；首次采集约 0.26s/2 段，之后复用）；CPU 段执行依赖 pack 内保留的自研 IR
   `ir/*.json`（旧 Phase 1 pack 没有 IR，只能走 NPU）；当前 DP 按拓扑序串行决策，尚未建模并行分支并发。
-- SDXL ComfyUI 插件已接入 `SDXLThinRuntime` 薄适配层，但仍绑定单一 SDXL checkpoint、单一共享池与
-  240×135 latent（1080×1920 竖图）；换 checkpoint/LoRA 需要重新建池并重启 ComfyUI。
+- SDXL ComfyUI 插件已接入 `SDXLThinRuntime` 薄适配层，仍绑定单一共享池与 240×135 latent（1080×1920 竖图）；
+  运行中可通过项目级 `npux.hot_switch` 热切同拓扑 SDXL checkpoint（原地重灌 5.12GB 池 + 刷新池外小权重 + CLIP/VAE 裸模板 bundle LRU
+  `NPUX_BUNDLE_CACHE` 默认 2，零编译、无需重启；实机星↔NoobAI↔星输出与基线逐像素一致）。LoRA 列表仍随启动配置固定。
+  跨架构热切仅当目标架构模板已缓存/落盘时零编译；全新未见架构仍需一次性编译模板（VCL 整图编译边界），详见 `docs/usage.md` §4.3。
 - Meteor Lake NPU **不支持动态 shape**，必须 bucketing；桶外默认回 CPU；If/Loop/Scan 走 CPU 回退。
 - `GridSample` / `NonMaxSuppression` 为 NPU 硬限制，`NonZero` / `Unique` / `MaskedSelect` / `Bincount` 等动态输出形态回退 PyTorch（`plan.dynamic_output_fallbacks` 可查询原因）；blob 只能用同一代编译器产
   （compatibility_string `compiler=8.4;npu=3720`）；NPU IO 不吃 int64，边界统一转 int32 再转回。
