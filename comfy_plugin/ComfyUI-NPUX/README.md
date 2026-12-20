@@ -17,7 +17,7 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
 （`npux_config.json` 是本机配置，不随仓库提交）：
 
 - `project_root`：NPUX 工程根（含 `npux` 包）
-- `checkpoint`：与池匹配的 SDXL checkpoint
+- `checkpoint`：启动时预建共享池所用的默认 SDXL checkpoint（同架构其他 checkpoint 可在节点里直接热切，见「限制」）
 - `index`：`artifacts/blobs/136x240_dyn/index.json`
 - `loras`：`[[lora_path, scale], ...]`，必须与生成池时一致
 - `transpose`：true（池内 3x3 卷积核已空间转置，GPU 分支自动转置/裁剪）
@@ -48,7 +48,15 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
    - MODEL 是 meta 设备构建的 SDXL UNet，池内 1672 个权重全部走块级 staging 从共享池取，
      XPU 只常驻池外 `time_embed/label_emb` 约 14.6MB
    - CLIP/VAE 只实读 `conditioner` / `first_stage_model` 约 1.8GB，不读取 5.1GB UNet
-   - `checkpoint` 必须与 `npux_config.json` 一致；切其他模型需要改配置并重启
+   - **运行中热切同架构 SDXL checkpoint（零编译，无需重启 ComfyUI）**：在下拉框改选其他
+     同拓扑 SDXL 权重后，节点会在 `npu_lock` 下原地重灌共享 DRAM 池（`DynamicUNetRuntime.refill_weights`：
+     先纯元数据校验全部 index 权重 key/shape，不符直接报错且不改池；通过则逐张量读入/转 f16/合并
+     LoRA/写回原池地址，池指针和已绑定的 NPU 图、GPU staging hooks 全部复用，不编译任何 blob），
+     再原地刷新池外 `time_embed/label_emb` 小权重；CLIP/VAE 按新 checkpoint 重建裸模板适配器
+     （模板命中缓存 `misses=0`）。已用过的 checkpoint bundle 进 LRU 缓存，切回直接复用；
+     超出上限时释放旧 bundle 的 CLIP/VAE NPU 资源。节点 `IS_CHANGED` 以 `pool_generation`
+     作为版本号，热切后下游节点缓存自动失效。实测星→NoobAI→星、以及经 LRU 淘汰后重建，
+     1-step 输出与各自冷启动结果逐像素一致（MAE 0.0）。
 
 2. **NPUX 推理设备选择** `NPUXSetMode`（显示名“NPUX 推理设备选择”）
    - 接在模型加载链之后，输入 `MODEL`（可选 `CLIP`、`VAE`），输出 `MODEL / CLIP / VAE`
@@ -133,8 +141,11 @@ register_torch_submodule("my_filter", MyImageFilter().eval(),
 
 ## 限制
 
-- 只支持本池绑定的 SDXL checkpoint 与 240×135 latent（1080×1920 竖图）。
+- 只支持 SDXL 同拓扑 checkpoint 与 240×135 latent（1080×1920 竖图）；不同架构/不同形状的
+  checkpoint 会在灌池前的元数据校验阶段被拒绝，原池权重保持不变。
+- 运行中热切只为 UNet 共享池原地重灌（约 42–52s / 1672 权重 / 5.12GB）；新 checkpoint 首次加载
+  CLIP/VAE 约 8–12s，之后命中 bundle 缓存（LRU 上限 `NPUX_BUNDLE_CACHE`，默认 2，每个约 1.8–3GB 内存）。
+- LoRA 仍来自 `npux_config.json` 的 `loras`，每次灌池时合并；修改 LoRA 需要改配置并重启 ComfyUI。
 - NPU CLIP 只接受 batch=1、单条、seq=77 的 SDXL 文本条件（CLIPTextEncode 的常规路径）；
   其他形状回退原 transformer（`NPU only` 下回退会先抛错）。
 - `NPU+GPU` 为保持三档一致，CLIP/VAE 走 NPU（不走 GPU 并行）；只有 UNet 采样做 NPU+GPU 并行。
-- 这是单一池、单一模型配置的插件原型；切换 checkpoint/LoRA 需要重启（prestartup 重建池）。

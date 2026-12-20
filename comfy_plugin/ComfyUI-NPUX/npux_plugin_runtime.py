@@ -28,6 +28,7 @@ DEFAULT_CONFIG_PATH = os.path.join(PLUGIN_DIR, "npux_config.json")
 
 _LOG_LOCK = threading.Lock()
 _STATE_LOCK = threading.RLock()
+_SWITCH_LOCK = threading.Lock()
 _STATE = {
     "initialized": False,
     "ready": False,
@@ -44,6 +45,10 @@ _STATE = {
     "graph_load_s": None,
     "resident_count": None,
     "pool_bytes": None,
+    "active_ckpt": None,
+    "pool_generation": 0,
+    "switch_count": 0,
+    "last_switch_s": None,
     "bundles": {},
 }
 
@@ -191,8 +196,13 @@ def runtime_status_text():
         loras = ", ".join(
             f"{os.path.basename(p)}@{s}" for p, s in (cfg.get("loras") or [])
         ) or "无"
+        active = _STATE.get("active_ckpt") or cfg.get("checkpoint", "")
+        startup = cfg.get("checkpoint", "")
+        hot = ""
+        if os.path.normcase(os.path.abspath(active)) != os.path.normcase(os.path.abspath(startup)):
+            hot = f" | startup={os.path.basename(startup)} hot_switches={_STATE.get('switch_count') or 0}"
         return (
-            f"NPUX runtime READY | checkpoint={os.path.basename(cfg.get('checkpoint', ''))} | "
+            f"NPUX runtime READY | checkpoint={os.path.basename(active)}{hot} | "
             f"pool={pool_mb:.1f}MB | loras={loras} | transpose={cfg.get('transpose')} | "
             f"keep_heavy={cfg.get('keep_heavy')} | hybrid={cfg.get('hybrid_positive')}:{cfg.get('hybrid_stop_after')} | "
             f"resident={_STATE.get('resident_count')} | prestartup={_STATE.get('init_time_s')}s | "
@@ -333,6 +343,8 @@ def init_runtime_from_config():
                 rt=rt,
                 te=te,
                 le=le,
+                active_ckpt=os.path.abspath(ckpt),
+                pool_generation=1,
                 init_time_s=round(time.perf_counter() - t_all, 2),
                 pool_fill_s=round(float(getattr(rt, "pool_fill_time", 0.0)), 2),
                 graph_load_s=round(float(getattr(rt, "graph_load_time", 0.0)), 2),
@@ -417,32 +429,150 @@ def _load_clip_vae_without_unet(ckpt_path, log=None):
     return clip, vae
 
 
-def load_model_bundle(ckpt_path, log=None):
-    """取预建共享池，构建/缓存 ComfyUI MODEL(meta 池加载器) + CLIP + VAE。"""
+def _refresh_te_le(ckpt_path):
+    """热切换时把池外的 time_embed / label_emb 小权重原地刷新为新 checkpoint 的值。
+
+    原地 copy_ 保持对象身份不变，已捕获 te/le 引用的 NPU hook 继续有效。
+    """
+    te = _STATE.get("te")
+    le = _STATE.get("le")
+    if te is None or le is None:
+        return
+    import torch
+    from safetensors import safe_open
+
+    with safe_open(ckpt_path, framework="pt", device="cpu") as f:
+        g = lambda nm: f.get_tensor("model.diffusion_model." + nm).float()  # noqa: E731
+        pairs = [
+            (te.l0.weight, g("time_embed.0.weight")),
+            (te.l0.bias, g("time_embed.0.bias")),
+            (te.l2.weight, g("time_embed.2.weight")),
+            (te.l2.bias, g("time_embed.2.bias")),
+            (le.l0.weight, g("label_emb.0.0.weight")),
+            (le.l0.bias, g("label_emb.0.0.bias")),
+            (le.l2.weight, g("label_emb.0.2.weight")),
+            (le.l2.bias, g("label_emb.0.2.bias")),
+        ]
+    with torch.no_grad():
+        for dst, src in pairs:
+            dst.data.copy_(src.to(device=dst.device, dtype=dst.dtype))
+
+
+def _release_bundle(bundle):
+    """释放被淘汰 bundle 占用的 NPU 资源：CLIP 适配器图/host 池 + VAE runner 缓存。"""
+    if not bundle:
+        return
+    try:
+        _patcher, clip, vae, _info = bundle
+    except Exception:
+        return
+    try:
+        from npux_npu_clip import release_npu_clip
+        release_npu_clip(clip)
+    except Exception:
+        pass
+    try:
+        from npux_npu_vae import release_vae_ckpt
+        release_vae_ckpt(getattr(vae, "_npux_ckpt_path", None))
+    except Exception:
+        pass
+
+
+def _evict_bundles(keep=None):
+    """bundle 缓存 LRU：保留 active + 最近 keep-1 个旧 checkpoint（NPUX_BUNDLE_CACHE，默认 2）。
+
+    每个缓存 bundle 持有该 checkpoint 的 CLIP/VAE CPU f16 权重与 NPU host 池
+    （约 3GB），keep 过大很吃内存；被淘汰的 bundle 显式 close 掉 NPU 图与 host 池。
+    """
+    if keep is None:
+        try:
+            keep = int(os.environ.get("NPUX_BUNDLE_CACHE", "2"))
+        except Exception:
+            keep = 2
+    keep = max(1, keep)
+    bundles = _STATE.get("bundles") or {}
+    active = _STATE.get("active_ckpt") or ""
+    active_key = os.path.normcase(os.path.abspath(active)) if active else None
+    while len(bundles) > keep:
+        victim = None
+        for k in list(bundles.keys()):
+            if k != active_key:
+                victim = k
+                break
+        if victim is None:
+            break
+        b = bundles.pop(victim)
+        _release_bundle(b)
+        plugin_log(f"bundle evict: {os.path.basename(victim)} (cache max={keep})")
+
+
+def _hot_switch_pool(ckpt_path, log):
+    """把共享池权重原地换成新 checkpoint（同拓扑、零编译、不重建 NPU 图）。"""
+    cfg = _STATE.get("config") or {}
+    rt = _STATE.get("rt")
+    if rt is None:
+        raise RuntimeError("NPUX 共享池运行时未就绪")
+    t0 = time.perf_counter()
+    log(
+        f"hot-switch: 开始切权重 {os.path.basename(ckpt_path)} "
+        f"(零编译：模板/NPU 图复用，原地重灌 {(_STATE.get('pool_bytes') or 0) / 1e6:.1f}MB 共享池)..."
+    )
+    with _STATE["npu_lock"]:
+        info = rt.refill_weights(ckpt_path, loras=cfg.get("loras") or None)
+    t_refill = time.perf_counter() - t0
+    _refresh_te_le(ckpt_path)
     with _STATE_LOCK:
+        _STATE["active_ckpt"] = os.path.abspath(ckpt_path)
+        _STATE["pool_generation"] = int(_STATE.get("pool_generation") or 0) + 1
+        _STATE["pool_fill_s"] = round(float(info.get("fill_s", t_refill)), 2)
+        _STATE["switch_count"] = int(_STATE.get("switch_count") or 0) + 1
+        _STATE["last_switch_s"] = round(time.perf_counter() - t0, 2)
+    log(
+        f"hot-switch: 共享池已就地切到 {os.path.basename(ckpt_path)} "
+        f"refill={t_refill:.2f}s weights={info.get('n_weights')} lora_hits={info.get('lora_hits')} "
+        f"（模板与 NPU 图全部复用，未编译任何 blob）"
+    )
+
+
+def load_model_bundle(ckpt_path, log=None):
+    """取共享池 + 构建/缓存 ComfyUI MODEL(meta 池加载器) + CLIP + VAE。
+
+    与配置不同的同拓扑 checkpoint 不再报错：先把共享权重池原地重灌为新权重
+    （零编译，模板/NPU 图全部复用），再按需构建该 checkpoint 的 MODEL/CLIP/VAE
+    并按 LRU 缓存（NPUX_BUNDLE_CACHE，默认 2：当前 + 上一个）。
+    """
+    with _SWITCH_LOCK:
         if not _STATE.get("ready"):
             raise RuntimeError(runtime_error_message())
         cfg = _STATE.get("config") or {}
-        expected = os.path.normcase(os.path.abspath(cfg.get("checkpoint", "")))
-        actual = os.path.normcase(os.path.abspath(ckpt_path))
-        if expected != actual:
-            raise RuntimeError(
-                "所选 checkpoint 与 prestartup 预建的共享池不一致。\n"
-                f"池绑定: {cfg.get('checkpoint')}\n"
-                f"当前选择: {ckpt_path}\n"
-                "请修改 npux_config.json 的 checkpoint/index/loras 后重启 ComfyUI。"
-            )
-        key = actual
-        bundle = _STATE["bundles"].get(key)
+        log = log or (lambda m: plugin_log(m, cfg))
+        actual = os.path.abspath(ckpt_path)
+        key = os.path.normcase(actual)
+        active = _STATE.get("active_ckpt")
+        active_key = os.path.normcase(os.path.abspath(active)) if active else None
+        if active_key != key:
+            try:
+                _hot_switch_pool(actual, log)
+            except Exception as e:
+                raise RuntimeError(
+                    f"NPUX 热切换 checkpoint 失败（共享池保持原权重 "
+                    f"{os.path.basename(active or '')}）：{e}"
+                ) from e
+
+        bundles = _STATE["bundles"]
+        bundle = bundles.get(key)
         if bundle is not None:
+            log(
+                f"MODEL+CLIP+VAE 复用缓存 bundle: {os.path.basename(actual)} "
+                f"(active={os.path.basename(_STATE.get('active_ckpt') or '')})"
+            )
             return bundle
 
-        log = log or (lambda m: plugin_log(m, cfg))
         from npux.dynamic.comfy_loader import load_sdxl_unet_from_pool
 
         t0 = time.perf_counter()
         patcher, unet, info = load_sdxl_unet_from_pool(
-            _STATE["rt"], ckpt_path, log=log
+            _STATE["rt"], actual, log=log
         )
         log(
             f"池加载器完成 {time.perf_counter() - t0:.2f}s "
@@ -452,10 +582,14 @@ def load_model_bundle(ckpt_path, log=None):
         )
         if cfg.get("warmup_gpu", False):
             _start_gpu_warmup(patcher, unet, cfg, log)
-        clip, vae = _load_clip_vae_without_unet(ckpt_path, log=log)
+        clip, vae = _load_clip_vae_without_unet(actual, log=log)
         bundle = (patcher, clip, vae, info)
-        _STATE["bundles"][key] = bundle
-        log(f"MODEL+CLIP+VAE 就绪 total={time.perf_counter() - t0:.2f}s")
+        bundles[key] = bundle
+        _evict_bundles()
+        log(
+            f"MODEL+CLIP+VAE 就绪 total={time.perf_counter() - t0:.2f}s "
+            f"active_ckpt={os.path.basename(actual)}"
+        )
         return bundle
 
 

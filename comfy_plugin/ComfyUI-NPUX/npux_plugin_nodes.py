@@ -47,8 +47,9 @@ class NPUXLoadSDXL:
                 "checkpoint": (
                     _checkpoint_choices(),
                     {
-                        "tooltip": "必须与 npux_config.json 中 prestartup 预建共享池的 checkpoint 一致；"
-                                   "池内已合并配置的 LoRA/转置布局，不能在此切换其他权重。",
+                        "tooltip": "任意同架构 SDXL checkpoint 都可直接选择：换权重时会把原始权重"
+                                   "原地重灌进共享 DRAM 池（约 40s，零编译，模板/NPU 图全部复用），"
+                                   "无需重启 ComfyUI；池内仍按 npux_config.json 的 LoRA/转置布局合并。",
                     },
                 ),
             }
@@ -64,9 +65,16 @@ class NPUXLoadSDXL:
     FUNCTION = "load"
     CATEGORY = "NPUX"
     DESCRIPTION = (
-        "从 ComfyUI 启动时（prestartup）预建的 NPUX 共享 DRAM 权重池构建 SDXL MODEL，"
-        "同时只实读 CLIP/VAE 权重，避免加载 5.1GB UNet 副本。"
+        "从 NPUX 共享 DRAM 权重池构建 SDXL MODEL，同时只实读 CLIP/VAE 权重，避免加载 5.1GB "
+        "UNet 副本。切换到其他同架构 checkpoint 时原地重灌共享池权重（不重编模板、不重启），"
+        "支持运行中热切权重。"
     )
+
+    @classmethod
+    def IS_CHANGED(cls, checkpoint=None):
+        # 共享池热切换代数：每次换权重 +1，使 ComfyUI 输入签名缓存失效，
+        # 避免复用切换前基于旧池构建的 MODEL/CLIP/VAE 缓存输出。
+        return int(npr.get_state().get("pool_generation") or 0)
 
     def load(self, checkpoint):
         import folder_paths

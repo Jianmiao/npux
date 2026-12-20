@@ -422,6 +422,27 @@ def _get_runtime(ckpt: str) -> NpuVaeRuntime:
         return rt
 
 
+def release_vae_ckpt(ckpt_path):
+    """释放某个 checkpoint 对应的 VAE runner/图/host 池与 CPU 权重副本。
+
+    热切 checkpoint 淘汰旧 bundle 时调用，避免每换一个模型就多留一份
+    VAE 权重 + host 池（约 0.33GB）。
+    """
+    if not ckpt_path:
+        return
+    ckpt = str(ckpt_path)
+    with _CACHE_LOCK:
+        for k in [k for k in _RUNNER_CACHE if k[0] == ckpt]:
+            runner, _graph = _RUNNER_CACHE.pop(k)
+            try:
+                runner.close()
+            except Exception:
+                pass
+        for k in [k for k in _WEIGHT_CACHE if k[0] == ckpt]:
+            _WEIGHT_CACHE.pop(k, None)
+        _RUNTIME_CACHE.pop(ckpt, None)
+
+
 def _npu_decode_impl(self, samples_in, runtime, vae_options=None):
     out = runtime.decode(samples_in)
     out = self.process_output(out)

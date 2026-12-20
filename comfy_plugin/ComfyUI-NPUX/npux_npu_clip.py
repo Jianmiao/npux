@@ -173,6 +173,18 @@ class ClipNpuTransformerAdapter(nn.Module):
     def num_layers(self):
         return int(self._orig.num_layers)
 
+    def close(self):
+        """释放本适配器缓存的 NPU 图与 host 权重池（热切权重淘汰旧 CLIP 时调用）。"""
+        with self._lock:
+            for r in self._runners.values():
+                try:
+                    r.close()
+                except Exception:
+                    pass
+            self._runners.clear()
+            self._graphs.clear()
+            self._npu_enabled = False
+
     def get_input_embeddings(self):
         return self._orig.get_input_embeddings()
 
@@ -388,3 +400,21 @@ def enable_npu_clip(clip, ckpt_path: str | None = None, mode: str = "NPU+GPU"):
 
     clone.load_model = types.MethodType(_noop_load_model, clone)
     return clone
+
+
+def release_npu_clip(clip):
+    """释放该 CLIP 对象（原始/克隆共享 cond_stage_model）上 NPU 适配器的图与 host 池。
+
+    热切 checkpoint 淘汰旧 bundle 时调用；之后该 CLIP 对象不再被使用。
+    """
+    if clip is None:
+        return
+    cond = getattr(clip, "cond_stage_model", None)
+    try:
+        models = _iter_text_models(cond)
+    except Exception:
+        models = []
+    for m in models:
+        tr = getattr(m, "transformer", None)
+        if isinstance(tr, ClipNpuTransformerAdapter):
+            tr.close()

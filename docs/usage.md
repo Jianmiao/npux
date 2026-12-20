@@ -159,8 +159,8 @@ SDXL checkpoint/LoRA 生成 `artifacts/blobs/136x240_dyn/index.json`（及 `pack
 
 1. 把 `comfy_plugin/ComfyUI-NPUX/` 整个目录复制到 ComfyUI 的 `custom_nodes/`。
 2. 复制 `npux_config.example.json` 为 `npux_config.json`，填写：
-   `project_root`（NPUX 工程根）、`checkpoint`、`index`、`loras`（必须与生成池时一致）、
-   `latent_height=240` / `latent_width=135`（对应 1080×1920 竖图）。
+   `project_root`（NPUX 工程根）、`checkpoint`（启动时预建池的默认权重）、`index`、
+   `loras`（必须与生成池时一致）、`latent_height=240` / `latent_width=135`（对应 1080×1920 竖图）。
 3. 重启 ComfyUI（prestartup 会在 torch.xpu 初始化前建好共享池并走 `SDXLThinRuntime` 薄适配层）。
 4. 工作流：`NPUX SDXL 共享池加载器` → CLIP 文本编码×2 → 空 Latent (1080×1920) →
    `NPUX KSampler`（或 `NPUX 推理模式切换` + 标准 `KSampler`）→ VAE 解码 → 保存图像。
@@ -228,9 +228,11 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
   不是线程安全的，多线程需各自 `nf.load()`。
 - **旧 pack 兼容**：CPU 段执行依赖 pack 内自研 IR `ir/*.json`（旧 Phase 1 pack 没有 IR，
   只能走 NPU）；当前自动路由 DP 按拓扑序串行决策，尚未建模并行分支并发。
-- **SDXL 插件边界**：单 checkpoint / 单池 / 240×135 latent（1080×1920）；切换 checkpoint 或 LoRA
-  需重新建池并重启；NPU 分支只接受 batch=1、单条、无 area/mask 的文本条件，否则回退 PyTorch XPU。
-  共享 5.12GB 池在 prestartup 常驻，即使界面选纯 GPU 也不会自动释放。
+- **SDXL 插件边界**：单池 / 240×135 latent（1080×1920）；运行中可在节点里热切同拓扑 SDXL
+  checkpoint（零编译：原地重灌共享池 + 刷新池外小权重 + 重建/缓存 CLIP/VAE 裸模板 bundle，
+  LRU 上限 `NPUX_BUNDLE_CACHE` 默认 2，无需重启）；不同架构/形状 checkpoint 会在灌池前校验拒绝并保持原池；
+  LoRA 仍随配置在启动时固定，修改 LoRA 需重启。NPU 分支只接受 batch=1、单条、无 area/mask 的文本条件，
+  否则回退 PyTorch XPU。共享 5.12GB 池在 prestartup 常驻，即使界面选纯 GPU 也不会自动释放。
 - **torch.export 算子边界（X12/X13 实测）**：82 用例探针 **100.0%** 整段落 NPU（partial/fallback/export_fail 全 0）。`gather` 落 IR `GatherElements`（逐元素语义；字面量 int64 索引自动内联成 i32 权重）；`f32↔f16` 走 `Cast`（单向位精确，相邻互转被编译器折成恒等）；int 输出统一按 i32 承载（`to(int32)` 仍拒绝）；bf16 仍回退。X13 追加：真实模型用法探针 64 例 **98.4%**，覆盖 var/std(dim,correction)、logsumexp、argmax/topk、triu/tril、flip/roll/repeat/unfold/unbind、pixel_shuffle、conv1d（im2col+MatMul）、upsample 三变体、pad reflect/replicate/circular、avg_pool2d(ceil_mode)、cumsum；`adaptive_avg_pool2d` 从 X16 起支持任意输出尺寸（整除走 AveragePool、非整除逐箱 Slice+ReduceMean+Concat），已无保留项。X14 追加：整块结构探针 12 个真实 block **100%** 全 NPU；`sdpa` 支持 3D `(B,L,E)`；non-persistent buffer 自动认成常量输入；`fill_` 在常量视图上的原地写（`mask[..., -1] = v`）从 X15 起改为把写烘进常量基张量、fill_ 降成 Slice+Squeeze，BERT 掩码 attention 真实写法整块全 NPU；边界仍是「`zeros/ones/full` 基张量 + 标量常量值」，非常量张量视图上的原地写照旧明确拒绝。SDPA 支持 `is_causal=True` 与 float/bool `attn_mask`（整条 attention 单段 NPU）；六种比较的极性与等号语义已对拍（`ge`/`le` 等号处为 1）。`where`/`masked_fill`/比较类走数值 0/1
   掩码（vpux 无布尔链，边界值按 round-to-nearest 处理）；`split`/`chunk`、`index_select` 常量索引、
   `max(dim=)`/`adaptive_max_pool2d` 的 values 分支已能整段上 NPU。仍会回退的是：bool 值作为图输出或外部输入、

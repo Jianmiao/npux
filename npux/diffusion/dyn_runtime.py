@@ -176,66 +176,10 @@ class DynamicUNetRuntime:
 
         # 2) 从 checkpoint（+ LoRA 合并）把每段权重填进池里
         t0 = time.perf_counter()
-        with safe_open(self.ckpt, framework="pt") as f:
-            scanned = SC.scan(f)
-            scan = {s[0]: s for s in scanned}
-            self._emit_map = {s[0]: bool(s[7]) for s in scanned}
-            ls = None
-            if self.loras:
-                stems = [k[len(SC.PREFIX):-len(".weight")] for k in f.keys()
-                         if k.startswith(SC.PREFIX) and k.endswith(".weight")]
-                ls = LoraSet(self.loras, stems)
-                self.log("  LoRA 命中权重 %d 个: %s" % (
-                    len(ls), [(os.path.basename(p), s) for p, s in self.loras]))
-            for seg in self.index["segments"]:
-                sg = scan.get(seg["name"])
-                kind, pre = (sg[1], sg[2]) if sg is not None else (seg["kind"], "")
-                for w in seg["weights"]:
-                    full = w.get("ckpt") or _ckpt_param_key(kind, pre, w["name"])
-                    rec = {
-                        "segment": seg["name"],
-                        "name": w["name"],
-                        "offset": int(w["offset"]),
-                        "nbytes": int(w["nbytes"]),
-                        "shape": tuple(w["shape"]),
-                    }
-                    self.weight_index[full] = rec
-                    self.local_index[f"{seg['name']}/{w['name']}"] = rec
-                    base = f.get_tensor(full)
-                    if tuple(base.shape) != tuple(w["shape"]):
-                        raise ValueError(f"{seg['name']}/{w['name']} {full}: "
-                                         f"shape {tuple(base.shape)} != {w['shape']}")
-                    if ls is not None and full.endswith(".weight"):
-                        stem = full[len(SC.PREFIX):-len(".weight")]
-                        if stem in ls.index:
-                            delta = ls.delta(stem, tuple(base.shape))
-                            arr = (base.float() + delta).to(torch.float16).numpy()
-                        else:
-                            arr = base.to(torch.float16).numpy()
-                    elif base.dtype == torch.float16:
-                        arr = base.numpy()
-                    else:
-                        arr = base.to(torch.float16).numpy()
-                    if arr.dtype != np.float16:
-                        arr = arr.astype(np.float16)
-                    if self.transpose and arr.ndim == 4 and tuple(arr.shape[2:]) == (3, 3):
-                        # 与 TemplateUNetRuntime(transpose=True) 同口径：UNet 空间转置等变，
-                        # 输入 H/W 互换时 3x3 卷积核空间也要转置。
-                        arr = np.ascontiguousarray(arr.transpose(0, 1, 3, 2))
-                    off = int(w["offset"])
-                    n = int(w["nbytes"])
-                    if arr.nbytes != n:
-                        raise ValueError(f"{seg['name']}/{w['name']}: nbytes {arr.nbytes} != {n}")
-                    view = self.pool.array[off:off + n].view(np.float16).reshape(w["shape"])
-                    view[...] = arr
-            if ls is not None:
-                for lf, _s in ls.files:
-                    try:
-                        lf.__exit__(None, None, None)
-                    except Exception:
-                        pass
+        lora_hits, n_written = self._fill_pool_from_ckpt(self.ckpt, self.loras)
         self.pool_fill_time = time.perf_counter() - t0
-        self.log("  pool filled in %.2fs" % self.pool_fill_time)
+        self.log("  pool filled in %.2fs (%d weights, lora_hits=%d)" % (
+            self.pool_fill_time, n_written, lora_hits))
 
         if not with_graphs:
             # 只要池与权重索引（GPU 侧 staging 探针/加载器用），不打开 NPU 图。
@@ -291,6 +235,117 @@ class DynamicUNetRuntime:
         self._seg_meta = {s["name"]: s for s in self.index["segments"]}
         self.load_time = time.perf_counter() - t_all
         return self
+
+    def _fill_pool_from_ckpt(self, ckpt, loras=None):
+        """把 checkpoint（+ LoRA 合并）的 UNet 权重按 index 布局写进已分配的 pool。
+
+        两遍走：先只读元数据校验全部权重存在且 shape 相符（不匹配直接抛错，池内容
+        保持原样），再逐张量读取/转换/写入。load() 与 refill_weights() 共用。
+        返回 (lora_hits, n_written)。
+        """
+        with safe_open(ckpt, framework="pt") as f:
+            scanned = SC.scan(f)
+            scan = {s[0]: s for s in scanned}
+            emit_map = {s[0]: bool(s[7]) for s in scanned}
+            ls = None
+            if loras:
+                stems = [k[len(SC.PREFIX):-len(".weight")] for k in f.keys()
+                         if k.startswith(SC.PREFIX) and k.endswith(".weight")]
+                ls = LoraSet(loras, stems)
+                self.log("  LoRA 命中权重 %d 个: %s" % (
+                    len(ls), [(os.path.basename(p), s) for p, s in loras]))
+            # 1) 元数据校验（不改池）
+            keys = set(f.keys())
+            entries = []
+            missing = []
+            bad_shapes = []
+            for seg in self.index["segments"]:
+                sg = scan.get(seg["name"])
+                kind, pre = (sg[1], sg[2]) if sg is not None else (seg["kind"], "")
+                for w in seg["weights"]:
+                    full = w.get("ckpt") or _ckpt_param_key(kind, pre, w["name"])
+                    if full not in keys:
+                        missing.append(full)
+                        continue
+                    got = tuple(f.get_slice(full).get_shape())
+                    if got != tuple(w["shape"]):
+                        bad_shapes.append(f"{full}: {got} != {tuple(w['shape'])}")
+                        continue
+                    entries.append((seg, w, full))
+            if missing or bad_shapes:
+                raise ValueError(
+                    f"checkpoint {os.path.basename(ckpt)} 与共享池拓扑不匹配："
+                    f"缺 {len(missing)} 个权重、shape 不符 {len(bad_shapes)} 个"
+                    + (f"；缺例: {missing[:3]}" if missing else "")
+                    + (f"；shape 例: {bad_shapes[:3]}" if bad_shapes else "")
+                )
+            # 2) 写入池
+            for seg, w, full in entries:
+                rec = {
+                    "segment": seg["name"],
+                    "name": w["name"],
+                    "offset": int(w["offset"]),
+                    "nbytes": int(w["nbytes"]),
+                    "shape": tuple(w["shape"]),
+                }
+                self.weight_index[full] = rec
+                self.local_index[f"{seg['name']}/{w['name']}"] = rec
+                base = f.get_tensor(full)
+                if ls is not None and full.endswith(".weight"):
+                    stem = full[len(SC.PREFIX):-len(".weight")]
+                    if stem in ls.index:
+                        delta = ls.delta(stem, tuple(base.shape))
+                        arr = (base.float() + delta).to(torch.float16).numpy()
+                    else:
+                        arr = base.to(torch.float16).numpy()
+                elif base.dtype == torch.float16:
+                    arr = base.numpy()
+                else:
+                    arr = base.to(torch.float16).numpy()
+                if arr.dtype != np.float16:
+                    arr = arr.astype(np.float16)
+                if self.transpose and arr.ndim == 4 and tuple(arr.shape[2:]) == (3, 3):
+                    # 与 TemplateUNetRuntime(transpose=True) 同口径：UNet 空间转置等变，
+                    # 输入 H/W 互换时 3x3 卷积核空间也要转置。
+                    arr = np.ascontiguousarray(arr.transpose(0, 1, 3, 2))
+                off = int(w["offset"])
+                n = int(w["nbytes"])
+                if arr.nbytes != n:
+                    raise ValueError(f"{seg['name']}/{w['name']}: nbytes {arr.nbytes} != {n}")
+                view = self.pool.array[off:off + n].view(np.float16).reshape(w["shape"])
+                view[...] = arr
+            if ls is not None:
+                for lf, _s in ls.files:
+                    try:
+                        lf.__exit__(None, None, None)
+                    except Exception:
+                        pass
+        self._emit_map = emit_map
+        return (len(ls) if ls is not None else 0), len(entries)
+
+    def refill_weights(self, ckpt, loras=None):
+        """热切换 checkpoint：同拓扑权重原地重灌进已分配的共享池。
+
+        池地址不变 → 已绑定到池的 NPU 图（zeGraphSetArgumentValue）与 GPU staging
+        hooks 继续有效，不重新编译、不重建图；校验失败时池内容保持原样。
+        """
+        if self.pool is None or self.pool_ptr is None:
+            raise RuntimeError("refill_weights: 共享池尚未分配（先调用 load()）")
+        t0 = time.perf_counter()
+        lora_hits, n_written = self._fill_pool_from_ckpt(ckpt, loras)
+        self.ckpt = ckpt
+        self.loras = loras
+        self.pool_fill_time = time.perf_counter() - t0
+        self.last_refill = {
+            "ckpt": ckpt,
+            "fill_s": round(self.pool_fill_time, 2),
+            "n_weights": n_written,
+            "lora_hits": lora_hits,
+            "at": time.time(),
+        }
+        self.log("  pool refilled in %.2fs (%d weights, lora_hits=%d) ckpt=%s" % (
+            self.pool_fill_time, n_written, lora_hits, os.path.basename(ckpt)))
+        return self.last_refill
 
     # ---------------------------------------------------------------- 池权重视图
     def _weight_rec(self, key):
