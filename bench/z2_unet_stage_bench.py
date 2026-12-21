@@ -461,7 +461,7 @@ def main():
               f"compile_calls={rec['zero_runtime'].get('compile_calls')}", flush=True)
 
     rep = {
-        "stage": "Z4-12",
+        "stage": "Z4-13",
         "title": "真实 SDXL UNet Down/Up/Attn stage 分块懒加载首次零编译实机验收",
         "model": f"SDXL UNet down stage input_blocks.0-3 + up stage output_blocks.6-8 + "
                  f"attn stage output_blocks.5 (S={S}, 真实权重, 每 stage 独立懒加载并释放)",

@@ -654,6 +654,32 @@ class ZeroCompileRuntime:
         if width == vec and rows.shape[0] == 1:
             # 单行 64 宽常见场景直接走预编译融合 softmax 内核（1 次 kernel 调用）。
             out = self._call("softmax", x=rows).reshape(1, vec)
+        elif self._by_kind.get(f"softmax_w{width}") is not None:
+            # Z4-13：命中固定列宽融合 softmax 内核（axis=1，每次最多 tile_rows 行）。
+            # 列宽不等于内核列宽时（如 77→80）右侧 padding 置 -100，exp 下溢为 0，
+            # 不改变真实列的概率归一化；切片只回填真实列。
+            rec = self._by_kind[f"softmax_w{width}"][1]
+            shape_in = rec.get("inputs", {}).get("x") or []
+            tile_rows = int(shape_in[0]) if len(shape_in) == 2 else 0
+            pad_w = int(shape_in[1]) if len(shape_in) == 2 else 0
+            if tile_rows > 0 and pad_w >= width:
+                out = np.empty(rows.shape, np.float32)
+                bx = self._scratch_buf(f"softmax_x_{width}", (tile_rows, pad_w))
+                if pad_w > width:
+                    bx[:, width:] = -100.0
+                for r0 in range(0, rows.shape[0], tile_rows):
+                    rr = min(tile_rows, rows.shape[0] - r0)
+                    bx[:rr, :width] = rows[r0:r0 + rr]
+                    if rr < tile_rows:
+                        bx[rr:, :width] = 0.0
+                    y = np.asarray(self._call(f"softmax_w{width}", x=bx), np.float32)
+                    out[r0:r0 + rr] = y[:rr, :width]
+            else:
+                rmax = self._reduce_with_axes(rows, [1], 1, "max")
+                diff = self._binary("sub", rows, rmax)
+                exps = self._unary("exp", diff)
+                den = self._reduce_with_axes(exps, [1], 1, "sum")
+                out = self._binary("div", exps, den)
         else:
             # 批量化任意宽度：对全部行一起做 max/sum 分层归约与广播逐元素运算，
             # 避免逐行逐 64 宽 tile 组合带来的数千次内核命令。

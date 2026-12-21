@@ -175,6 +175,16 @@ def _softmax(gb):
     gb.add_output("y", (1, VEC), "float32")
 
 
+def _softmax_rows(rows, width):
+    """Z4-13：固定 (rows, width) 多行融合 Softmax 内核（axis=1）。"""
+    def build(gb):
+        gb.add_input("x", (rows, width), "float32")
+        gb.set_shape("y", (rows, width), "float32")
+        gb.add_op("Softmax", ["x"], ["y"], axis=1)
+        gb.add_output("y", (rows, width), "float32")
+    return build
+
+
 def _layernorm(gb):
     gb.add_input("x", (1, VEC), "float32")
     gb.add_input("scale", (VEC,), "float32")
@@ -346,6 +356,20 @@ KERNELS = {
                                {"x": [20, 64, 64], "w": [20, 64, 128]}, {"y": [20, 64, 128]}),
     "bmm_f32_20x64_k128_n64": ("bmm_20_k128_n64", _bmm_tile(20, 64, 128, 64),
                                {"x": [20, 64, 128], "w": [20, 128, 64]}, {"y": [20, 64, 64]}),
+    # Z4-13：SDXL UNet attn stage 640 通道 / 10 头 / 256 token 的精确 batch=10 bmm
+    "bmm_f32_10x256_k64_n256": ("bmm_10_k64_n256", _bmm_tile(10, 256, 64, 256),
+                                 {"x": [10, 256, 64], "w": [10, 64, 256]}, {"y": [10, 256, 256]}),
+    "bmm_f32_10x256_k256_n64": ("bmm_10_k256_n64", _bmm_tile(10, 256, 256, 64),
+                                 {"x": [10, 256, 256], "w": [10, 256, 64]}, {"y": [10, 256, 64]}),
+    "bmm_f32_10x256_k64_n128": ("bmm_10_k64_n128", _bmm_tile(10, 256, 64, 128),
+                                 {"x": [10, 256, 64], "w": [10, 64, 128]}, {"y": [10, 256, 128]}),
+    "bmm_f32_10x256_k128_n64": ("bmm_10_k128_n64", _bmm_tile(10, 256, 128, 64),
+                                 {"x": [10, 256, 128], "w": [10, 128, 64]}, {"y": [10, 256, 64]}),
+    # Z4-13：多行融合 Softmax（256 列自注意力，77 列 cross-attn 用 80 列 padding）
+    "softmax_rows_f32_w256": ("softmax_w256", _softmax_rows(256, 256),
+                              {"x": [256, 256]}, {"y": [256, 256]}),
+    "softmax_rows_f32_w77": ("softmax_w77", _softmax_rows(256, 80),
+                             {"x": [256, 80]}, {"y": [256, 80]}),
     "affine_wide_f32_vec1024": ("affine_wide", _affine_wide,
                                 {"x": [1, EVEC], "scale": [1, EVEC], "bias": [1, EVEC]},
                                 {"y": [1, EVEC]}),
