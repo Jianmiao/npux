@@ -175,6 +175,35 @@ def _softmax(gb):
     gb.add_output("y", (1, VEC), "float32")
 
 
+def _quick_gelu_kernel(gb):
+    """Z4-22：融合 QuickGELU：y = x * sigmoid(s * x)（s 为运行期同形缩放端口）。"""
+    gb.add_input("x", (1, EVEC), "float32")
+    gb.add_input("s", (1, EVEC), "float32")
+    gb.set_shape("t", (1, EVEC), "float32")
+    gb.add_op("Mul", ["x", "s"], ["t"])
+    gb.set_shape("g", (1, EVEC), "float32")
+    gb.add_op("Sigmoid", ["t"], ["g"])
+    gb.set_shape("y", (1, EVEC), "float32")
+    gb.add_op("Mul", ["x", "g"], ["y"])
+    gb.add_output("y", (1, EVEC), "float32")
+
+
+def _softmax_rows_scale_mask(rows, width):
+    """Z4-23：融合 (x * s + mask) -> Softmax 内核（s 为运行期标量端口）。"""
+    def build(gb):
+        gb.add_input("x", (rows, width), "float32")
+        gb.add_input("s", (1,), "float32")
+        gb.add_input("m", (rows, width), "float32")
+        gb.set_shape("xs", (rows, width), "float32")
+        gb.add_op("Mul", ["x", "s"], ["xs"])
+        gb.set_shape("xm", (rows, width), "float32")
+        gb.add_op("Add", ["xs", "m"], ["xm"])
+        gb.set_shape("y", (rows, width), "float32")
+        gb.add_op("Softmax", ["xm"], ["y"], axis=1)
+        gb.add_output("y", (rows, width), "float32")
+    return build
+
+
 def _softmax_rows(rows, width):
     """Z4-13：固定 (rows, width) 多行融合 Softmax 内核（axis=1）。"""
     def build(gb):
@@ -385,6 +414,14 @@ KERNELS = {
                                  {"x": [10, 256, 64], "w": [10, 64, 128]}, {"y": [10, 256, 128]}),
     "bmm_f32_10x256_k128_n64": ("bmm_10_k128_n64", _bmm_tile(10, 256, 128, 64),
                                  {"x": [10, 256, 128], "w": [10, 128, 64]}, {"y": [10, 256, 64]}),
+    # Z4-22：SDXL CLIP-L Text Encoder 12 头 × seq77 精确 batched MatMul
+    # （QK^T: 77×64×77→N pad80；PV: 77×77×64→K pad80，M=96 实测最快）
+    "bmm_f32_12x96_k64_n80": ("bmm_12x96_k64_n80", _bmm_tile(12, 96, 64, 80),
+                               {"x": [12, 96, 64], "w": [12, 64, 80]}, {"y": [12, 96, 80]}),
+    "bmm_f32_12x96_k80_n64": ("bmm_12x96_k80_n64", _bmm_tile(12, 96, 80, 64),
+                               {"x": [12, 96, 80], "w": [12, 80, 64]}, {"y": [12, 96, 64]}),
+    "quick_gelu_f32_vec65536": ("quick_gelu", _quick_gelu_kernel,
+                                 {"x": [1, EVEC], "s": [1, EVEC]}, {"y": [1, EVEC]}),
     # Z4-13：多行融合 Softmax（256 列自注意力，77 列 cross-attn 用 80 列 padding）
     "softmax_rows_f32_w256": ("softmax_w256", _softmax_rows(256, 256),
                               {"x": [256, 256]}, {"y": [256, 256]}),
@@ -395,6 +432,9 @@ KERNELS = {
                                     {"x": [256, 256], "s": [1]}, {"y": [256, 256]}),
     "softmax_scale_rows_f32_w77": ("softmax_scale_w77", _softmax_rows_scale(256, 80),
                                    {"x": [256, 80], "s": [1]}, {"y": [256, 80]}),
+    # Z4-23：CLIP-L 因果注意力 (scores * scale + causal_mask) -> Softmax 单内核
+    "softmax_scale_mask_rows_f32_w77": ("softmax_scale_mask_w77", _softmax_rows_scale_mask(256, 80),
+                                        {"x": [256, 80], "s": [1], "m": [256, 80]}, {"y": [256, 80]}),
     # Z4-16：SDXL 10 头×256 行（2560 行）整批单次 Softmax 融合内核，省去 10 次 head 循环调用
     "softmax_scale_rows2560_f32_w256": ("softmax_scale_w256_r2560", _softmax_rows_scale(2560, 256),
                                         {"x": [2560, 256], "s": [1]}, {"y": [2560, 256]}),
@@ -539,6 +579,9 @@ _EXTRA_LINEAR_TILES = [
     (256, 2304, 256), (256, 256, 512),
     (1024, 128, 256),
     (64, 4608, 16), (64, 512, 512),
+    # Z4-22：真实 SDXL CLIP-L Text Encoder 精确 token 档（seq=77 用 M=128 内核，
+    # 微基准 M=128 比 M=77/80/96 更快；hidden=768，MLP 768→3072→768 单次大 N/K tile）
+    (128, 768, 768), (128, 768, 3072), (128, 3072, 768),
 ]
 for _m, _kt, _nt in _EXTRA_LINEAR_TILES:
     _base_kind = (f"linear_mtile_k{_kt}_n{_nt}" if _m == M_TILE

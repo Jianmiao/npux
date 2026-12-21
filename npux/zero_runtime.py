@@ -309,6 +309,23 @@ class ZeroCompileRuntime:
             out[i:i + m] = y.reshape(-1)[:m]
         return out.reshape(shape)
 
+    def _quick_gelu(self, x: np.ndarray, scale: float) -> np.ndarray:
+        """Z4-22：EVEC 宽融合 QuickGELU：x * sigmoid(scale * x)。"""
+        x = _f32(x)
+        shape = x.shape
+        flat = x.reshape(-1)
+        n = flat.size
+        vec = self.elem_vec
+        out = np.empty(n, np.float32)
+        buf = self._scratch_buf("qgelu", (1, vec))
+        sbuf = np.full((1, vec), float(scale), np.float32)
+        for i in range(0, n, vec):
+            m = min(vec, n - i)
+            buf[0, :m] = flat[i:i + m]
+            y = self._call("quick_gelu", x=buf, s=sbuf)
+            out[i:i + m] = y.reshape(-1)[:m]
+        return out.reshape(shape)
+
     def _geglu_tanh(self, val: np.ndarray, gate: np.ndarray) -> np.ndarray:
         """EVEC 宽融合 GEGLU tanh：val * gelu_tanh(gate)。"""
         val, gate = np.broadcast_arrays(_f32(val), _f32(gate))
@@ -431,6 +448,10 @@ class ZeroCompileRuntime:
         best = None
         k_eff = max(k, 1)
         for (kind, km, kk, kn, cost, rk) in getattr(self, "_linear_opts", ()):
+            # Z4-22 的 M=128 tile 只在 M<=128 且 K/N 精确吻合时启用，
+            # 避免与 VAE/UNet 既有精确档位在分块成本接近时误选。
+            if km == 128 and (m_rows > 128 or k != kk or n != kn):
+                continue
             tiles = ((m_rows + km - 1) // km) * ((k_eff + kk - 1) // kk) * ((n + kn - 1) // kn)
             est = tiles * cost
             if best is None or est < best[0]:
@@ -455,30 +476,32 @@ class ZeroCompileRuntime:
                     if full_mn and bias_rows is not None and acc_rows is None:
                         acc = bias_rows[r0:r0 + mt, n0:n0 + nt]
                     else:
-                        acc = np.zeros((mt, nt), np.float32)
+                        acc = self._scratch_buf(("lin_acc", mt, nt), (mt, nt))
+                        act = acc[:rows, :nw]
+                        act.fill(0.0)
                         if bias_rows is not None:
-                            acc[:rows, :nw] = bias_rows[r0:r0 + rows, n0:n0 + nw]
+                            act[...] = bias_rows[r0:r0 + rows, n0:n0 + nw]
                         if acc_rows is not None:
-                            acc[:rows, :nw] += acc_rows[r0:r0 + rows, n0:n0 + nw]
+                            act += acc_rows[r0:r0 + rows, n0:n0 + nw]
                     for k0 in range(0, k_eff, kt):
                         kk_cur = min(kt, max(k - k0, 0))
                         if rows == mt and kk_cur == kt:
                             xv = x2[r0:r0 + mt, k0:k0 + kt]
                         else:
-                            if xt is None:
-                                xt = np.zeros((mt, kt), np.float32)
-                            xt.fill(0.0)
+                            xt = self._scratch_buf(("lin_xt", mt, kt), (mt, kt))
                             if kk_cur > 0:
                                 xt[:rows, :kk_cur] = x2[r0:r0 + rows, k0:k0 + kk_cur]
+                            if kk_cur < kt:
+                                xt[:rows, kk_cur:kt] = 0.0
                             xv = xt
                         if kk_cur == kt and nw == nt:
                             wv = w[k0:k0 + kt, n0:n0 + nt]
                         else:
-                            if wt is None:
-                                wt = np.zeros((kt, nt), np.float32)
-                            wt.fill(0.0)
+                            wt = self._scratch_buf(("lin_wt", kt, nt), (kt, nt))
                             if kk_cur > 0 and nw > 0:
                                 wt[:kk_cur, :nw] = w[k0:k0 + kk_cur, n0:n0 + nw]
+                            if kk_cur < kt:
+                                wt[kk_cur:kt, :nw] = 0.0
                             wv = wt
                         # ReLU 只在最后一个 K tile（完整部分和）上融合，避免跨 K 分块被提前截断。
                         cur_kernel = (relu_kernel if (relu and relu_kernel and k0 + kt >= k_eff)
@@ -684,7 +707,7 @@ class ZeroCompileRuntime:
             res = self._binary("add", res, pending_acc)
         return np.asarray(res, dtype=np.float32)
 
-    def _softmax(self, x: np.ndarray, axis: int = -1, scale=None) -> np.ndarray:
+    def _softmax(self, x: np.ndarray, axis: int = -1, scale=None, mask=None) -> np.ndarray:
         x = _f32(x)
         if x.ndim < 1:
             raise UnsupportedOpError("softmax 输入至少需要 1 维")
@@ -700,7 +723,45 @@ class ZeroCompileRuntime:
         if scale is not None:
             sc_arr = np.asarray(scale, np.float32).reshape(1)
             sc_kind = f"softmax_scale_w{width}"
-            if self._by_kind.get(sc_kind) is not None:
+            if mask is not None and self._by_kind.get(f"softmax_scale_mask_w{width}") is not None:
+                # Z4-23：x*scale + mask + Softmax 三合一（CLIP-L 因果注意力）。
+                mask_kind = f"softmax_scale_mask_w{width}"
+                rec = self._by_kind[mask_kind][1]
+                shape_in = rec.get("inputs", {}).get("x") or []
+                tile_rows = int(shape_in[0]) if len(shape_in) == 2 else 0
+                pad_w = int(shape_in[1]) if len(shape_in) == 2 else 0
+                if tile_rows > 0 and pad_w >= width:
+                    m_arr = np.asarray(mask, np.float32)
+                    if m_arr.shape != x.shape:
+                        try:
+                            m_arr = np.broadcast_to(m_arr, x.shape)
+                        except ValueError as exc:
+                            raise UnsupportedOpError(
+                                f"softmax mask 形状不支持广播：{m_arr.shape} -> {x.shape}") from exc
+                    if axis != x.ndim - 1:
+                        m_arr = np.ascontiguousarray(np.moveaxis(m_arr, axis, -1))
+                    mrows = m_arr.reshape(-1, width)
+                    sf = float(sc_arr[0])
+                    pad_val = -100.0 / sf if abs(sf) > 1e-12 else -100.0
+                    out = np.empty(rows.shape, np.float32)
+                    bx = self._scratch_buf(
+                        f"softmax_sm_x_{width}_{tile_rows}", (tile_rows, pad_w))
+                    bm = self._scratch_buf(
+                        f"softmax_sm_m_{width}_{tile_rows}", (tile_rows, pad_w))
+                    if pad_w > width:
+                        bx[:, width:] = pad_val
+                        bm[:, width:] = 0.0
+                    for r0 in range(0, rows.shape[0], tile_rows):
+                        rr = min(tile_rows, rows.shape[0] - r0)
+                        bx[:rr, :width] = rows[r0:r0 + rr]
+                        bm[:rr, :width] = mrows[r0:r0 + rr]
+                        if rr < tile_rows:
+                            bx[rr:, :width] = 0.0
+                            bm[rr:, :width] = 0.0
+                        y = np.asarray(self._call(mask_kind, x=bx, s=sc_arr, m=bm), np.float32)
+                        out[r0:r0 + rr] = y[:rr, :width]
+                    done = True
+            if not done and self._by_kind.get(sc_kind) is not None:
                 # Z4-16：行数 >= 宽行内核一半时优先用 2560 行整批内核（SDXL 10 头×256 行
                 # 从 10 次调用降为 1 次；小批量仍走 256 行内核，未命中宽度仍回退通用链）。
                 wide_kind = f"{sc_kind}_r2560"
@@ -1325,7 +1386,15 @@ class ZeroCompileRuntime:
             base = w
             while isinstance(getattr(base, "base", None), np.ndarray):
                 base = base.base
-            wc = np.ascontiguousarray(w)
+            if w.flags["F_CONTIGUOUS"] and w.shape[1] > 128:
+                # 2D F→C 转置按列块拷贝：每次搬 128 列连续源数据，
+                # 比 numpy 通用 ascontiguousarray 快约 2×（纯 numpy，无额外依赖）。
+                wc = np.empty(w.shape, dtype=w.dtype)
+                for n0 in range(0, w.shape[1], 128):
+                    n1 = min(w.shape[1], n0 + 128)
+                    wc[:, n0:n1] = w[:, n0:n1]
+            else:
+                wc = np.ascontiguousarray(w)
             holder = [None]
             def _evict(_ref, _key=key, _cache=cache, _holder=holder):
                 if _cache.get(_key) is _holder[0]:
@@ -2317,6 +2386,7 @@ class ZeroCompileRuntime:
         gn_silu_plan = {}
         act_plan = {}
         softmax_scale_plan = {}
+        softmax_scale_mask_plan = {}
         skip_idx = set()
         if len(ops) >= 2:
             consumers = {}
@@ -2462,6 +2532,27 @@ class ZeroCompileRuntime:
                 nops = len(ops)
                 if i in skip_idx:
                     return None
+                if i + 2 < nops and "quick_gelu" in self._by_kind:
+                    o0, o1, o2 = ops[i], ops[i + 1], ops[i + 2]
+                    if (getattr(o0, "type", None) == "Mul" and len(o0.inputs) == 2
+                            and len(o0.outputs) == 1 and getattr(o1, "type", None) == "Sigmoid"
+                            and len(o1.inputs) == 1 and len(o1.outputs) == 1
+                            and getattr(o2, "type", None) == "Mul" and len(o2.inputs) == 2
+                            and len(o2.outputs) == 1):
+                        a, b = o0.inputs
+                        x = scale_name = None
+                        if b in vals and np.asarray(vals[b]).size == 1 and a not in vals:
+                            x, scale_name = a, b
+                        elif a in vals and np.asarray(vals[a]).size == 1 and b not in vals:
+                            x, scale_name = b, a
+                        mout, sig = o0.outputs[0], o1.outputs[0]
+                        if (x is not None and mout not in out_names and sig not in out_names
+                                and consumers_ops.get(mout) == [i + 1]
+                                and consumers_ops.get(sig) == [i + 2]
+                                and list(o1.inputs) == [mout]
+                                and set(o2.inputs) == {x, sig} and x != sig
+                                and (i + 1) not in skip_idx and (i + 2) not in skip_idx):
+                            return (("quick_gelu", x, scale_name, o2.outputs[0]), {i + 1, i + 2})
                 if i + 1 < nops and "silu" in self._by_kind:
                     o0, o1 = ops[i], ops[i + 1]
                     if (getattr(o0, "type", None) == "Sigmoid" and len(o0.inputs) == 1
@@ -2590,8 +2681,69 @@ class ZeroCompileRuntime:
                     continue
                 softmax_scale_plan[i] = (prod_name, scale_name, sm_op.outputs[0])
                 skip_idx.add(i + 1)
+            # 5b) Z4-23 缩放+mask+Softmax 三合一：MatMul/Gemm -> Mul(scalar)
+            #     -> Add(mask) -> Softmax，命中 softmax_scale_mask_w{width} 内核。
+            for i in range(len(ops) - 2):
+                if any(j in skip_idx or j in act_plan for j in (i, i + 1, i + 2)):
+                    continue
+                mul_op, add_op, sm_op = ops[i], ops[i + 1], ops[i + 2]
+                if (getattr(mul_op, "type", None) != "Mul" or len(mul_op.inputs) != 2
+                        or len(mul_op.outputs) != 1
+                        or getattr(add_op, "type", None) != "Add"
+                        or len(add_op.inputs) != 2 or len(add_op.outputs) != 1
+                        or getattr(sm_op, "type", None) != "Softmax"
+                        or len(sm_op.inputs) != 1 or len(sm_op.outputs) != 1):
+                    continue
+                mout = mul_op.outputs[0]
+                aout = add_op.outputs[0]
+                if (mout in out_names or consumers_ops.get(mout) != [i + 1]
+                        or aout in out_names or consumers_ops.get(aout) != [i + 2]
+                        or list(sm_op.inputs) != [aout]):
+                    continue
+                prod_name = scale_name = None
+                for cand in mul_op.inputs:
+                    pi = producer_idx.get(cand, -1)
+                    if (pi >= 0 and pi < i and pi not in skip_idx
+                            and getattr(ops[pi], "type", None) in ("MatMul", "Gemm")):
+                        if prod_name is None:
+                            prod_name = cand
+                    elif cand in vals and np.asarray(vals[cand]).size == 1:
+                        scale_name = cand
+                if prod_name is None or scale_name is None:
+                    continue
+                mask_name = add_op.inputs[0] if add_op.inputs[1] == mout else add_op.inputs[1]
+                if mask_name == mout or set(add_op.inputs) != {mout, mask_name}:
+                    continue
+                if mask_name not in vals:
+                    continue
+                try:
+                    sm_shape = tuple(graph.shape_of(sm_op.outputs[0]))
+                    sm_axis = _norm_axis(
+                        int((getattr(sm_op, "attrs", None) or {}).get("axis", -1)),
+                        len(sm_shape))
+                except Exception:
+                    continue
+                width = int(sm_shape[-1]) if sm_shape else 0
+                if width <= 0 or sm_axis != len(sm_shape) - 1:
+                    continue
+                if self._by_kind.get(f"softmax_scale_mask_w{width}") is None:
+                    continue
+                softmax_scale_mask_plan[i] = (prod_name, scale_name, mask_name, sm_op.outputs[0])
+                skip_idx.update((i + 1, i + 2))
         for idx, op in enumerate(ops):
             if idx in skip_idx:
+                continue
+            if idx in softmax_scale_mask_plan:
+                prod_name, scale_name, mask_name, sm_out = softmax_scale_mask_plan[idx]
+                if prod_name not in vals:
+                    raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {prod_name}")
+                if scale_name not in vals:
+                    raise ZeroRuntimeError(f"算子 {op.name} 缺少缩放张量 {scale_name}")
+                if mask_name not in vals:
+                    raise ZeroRuntimeError(f"算子 {op.name} 缺少 mask 张量 {mask_name}")
+                sc = float(np.asarray(vals[scale_name], np.float32).reshape(-1)[0])
+                res = self._softmax(vals[prod_name], axis=-1, scale=sc, mask=vals[mask_name])
+                vals[sm_out] = res
                 continue
             if idx in softmax_scale_plan:
                 prod_name, scale_name, sm_out = softmax_scale_plan[idx]
@@ -2611,6 +2763,11 @@ class ZeroCompileRuntime:
                     if b_name not in vals:
                         raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {b_name}")
                     res = self._geglu_tanh(vals[a_name], vals[b_name])
+                elif kind == "quick_gelu":
+                    if b_name not in vals:
+                        raise ZeroRuntimeError(f"算子 {op.name} 缺少缩放张量 {b_name}")
+                    sc = float(np.asarray(vals[b_name], np.float32).reshape(-1)[0])
+                    res = self._quick_gelu(vals[a_name], sc)
                 else:
                     res = self._unary(kind, vals[a_name])
                 vals[out_name] = res
@@ -2916,6 +3073,12 @@ for (_m7, _k7, _n7, _c7) in (
     (64, 4608, 16, 0.92), (64, 512, 512, 1.21),
 ):
     _LINEAR_TILE_COST_MS[(_m7, _k7, _n7)] = _c7
+
+# Z4-22：真实 SDXL CLIP-L Text Encoder 精确 M=128 档（微基准中位耗时 ms）
+for (_m8, _k8, _n8, _c8) in (
+    (128, 768, 768, 1.47), (128, 768, 3072, 3.96), (128, 3072, 768, 3.90),
+):
+    _LINEAR_TILE_COST_MS[(_m8, _k8, _n8)] = _c8
 
 
 def _linear_kernel_cost_ms(m: int, k: int, n: int) -> float:

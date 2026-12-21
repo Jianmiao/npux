@@ -1,0 +1,91 @@
+{
+  "stage": "Z4-22",
+  "title": "真实 SDXL CLIP-L Text Encoder 首次零编译实机验收",
+  "model": "Checkpoint conditioner.embedders.0.transformer.text_model (CLIP ViT-L/14 text encoder, 12 layers, hidden 768, seq 77, quick_gelu)",
+  "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
+  "input_ids_shape": [
+    1,
+    77
+  ],
+  "causal_mask_shape": [
+    1,
+    1,
+    77,
+    77
+  ],
+  "output_shape": [
+    1,
+    77,
+    768
+  ],
+  "weight_tensors": 196,
+  "input_seed": 20261222,
+  "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+  "time": "2026-12-21 15:33:59",
+  "vcl_loaded": false,
+  "compiler_backend_loaded": false,
+  "compile_calls": 0,
+  "export_build_s": 5.2307,
+  "torch_cpu_ms": 65.129,
+  "first_run_s": 0.6129,
+  "second_run_s": 0.2746,
+  "third_run_s": 0.2637,
+  "repeat_maxabs": 0.0,
+  "repeat3_maxabs": 0.0,
+  "cos": 0.9999987917071533,
+  "maxabs": 0.023636817932128906,
+  "coverage_ops": 328,
+  "zero_runtime": {
+    "zero_compile": true,
+    "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+    "compile_calls": 0,
+    "graphs_loaded": 9,
+    "kernel_calls": 654,
+    "per_kind": {
+      "add": 3,
+      "layernorm_w768": 75,
+      "linear_mtile_m128_k768_n768": 144,
+      "bmm_12x96_k64_n80": 36,
+      "softmax_scale_mask_w77": 144,
+      "bmm_12x96_k80_n64": 36,
+      "linear_mtile_m128_k768_n3072": 36,
+      "quick_gelu": 144,
+      "linear_mtile_m128_k3072_n768": 36
+    },
+    "load_seconds": 0.09305289993062615,
+    "covered_segments": 1,
+    "zero_segments": 1,
+    "fallback_segments": [],
+    "fallback_reasons": {},
+    "total_ops": 328,
+    "supported_count": 328,
+    "coverage": 1.0,
+    "segments": {
+      "0": {
+        "total_ops": 328,
+        "supported_count": 328,
+        "unsupported_count": 0,
+        "coverage": 1.0,
+        "all_supported": true,
+        "supported_ops": [
+          "Add",
+          "Cast",
+          "Gather",
+          "Gemm",
+          "LayerNormalization",
+          "MatMul",
+          "Mul",
+          "Reshape",
+          "Sigmoid",
+          "Softmax",
+          "Transpose"
+        ],
+        "unsupported_ops": [],
+        "unsupported_op_counts": {}
+      }
+    },
+    "vcl_loaded": false
+  },
+  "trace": null,
+  "degraded": false
+}

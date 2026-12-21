@@ -167,7 +167,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 209
+    assert len(doc["kernels"]) == 219
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -194,6 +194,10 @@ def test_manifest_kernel_library_metadata():
     assert {"softmax_scale_w256_r2560", "softmax_scale_w77_r2560"} <= kinds
     assert "layernorm_w640_r256" in kinds
     assert {"linear_mtile_m256_k960_n320", "linear_mtile_m256_k256_n320"} <= kinds
+    assert {"linear_mtile_m128_k768_n768", "linear_mtile_m128_k768_n3072",
+            "linear_mtile_m128_k3072_n768",
+            "bmm_12x96_k64_n80", "bmm_12x96_k80_n64",
+            "quick_gelu", "softmax_scale_mask_w77"} <= kinds
     assert {f"layernorm_w{w}" for w in (32, 64, 128, 256, 512, 640, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)} <= kinds
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
@@ -2160,5 +2164,180 @@ def test_linear_transposed_weight_cache_zero_compile():
         assert _cos(y3, ref3) > 0.9999
         assert float(np.abs(y3 - ref3).max()) < 2e-2
         assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_clip_linear_bmm_tiles_zero_compile():
+    """Z4-22：CLIP-L 的 M=128 线性 tile 与 12×77 注意力 bmm 档位零编译命中。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261230)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        for k, n, expected in (
+                (768, 768, "linear_mtile_m128_k768_n768"),
+                (768, 3072, "linear_mtile_m128_k768_n3072"),
+                (3072, 768, "linear_mtile_m128_k3072_n768")):
+            x = _f32(rng.standard_normal((77, k)) * 0.05)
+            w = _f32(rng.standard_normal((k, n)) * 0.05)
+            b = _f32(rng.standard_normal(n) * 0.05)
+            gb = GraphBuilder(f"clip_linear_{k}_{n}")
+            gb.add_input("x", (77, k), "float32")
+            gb.add_input("w", (k, n), "float32")
+            gb.add_input("b", (n,), "float32")
+            gb.set_shape("y", (77, n), "float32")
+            gb.add_op("Gemm", ["x", "w", "b"], ["y"])
+            gb.add_output("y", (77, n), "float32")
+            before = rt.stats()["per_kind"].get(expected, 0)
+            y = rt.execute(gb.build(), {"x": x, "w": w, "b": b})["y"]
+            ref = x @ w + b
+            assert _cos(y, ref) > 0.9999, (k, n)
+            assert float(np.abs(y - ref).max()) < 2e-2, (k, n)
+            st = rt.stats()
+            assert st["compile_calls"] == 0
+            assert st["per_kind"].get(expected, 0) == before + 1, (k, n, expected)
+
+        # 12 头 × 77 序列注意力：QK^T 命中 k64/n80，Attn·V 命中 k80/n64
+        q = _f32(rng.standard_normal((12, 77, 64)) * 0.1)
+        kt = _f32(rng.standard_normal((12, 64, 77)) * 0.1)
+        gb = GraphBuilder("clip_bmm_qk")
+        gb.add_input("q", (12, 77, 64), "float32")
+        gb.add_input("kt", (12, 64, 77), "float32")
+        gb.set_shape("y", (12, 77, 77), "float32")
+        gb.add_op("MatMul", ["q", "kt"], ["y"])
+        gb.add_output("y", (12, 77, 77), "float32")
+        before = rt.stats()["per_kind"].get("bmm_12x96_k64_n80", 0)
+        y = rt.execute(gb.build(), {"q": q, "kt": kt})["y"]
+        ref = np.matmul(q, kt)
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 2e-2
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["per_kind"].get("bmm_12x96_k64_n80", 0) == before + 1
+
+        a = _f32(rng.standard_normal((12, 77, 77)) * 0.1)
+        v = _f32(rng.standard_normal((12, 77, 64)) * 0.1)
+        gb2 = GraphBuilder("clip_bmm_av")
+        gb2.add_input("a", (12, 77, 77), "float32")
+        gb2.add_input("v", (12, 77, 64), "float32")
+        gb2.set_shape("y", (12, 77, 64), "float32")
+        gb2.add_op("MatMul", ["a", "v"], ["y"])
+        gb2.add_output("y", (12, 77, 64), "float32")
+        before2 = rt.stats()["per_kind"].get("bmm_12x96_k80_n64", 0)
+        y2 = rt.execute(gb2.build(), {"a": a, "v": v})["y"]
+        ref2 = np.matmul(a, v)
+        assert _cos(y2, ref2) > 0.9999
+        assert float(np.abs(y2 - ref2).max()) < 2e-2
+        st2 = rt.stats()
+        assert st2["compile_calls"] == 0
+        assert st2["per_kind"].get("bmm_12x96_k80_n64", 0) == before2 + 1
+    finally:
+        rt.close()
+
+
+def test_quick_gelu_fusion_zero_compile():
+    """Z4-22：Mul(scalar)->Sigmoid->Mul(x,sig) 图融合为 quick_gelu，标量走运行期端口。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261231)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        for scale_val in (1.702, 1.5):
+            raw = _f32(rng.standard_normal((1, 128)) * 0.8)
+            sc = _f32(np.array([scale_val], np.float32))
+            gb = GraphBuilder("quick_gelu_fused")
+            gb.add_input("raw", (1, 128), "float32")
+            gb.add_input("sc", (1,), "float32")
+            gb.set_shape("x", (1, 128), "float32")
+            gb.add_op("Relu", ["raw"], ["x"])
+            gb.set_shape("m", (1, 128), "float32")
+            gb.add_op("Mul", ["x", "sc"], ["m"])
+            gb.set_shape("sg", (1, 128), "float32")
+            gb.add_op("Sigmoid", ["m"], ["sg"])
+            gb.set_shape("y", (1, 128), "float32")
+            gb.add_op("Mul", ["x", "sg"], ["y"])
+            gb.add_output("y", (1, 128), "float32")
+            before = rt.stats()["per_kind"].copy()
+            y = rt.execute(gb.build(), {"raw": raw, "sc": sc})["y"]
+            x = np.maximum(raw, 0.0).astype(np.float32)
+            ref = (x * (1.0 / (1.0 + np.exp(-scale_val * x)))).astype(np.float32)
+            assert _cos(y, ref) > 0.9999
+            assert float(np.abs(y - ref).max()) < 2e-3
+            st = rt.stats()
+            assert st["compile_calls"] == 0
+            assert st["per_kind"].get("quick_gelu", 0) == before.get("quick_gelu", 0) + 1
+            assert st["per_kind"].get("sigmoid", 0) == before.get("sigmoid", 0)
+        # 输入非 65536 整数倍时按块循环，余数块亦正确
+        raw = _f32(rng.standard_normal((1, 70000)) * 0.5)
+        sc = _f32(np.array([1.702], np.float32))
+        gb = GraphBuilder("quick_gelu_chunk")
+        gb.add_input("raw", (1, 70000), "float32")
+        gb.add_input("sc", (1,), "float32")
+        gb.set_shape("x", (1, 70000), "float32")
+        gb.add_op("Relu", ["raw"], ["x"])
+        gb.set_shape("m", (1, 70000), "float32")
+        gb.add_op("Mul", ["x", "sc"], ["m"])
+        gb.set_shape("sg", (1, 70000), "float32")
+        gb.add_op("Sigmoid", ["m"], ["sg"])
+        gb.set_shape("y", (1, 70000), "float32")
+        gb.add_op("Mul", ["x", "sg"], ["y"])
+        gb.add_output("y", (1, 70000), "float32")
+        before = rt.stats()["per_kind"].get("quick_gelu", 0)
+        y = rt.execute(gb.build(), {"raw": raw, "sc": sc})["y"]
+        x = np.maximum(raw, 0.0).astype(np.float32)
+        ref = (x * (1.0 / (1.0 + np.exp(-1.702 * x)))).astype(np.float32)
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 2e-3
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["per_kind"].get("quick_gelu", 0) >= before + 2
+    finally:
+        rt.close()
+
+
+def test_softmax_scale_mask_fusion_zero_compile():
+    """Z4-23：Mul(scale)->Add(mask)->Softmax 图融合，因果 mask 广播且零编译。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261232)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        q = _f32(rng.standard_normal((1, 12, 77, 64)) * 0.5)
+        kt = _f32(rng.standard_normal((1, 12, 64, 77)) * 0.5)
+        sc = _f32(np.array([0.125], np.float32))
+        mask = _f32(np.triu(np.full((1, 1, 77, 77), -1e9, np.float32), k=1))
+        gb = GraphBuilder("softmax_scale_mask")
+        gb.add_input("q", (1, 12, 77, 64), "float32")
+        gb.add_input("kt", (1, 12, 64, 77), "float32")
+        gb.add_input("sc", (1,), "float32")
+        gb.add_input("mask", (1, 1, 77, 77), "float32")
+        gb.set_shape("scores", (1, 12, 77, 77), "float32")
+        gb.add_op("MatMul", ["q", "kt"], ["scores"])
+        gb.set_shape("m", (1, 12, 77, 77), "float32")
+        gb.add_op("Mul", ["scores", "sc"], ["m"])
+        gb.set_shape("a", (1, 12, 77, 77), "float32")
+        gb.add_op("Add", ["m", "mask"], ["a"])
+        gb.set_shape("y", (1, 12, 77, 77), "float32")
+        gb.add_op("Softmax", ["a"], ["y"], axis=-1)
+        gb.add_output("y", (1, 12, 77, 77), "float32")
+        before = rt.stats()["per_kind"].copy()
+        y = rt.execute(gb.build(), {"q": q, "kt": kt, "sc": sc, "mask": mask})["y"]
+        x = np.matmul(q, kt).astype(np.float32)
+        z = x * 0.125 + mask
+        z = z - z.max(axis=-1, keepdims=True)
+        e = np.exp(z)
+        ref = (e / e.sum(axis=-1, keepdims=True)).astype(np.float32)
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 2e-3
+        # 因果约束：每个头第 0 行只有第 0 列可见（跨越 256 行 tile 检查）
+        assert np.array_equal(np.argmax(y[..., 0, :], axis=-1), np.zeros((1, 12), int))
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["per_kind"].get("softmax_scale_mask_w77", 0) == before.get("softmax_scale_mask_w77", 0) + 4
+        assert st["per_kind"].get("softmax_scale_w77", 0) == before.get("softmax_scale_w77", 0)
     finally:
         rt.close()
