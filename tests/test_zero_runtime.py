@@ -2027,3 +2027,65 @@ def test_vae_decoder_linear_tiles_zero_compile():
             assert st["per_kind"].get(expected, 0) == before + calls, (m, k, n, expected)
     finally:
         rt.close()
+
+
+def test_nhwc_im2col_weight_reorder_cache_zero_compile():
+    """Z4-20：NHWC 顺序 im2col + 权重重排热缓存；重复命中、换权重重建、原地改清缓存。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261228)
+    xs = (1, 16, 16, 16)
+    x = _f32(rng.standard_normal(xs) * 0.4)
+    ws = (32, 16, 3, 3)
+    w1 = _f32(rng.standard_normal(ws) * 0.2)
+    w2 = _f32(rng.standard_normal(ws) * 0.2)
+    b = _f32(rng.standard_normal(32) * 0.05)
+    attrs = dict(strides=[1, 1], pads=[1, 1, 1, 1], dilations=[1, 1],
+                 group=1, kernel_shape=[3, 3], auto_pad="NOTSET")
+    gb = GraphBuilder("nhwc_im2col_conv")
+    gb.add_input("x", xs, "float32")
+    gb.add_weight("w", w1)
+    gb.add_weight("b", b)
+    out_shape = (1, 32, 16, 16)
+    gb.set_shape("y", out_shape, "float32")
+    gb.add_op("Conv", ["x", "w", "b"], ["y"], **attrs)
+    gb.add_output("y", out_shape, "float32")
+    g = gb.build()
+    g.weights.update({"w": w1, "b": b})
+
+    def ref(w):
+        return F.conv2d(torch.from_numpy(x), torch.from_numpy(w),
+                        torch.from_numpy(b), padding=1).numpy()
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        y1 = rt.execute(g, {"x": x})["y"]
+        assert _cos(y1, ref(w1)) > 0.9999
+        assert float(np.abs(y1 - ref(w1)).max()) < 1e-2
+        cache = rt._conv_weight_cache
+        assert len(cache) == 1
+        wk1 = next(iter(cache.values()))[1]
+        # 同权重重复推理命中缓存（不再整权重重排）
+        y1b = rt.execute(g, {"x": x})["y"]
+        assert len(cache) == 1 and next(iter(cache.values()))[1] is wk1
+        assert np.allclose(y1, y1b, atol=1e-6)
+        # 换新权重数组：缓存重建、输出跟随新权重，仍零编译
+        g.weights["w"] = w2
+        y2 = rt.execute(g, {"x": x})["y"]
+        assert _cos(y2, ref(w2)) > 0.9999
+        assert float(np.abs(y2 - ref(w2)).max()) < 1e-2
+        assert float(np.abs(y2 - y1).max()) > 1e-2
+        ent2 = [v for k, v in cache.items() if v[0]() is w2]
+        assert len(ent2) == 1 and ent2[0][1] is not wk1
+        # 原地改权重后清缓存：输出跟随修改
+        w2[:] *= 0.5
+        rt.clear_weight_cache()
+        y3 = rt.execute(g, {"x": x})["y"]
+        assert _cos(y3, ref(w2)) > 0.9999
+        assert float(np.abs(y3 - y2).max()) > 1e-2
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
