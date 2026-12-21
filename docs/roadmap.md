@@ -3763,3 +3763,11 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 - **真实 ComfyUI 回归**（1080×1920 steps=1，NPU+GPU，clip/vae=NPU）：`status=success completed=True`、wall 218.79 s，输出 `artifacts/_z429_comfy_plugin_1step.png` 1080×1920 / 2,032,406 B 非退化；CLIP-L / CLIP-G / VAE 零编译绑定 coverage 1.0、`compile_calls=0`；本次 CLIP-G 导出异常 75.1 s（基线 20.7 s）导致总 wall 偏高，非零编译路径回归。
 - **回归测试**：`tests/test_zero_runtime.py` manifest golden 290→**315**，断言 `softmax_scale_w4096` 与新增 tile64 fused kind；新增 `test_softmax_scale_w4096_kernel_zero_compile`、`test_vae_decoder_adaptive_tile_plan`；zero **41 passed / 26.97 s**（`artifacts/_pytest_zero_z429.log`）；全量 `pytest tests` **946 项收集，跑到 100% 无失败**（`artifacts/_pytest_full_z429.log`，945 passed / 1 skipped）。
 - **下一步**：① 大 tile 仍受 `linear_mtile_k512_n256` QK^T 16 块/1024 行与 host `_resize`/输出 copy 热点限制，可继续评估更大 N 线性 tile 与 host resize 优化；② encoder tile512 桶与自适应 encoder 分块；③ 旧 UNet 预编译共享池与 `build_frontend_cache.py` 处置待用户拍板。
+
+## Z4-30 零编译 VAE decoder host `_resize` 相位切片优化（2026-12-21）
+
+- **改动**：`npux/zero_runtime.py::_resize` 对 `nearest + asymmetric + floor` 的整数倍放大新增快速路径，按相位对预分配 f32 输出做 strided 切片写入 `out[offset::k] = x`，一次写完所有轴；非整数倍或其他坐标模式仍走原通用 `np.take`/线性路径（并去掉 f32 输入上的冗余 `astype(copy=True)`）。微基准（`artifacts/_z430_resize_bench.py`，三档 decoder 上采样形状）：相位切片比旧 `take+astype` 快约 **2.3–2.4×**（32→64 0.0079→0.0035 s、64→128 0.0155→0.0080 s、128→256 0.0343→0.0140 s）。
+- **实测**（全部 `compile_calls=0`、`vcl_loaded=false`、`npu_backend_loaded=false`）：cProfile decoder tile32 `_resize` cumulative **0.119→0.046 s**（−61%），总 profile **0.895→0.795 s**（`artifacts/_z430_dec_profile3.log`）；自适应探针 32×32 direct 稳态 **0.815/0.793 s**（Z4-29 0.901/0.927 s，约 1.11×），512×512 自动 4×tile64 稳态 **4.037/3.836 s**（Z4-29 4.235/4.553 s，约 1.05–1.17×）；数值 cos/maxabs 保持 0.999988196/0.007379 与 0.999763196/0.052802 不变。
+- **插件同步**：`comfy_plugin/ComfyUI-NPUX/npux_npu_vae.py` 的 `DEC_TILE_COST_S` 按新实测更新为 `{32:0.800, 64:3.840}`，tile 规划不变（512×512 单 tile64、512×768 2×tile64、1080×1920 仍选 tile32）；同步到 D 盘部署副本。
+- **回归**：`tests/test_zero_runtime.py` **41 passed / 27.62 s**（覆盖 nearest asymmetric 2× 快速路径对拍）。
+- **下一步**：① 整图 VAE 模式需先补齐整图原生 Conv/attention 桶或用其他优化让数值与耗时达标（当前通用整图 48² 32.16 s cos0.9676、80² 91.89 s cos0.9271，仅 512² 单 tile64 实际等价整图）；② encoder 自适应 tile512；③ 输出 copy 热点（46 次/run、约 0.117 s）与 kernel 本体耗时（约 0.58 s）仍需核心/内核层优化；④ UNet 旧预编译共享池与 `build_frontend_cache.py` 处置待用户拍板。

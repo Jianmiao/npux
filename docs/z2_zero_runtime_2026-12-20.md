@@ -357,3 +357,9 @@
 2. **SDXL UNet 整网级真实模型**：已从 VAE Decoder 推进到 UNet middle_block SpatialTransformer 全部 10 个 transformer_blocks 真实权重子图（538 ops、coverage 538/538、首次零编译 2.448s / 稳态 2.05~2.11s）；完整 2.6B 参数 UNet fp32 约 10 GB 超出当前可用物理内存（约 4.7 GB），后续按块/分片懒加载接入 ResNetBlock+Down/Up stage，并继续压缩逐元素/归约命令开销。
 3. **内核 key 命名**：逐元素内核 key 仍为 `*_f32_vec64`、部分 `*_vec1024`，实际输入形状已是 `(1,65536)`；运行期按 kind 查找不影响功能，后续可按需统一命名。
 4. **X 路径**：VCL 整图模板路径保持可用但不再扩建；后续新算子能力以 Z 路径为准。
+## Z4-30 零编译 VAE decoder host `_resize` 相位切片优化（2026-12-21）
+
+- `npux/zero_runtime.py::_resize`：`nearest + asymmetric + floor` 的整数倍放大按相位直接 strided 写入单个预分配 f32 输出（`out[offset::k] = x`）；非整数倍/其他坐标模式保留原通用路径。
+- 微基准（三档 decoder 上采样形状）相位切片较旧 `take+astype` 快约 2.3–2.4×（32→64 0.0079→0.0035 s、64→128 0.0155→0.0080 s、128→256 0.0343→0.0140 s，`artifacts/_z430_resize_bench.py`）。
+- decoder tile32：cProfile `_resize` cumulative 0.119→0.046 s（−61%），总 profile 0.895→0.795 s（`artifacts/_z430_dec_profile3.log`）；direct 稳态 0.901/0.927→0.815/0.793 s；512×512 4×tile64 稳态 4.235/4.553→4.037/3.836 s；cos/maxabs 不变（0.999988196/0.007379、0.999763196/0.052802），全部 `compile_calls=0`、`vcl_loaded=false`、`npu_backend_loaded=false`。
+- 插件 `DEC_TILE_COST_S={32:0.800,64:3.840}`，自适应 tile 规划不变；zero 测试 41 passed / 27.62 s。

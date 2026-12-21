@@ -44,11 +44,9 @@ OVERLAP_PIXEL = OVERLAP_LATENT * SCALE
 GN_EPS = 1e-6
 ATTN_CHUNK = 1024
 # Z4-29：自适应 decoder 分块候选。单 tile 实测耗时（A770 NPU，warm）：
-# 32 latent（256px）=0.90s，64 latent（512px）=3.89s（w4096 Softmax 专用内核后）。
-# 64×64 tile 按像素约慢 8%，但 512×512（latent 64²）可把 9 tile 压成 1 tile，
-# 512×768 从 12 tile 压成 2 tile；1080×1920（latent 135×240）仍是 32 更快，
-# 因此按「候选 tile 数 × 单 tile 实测耗时」选最小值，而不是固定大块。
-DEC_TILE_COST_S = {32: 0.900, 64: 3.890}
+# Z4-30：单 tile 实测耗时（A770 NPU，warm）：32 latent（256px）=0.80s，
+# 64 latent（512px）=3.84s（host _resize 相位切片优化后）。
+DEC_TILE_COST_S = {32: 0.800, 64: 3.840}
 
 
 def choose_decoder_tile(h: int, w: int) -> int:

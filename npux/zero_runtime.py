@@ -2233,6 +2233,36 @@ class ZeroCompileRuntime:
             raise UnsupportedOpError(f"Resize mode={mode} 暂不支持（仅 nearest/linear）")
         out_shape = tuple(max(1, int(round(float(x.shape[d]) * float(scales[d]))))
                           for d in range(x.ndim))
+        # Z4-30：nearest + asymmetric/floor 的整数倍放大（VAE decoder 三次 2× 上采样）
+        # 映射就是 i//k，可一次性用 broadcast view + 单次 C 拷贝 reshape 完成所有轴，
+        # 替代逐轴 np.take 与重复 astype(copy=True) 拷贝（cProfile: _resize 0.119s/tile）。
+        if mode == "nearest" and coord == "asymmetric" and nearest_mode == "floor":
+            fast_axes = {}
+            fast_ok = True
+            for d in range(x.ndim):
+                in_n, out_n = int(x.shape[d]), int(out_shape[d])
+                if out_n == in_n:
+                    continue
+                k = out_n // in_n
+                if k > 0 and out_n == in_n * k and float(scales[d]) == float(k):
+                    fast_axes[d] = k
+                else:
+                    fast_ok = False
+                    break
+            if fast_ok and fast_axes:
+                # 逐相位 strided 切片写入：2× 放大 4 次写回实测比 broadcast reshape
+                # 快约 12×、比 take+astype 快约 2.4×（artifacts/_z430_resize_bench.py）。
+                out = np.empty(out_shape, np.float32)
+                fast_items = sorted(fast_axes.items())
+                combos = [()]
+                for _, k in fast_items:
+                    combos = [c + (i,) for c in combos for i in range(k)]
+                for offsets in combos:
+                    sel = [slice(None)] * x.ndim
+                    for off, (d, k) in zip(offsets, fast_items):
+                        sel[d] = slice(int(off), None, int(k))
+                    out[tuple(sel)] = x
+                return out
         work = x
         for d in range(x.ndim):
             in_n, out_n = int(x.shape[d]), int(out_shape[d])
@@ -2242,7 +2272,9 @@ class ZeroCompileRuntime:
             if mode == "nearest":
                 src = _resize_coords(out_n, in_n, coord, nearest_mode, sc)
                 idx = np.clip(src, 0, in_n - 1).astype(np.int64)
-                work = np.take(work, idx, axis=d).astype(np.float32)
+                work = np.take(work, idx, axis=d)
+                if work.dtype != np.float32:
+                    work = work.astype(np.float32)
             else:
                 src = _resize_coords(out_n, in_n, coord, "round_prefer_floor", sc,
                                      linear=True)
