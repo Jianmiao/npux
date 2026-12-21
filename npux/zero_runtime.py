@@ -2764,6 +2764,9 @@ for (_kt5, _nt5, _c5) in (
 ):
     _LINEAR_TILE_COST_MS[(64, _kt5, _nt5)] = _c5
 
+# Z4-15：M=256 精确 K=N=640 tile（转置权重视图实测单次约 1.91ms）
+_LINEAR_TILE_COST_MS[(256, 640, 640)] = 1.91
+
 
 def _linear_kernel_cost_ms(m: int, k: int, n: int) -> float:
     c = _LINEAR_TILE_COST_MS.get((int(m), int(k), int(n)))

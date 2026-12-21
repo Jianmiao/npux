@@ -142,6 +142,7 @@ def test_manifest_kernel_library_metadata():
             "linear_mtile_m64_k1280_n256", "linear_mtile_m64_k1280_n512",
             "linear_mtile_m64_k2048_n512",
             "linear_mtile_m64_k1024_n256_relu", "linear_mtile_m256_k1024_n256",
+            "linear_mtile_m256_k640_n640", "linear_mtile_m256_k640_n640_relu",
             "linear_mtile_m2048_k256_n64", "linear_mtile_m2048_k256_n64_relu",
             "reduce_sum_mrow", "reduce_max_mrow", "reduce_min_mrow", "reduce_prod_mrow",
             "reduce_sum_mrow_m4096", "reduce_max_mrow_m4096",
@@ -150,7 +151,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 159
+    assert len(doc["kernels"]) == 161
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -1750,5 +1751,36 @@ def test_fused_scale_softmax_and_nd_linear_zero_compile():
         assert _cos(y, ref) > 0.9999
         assert float(np.abs(y - ref).max()) < 2e-3
         assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_exact_k640_n640_linear_tile_zero_compile():
+    """Z4-15：K=N=640 的 linear 命中精确 K=640/N=640 tile，不再补 64 行并拆 3 个 N tile。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261222)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        x = _f32(rng.standard_normal((4, 640)) * 0.1)
+        w = _f32(rng.standard_normal((640, 640)) * 0.1)
+        b = _f32(rng.standard_normal(640) * 0.1)
+        gb = GraphBuilder("gemm_k640_n640")
+        gb.add_input("x", (4, 640), "float32")
+        gb.add_input("w", (640, 640), "float32")
+        gb.add_input("b", (640,), "float32")
+        gb.set_shape("y", (4, 640), "float32")
+        gb.add_op("Gemm", ["x", "w", "b"], ["y"])
+        gb.add_output("y", (4, 640), "float32")
+        before = rt.stats()["per_kind"].get("linear_mtile_m256_k640_n640", 0)
+        y = rt.execute(gb.build(), {"x": x, "w": w, "b": b})["y"]
+        ref = x @ w + b
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 5e-3
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["kernel_calls"] == 1
+        assert st["per_kind"].get("linear_mtile_m256_k640_n640", 0) == before + 1
     finally:
         rt.close()
