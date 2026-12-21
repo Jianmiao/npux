@@ -7,8 +7,8 @@
     final layernorm），输出 intermediate/final hidden；
   * pooled output（EOS 位置）和 text_projection 在 CPU 上做（一行向量）。
 - CLIP 图是静态 shape：固定 seq=77、batch=1；多条 token/多段 prompt 循环逐条跑。
-  首次使用需要编译一次（CLIP-L 约 20s，bigG 约 2 分钟，视 CPU 而定），同进程内
-  全局复用；权重直接从原 transformer 原位搬到 CPU f16，不复制第二份。
+  首次使用走零编译运行时（固定算子内核库 + host 调度），不调用任何编译器、
+  不加载 VCL/NPU 编译后端；任意 checkpoint 同拓扑或新权重都直接免编译执行。
 """
 from __future__ import annotations
 
@@ -24,20 +24,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 LOGGER = logging.getLogger("NPUX.clip")
-
-
-def _ensure_frontend_cache_env():
-    """启用前端图 blob 落盘缓存：CLIP 一次编译约 5 分钟，重启后直接读缓存。"""
-    if os.environ.get("NPUX_FRONTEND_CACHE_DIR"):
-        return
-    try:
-        import npux_plugin_runtime as npr
-        root = (npr.get_state().get("config") or {}).get("project_root")
-        if root:
-            os.environ["NPUX_FRONTEND_CACHE_DIR"] = os.path.join(
-                root, "artifacts", "blobs", "frontend_cache")
-    except Exception:
-        pass
 
 
 def _log(msg: str):
@@ -233,26 +219,24 @@ class ClipNpuTransformerAdapter(nn.Module):
             _log(f"CLIP {tag}: 导出 NPU 图...")
             runner = TorchExportRunner.from_module(
                 graph, (example,), fallback_device="cpu", dtype="float16", compile_now=False,
-                external_weights=True,
+                zero_compile=True, bucketing=False,
             )
             segs = [(s.kind, len(s.node_names)) for s in runner.plan.segments]
             _log(f"CLIP {tag}: 导出 {time.perf_counter() - t0:.1f}s segs={segs} "
-                 f"fallback={len(runner.plan.fallback_nodes)}，加载裸权重模板...")
+                 f"fallback={len(runner.plan.fallback_nodes)}，绑定零编译内核库...")
             if runner.plan.fallback_nodes:
                 raise RuntimeError(f"NPU CLIP {tag} 有 {len(runner.plan.fallback_nodes)} 个算子无法下沉 NPU")
             t1 = time.perf_counter()
-            # 裸权重模板：blob 不含权重，PARAMETER/BUFFER 是图 Parameter，运行期绑 host 池。
-            # 换任意 checkpoint 同拓扑命中同一模板，只重建池不编译；只有首次见到新拓扑
-            # 才现编一次模板（NPUX_DISALLOW_RUNTIME_COMPILE=1 可禁用现编）。
-            allow_compile = os.environ.get("NPUX_DISALLOW_RUNTIME_COMPILE", "0") != "1"
-            runner.compile(allow_compile=allow_compile)
+            # Z 路线零编译：预编译通用算子内核库 + host 分块调度，不调用编译器、
+            # 不加载 VCL/NPU 编译后端；任意权重/新拓扑都首次直接执行。
+            runner.compile(allow_compile=False)
             if runner.degraded:
-                raise RuntimeError(f"NPU CLIP {tag} 编译失败: {runner.compile_errors}")
-            _log(f"CLIP {tag}: {'模板编译(新拓扑)' if runner.compile_cache_misses else '裸模板免编译加载'} "
-                 f"{time.perf_counter() - t1:.2f}s hits={runner.compile_cache_hits} "
-                 f"disk_hits={runner.compile_disk_hits} misses={runner.compile_cache_misses} "
-                 f"ext_bytes={runner.external_weight_bytes} "
-                 f"(blob={runner.summary().get('blob_bytes')})")
+                raise RuntimeError(f"NPU CLIP {tag} 零编译绑定失败: {runner.compile_errors}")
+            zr = runner.zero_diagnostics()
+            cov = zr.get("coverage")
+            _log(f"CLIP {tag}: 零编译绑定 {time.perf_counter() - t1:.2f}s "
+                 f"coverage={cov} kernels={zr.get('kernel_calls', 0)} "
+                 f"compile_calls={zr.get('compile_calls', 0)}")
             self._runners[key] = runner
             self._graphs[key] = graph
             return runner
@@ -376,7 +360,6 @@ def enable_npu_clip(clip, ckpt_path: str | None = None, mode: str = "NPU+GPU"):
         return clip
 
     strict = (mode == "NPU only")
-    _ensure_frontend_cache_env()
     for m in models:
         tr = m.transformer
         if isinstance(tr, ClipNpuTransformerAdapter):

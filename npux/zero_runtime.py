@@ -923,11 +923,11 @@ class ZeroCompileRuntime:
         # 任意宽度/任意 epsilon：整批行一起走分层多行归约 + 广播逐元素/仿射内核。
         # 相比逐行逐 64 宽 tile 组合，内核命令数从 O(rows*width/64) 降到个位数级。
         rsum = self._reduce_with_axes(rows, [1], 1, "sum")
-        mean = self._binary("div", rsum, np.float32(width))
+        mean = self._div_scalar_safe(rsum, width)
         centered = self._binary("sub", rows, mean)
         sq = self._binary("mul", centered, centered)
         vsum = self._reduce_with_axes(sq, [1], 1, "sum")
-        var = self._binary("div", vsum, np.float32(width))
+        var = self._div_scalar_safe(vsum, width)
         normed = self._norm_div(centered, var, eps)
         out = self._binary("mul", normed, scale_rows)
         out = self._binary("add", out, bias_rows)
@@ -1666,7 +1666,8 @@ class ZeroCompileRuntime:
 
     def clear_weight_cache(self) -> None:
         """清空按权重数组身份缓存的折叠/重排权重（权重被原地修改后调用）。"""
-        for attr in ("_fold_cache", "_conv_weight_cache", "_linear_weight_cache"):
+        for attr in ("_fold_cache", "_conv_weight_cache", "_linear_weight_cache",
+                     "_weight_f32_cache"):
             cache = getattr(self, attr, None)
             if cache:
                 cache.clear()
@@ -1907,6 +1908,24 @@ class ZeroCompileRuntime:
                 out[c] = vals[i]
         return out
 
+    def _div_scalar_safe(self, x: np.ndarray, denom: float) -> np.ndarray:
+        """按标量做除法，拆成不超过 1024 的因子链。
+
+        预编译逐元素内核内部按近似 f16 执行，65536 这类除数会超过 f16 上限
+        （65504）被当成 inf，结果整体变 0；拆成多步小除数后数学等价且不溢出。
+        """
+        d = float(denom)
+        if not np.isfinite(d) or d <= 0:
+            raise UnsupportedOpError(f"除法标量非法：{denom}")
+        out = _f32(x)
+        while d > 1024.0:
+            step = 1024.0
+            out = self._binary("div", out, np.float32(step))
+            d /= step
+        if d != 1.0:
+            out = self._binary("div", out, np.float32(d))
+        return out
+
     def _norm_div(self, centered: np.ndarray, var: np.ndarray, eps: float) -> np.ndarray:
         """centered / sqrt(var + eps)，规避 NPU 内核近似 f16 的溢出/下溢。
 
@@ -2040,13 +2059,12 @@ class ZeroCompileRuntime:
             if np.any(scale != 1.0):
                 work = self._binary("mul", work, (1.0 / scale).astype(np.float32))
                 eps = (eps / (scale.astype(np.float64) ** 2)).astype(np.float32)
-        mean = self._binary("div", self._reduce_with_axes(work, [2], 1, "sum"),
-                            np.float32(inner))
+        mean = self._div_scalar_safe(
+            self._reduce_with_axes(work, [2], 1, "sum"), inner)
         centered = self._binary("sub", work, mean)
-        var = self._binary("div",
-                           self._reduce_with_axes(self._binary("mul", centered, centered),
-                                                  [2], 1, "sum"),
-                           np.float32(inner))
+        sq = self._binary("mul", centered, centered)
+        var = self._div_scalar_safe(
+            self._reduce_with_axes(sq, [2], 1, "sum"), inner)
         y = self._norm_div(centered, var, eps).reshape(x.shape)
         if len(args) >= 3:
             scale = _channel_param(args[1], c, x.ndim)
@@ -2373,11 +2391,41 @@ class ZeroCompileRuntime:
         raise UnsupportedOpError(
             f"算子 {t!r} 不在预编译内核库覆盖范围（zero-compile runtime 不调用编译器）")
 
+    def _weight_f32_cached(self, w) -> np.ndarray:
+        """图常量权重按数组身份缓存 f32 副本（插件 f16 权重免每次 run 重拷）。"""
+        if not isinstance(w, np.ndarray):
+            return _f32(w)
+        if w.dtype == np.float32:
+            return _f32(w)
+        try:
+            ptr = int(w.ctypes.data)
+        except Exception:
+            return _f32(w)
+        key = (id(w), ptr, tuple(w.shape), tuple(w.strides), w.dtype.str)
+        cache = getattr(self, "_weight_f32_cache", None)
+        if cache is None:
+            self._weight_f32_cache = cache = {}
+        hit = cache.get(key)
+        if hit is not None and hit[0]() is w:
+            return hit[1]
+        arr = _f32(w)
+        try:
+            ref = weakref.ref(w)
+        except TypeError:
+            return arr
+        if len(cache) >= 4096:
+            for k in [k for k, v in cache.items() if v[0]() is None]:
+                cache.pop(k, None)
+            if len(cache) >= 4096:
+                cache.pop(next(iter(cache)))
+        cache[key] = (ref, arr)
+        return arr
+
     def execute(self, graph, feeds: dict, copy: bool = True) -> dict:
         """执行一个 npux.ir.Graph；所有权重/输入均按 f32 送入预编译内核。"""
         vals = {}
         for name, w in (getattr(graph, "weights", None) or {}).items():
-            vals[name] = _f32(w)
+            vals[name] = self._weight_f32_cached(w)
         for name, x in feeds.items():
             vals[name] = _f32(x)
         ops = list(graph.topo())

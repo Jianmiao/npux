@@ -167,7 +167,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 234
+    assert len(doc["kernels"]) == 246
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -178,7 +178,13 @@ def test_manifest_kernel_library_metadata():
             "groupnorm_silu_n1_c640_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c960_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c128_h32_w32_g32_e1em06",
-            "groupnorm_silu_n1_c256_h16_w16_g32_e1em06"} <= kinds
+            "groupnorm_silu_n1_c256_h16_w16_g32_e1em06",
+            "groupnorm_silu_n1_c512_h64_w64_g32_e1em06",
+            "groupnorm_silu_n1_c512_h128_w128_g32_e1em06",
+            "groupnorm_silu_n1_c256_h128_w128_g32_e1em06",
+            "groupnorm_silu_n1_c256_h256_w256_g32_e1em06",
+            "groupnorm_silu_n1_c128_h128_w128_g32_e1em06",
+            "groupnorm_silu_n1_c128_h256_w256_g32_e1em06"} <= kinds
     assert {"groupnorm_n1_c512_h8_w8_g32_e1em06", "groupnorm_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_n1_c512_h32_w32_g32_e1em06", "groupnorm_n1_c256_h32_w32_g32_e1em06",
             "groupnorm_n1_c256_h64_w64_g32_e1em06", "groupnorm_n1_c128_h64_w64_g32_e1em06",
@@ -186,7 +192,13 @@ def test_manifest_kernel_library_metadata():
             "groupnorm_n1_c320_h8_w8_g32_e1em06", "groupnorm_n1_c640_h16_w16_g32_e1em06",
             "groupnorm_n1_c960_h16_w16_g32_e1em06",
             "groupnorm_n1_c128_h32_w32_g32_e1em06",
-            "groupnorm_n1_c256_h16_w16_g32_e1em06"} <= kinds
+            "groupnorm_n1_c256_h16_w16_g32_e1em06",
+            "groupnorm_n1_c512_h64_w64_g32_e1em06",
+            "groupnorm_n1_c512_h128_w128_g32_e1em06",
+            "groupnorm_n1_c256_h128_w128_g32_e1em06",
+            "groupnorm_n1_c256_h256_w256_g32_e1em06",
+            "groupnorm_n1_c128_h128_w128_g32_e1em06",
+            "groupnorm_n1_c128_h256_w256_g32_e1em06"} <= kinds
     assert {"bmm_20_k64_n64", "bmm_20_k64_n128", "bmm_20_k128_n64",
             "bmm_10_k64_n256", "bmm_10_k256_n64", "bmm_10_k64_n128", "bmm_10_k128_n64"} <= kinds
     assert {"softmax_w256", "softmax_w77", "softmax_scale_w64"} <= kinds
@@ -2443,5 +2455,97 @@ def test_clip_g_linear_bmm_and_wide_mask_softmax_zero_compile():
         assert (st3["per_kind"].get("softmax_scale_mask_w77_r2560", 0)
                 == before3.get("softmax_scale_mask_w77_r2560", 0) + 1)
         assert st3["per_kind"].get("softmax_scale_mask_w77", 0) == before3.get("softmax_scale_mask_w77", 0)
+    finally:
+        rt.close()
+
+def test_norm_large_scalar_divisor_f16_safe_zero_compile():
+    """Z4-25：GroupNorm/LayerNorm 大标量除数（65536/131072）拆因子链，不被近似 f16 当 inf。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261234)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        for denom in (65536.0, 131072.0):
+            x = _f32(rng.standard_normal((2, 512)) * (denom / 1024.0))
+            y = rt._div_scalar_safe(x, denom)
+            ref = (x.astype(np.float64) / denom).astype(np.float32)
+            assert np.isfinite(y).all(), denom
+            assert _cos(y, ref) > 0.9999, denom
+            assert float(np.abs(y - ref).max()) < 5e-4, denom
+        # 端到端 GroupNorm：inner=128*128=16384 与 256*256=65536 宽度走非桶小通道分解链
+        for c, h, w_, g in ((8, 128, 128, 8), (4, 256, 256, 4)):
+            x = _f32(rng.standard_normal((1, c, h, w_)))
+            scale = _f32(rng.standard_normal(c) * 0.1 + 1.0)
+            bias = _f32(rng.standard_normal(c) * 0.1)
+            gb = GraphBuilder(f"gn_large_div_{c}_{h}")
+            gb.add_input("x", (1, c, h, w_), "float32")
+            gb.add_input("scale", (c,), "float32")
+            gb.add_input("bias", (c,), "float32")
+            gb.set_shape("y", (1, c, h, w_), "float32")
+            gb.add_op("GroupNormalization", ["x", "scale", "bias"], ["y"],
+                      num_groups=g, epsilon=1e-5)
+            gb.add_output("y", (1, c, h, w_), "float32")
+            y = rt.execute(gb.build(), {"x": x, "scale": scale, "bias": bias})["y"]
+            xr = x.reshape(1, g, -1)
+            mean = xr.mean(axis=2, keepdims=True)
+            var = ((xr - mean) ** 2).mean(axis=2, keepdims=True)
+            nr = ((xr - mean) / np.sqrt(var + 1e-5)).reshape(1, c, h, w_)
+            ref = nr * scale.reshape(1, c, 1, 1) + bias.reshape(1, c, 1, 1)
+            assert np.isfinite(y).all(), (c, h)
+            assert _cos(y, ref) > 0.9999, (c, h)
+            assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_graph_weight_f32_cache_f16_zero_compile():
+    """Z4-25：f16 图常量权重按数组身份缓存 f32 副本，换权重/清缓存后跟随更新且零编译。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261235)
+    x = _f32(rng.standard_normal((4, 96)) * 0.3)
+    wb1 = rng.standard_normal((96, 96)).astype(np.float16) * np.float16(0.1)
+    wb2 = rng.standard_normal((96, 96)).astype(np.float16) * np.float16(0.1)
+    b = _f32(rng.standard_normal(96) * 0.1)
+
+    gb = GraphBuilder("weight_f32_cache")
+    gb.add_input("x", (4, 96), "float32")
+    gb.add_weight("w", wb1.astype(np.float32))
+    gb.set_shape("y", (4, 96), "float32")
+    gb.add_op("Gemm", ["x", "w", "b"], ["y"])
+    gb.add_output("y", (4, 96), "float32")
+    g = gb.build()
+    g.weights.update({"w": wb1, "b": b})
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        y1 = rt.execute(g, {"x": x})["y"]
+        ref1 = x @ wb1.astype(np.float32) + b
+        assert _cos(y1, ref1) > 0.9999
+        assert float(np.abs(y1 - ref1).max()) < 2e-2
+        cache = rt._weight_f32_cache
+        assert len(cache) == 1
+        wc1 = next(iter(cache.values()))[1]
+        assert wc1.dtype == np.float32 and np.array_equal(wc1, wb1.astype(np.float32))
+        # 同一 f16 权重对象重复推理命中缓存，不再整权转换
+        y1b = rt.execute(g, {"x": x})["y"]
+        assert len(cache) == 1 and next(iter(cache.values()))[1] is wc1
+        assert np.allclose(y1, y1b, atol=1e-6)
+        # 换 f16 权重对象：新建缓存，输出跟随新权重
+        g.weights["w"] = wb2
+        y2 = rt.execute(g, {"x": x})["y"]
+        ref2 = x @ wb2.astype(np.float32) + b
+        assert _cos(y2, ref2) > 0.9999
+        assert float(np.abs(y2 - y1).max()) > 1e-2
+        assert any(v[1] is not wc1 for v in cache.values())
+        # 清缓存后重转，输出不变；原 f16 权重从未被改写
+        rt.clear_weight_cache()
+        assert len(cache) == 0
+        y3 = rt.execute(g, {"x": x})["y"]
+        assert _cos(y3, ref2) > 0.9999
+        assert wb1.dtype == np.float16 and wb2.dtype == np.float16
+        assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()

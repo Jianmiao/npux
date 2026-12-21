@@ -2,13 +2,14 @@
 
 思路：
 - 权重直接从 checkpoint 的 first_stage_model.* 读取为 CPU float16，包成可导出的
-  nn.Module，交给 NPU 的 TorchExportRunner 编译（整图全 NPU，无回退节点）。
+  nn.Module，交给零编译运行时（固定通用算子内核库 + host 调度；不调用编译器、
+  不加载 VCL/NPU 编译后端，首次运行即执行）。
 - 全分辨率 VAE 解码的 mid attention 在 1080x1920 下有 ~3.2 万 token，NPU 上
   编译/显存都不现实；因此统一走固定 tile（latent 32×32 / 像素 256×256）的
-  重叠分块 + 羽化融合，编译一次、所有分辨率复用。VAE 的 GroupNorm 本身跨空间，
+  重叠分块 + 羽化融合，所有分辨率复用同一 tile 图。VAE 的 GroupNorm 本身跨空间，
   分块解码是 ComfyUI 低显存 VAE 同款做法，差异主要在 tile 边界，重叠 25% 后
   肉眼基本不可见。
-- 首次使用会编译 NPU 图（单图约 20s 左右），之后同进程内复用。
+- 首次使用只导出静态图并绑定通用内核句柄（毫秒级），同进程内复用。
 """
 from __future__ import annotations
 
@@ -25,20 +26,6 @@ import torch.nn.functional as F
 from safetensors import safe_open
 
 LOGGER = logging.getLogger("NPUX.vae")
-
-
-def _ensure_frontend_cache_env():
-    """启用前端图 blob 落盘缓存：VAE 编译产物重启后直接读缓存。"""
-    if os.environ.get("NPUX_FRONTEND_CACHE_DIR"):
-        return
-    try:
-        import npux_plugin_runtime as npr
-        root = (npr.get_state().get("config") or {}).get("project_root")
-        if root:
-            os.environ["NPUX_FRONTEND_CACHE_DIR"] = os.path.join(
-                root, "artifacts", "blobs", "frontend_cache")
-    except Exception:
-        pass
 
 
 def _log(msg: str):
@@ -238,24 +225,21 @@ def _compile_graph(graph: nn.Module, example: torch.Tensor, tag: str):
     _log(f"VAE {tag}: 导出 NPU 图...")
     runner = TorchExportRunner.from_module(
         graph, (example,), fallback_device="cpu", dtype="float16", compile_now=False,
-        external_weights=True,
+        zero_compile=True, bucketing=False,
     )
     segs = [(s.kind, len(s.node_names)) for s in runner.plan.segments]
     fb = len(runner.plan.fallback_nodes)
-    _log(f"VAE {tag}: 导出 {time.perf_counter() - t0:.1f}s segs={segs} fallback={fb}，加载裸权重模板...")
+    _log(f"VAE {tag}: 导出 {time.perf_counter() - t0:.1f}s segs={segs} fallback={fb}，绑定零编译内核库...")
     t1 = time.perf_counter()
-    # 裸权重模板：blob 里不含权重（PARAMETER/BUFFER 是图 Parameter，运行期绑 host 池）。
-    # 换任意 checkpoint 同拓扑都命中同一模板，只重建池不编译；只有首次见到新拓扑
-    # 才会现编一次模板（NPUX_DISALLOW_RUNTIME_COMPILE=1 可禁用现编）。
-    allow_compile = os.environ.get("NPUX_DISALLOW_RUNTIME_COMPILE", "0") != "1"
-    runner.compile(allow_compile=allow_compile)
+    # Z 路线零编译：预编译通用算子内核库 + host 分块调度，不调用编译器、
+    # 不加载 VCL/NPU 编译后端；任意权重/新拓扑都首次直接执行。
+    runner.compile(allow_compile=False)
     if runner.degraded:
-        raise RuntimeError(f"NPU VAE {tag} 编译失败: {runner.compile_errors}")
-    _log(f"VAE {tag}: {'模板编译(新拓扑)' if runner.compile_cache_misses else '裸模板免编译加载'} "
-         f"{time.perf_counter() - t1:.2f}s hits={runner.compile_cache_hits} "
-         f"disk_hits={runner.compile_disk_hits} misses={runner.compile_cache_misses} "
-         f"ext_bytes={runner.external_weight_bytes} "
-         f"(blob={runner.summary().get('blob_bytes')})")
+        raise RuntimeError(f"NPU VAE {tag} 零编译绑定失败: {runner.compile_errors}")
+    zr = runner.zero_diagnostics()
+    _log(f"VAE {tag}: 零编译绑定 {time.perf_counter() - t1:.2f}s "
+         f"coverage={zr.get('coverage')} kernels={zr.get('kernel_calls', 0)} "
+         f"compile_calls={zr.get('compile_calls', 0)}")
     return runner, graph
 
 
@@ -474,7 +458,6 @@ def enable_npu_vae(vae, ckpt_path: str, mode: str = "NPU+GPU"):
         raise RuntimeError("NPUX VAE 需要 checkpoint 路径")
 
     runtime = _get_runtime(ckpt_path)
-    _ensure_frontend_cache_env()
     strict = (mode == "NPU only")
     clone = copy.copy(vae)
     clone._npux_device_mode = mode
