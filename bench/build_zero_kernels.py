@@ -420,6 +420,11 @@ KERNELS = {
                                {"x": [12, 96, 64], "w": [12, 64, 80]}, {"y": [12, 96, 80]}),
     "bmm_f32_12x96_k80_n64": ("bmm_12x96_k80_n64", _bmm_tile(12, 96, 80, 64),
                                {"x": [12, 96, 80], "w": [12, 80, 64]}, {"y": [12, 96, 64]}),
+    # Z4-24：SDXL CLIP-G（OpenCLIP bigG/14）20 头 × seq77 精确 batched MatMul
+    "bmm_f32_20x96_k64_n80": ("bmm_20x96_k64_n80", _bmm_tile(20, 96, 64, 80),
+                               {"x": [20, 96, 64], "w": [20, 64, 80]}, {"y": [20, 96, 80]}),
+    "bmm_f32_20x96_k80_n64": ("bmm_20x96_k80_n64", _bmm_tile(20, 96, 80, 64),
+                               {"x": [20, 96, 80], "w": [20, 80, 64]}, {"y": [20, 96, 64]}),
     "quick_gelu_f32_vec65536": ("quick_gelu", _quick_gelu_kernel,
                                  {"x": [1, EVEC], "s": [1, EVEC]}, {"y": [1, EVEC]}),
     # Z4-13：多行融合 Softmax（256 列自注意力，77 列 cross-attn 用 80 列 padding）
@@ -435,6 +440,11 @@ KERNELS = {
     # Z4-23：CLIP-L 因果注意力 (scores * scale + causal_mask) -> Softmax 单内核
     "softmax_scale_mask_rows_f32_w77": ("softmax_scale_mask_w77", _softmax_rows_scale_mask(256, 80),
                                         {"x": [256, 80], "s": [1], "m": [256, 80]}, {"y": [256, 80]}),
+    # Z4-24：CLIP-G 20 头 × 77 行 = 1540 行因果 Softmax 整批单次内核（CLIP-L 也可共用）
+    "softmax_scale_mask_rows2560_f32_w77": ("softmax_scale_mask_w77_r2560",
+                                            _softmax_rows_scale_mask(2560, 80),
+                                            {"x": [2560, 80], "s": [1], "m": [2560, 80]},
+                                            {"y": [2560, 80]}),
     # Z4-16：SDXL 10 头×256 行（2560 行）整批单次 Softmax 融合内核，省去 10 次 head 循环调用
     "softmax_scale_rows2560_f32_w256": ("softmax_scale_w256_r2560", _softmax_rows_scale(2560, 256),
                                         {"x": [2560, 256], "s": [1]}, {"y": [2560, 256]}),
@@ -582,6 +592,10 @@ _EXTRA_LINEAR_TILES = [
     # Z4-22：真实 SDXL CLIP-L Text Encoder 精确 token 档（seq=77 用 M=128 内核，
     # 微基准 M=128 比 M=77/80/96 更快；hidden=768，MLP 768→3072→768 单次大 N/K tile）
     (128, 768, 768), (128, 768, 3072), (128, 3072, 768),
+    # Z4-24：真实 SDXL CLIP-G（OpenCLIP bigG/14，hidden=1280，MLP 5120）精确 M=128 档
+    (128, 1280, 1280), (128, 1280, 3840), (128, 1280, 5120), (128, 5120, 1280),
+    # Z4-24：CLIP-G seq=77 的 out_proj 与 c_proj 用 M=80 更贴合 77 行，实测较 M=128 快
+    (80, 1280, 1280), (80, 5120, 1280),
 ]
 for _m, _kt, _nt in _EXTRA_LINEAR_TILES:
     _base_kind = (f"linear_mtile_k{_kt}_n{_nt}" if _m == M_TILE

@@ -1,0 +1,109 @@
+{
+  "stage": "Z4-24",
+  "title": "真实 SDXL 第二文本编码器 CLIP-G（OpenCLIP bigG/14）首次零编译实机验收",
+  "model": "Checkpoint conditioner.embedders.1.model (OpenCLIP ViT-bigG/14 text tower, 32 layers, hidden 1280, heads 20, seq 77, quick_gelu, pooled text_projection)",
+  "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
+  "input_ids_shape": [
+    1,
+    77
+  ],
+  "causal_mask_shape": [
+    1,
+    1,
+    77,
+    77
+  ],
+  "hidden_shape": [
+    1,
+    77,
+    1280
+  ],
+  "pooled_shape": [
+    1,
+    1280
+  ],
+  "weight_tensors": 390,
+  "input_seed": 20261224,
+  "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+  "time": "2026-12-21 16:02:55",
+  "weight_load_s": 0.8208,
+  "vcl_loaded": false,
+  "compiler_backend_loaded": false,
+  "compile_calls": 0,
+  "export_build_s": 8.895,
+  "torch_cpu_ms": 387.283,
+  "first_run_s": 3.3675,
+  "second_run_s": 1.3228,
+  "third_run_s": 1.2725,
+  "hidden_repeat_maxabs": 0.0,
+  "hidden_repeat3_maxabs": 0.0,
+  "pooled_repeat_maxabs": 0.0,
+  "pooled_repeat3_maxabs": 0.0,
+  "hidden_cos": 0.9999994261340456,
+  "hidden_maxabs": 0.028547286987304688,
+  "pooled_cos": 0.999998618556674,
+  "pooled_maxabs": 0.0022871270775794983,
+  "cos": 0.9999994261340456,
+  "maxabs": 0.028547286987304688,
+  "coverage_ops": 908,
+  "zero_runtime": {
+    "zero_compile": true,
+    "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+    "compile_calls": 0,
+    "graphs_loaded": 10,
+    "kernel_calls": 1548,
+    "per_kind": {
+      "add": 6,
+      "layernorm_w1280": 195,
+      "linear_mtile_m128_k1280_n3840": 96,
+      "bmm_20x96_k64_n80": 96,
+      "softmax_scale_mask_w77_r2560": 96,
+      "bmm_20x96_k80_n64": 96,
+      "linear_mtile_m80_k1280_n1280": 99,
+      "linear_mtile_m128_k1280_n5120": 96,
+      "quick_gelu": 672,
+      "linear_mtile_m80_k5120_n1280": 96
+    },
+    "load_seconds": 0.10843560000648722,
+    "covered_segments": 1,
+    "zero_segments": 1,
+    "fallback_segments": [],
+    "fallback_reasons": {},
+    "total_ops": 908,
+    "supported_count": 908,
+    "coverage": 1.0,
+    "segments": {
+      "0": {
+        "total_ops": 908,
+        "supported_count": 908,
+        "unsupported_count": 0,
+        "coverage": 1.0,
+        "all_supported": true,
+        "supported_ops": [
+          "Add",
+          "ArgMax",
+          "Cast",
+          "Expand",
+          "Gather",
+          "GatherElements",
+          "Gemm",
+          "LayerNormalization",
+          "MatMul",
+          "Mul",
+          "Reshape",
+          "Sigmoid",
+          "Slice",
+          "Softmax",
+          "Squeeze",
+          "Transpose",
+          "Unsqueeze"
+        ],
+        "unsupported_ops": [],
+        "unsupported_op_counts": {}
+      }
+    },
+    "vcl_loaded": false
+  },
+  "trace": null,
+  "degraded": false
+}

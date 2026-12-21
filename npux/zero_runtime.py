@@ -448,9 +448,9 @@ class ZeroCompileRuntime:
         best = None
         k_eff = max(k, 1)
         for (kind, km, kk, kn, cost, rk) in getattr(self, "_linear_opts", ()):
-            # Z4-22 的 M=128 tile 只在 M<=128 且 K/N 精确吻合时启用，
+            # Z4-22/24 的 M=128 与 M=80 tile 只在 M 不超档且 K/N 精确吻合时启用，
             # 避免与 VAE/UNet 既有精确档位在分块成本接近时误选。
-            if km == 128 and (m_rows > 128 or k != kk or n != kn):
+            if km in (80, 128) and (m_rows > km or k != kk or n != kn):
                 continue
             tiles = ((m_rows + km - 1) // km) * ((k_eff + kk - 1) // kk) * ((n + kn - 1) // kn)
             est = tiles * cost
@@ -726,6 +726,15 @@ class ZeroCompileRuntime:
             if mask is not None and self._by_kind.get(f"softmax_scale_mask_w{width}") is not None:
                 # Z4-23：x*scale + mask + Softmax 三合一（CLIP-L 因果注意力）。
                 mask_kind = f"softmax_scale_mask_w{width}"
+                # Z4-24：行数超过宽行内核一半时优先用 2560 行整批 mask Softmax
+                # （CLIP-G 1540 行由 7 次/层降为 1 次；CLIP-L 924 行仍走 256 行档 4 次）。
+                wide_mask_kind = f"{mask_kind}_r2560"
+                wide_mask_rec = self._by_kind.get(wide_mask_kind)
+                if wide_mask_rec is not None:
+                    wshape = wide_mask_rec[1].get("inputs", {}).get("x") or []
+                    wide_rows = int(wshape[0]) if len(wshape) == 2 else 0
+                    if wide_rows > 0 and rows.shape[0] > wide_rows // 2:
+                        mask_kind = wide_mask_kind
                 rec = self._by_kind[mask_kind][1]
                 shape_in = rec.get("inputs", {}).get("x") or []
                 tile_rows = int(shape_in[0]) if len(shape_in) == 2 else 0
@@ -3079,6 +3088,15 @@ for (_m8, _k8, _n8, _c8) in (
     (128, 768, 768, 1.47), (128, 768, 3072, 3.96), (128, 3072, 768, 3.90),
 ):
     _LINEAR_TILE_COST_MS[(_m8, _k8, _n8)] = _c8
+
+
+# Z4-24：真实 SDXL CLIP-G（OpenCLIP bigG/14，hidden=1280）精确 M=128 档（微基准中位 ms）
+for (_m9, _k9, _n9, _c9) in (
+    (128, 1280, 1280, 3.86), (128, 1280, 3840, 8.20),
+    (128, 1280, 5120, 9.75), (128, 5120, 1280, 9.14),
+    (80, 1280, 1280, 2.12), (80, 5120, 1280, 8.31),
+):
+    _LINEAR_TILE_COST_MS[(_m9, _k9, _n9)] = _c9
 
 
 def _linear_kernel_cost_ms(m: int, k: int, n: int) -> float:

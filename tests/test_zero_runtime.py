@@ -167,7 +167,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 219
+    assert len(doc["kernels"]) == 234
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -198,6 +198,11 @@ def test_manifest_kernel_library_metadata():
             "linear_mtile_m128_k3072_n768",
             "bmm_12x96_k64_n80", "bmm_12x96_k80_n64",
             "quick_gelu", "softmax_scale_mask_w77"} <= kinds
+    assert {"linear_mtile_m128_k1280_n1280", "linear_mtile_m128_k1280_n3840",
+            "linear_mtile_m128_k1280_n5120", "linear_mtile_m128_k5120_n1280",
+            "linear_mtile_m80_k1280_n1280", "linear_mtile_m80_k5120_n1280",
+            "bmm_20x96_k64_n80", "bmm_20x96_k80_n64",
+            "softmax_scale_mask_w77_r2560"} <= kinds
     assert {f"layernorm_w{w}" for w in (32, 64, 128, 256, 512, 640, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)} <= kinds
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
@@ -2339,5 +2344,104 @@ def test_softmax_scale_mask_fusion_zero_compile():
         assert st["compile_calls"] == 0
         assert st["per_kind"].get("softmax_scale_mask_w77", 0) == before.get("softmax_scale_mask_w77", 0) + 4
         assert st["per_kind"].get("softmax_scale_w77", 0) == before.get("softmax_scale_w77", 0)
+    finally:
+        rt.close()
+
+
+def test_clip_g_linear_bmm_and_wide_mask_softmax_zero_compile():
+    """Z4-24：CLIP-G（hidden=1280、20 头）精确线性/bmm tile 与 2560 行宽 mask Softmax。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261233)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        for k, n, expected in (
+                (1280, 1280, "linear_mtile_m80_k1280_n1280"),
+                (1280, 3840, "linear_mtile_m128_k1280_n3840"),
+                (1280, 5120, "linear_mtile_m128_k1280_n5120"),
+                (5120, 1280, "linear_mtile_m80_k5120_n1280")):
+            x = _f32(rng.standard_normal((77, k)) * 0.03)
+            w = _f32(rng.standard_normal((k, n)) * 0.03)
+            b = _f32(rng.standard_normal(n) * 0.03)
+            gb = GraphBuilder(f"clip_g_linear_{k}_{n}")
+            gb.add_input("x", (77, k), "float32")
+            gb.add_input("w", (k, n), "float32")
+            gb.add_input("b", (n,), "float32")
+            gb.set_shape("y", (77, n), "float32")
+            gb.add_op("Gemm", ["x", "w", "b"], ["y"])
+            gb.add_output("y", (77, n), "float32")
+            before = rt.stats()["per_kind"].get(expected, 0)
+            y = rt.execute(gb.build(), {"x": x, "w": w, "b": b})["y"]
+            ref = x @ w + b
+            assert _cos(y, ref) > 0.9999, (k, n)
+            assert float(np.abs(y - ref).max()) < 2e-2, (k, n)
+            st = rt.stats()
+            assert st["compile_calls"] == 0
+            assert st["per_kind"].get(expected, 0) == before + 1, (k, n, expected)
+
+        # 20 头 × 77 序列注意力 bmm
+        q = _f32(rng.standard_normal((20, 77, 64)) * 0.1)
+        kt = _f32(rng.standard_normal((20, 64, 77)) * 0.1)
+        gb = GraphBuilder("clip_g_bmm_qk")
+        gb.add_input("q", (20, 77, 64), "float32")
+        gb.add_input("kt", (20, 64, 77), "float32")
+        gb.set_shape("y", (20, 77, 77), "float32")
+        gb.add_op("MatMul", ["q", "kt"], ["y"])
+        gb.add_output("y", (20, 77, 77), "float32")
+        before = rt.stats()["per_kind"].get("bmm_20x96_k64_n80", 0)
+        y = rt.execute(gb.build(), {"q": q, "kt": kt})["y"]
+        ref = np.matmul(q, kt)
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 2e-2
+        assert rt.stats()["per_kind"].get("bmm_20x96_k64_n80", 0) == before + 1
+
+        a = _f32(rng.standard_normal((20, 77, 77)) * 0.1)
+        v = _f32(rng.standard_normal((20, 77, 64)) * 0.1)
+        gb2 = GraphBuilder("clip_g_bmm_av")
+        gb2.add_input("a", (20, 77, 77), "float32")
+        gb2.add_input("v", (20, 77, 64), "float32")
+        gb2.set_shape("y", (20, 77, 64), "float32")
+        gb2.add_op("MatMul", ["a", "v"], ["y"])
+        gb2.add_output("y", (20, 77, 64), "float32")
+        before2 = rt.stats()["per_kind"].get("bmm_20x96_k80_n64", 0)
+        y2 = rt.execute(gb2.build(), {"a": a, "v": v})["y"]
+        ref2 = np.matmul(a, v)
+        assert _cos(y2, ref2) > 0.9999
+        assert float(np.abs(y2 - ref2).max()) < 2e-2
+        assert rt.stats()["per_kind"].get("bmm_20x96_k80_n64", 0) == before2 + 1
+
+        # 20 头 × 77 = 1540 行：单次命中 2560 行宽 mask Softmax 内核
+        q4 = _f32(rng.standard_normal((1, 20, 77, 64)) * 0.4)
+        k4 = _f32(rng.standard_normal((1, 20, 64, 77)) * 0.4)
+        sc = _f32(np.array([0.125], np.float32))
+        mask = _f32(np.triu(np.full((1, 1, 77, 77), -1e9, np.float32), k=1))
+        gb3 = GraphBuilder("clip_g_softmax_wide")
+        gb3.add_input("q", (1, 20, 77, 64), "float32")
+        gb3.add_input("kt", (1, 20, 64, 77), "float32")
+        gb3.add_input("sc", (1,), "float32")
+        gb3.add_input("mask", (1, 1, 77, 77), "float32")
+        gb3.set_shape("scores", (1, 20, 77, 77), "float32")
+        gb3.add_op("MatMul", ["q", "kt"], ["scores"])
+        gb3.set_shape("m", (1, 20, 77, 77), "float32")
+        gb3.add_op("Mul", ["scores", "sc"], ["m"])
+        gb3.set_shape("aa", (1, 20, 77, 77), "float32")
+        gb3.add_op("Add", ["m", "mask"], ["aa"])
+        gb3.set_shape("y", (1, 20, 77, 77), "float32")
+        gb3.add_op("Softmax", ["aa"], ["y"], axis=-1)
+        gb3.add_output("y", (1, 20, 77, 77), "float32")
+        before3 = rt.stats()["per_kind"].copy()
+        y3 = rt.execute(gb3.build(), {"q": q4, "kt": k4, "sc": sc, "mask": mask})["y"]
+        z = np.matmul(q4, k4).astype(np.float32) * 0.125 + mask
+        z = z - z.max(axis=-1, keepdims=True)
+        e = np.exp(z)
+        ref3 = (e / e.sum(axis=-1, keepdims=True)).astype(np.float32)
+        assert _cos(y3, ref3) > 0.9999
+        assert float(np.abs(y3 - ref3).max()) < 2e-3
+        st3 = rt.stats()
+        assert st3["compile_calls"] == 0
+        assert (st3["per_kind"].get("softmax_scale_mask_w77_r2560", 0)
+                == before3.get("softmax_scale_mask_w77_r2560", 0) + 1)
+        assert st3["per_kind"].get("softmax_scale_mask_w77", 0) == before3.get("softmax_scale_mask_w77", 0)
     finally:
         rt.close()
