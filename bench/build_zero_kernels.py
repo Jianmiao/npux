@@ -81,90 +81,104 @@ def _linear_mtile_kn(kt, nt):
     return _linear_tile(M_TILE, kt, nt, relu=False)
 
 
-def _gelu_tanh_kernel(gb):
+def _gelu_tanh_kernel(gb, evec=EVEC):
     """融合 GELU tanh 近似：y = 0.5*x*(1+tanh(sqrt(2/pi)*(x+0.044715*x^3)))。"""
     gb.add_weight("c_three", np.array([3.0], np.float32)); c_three = "c_three"
     gb.add_weight("c_c3", np.array([0.044715], np.float32)); c_c3 = "c_c3"
     gb.add_weight("c_sqrt_2_over_pi", np.array([0.7978845608028654], np.float32)); c_sqrt_2_over_pi = "c_sqrt_2_over_pi"
     gb.add_weight("c_one", np.array([1.0], np.float32)); c_one = "c_one"
     gb.add_weight("c_half", np.array([0.5], np.float32)); c_half = "c_half"
-    gb.set_shape("x3", (1, EVEC), "float32")
+    gb.set_shape("x3", (1, evec), "float32")
     gb.add_op("Pow", ["x", c_three], ["x3"])
-    gb.set_shape("t1", (1, EVEC), "float32")
+    gb.set_shape("t1", (1, evec), "float32")
     gb.add_op("Mul", ["x3", c_c3], ["t1"])
-    gb.set_shape("t2", (1, EVEC), "float32")
+    gb.set_shape("t2", (1, evec), "float32")
     gb.add_op("Add", ["x", "t1"], ["t2"])
-    gb.set_shape("t3", (1, EVEC), "float32")
+    gb.set_shape("t3", (1, evec), "float32")
     gb.add_op("Mul", ["t2", c_sqrt_2_over_pi], ["t3"])
-    gb.set_shape("t4", (1, EVEC), "float32")
+    gb.set_shape("t4", (1, evec), "float32")
     gb.add_op("Tanh", ["t3"], ["t4"])
-    gb.set_shape("t5", (1, EVEC), "float32")
+    gb.set_shape("t5", (1, evec), "float32")
     gb.add_op("Add", ["t4", c_one], ["t5"])
-    gb.set_shape("t6", (1, EVEC), "float32")
+    gb.set_shape("t6", (1, evec), "float32")
     gb.add_op("Mul", ["x", "t5"], ["t6"])
-    gb.set_shape("y", (1, EVEC), "float32")
+    gb.set_shape("y", (1, evec), "float32")
     gb.add_op("Mul", ["t6", c_half], ["y"])
-    gb.add_output("y", (1, EVEC), "float32")
+    gb.add_output("y", (1, evec), "float32")
 
 
-def _geglu_tanh_kernel(gb):
+def _geglu_tanh_kernel(gb, evec=EVEC):
     """融合 GEGLU tanh：y = val * gelu_tanh(gate)。"""
     gb.add_weight("c_three", np.array([3.0], np.float32)); c_three = "c_three"
     gb.add_weight("c_c3", np.array([0.044715], np.float32)); c_c3 = "c_c3"
     gb.add_weight("c_sqrt_2_over_pi", np.array([0.7978845608028654], np.float32)); c_sqrt_2_over_pi = "c_sqrt_2_over_pi"
     gb.add_weight("c_one", np.array([1.0], np.float32)); c_one = "c_one"
     gb.add_weight("c_half", np.array([0.5], np.float32)); c_half = "c_half"
-    gb.set_shape("x3", (1, EVEC), "float32")
+    gb.set_shape("x3", (1, evec), "float32")
     gb.add_op("Pow", ["gate", c_three], ["x3"])
-    gb.set_shape("t1", (1, EVEC), "float32")
+    gb.set_shape("t1", (1, evec), "float32")
     gb.add_op("Mul", ["x3", c_c3], ["t1"])
-    gb.set_shape("t2", (1, EVEC), "float32")
+    gb.set_shape("t2", (1, evec), "float32")
     gb.add_op("Add", ["gate", "t1"], ["t2"])
-    gb.set_shape("t3", (1, EVEC), "float32")
+    gb.set_shape("t3", (1, evec), "float32")
     gb.add_op("Mul", ["t2", c_sqrt_2_over_pi], ["t3"])
-    gb.set_shape("t4", (1, EVEC), "float32")
+    gb.set_shape("t4", (1, evec), "float32")
     gb.add_op("Tanh", ["t3"], ["t4"])
-    gb.set_shape("t5", (1, EVEC), "float32")
+    gb.set_shape("t5", (1, evec), "float32")
     gb.add_op("Add", ["t4", c_one], ["t5"])
-    gb.set_shape("t6", (1, EVEC), "float32")
+    gb.set_shape("t6", (1, evec), "float32")
     gb.add_op("Mul", ["gate", "t5"], ["t6"])
-    gb.set_shape("t7", (1, EVEC), "float32")
+    gb.set_shape("t7", (1, evec), "float32")
     gb.add_op("Mul", ["t6", c_half], ["t7"])
-    gb.set_shape("y", (1, EVEC), "float32")
+    gb.set_shape("y", (1, evec), "float32")
     gb.add_op("Mul", ["val", "t7"], ["y"])
-    gb.add_output("y", (1, EVEC), "float32")
+    gb.add_output("y", (1, evec), "float32")
 
 
-def _affine_relu(gb):
+def _affine_relu(gb, evec=EVEC):
     # EVEC=1024 宽融合仿射 + ReLU：y = relu(x * scale + bias)，用于 BN+ReLU 融合。
-    gb.add_input("x", (1, EVEC), "float32")
-    gb.add_input("scale", (1, EVEC), "float32")
-    gb.add_input("bias", (1, EVEC), "float32")
-    gb.set_shape("h", (1, EVEC), "float32")
+    gb.add_input("x", (1, evec), "float32")
+    gb.add_input("scale", (1, evec), "float32")
+    gb.add_input("bias", (1, evec), "float32")
+    gb.set_shape("h", (1, evec), "float32")
     gb.add_op("Mul", ["x", "scale"], ["h"])
-    gb.set_shape("a", (1, EVEC), "float32")
+    gb.set_shape("a", (1, evec), "float32")
     gb.add_op("Add", ["h", "bias"], ["a"])
-    gb.set_shape("y", (1, EVEC), "float32")
+    gb.set_shape("y", (1, evec), "float32")
     gb.add_op("Relu", ["a"], ["y"])
-    gb.add_output("y", (1, EVEC), "float32")
+    gb.add_output("y", (1, evec), "float32")
 
 
-def _binary(op):
+def _affine_silu(gb, evec=EVEC):
+    # y = silu(x * scale + bias)，把 GroupNorm 的逐通道仿射与后续 SiLU 合成一趟。
+    gb.add_input("x", (1, evec), "float32")
+    gb.add_input("scale", (1, evec), "float32")
+    gb.add_input("bias", (1, evec), "float32")
+    gb.set_shape("h", (1, evec), "float32")
+    gb.add_op("Mul", ["x", "scale"], ["h"])
+    gb.set_shape("a", (1, evec), "float32")
+    gb.add_op("Add", ["h", "bias"], ["a"])
+    gb.set_shape("y", (1, evec), "float32")
+    gb.add_op("Silu", ["a"], ["y"])
+    gb.add_output("y", (1, evec), "float32")
+
+
+def _binary(op, evec=EVEC):
     def build(gb):
-        gb.add_input("a", (1, EVEC), "float32")
-        gb.add_input("b", (1, EVEC), "float32")
-        gb.set_shape("y", (1, EVEC), "float32")
+        gb.add_input("a", (1, evec), "float32")
+        gb.add_input("b", (1, evec), "float32")
+        gb.set_shape("y", (1, evec), "float32")
         gb.add_op(op, ["a", "b"], ["y"])
-        gb.add_output("y", (1, EVEC), "float32")
+        gb.add_output("y", (1, evec), "float32")
     return build
 
 
-def _unary(op, **attrs):
+def _unary(op, evec=EVEC, **attrs):
     def build(gb):
-        gb.add_input("x", (1, EVEC), "float32")
-        gb.set_shape("y", (1, EVEC), "float32")
+        gb.add_input("x", (1, evec), "float32")
+        gb.set_shape("y", (1, evec), "float32")
         gb.add_op(op, ["x"], ["y"], **attrs)
-        gb.add_output("y", (1, EVEC), "float32")
+        gb.add_output("y", (1, evec), "float32")
     return build
 
 
@@ -175,17 +189,17 @@ def _softmax(gb):
     gb.add_output("y", (1, VEC), "float32")
 
 
-def _quick_gelu_kernel(gb):
+def _quick_gelu_kernel(gb, evec=EVEC):
     """Z4-22：融合 QuickGELU：y = x * sigmoid(s * x)（s 为运行期同形缩放端口）。"""
-    gb.add_input("x", (1, EVEC), "float32")
-    gb.add_input("s", (1, EVEC), "float32")
-    gb.set_shape("t", (1, EVEC), "float32")
+    gb.add_input("x", (1, evec), "float32")
+    gb.add_input("s", (1, evec), "float32")
+    gb.set_shape("t", (1, evec), "float32")
     gb.add_op("Mul", ["x", "s"], ["t"])
-    gb.set_shape("g", (1, EVEC), "float32")
+    gb.set_shape("g", (1, evec), "float32")
     gb.add_op("Sigmoid", ["t"], ["g"])
-    gb.set_shape("y", (1, EVEC), "float32")
+    gb.set_shape("y", (1, evec), "float32")
     gb.add_op("Mul", ["x", "g"], ["y"])
-    gb.add_output("y", (1, EVEC), "float32")
+    gb.add_output("y", (1, evec), "float32")
 
 
 def _softmax_rows_scale_mask(rows, width):
@@ -279,6 +293,18 @@ GROUPNORM_SHAPES = (
     (1, 128, 32, 32, 32, 1e-6),
     (1, 256, 16, 16, 32, 1e-6),
     (1, 1280, 8, 8, 32, 1e-6),
+    # Z4-33：VAE decoder tile96（768px）与 tile128（1024px）各阶段 GroupNorm 形状
+    (1, 512, 96, 96, 32, 1e-6),
+    (1, 512, 192, 192, 32, 1e-6),
+    (1, 512, 384, 384, 32, 1e-6),
+    (1, 256, 384, 384, 32, 1e-6),
+    (1, 256, 768, 768, 32, 1e-6),
+    (1, 128, 768, 768, 32, 1e-6),
+    (1, 512, 256, 256, 32, 1e-6),
+    (1, 512, 512, 512, 32, 1e-6),
+    (1, 256, 512, 512, 32, 1e-6),
+    (1, 256, 1024, 1024, 32, 1e-6),
+    (1, 128, 1024, 1024, 32, 1e-6),
     # Z4-11：SDXL UNet Down/Up stage 的 320 通道 16×16 与 latent8 首段 8×8
     (1, 320, 16, 16, 32, 1e-6),
     (1, 320, 8, 8, 32, 1e-6),
@@ -340,14 +366,14 @@ def _linear_mtile_kn_relu(kt, nt):
     return _linear_tile(M_TILE, kt, nt, relu=True)
 
 
-def _add_relu(gb):
-    gb.add_input("a", (1, EVEC), "float32")
-    gb.add_input("b", (1, EVEC), "float32")
-    gb.set_shape("h", (1, EVEC), "float32")
+def _add_relu(gb, evec=EVEC):
+    gb.add_input("a", (1, evec), "float32")
+    gb.add_input("b", (1, evec), "float32")
+    gb.set_shape("h", (1, evec), "float32")
     gb.add_op("Add", ["a", "b"], ["h"])
-    gb.set_shape("y", (1, EVEC), "float32")
+    gb.set_shape("y", (1, evec), "float32")
     gb.add_op("Relu", ["h"], ["y"])
-    gb.add_output("y", (1, EVEC), "float32")
+    gb.add_output("y", (1, evec), "float32")
 
 
 def _reduce_mrow(op, m=M_TILE):
@@ -373,16 +399,16 @@ def _affine(gb):
     gb.add_output("y", (1, VEC), "float32")
 
 
-def _affine_wide(gb):
+def _affine_wide(gb, evec=EVEC):
     # EVEC=1024 宽融合仿射内核：BN 折叠后一次完成 y = x * a + b。
-    gb.add_input("x", (1, EVEC), "float32")
-    gb.add_input("scale", (1, EVEC), "float32")
-    gb.add_input("bias", (1, EVEC), "float32")
-    gb.set_shape("h", (1, EVEC), "float32")
+    gb.add_input("x", (1, evec), "float32")
+    gb.add_input("scale", (1, evec), "float32")
+    gb.add_input("bias", (1, evec), "float32")
+    gb.set_shape("h", (1, evec), "float32")
     gb.add_op("Mul", ["x", "scale"], ["h"])
-    gb.set_shape("y", (1, EVEC), "float32")
+    gb.set_shape("y", (1, evec), "float32")
     gb.add_op("Add", ["h", "bias"], ["y"])
-    gb.add_output("y", (1, EVEC), "float32")
+    gb.add_output("y", (1, evec), "float32")
 
 
 # key -> (IR op kind, graph builder, input port shapes, output port shape)
@@ -473,6 +499,15 @@ KERNELS = {
                                         _softmax_rows_scale(256, 4096),
                                         {"x": [256, 4096], "s": [1]},
                                         {"y": [256, 4096]}),
+    # Z4-33：decoder tile96（9216 token）与 tile128（16384 token）mid-attention 缩放 Softmax
+    "softmax_scale_rows256_f32_w9216": ("softmax_scale_w9216",
+                                        _softmax_rows_scale(256, 9216),
+                                        {"x": [256, 9216], "s": [1]},
+                                        {"y": [256, 9216]}),
+    "softmax_scale_rows256_f32_w16384": ("softmax_scale_w16384",
+                                         _softmax_rows_scale(256, 16384),
+                                         {"x": [256, 16384], "s": [1]},
+                                         {"y": [256, 16384]}),
     "affine_wide_f32_vec1024": ("affine_wide", _affine_wide,
                                 {"x": [1, EVEC], "scale": [1, EVEC], "bias": [1, EVEC]},
                                 {"y": [1, EVEC]}),
@@ -653,6 +688,148 @@ for _key, (_kind, _fn, _ins, _outs) in list(KERNELS.items()):
     KERNELS[_key] = (_kind, _fn, _new_ins, _new_outs)
 
 
+# Z4-34/35：宽向量逐元素内核（1M 元素/次，即 4MiB/端口），用于任意尺寸
+# 通用算子链（GroupNorm/LayerNorm/Softmax 分解、逐元素运算）。原 65536 宽度
+# 内核保留供小张量和现有测试；宽版由运行期按 kind+"_w1m" 自动优先选择，
+# 把 31x47 整图解码中 18469 次小块内核调用降到约 1/16，1080P 等大图同理。
+WIDE_EVEC = 1048576
+_WIDE_BINARY_OPS = [
+    ("add", "Add"), ("sub", "Sub"), ("mul", "Mul"), ("div", "Div"),
+    ("max", "Max"), ("min", "Min"), ("pow", "Pow"), ("mod", "Mod"),
+]
+_WIDE_UNARY_OPS = [
+    ("relu", "Relu", {}), ("silu", "Silu", {}), ("sigmoid", "Sigmoid", {}),
+    ("tanh", "Tanh", {}), ("exp", "Exp", {}), ("abs", "Abs", {}),
+    ("neg", "Neg", {}), ("sqrt", "Sqrt", {}), ("log", "Log", {}),
+    ("erf", "Erf", {}), ("reciprocal", "Reciprocal", {}),
+    ("ceil", "Ceil", {}), ("floor", "Floor", {}), ("round", "Round", {}),
+    ("softsign", "Softsign", {}), ("hardswish", "HardSwish", {}),
+    ("hardsigmoid", "HardSigmoid", {"alpha": 1.0 / 6.0, "beta": 0.5}),
+    ("elu", "Elu", {"alpha": 1.0}),
+    ("selu", "Selu", {"alpha": 1.6732632423543772, "gamma": 1.0507009873554805}),
+    ("leakyrelu", "LeakyRelu", {"alpha": 0.01}),
+]
+_wsh1 = {"a": [1, WIDE_EVEC], "b": [1, WIDE_EVEC]}
+_wsh1o = {"y": [1, WIDE_EVEC]}
+for _wname, _wop in _WIDE_BINARY_OPS:
+    KERNELS[f"{_wname}_f32_w1m"] = (
+        f"{_wname}_w1m", _binary(_wop, evec=WIDE_EVEC), _wsh1, _wsh1o)
+for _wname, _wop, _wattrs in _WIDE_UNARY_OPS:
+    KERNELS[f"{_wname}_f32_w1m"] = (
+        f"{_wname}_w1m", _unary(_wop, evec=WIDE_EVEC, **_wattrs),
+        {"x": [1, WIDE_EVEC]}, _wsh1o)
+_w3sh = {"x": [1, WIDE_EVEC], "scale": [1, WIDE_EVEC], "bias": [1, WIDE_EVEC]}
+for _wname, _wfn, _wbase in (
+        ("affine_wide", _affine_wide, "affine_wide"),
+        ("affine_relu", _affine_relu, "affine_relu")):
+    KERNELS[f"{_wname}_f32_w1m"] = (
+        f"{_wbase}_w1m", (lambda gb, _f=_wfn: _f(gb, evec=WIDE_EVEC)),
+        _w3sh, _wsh1o)
+KERNELS["affine_silu_f32_vec64"] = (
+    "affine_silu", lambda gb: _affine_silu(gb),
+    {"x": [1, EVEC], "scale": [1, EVEC], "bias": [1, EVEC]}, {"y": [1, EVEC]})
+KERNELS["affine_silu_f32_w1m"] = (
+    "affine_silu_w1m", lambda gb: _affine_silu(gb, evec=WIDE_EVEC),
+    _w3sh, _wsh1o)
+KERNELS["quick_gelu_f32_w1m"] = (
+    "quick_gelu_w1m", (lambda gb: _quick_gelu_kernel(gb, evec=WIDE_EVEC)),
+    {"x": [1, WIDE_EVEC], "s": [1, WIDE_EVEC]}, _wsh1o)
+KERNELS["gelu_tanh_f32_w1m"] = (
+    "gelu_tanh_w1m", (lambda gb: _gelu_tanh_kernel(gb, evec=WIDE_EVEC)),
+    {"x": [1, WIDE_EVEC]}, _wsh1o)
+KERNELS["geglu_tanh_f32_w1m"] = (
+    "geglu_tanh_w1m", (lambda gb: _geglu_tanh_kernel(gb, evec=WIDE_EVEC)),
+    {"val": [1, WIDE_EVEC], "gate": [1, WIDE_EVEC]}, _wsh1o)
+KERNELS["add_relu_f32_w1m"] = (
+    "add_relu_w1m", (lambda gb: _add_relu(gb, evec=WIDE_EVEC)),
+    _wsh1, _wsh1o)
+
+
+# Z4-35：4M 宽向量逐元素/归约档（16MiB/端口），给 900x900/1080P 等大空间
+# 通用算子链进一步减少 Python/命令提交次数；中等张量仍走 1M 档。
+WIDE4_EVEC = 4194304
+_w4sh = {"a": [1, WIDE4_EVEC], "b": [1, WIDE4_EVEC]}
+_w4sho = {"y": [1, WIDE4_EVEC]}
+for _wname, _wop in _WIDE_BINARY_OPS:
+    KERNELS[f"{_wname}_f32_w4m"] = (
+        f"{_wname}_w4m", _binary(_wop, evec=WIDE4_EVEC), _w4sh, _w4sho)
+for _wname, _wop, _wattrs in _WIDE_UNARY_OPS:
+    KERNELS[f"{_wname}_f32_w4m"] = (
+        f"{_wname}_w4m", _unary(_wop, evec=WIDE4_EVEC, **_wattrs),
+        {"x": [1, WIDE4_EVEC]}, _w4sho)
+_w43sh = {"x": [1, WIDE4_EVEC], "scale": [1, WIDE4_EVEC], "bias": [1, WIDE4_EVEC]}
+for _wname, _wfn, _wbase in (
+        ("affine_wide", _affine_wide, "affine_wide"),
+        ("affine_relu", _affine_relu, "affine_relu"),
+        ("affine_silu", _affine_silu, "affine_silu")):
+    KERNELS[f"{_wname}_f32_w4m"] = (
+        f"{_wbase}_w4m", (lambda gb, _f=_wfn: _f(gb, evec=WIDE4_EVEC)),
+        _w43sh, _w4sho)
+KERNELS["quick_gelu_f32_w4m"] = (
+    "quick_gelu_w4m", (lambda gb: _quick_gelu_kernel(gb, evec=WIDE4_EVEC)),
+    {"x": [1, WIDE4_EVEC], "s": [1, WIDE4_EVEC]}, _w4sho)
+KERNELS["gelu_tanh_f32_w4m"] = (
+    "gelu_tanh_w4m", (lambda gb: _gelu_tanh_kernel(gb, evec=WIDE4_EVEC)),
+    {"x": [1, WIDE4_EVEC]}, _w4sho)
+KERNELS["geglu_tanh_f32_w4m"] = (
+    "geglu_tanh_w4m", (lambda gb: _geglu_tanh_kernel(gb, evec=WIDE4_EVEC)),
+    {"val": [1, WIDE4_EVEC], "gate": [1, WIDE4_EVEC]}, _w4sho)
+KERNELS["add_relu_f32_w4m"] = (
+    "add_relu_w4m", (lambda gb: _add_relu(gb, evec=WIDE4_EVEC)),
+    _w4sh, _w4sho)
+# 4M 宽多行归约：65536 行 × 64 宽，一次处理 4M 元素（31x47 整图 GroupNorm
+# 的大张量归约由 12 次 m16384 降为 3 次）。
+KERNELS["reduce_sum_m65536_f32"] = (
+    "reduce_sum_mrow_m65536", _reduce_mrow("ReduceSum", 65536),
+    {"x": [65536, VEC]}, {"y": [65536, 1]},
+)
+
+
+# Z4-36：通用 GroupNorm 融合统计内核。输入按 (行块 × 64 宽) 排布，每行块带
+# 所属 group 的 2^k 归一化系数 scale 与均值 mean（运行期端口）：
+#   gn_sum:   y = sum(x * scale)                      （分组求和）
+#   gn_stats: y = sum((x * scale - mean)^2)           （融合缩放+去均值+平方+求和）
+# 原先需要 scale mul / sub / sq mul / reduce 四趟全张量读写，现在只读 x 一趟
+# （另加一次分组求和），且 final affine 可直接作用在原始 x 上（mean 折进 bias）。
+def _gn_sum_mrow(m):
+    def build(gb):
+        gb.add_input("x", (m, VEC), "float32")
+        gb.add_input("scale", (m, 1), "float32")
+        gb.set_shape("xs", (m, VEC), "float32")
+        gb.add_op("Mul", ["x", "scale"], ["xs"])
+        gb.set_shape("y", (m, 1), "float32")
+        gb.add_op("ReduceSum", ["xs"], ["y"], axes=[1], keepdims=1)
+        gb.add_output("y", (m, 1), "float32")
+    return build
+
+
+def _gn_stats_mrow(m):
+    def build(gb):
+        gb.add_input("x", (m, VEC), "float32")
+        gb.add_input("scale", (m, 1), "float32")
+        gb.add_input("mean", (m, 1), "float32")
+        gb.set_shape("xs", (m, VEC), "float32")
+        gb.add_op("Mul", ["x", "scale"], ["xs"])
+        gb.set_shape("d", (m, VEC), "float32")
+        gb.add_op("Sub", ["xs", "mean"], ["d"])
+        gb.set_shape("sq", (m, VEC), "float32")
+        gb.add_op("Mul", ["d", "d"], ["sq"])
+        gb.set_shape("y", (m, 1), "float32")
+        gb.add_op("ReduceSum", ["sq"], ["y"], axes=[1], keepdims=1)
+        gb.add_output("y", (m, 1), "float32")
+    return build
+
+
+for _gm in (16384, 65536):
+    _gsh = {"x": [_gm, VEC], "scale": [_gm, 1]}
+    _gsho = {"y": [_gm, 1]}
+    KERNELS[f"gn_sum_m{_gm}_f32"] = (
+        f"gn_sum_mrow_m{_gm}", _gn_sum_mrow(_gm), _gsh, _gsho)
+    KERNELS[f"gn_stats_m{_gm}_f32"] = (
+        f"gn_stats_mrow_m{_gm}", _gn_stats_mrow(_gm),
+        {"x": [_gm, VEC], "scale": [_gm, 1], "mean": [_gm, 1]}, _gsho)
+
+
 # Z4-26：常见 Conv2D 形状的原生 NPU 内核（x/w/b 全为运行期端口，任意权重零重编）。
 # 只覆盖常见 SDXL VAE 桶；未命中的任意卷积形状仍由运行时零编译 im2col+linear 组合执行。
 # 每个条目为 (x_shape, w_shape, strides, pads, residual_flags)：bias 端口始终存在，
@@ -695,6 +872,36 @@ _CONV2D_SPECS = [
     ((1, 256, 512, 512), (128, 256, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
     ((1, 128, 512, 512), (128, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
     ((1, 128, 512, 512), (3, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    # Z4-33：VAE decoder tile96（latent 96→像素 768）与 tile128（latent 128→像素 1024）
+    # 原生 Conv2D 桶。每一档按真实 SDXL VAE decoder 四个空间阶段生成：
+    # S→2S→4S→8S；未命中的形状仍回退通用零编译路径。
+    ((1, 4, 96, 96), (4, 4, 1, 1), (1, 1), (0, 0, 0, 0), (False,)),
+    ((1, 4, 96, 96), (512, 4, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 512, 96, 96), (512, 512, 1, 1), (1, 1), (0, 0, 0, 0), (False, True)),
+    ((1, 512, 96, 96), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 512, 192, 192), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 512, 384, 384), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 512, 384, 384), (256, 512, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
+    ((1, 512, 384, 384), (256, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 256, 384, 384), (256, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 256, 768, 768), (256, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 256, 768, 768), (128, 256, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
+    ((1, 256, 768, 768), (128, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 128, 768, 768), (128, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 128, 768, 768), (3, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 4, 128, 128), (4, 4, 1, 1), (1, 1), (0, 0, 0, 0), (False,)),
+    ((1, 4, 128, 128), (512, 4, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 512, 128, 128), (512, 512, 1, 1), (1, 1), (0, 0, 0, 0), (False, True)),
+    ((1, 512, 256, 256), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (True,)),
+    ((1, 512, 512, 512), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 512, 512, 512), (256, 512, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
+    ((1, 512, 512, 512), (256, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 256, 512, 512), (256, 256, 3, 3), (1, 1), (1, 1, 1, 1), (True,)),
+    ((1, 256, 1024, 1024), (256, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 256, 1024, 1024), (128, 256, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
+    ((1, 256, 1024, 1024), (128, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 128, 1024, 1024), (128, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 128, 1024, 1024), (3, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
 ]
 KERNEL_CONV_META = {}
 
@@ -777,6 +984,24 @@ _GN_SILU_CONV_PAIRS = frozenset({
     ((1, 512, 128, 128), (256, 512, 3, 3)),
     ((1, 512, 128, 128), (512, 512, 3, 3)),
     ((1, 512, 256, 256), (256, 512, 3, 3)),
+    # Z4-33：tile96 / tile128 decoder 的 GN->SiLU->Conv 融合对
+    ((1, 512, 96, 96), (512, 512, 3, 3)),
+    ((1, 512, 192, 192), (512, 512, 3, 3)),
+    ((1, 512, 384, 384), (512, 512, 3, 3)),
+    ((1, 512, 384, 384), (256, 512, 3, 3)),
+    ((1, 256, 384, 384), (256, 256, 3, 3)),
+    ((1, 256, 768, 768), (256, 256, 3, 3)),
+    ((1, 256, 768, 768), (128, 256, 3, 3)),
+    ((1, 128, 768, 768), (128, 128, 3, 3)),
+    ((1, 128, 768, 768), (3, 128, 3, 3)),
+    ((1, 512, 256, 256), (512, 512, 3, 3)),
+    ((1, 512, 512, 512), (512, 512, 3, 3)),
+    ((1, 512, 512, 512), (256, 512, 3, 3)),
+    ((1, 256, 512, 512), (256, 256, 3, 3)),
+    ((1, 256, 1024, 1024), (256, 256, 3, 3)),
+    ((1, 256, 1024, 1024), (128, 256, 3, 3)),
+    ((1, 128, 1024, 1024), (128, 128, 3, 3)),
+    ((1, 128, 1024, 1024), (3, 128, 3, 3)),
 })
 _GN_SILU_CONV_GROUPS = 32
 _GN_SILU_CONV_EPS = 1e-6
@@ -894,6 +1119,8 @@ def main():
     ap.add_argument("--platform", default=None, help="目标平台（缺省按本机）")
     ap.add_argument("--dtype", default="float32", choices=["float32"])
     ap.add_argument("--only", default=None, help="逗号分隔的 kernel key 子集")
+    ap.add_argument("--merge", action="store_true",
+                    help="与 --only 配合：把新内核合并进已有 manifest，保留其余内核")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -908,11 +1135,17 @@ def main():
         "name": "npux-zero-primitive-kernels",
         "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         "dtype": args.dtype,
-        "tile": {"vec": VEC, "k": K, "n": N, "m": M_TILE, "elem_vec": EVEC},
+        "tile": {"vec": VEC, "k": K, "n": N, "m": M_TILE, "elem_vec": EVEC, "elem_wide_vec": WIDE_EVEC, "elem_4m_vec": WIDE4_EVEC},
         "target": getattr(getattr(backend.compiler, "target", None), "platform", None),
         "compiler_version": ".".join(str(x) for x in backend.compiler.info.version[:2]),
         "kernels": {},
     }
+    if args.only and args.merge:
+        mpath0 = os.path.join(args.out, "manifest.json")
+        if os.path.isfile(mpath0):
+            with open(mpath0, "r", encoding="utf-8") as fp:
+                old = json.load(fp)
+            manifest["kernels"] = dict(old.get("kernels") or {})
     t_all = time.perf_counter()
     for key in keys:
         spec = KERNELS[key]

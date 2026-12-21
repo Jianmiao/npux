@@ -3776,3 +3776,42 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 
 - `npux_npu_vae.py::NpuVaeRuntime._decode_plan`：latent 64×64 直接返回 `(True, 64, 0)`，复用已有原生 tile64 桶整图图，跳过单 tile 的 mask/分母羽化合成；其他尺寸继续自适应分块。
 - 实测 `artifacts/_z431_adaptive_probe.log`：64×64 整图 run0 7.978 s、稳态 3.841/3.761 s（Z4-30 4.037/3.836 s，约 1.02–1.05×），cos 0.999763196 / maxabs 0.052802 不变；`compile_calls=0`、`vcl_loaded=false`、`npu_backend_loaded=false`；zero 测试 41 passed / 25.65 s。
+
+## Z4-32 ~ Z4-36 任意/通用/0 编译运行时收敛（2026-12-21）
+
+> 详细报告见 `docs/z4_universal_zero_plan.md`。全部探针 `compile_calls=0`、不加载 `npux.vcl` / `npux.backends.npu`；固定桶只加速，未命中自动回退通用实现。
+
+| 阶段 | 改动 | 实测数据 |
+|---|---|---|
+| Z4-32 | 共享命令队列 `Runtime._shared_queue`、内核图估算 I/O 字节 LRU（默认 4 GiB，`NPUX_ZERO_GRAPH_CACHE_MB`）、`_keep_view=False` 修复视图 use-after-free | tile128 从 order-load DEVICE_LOST/崩溃到完整跑通（37.2 s / cos 0.995867 / maxabs 0.5207，旧口径）；低预算 RSS 17.9 GB → 3–6 GB |
+| Z4-33 | tile96/tile128 原生 Conv / GN+SiLU+Conv 融合桶，GN 形状 22 档；插件 `validate_decoder_tile`、tile 透传、`DEC_TILE_COST_S` | 见 Z4-36 最终复测（tile96 14.778 s cos 0.999993998；tile128 42.709 s cos 0.999997342） |
+| Z4-34 | `_native_direct_shape` 任意正尺寸 True；`decode(z,tile=None)` 任意 H×W 整图 direct，显式 `tile=` 才分块 | 31×47 任意整图 14.271 s → 3.738 s（Z4-36 最终） |
+| Z4-35 | builder `evec` / 1M 与 4M 宽逐元素内核 + `affine_silu`；`_elem_kernel` 按 `ceil(n/vec)*cost` 选档（64K 0.80 / 1M 5.20 / 4M 15.50）；`_scratch_buf` 缓存；`_group_norm` 单趟 `_wide_affine` | 31×47 kernel_calls 18469 → 约 437/run；微基准 mul 64K 0.74 ms / 1M 4.79 ms / 4M 14.16 ms |
+| Z4-36 | 4 个 GroupNorm 统计融合内核（manifest **473 内核**）；`_gn_stat_opts` / `_gn_stats_mrow` / 分块广播；`_norm_div` f16 次正规缩放修复；**定位并修复 attention softmax 尾部 f16 flush** | 见下表 |
+
+### Z4-36c attention 精度根因与修复
+
+- 根因：NPU f16 对 `<6e-5` softmax 尾部概率 flush；真实 113×113 attention logits 下参考概率尾部质量平均 **14.61%**，NPU softmax 行和均值仅 **0.8566**（0.7679–0.9537）。独立 bypass `mid.attn_1` 后 113×113 全 decoder cos **0.9999941147** / maxabs 0.011428（29.27 s），确认误差来自 attention。
+- 修复：`npux_npu_vae.py` encoder/decoder attention 改为 `k = k * c**-0.5`、`e = exp(logits - max)`、`den = sum(e)`、`out = bmm(e, v) / den`（不把归一化概率矩阵喂 bmm）；`npux/zero_runtime.py` 通用 `_softmax` 最终除法改 host f32，`_matmul` unit-batch 对小幅度激活自适应 2 的幂放大后除回。
+- 通用运行时探针：`torch.softmax` cos **0.99999005** / maxabs 0.000688、行和 0.99982–1.00008；`prob @ v` cos **0.999999913** / maxabs 0.00190（修复前 0.99768 / 0.3566）；真实 attention 块（1024×12769）cos **0.9999998071** / maxabs 0.006325 / 34 calls / 0.48 s。
+
+### Z4-36a / Z4-33 最终复测
+
+| 项目 | 修复前 | 最终版 | 稳态耗时 | cos | maxabs | 日志 |
+|---|---|---|---|---|---|---|
+| tile64 decoder | cos 0.999763 / maxabs 0.0528 | **cos 0.999996135 / maxabs 0.009700** | 3.934 s | 0.999996135 | 0.009700 | `_z436_probe_tile64_expnorm.log` |
+| tile96 decoder | 10.725 s / cos 0.9981476 / 0.21346 | **14.778 s / cos 0.999993998 / 0.011290** | 14.778 s | 0.999993998 | 0.011290 | `_z436_probe_tile96_expnorm.log` |
+| tile128 decoder | 37.2 s / cos 0.9958668 / 0.52073 | **42.709 s / cos 0.999997342 / 0.015613** | 42.709 s | 0.999997342 | 0.015613 | `_z436_probe_tile128_expnorm.log` |
+| 31×47 整图 | 3.679 s / cos 0.99983079 / 0.039615 | **3.738 s / cos 0.99984582 / 0.044344** | 3.738 s | 0.99984582 | 0.044344 | `_z436_whole31x47_attnfix.log` |
+| 72×40 整图 | 8.118 s / cos 0.99986734 / 0.030102 | **8.142 s / cos 0.99999299 / 0.012649** | 8.142 s | 0.99999299 | 0.012649 | `_z436_whole72x40_attnfix.log` |
+| 113×113 整图 | 36.522 s / cos 0.99595027 / 0.437973 | **34.557 s / cos 0.99989539 / maxabs 0.037625** | 34.557 s | 0.99989539 | 0.037625 | `_z436_whole113x113_expnorm.log` |
+| 135×240 整图 1080P | 181.139 s（融合 GN，attention 修复前） | **108.946 s（run0 106.223 s）** | 108.946 s | 无全图 f32 参考 | — | `_z436_whole135x240_expnorm.log` |
+
+- 自适应规划：`DEC_TILE_COST_S={32:0.800,64:3.940,96:14.800,128:42.800}`，`choose_decoder_tile(96,96)` 更新为 32（16×tile32≈12.8 s < 单 tile96 14.8 s），512×512 仍选 64；测试同步更新。
+
+### Z4-37 收口
+
+- `tests/test_zero_runtime.py`：**41 passed / 18.14 s**（`artifacts/_pytest_zero_z436_final.log`）。
+- 全量 `pytest tests -o addopts="" -q`：**945 passed, 1 skipped, 0 failed / 828.54 s**（`artifacts/_pytest_all_z436_final.log`，exit 0）。
+- 插件同步：`npux_npu_vae.py` 已同步 D 盘部署副本并校验哈希；文档 `goal.md` / `roadmap.md` / `usage.md` / `z2_zero_runtime_2026-12-20.md` / `z4_universal_zero_plan.md` 已更新。
+- 下一步：① 设计通用流式/分块合成大图路径（不依赖固定尺寸桶，压缩 1080P 108.9 s / 23170 calls）；② 优化不经过 `Softmax` op 的 attention softmax 分解（融合 `sub+exp`、reduce_max 宽档）追回 tile96/128 耗时；③ 将 softmax 算后除改写接入通用 `TorchExportRunner` 长 key 路径并把 `_matmul` 缩放推广到 2D×2D / batch>1。

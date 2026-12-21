@@ -321,13 +321,12 @@ class Graph:
     def _ensure_pipeline(self):
         if self._queue:
             return
-        qdesc = _CommandQueueDesc(stype=STYPE_CMD_QUEUE_DESC, pNext=None, ordinal=0,
-                                  index=0, flags=0, mode=0, priority=0)
-        q = c_void_p()
-        st = self.rt.zeCommandQueueCreate(self.rt.context, self.rt.device, byref(qdesc), byref(q))
-        if st != 0:
-            raise ZeroError("zeCommandQueueCreate", st)
-        self._queue = q
+        # Z4-34：所有零编译内核图共享 Runtime 的单条命令队列。此前每加载一个
+        # 内核图就 zeCommandQueueCreate 一条队列，1024px 原生解码所需内核种
+        # 类超过驱动队列上限时在第 N 个内核上 0x70000002 失败；执行都是同步
+        # 提交/等待，共享单队列语义不变，也减少驱动队列资源占用。
+        self._queue = self.rt.get_command_queue()
+        self._owns_queue = False
 
         ldesc = _CommandListDesc(stype=STYPE_CMD_LIST_DESC, pNext=None,
                                  commandQueueGroupOrdinal=0, flags=0)
@@ -444,9 +443,9 @@ class Graph:
         if self._cmdlist:
             self.rt.zeCommandListDestroy(self._cmdlist)
             self._cmdlist = None
-        if self._queue:
+        if self._queue and getattr(self, "_owns_queue", True):
             self.rt.zeCommandQueueDestroy(self._queue)
-            self._queue = None
+        self._queue = None
         if self.handle and self.handle.value:
             self.rt._destroy(self.handle)
             self.handle = c_void_p()
@@ -490,6 +489,7 @@ class Runtime:
     """
 
     def __init__(self, target=None):
+        self._shared_queue = None
         ze = ctypes.CDLL("ze_loader.dll")
         self._ze = ze
 
@@ -602,6 +602,20 @@ class Runtime:
         self.context = ctx
 
         self._load_graph_ddi()
+
+    def get_command_queue(self):
+        """返回 Runtime 级共享命令队列（懒创建，所有内核图复用）。"""
+        q = getattr(self, "_shared_queue", None)
+        if q is not None:
+            return q
+        qdesc = _CommandQueueDesc(stype=STYPE_CMD_QUEUE_DESC, pNext=None, ordinal=0,
+                                  index=0, flags=0, mode=0, priority=0)
+        q = c_void_p()
+        st = self.zeCommandQueueCreate(self.context, self.device, byref(qdesc), byref(q))
+        if st != 0:
+            raise ZeroError("zeCommandQueueCreate", st)
+        self._shared_queue = q
+        return q
 
     # ------------------------------------------------------------ 驱动/设备
     def _find_npu_driver(self):

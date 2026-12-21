@@ -141,6 +141,8 @@ class ZeroCompileRuntime:
         self.nt = int(self.tile.get("n", 64))
         self.mt = int(self.tile.get("m", 1024))
         self.elem_vec = int(self.tile.get("elem_vec", self.vec))
+        self.elem_wide_vec = int(self.tile.get("elem_wide_vec", 0) or 0)
+        self.elem_4m_vec = int(self.tile.get("elem_4m_vec", 0) or 0)
         self.verify_hashes = bool(verify_hashes)
         self._by_kind = {}
         for key, rec in (self.manifest.get("kernels") or {}).items():
@@ -149,6 +151,18 @@ class ZeroCompileRuntime:
                 self._by_kind[kind] = (key, rec)
         self._runtime = runtime
         self._graphs = {}
+        # Z4-34：按估算 I/O 字节数做 LRU 驱逐，防止 768/1024/1080p 大张量常驻
+        # 导致 USM 内存耗尽（实测 1024px 解码 4 个大内核图累计 RSS 约 18GB，
+        # 后续图加载/执行会 DEVICE_LOST 0x70000001）。默认预算 4GiB，可用
+        # NPUX_ZERO_GRAPH_CACHE_MB 覆盖；小图（任意 31x47 等）全部装下不触发。
+        try:
+            self.graph_cache_bytes = int(float(os.environ.get(
+                "NPUX_ZERO_GRAPH_CACHE_MB", "4096")) * 1024 * 1024)
+        except ValueError:
+            self.graph_cache_bytes = 4096 * 1024 * 1024
+        self._graph_bytes_total = 0
+        self._graph_bytes = {}
+        self._graph_lru = {}
         # Z3-3：从 manifest 收集所有多行 linear tile 档位（M/K/N 与单次耗时估计）。
         # 运行期按 ceil(M/mt)*ceil(K/kt)*ceil(N/nt)*cost 选预计总耗时最低的档位。
         self._linear_opts = []
@@ -205,6 +219,28 @@ class ZeroCompileRuntime:
             except Exception:
                 continue
             self._conv_native[(nx, nw, st, pd, nres, ny)] = kind
+        # Z4-34：把原生 Conv2D 桶按 (C,O,kH,kW,pad,residual) 建空间 tile 索引。
+        # 任意 H/W（不要求等于桶的 S×S）时用带 halo 的固定 S×S 图分块跑，
+        # 只取内部 S-2p 的精确有效区，边界用零画布补齐；从而任意分辨率都
+        # 复用已有原生卷积内核、零编译且与整图卷积数学等价。
+        self._conv_tile_opts = {}
+        for (nx, nw, st, pd, nres, ny), kind in self._conv_native.items():
+            try:
+                if (nx[0] != 1 or nx[2] != nx[3] or ny[2] != ny[3]
+                        or ny[2] != nx[2] or ny[3] != nx[3]):
+                    continue
+                if st != (1, 1) or len(pd) != 4 or len(set(pd)) != 1:
+                    continue
+                S = int(nx[2])
+                if S <= 0:
+                    continue
+                key = (int(nx[1]), int(nw[0]), int(nw[2]), int(nw[3]),
+                       int(pd[0]), bool(nres))
+                self._conv_tile_opts.setdefault(key, []).append((S, kind))
+            except Exception:
+                continue
+        for _k, _v in self._conv_tile_opts.items():
+            _v.sort(key=lambda t: t[0])
         # Z4-28：GN+SiLU+Conv2D[+residual] 融合桶（x/scale/bias/w/cb[/r] 运行期端口）
         self._gn_silu_conv_native = {}
         for kind, (_key, rec) in self._by_kind.items():
@@ -242,6 +278,23 @@ class ZeroCompileRuntime:
             km = int(xs[0])
             self._mrow_opts.setdefault(mode, []).append(
                 (km, kind, _mrow_kernel_cost_ms(km)))
+        # Z4-36：融合 GroupNorm 统计内核档位（gn_sum/gn_stats mrow），按
+        # ceil(rows/M) × 实测双内核耗时选最省档位。
+        self._gn_stat_opts = []
+        _gn_stat_cost = {16384: (1.46, 2.62), 65536: (4.79, 8.56)}
+        for _k, (_key, _rec) in self._by_kind.items():
+            if not _k.startswith("gn_sum_mrow_m"):
+                continue
+            try:
+                _m = int(_k.rsplit("_m", 1)[1])
+            except (ValueError, IndexError):
+                continue
+            _tk = f"gn_stats_mrow_m{_m}"
+            if _tk not in self._by_kind:
+                continue
+            _sc, _tc = _gn_stat_cost.get(_m, (2.0 * _m / 16384.0,
+                                              3.5 * _m / 16384.0))
+            self._gn_stat_opts.append((_m, _k, _tk, _sc + _tc))
         self._stats = {
             "compile_calls": 0,
             "graphs_loaded": 0,
@@ -260,14 +313,46 @@ class ZeroCompileRuntime:
             self._stats["load_seconds"] += time.perf_counter() - t0
         return self._runtime
 
+    @staticmethod
+    def _rec_io_bytes(rec: dict) -> int:
+        total = 0
+        for group in ("inputs", "outputs"):
+            shapes = rec.get(group) or {}
+            for sh in shapes.values():
+                try:
+                    n = 1
+                    for d in sh:
+                        n *= int(d)
+                    total += max(0, n) * 4  # 零编译内核库均为 f32 I/O 槽位
+                except Exception:
+                    pass
+        return int(total)
+
+    def _evict_graph(self, kind: str):
+        hit = self._graphs.pop(kind, None)
+        self._graph_lru.pop(kind, None)
+        self._graph_bytes_total -= self._graph_bytes.pop(kind, 0)
+        if hit is not None:
+            try:
+                hit[0].close()
+            except Exception:
+                pass
+            self._stats["graphs_evicted"] = self._stats.get("graphs_evicted", 0) + 1
+
     def _kernel_graph(self, kind: str):
         hit = self._graphs.get(kind)
         if hit is not None:
+            self._graph_lru[kind] = self._graph_lru.get(kind, 0.0) + 1.0
             return hit
         rec_pair = self._by_kind.get(kind)
         if rec_pair is None:
             raise UnsupportedOpError(f"内核库没有 kind={kind!r} 的预编译内核")
         key, rec = rec_pair
+        need = self._rec_io_bytes(rec)
+        # 加载前先腾出预算，避免大内核图堆积撑爆 USM。
+        while (self._graph_lru and self._graph_bytes_total + need > self.graph_cache_bytes):
+            oldest = min(self._graph_lru, key=lambda k: self._graph_lru[k])
+            self._evict_graph(oldest)
         path = self.kernel_dir / rec["file"]
         if not path.is_file():
             raise KernelLibraryError(f"内核 blob 缺失：{path}")
@@ -283,10 +368,14 @@ class ZeroCompileRuntime:
         self._stats["load_seconds"] += time.perf_counter() - t0
         self._stats["graphs_loaded"] += 1
         self._graphs[kind] = (graph, rec)
+        self._graph_bytes[kind] = need
+        self._graph_bytes_total += need
+        self._graph_lru[kind] = self._graph_lru.get(kind, 0.0) + 1.0
         return graph, rec
 
     def _call(self, kind: str, **feeds) -> np.ndarray:
         graph, rec = self._kernel_graph(kind)
+        self._graph_lru[kind] = self._graph_lru.get(kind, 0.0) + 1.0
         # Z4-17：直接返回映射输出视图（copy=False），由各调用点把结果写入自己的
         # 输出缓冲后再复用该内核；省掉每次内核调用后整块输出拷贝（attn stage 约 16ms/run）。
         # 仅把结果原样长期保留的少数路径（softmax/layernorm/groupnorm 直返）显式复制。
@@ -325,18 +414,42 @@ class ZeroCompileRuntime:
         sc = getattr(self, "_elem_scratch", None)
         if sc is None:
             self._elem_scratch = sc = {}
-        buf = sc.get(key)
-        if buf is None or buf.shape != shape:
+        # 不同宽向量档（65536/1M/4M）共用同一逻辑 key 时必须各留一份缓冲，
+        # 否则大/小张量交替会反复重分配 16MiB 级临时缓冲。
+        skey = (key, tuple(shape))
+        buf = sc.get(skey)
+        if buf is None:
             buf = np.zeros(shape, np.float32)
-            sc[key] = buf
+            sc[skey] = buf
         return buf
+
+    def _elem_kernel(self, kind: str, n: int):
+        """按预估总耗时选择逐元素内核宽度档（64K / 1M / 4M）。
+
+        实测（3720，单次调用中位耗时）mul：64K=0.74ms、1M=4.79ms、4M=14.16ms；
+        affine_silu：64K=1.00ms、1M=5.62ms、4M=17.08ms。即大档位固定开销低但
+        对小块有 4M 级无谓搬运，按 ceil(n/vec)*cost 选最小预计耗时。
+        """
+        cands = []
+        if kind in self._by_kind:
+            cands.append((kind, self.elem_vec, 0.80))
+        if (self.elem_wide_vec > self.elem_vec
+                and (kind + "_w1m") in self._by_kind):
+            cands.append((kind + "_w1m", self.elem_wide_vec, 5.20))
+        if (self.elem_4m_vec > self.elem_wide_vec
+                and (kind + "_w4m") in self._by_kind):
+            cands.append((kind + "_w4m", self.elem_4m_vec, 15.50))
+        if not cands:
+            return kind, self.elem_vec
+        best = min(cands, key=lambda c: ((n + c[1] - 1) // c[1]) * c[2])
+        return best[0], best[1]
 
     def _unary(self, kind: str, x: np.ndarray) -> np.ndarray:
         x = _f32(x)
         shape = x.shape
         flat = x.reshape(-1)
         n = flat.size
-        vec = self.elem_vec
+        kind, vec = self._elem_kernel(kind, n)
         out = np.empty_like(flat)
         buf = self._scratch_buf("unary", (1, vec))
         for i in range(0, n, vec):
@@ -352,14 +465,14 @@ class ZeroCompileRuntime:
         shape = x.shape
         flat = x.reshape(-1)
         n = flat.size
-        vec = self.elem_vec
+        kind_q, vec = self._elem_kernel("quick_gelu", n)
         out = np.empty(n, np.float32)
         buf = self._scratch_buf("qgelu", (1, vec))
         sbuf = np.full((1, vec), float(scale), np.float32)
         for i in range(0, n, vec):
             m = min(vec, n - i)
             buf[0, :m] = flat[i:i + m]
-            y = self._call("quick_gelu", x=buf, s=sbuf)
+            y = self._call(kind_q, x=buf, s=sbuf)
             out[i:i + m] = y.reshape(-1)[:m]
         return out.reshape(shape)
 
@@ -370,7 +483,7 @@ class ZeroCompileRuntime:
         fv = np.ascontiguousarray(val).reshape(-1)
         fg = np.ascontiguousarray(gate).reshape(-1)
         n = fv.size
-        vec = self.elem_vec
+        kind_g, vec = self._elem_kernel("geglu_tanh", n)
         out = np.empty(n, np.float32)
         bv = self._scratch_buf("geglu_val", (1, vec))
         bg = self._scratch_buf("geglu_gate", (1, vec))
@@ -378,41 +491,48 @@ class ZeroCompileRuntime:
             m = min(vec, n - i)
             bv[0, :m] = fv[i:i + m]
             bg[0, :m] = fg[i:i + m]
-            y = self._call("geglu_tanh", val=bv, gate=bg)
+            y = self._call(kind_g, val=bv, gate=bg)
             out[i:i + m] = y.reshape(-1)[:m]
         return out.reshape(shape)
 
     def _binary(self, kind: str, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-        a, b = np.broadcast_arrays(_f32(a), _f32(b))
-        shape = a.shape
-        fa = np.ascontiguousarray(a).reshape(-1)
-        fb = np.ascontiguousarray(b).reshape(-1)
-        n = fa.size
-        vec = self.elem_vec
+        a0, b0 = _f32(a), _f32(b)
+        shape = np.broadcast_shapes(a0.shape, b0.shape)
+        n = int(np.prod(shape)) if shape else 1
+        kind_b, vec = self._elem_kernel(kind, n)
+        pa = _bcast_chunk_plan(a0, shape)
+        pb = _bcast_chunk_plan(b0, shape)
         out = np.empty(n, np.float32)
         ba = self._scratch_buf("binary_a", (1, vec))
         bb = self._scratch_buf("binary_b", (1, vec))
         for i in range(0, n, vec):
             m = min(vec, n - i)
-            ba[0, :m] = fa[i:i + m]
-            bb[0, :m] = fb[i:i + m]
-            y = self._call(kind, a=ba, b=bb)
+            _fill_bcast_chunk(ba[0, :m], pa, i, m)
+            _fill_bcast_chunk(bb[0, :m], pb, i, m)
+            y = self._call(kind_b, a=ba, b=bb)
             out[i:i + m] = y.reshape(-1)[:m]
         return out.reshape(shape)
 
     def _wide_affine(self, x: np.ndarray, scale: np.ndarray, bias: np.ndarray,
-                     relu: bool = False) -> np.ndarray:
-        """EVEC 宽融合仿射 y = x * scale + bias（relu=True 时顺带融合 ReLU）。"""
+                     relu: bool = False, silu: bool = False) -> np.ndarray:
+        """宽融合仿射 y = x * scale + bias（可顺带融合 ReLU/SiLU）。"""
         x = _f32(x)
-        a, b, xx = np.broadcast_arrays(_f32(scale), _f32(bias), x)
-        shape = xx.shape
-        fx = np.ascontiguousarray(xx).reshape(-1)
-        fa = np.ascontiguousarray(a).reshape(-1)
-        fb = np.ascontiguousarray(b).reshape(-1)
-        use_relu = bool(relu) and "affine_relu" in self._by_kind
-        kind = "affine_relu" if use_relu else "affine_wide"
+        shape = x.shape
+        s0, b0 = _f32(scale), _f32(bias)
+        try:
+            np.broadcast_shapes(s0.shape, b0.shape, shape)
+        except ValueError as exc:
+            raise UnsupportedOpError(
+                f"affine 广播形状不匹配：scale={s0.shape}, bias={b0.shape}, x={shape}") from exc
+        ps = _bcast_chunk_plan(s0, shape)
+        pb = _bcast_chunk_plan(b0, shape)
+        fx = x.reshape(-1)
+        use_silu = bool(silu) and "affine_silu" in self._by_kind
+        use_relu = (not use_silu) and bool(relu) and "affine_relu" in self._by_kind
+        kind = ("affine_silu" if use_silu
+                else ("affine_relu" if use_relu else "affine_wide"))
         n = fx.size
-        vec = self.elem_vec
+        kind_a, vec = self._elem_kernel(kind, n)
         out = np.empty(n, np.float32)
         bx = self._scratch_buf("aff_x", (1, vec))
         bs = self._scratch_buf("aff_s", (1, vec))
@@ -420,13 +540,15 @@ class ZeroCompileRuntime:
         for i in range(0, n, vec):
             m = min(vec, n - i)
             bx[0, :m] = fx[i:i + m]
-            bs[0, :m] = fa[i:i + m]
-            bb[0, :m] = fb[i:i + m]
-            y = self._call(kind, x=bx, scale=bs, bias=bb)
+            _fill_bcast_chunk(bs[0, :m], ps, i, m)
+            _fill_bcast_chunk(bb[0, :m], pb, i, m)
+            y = self._call(kind_a, x=bx, scale=bs, bias=bb)
             out[i:i + m] = y.reshape(-1)[:m]
         res = out.reshape(shape)
-        if relu and not use_relu:
+        if relu and not use_relu and not use_silu:
             res = self._unary("relu", res)
+        if silu and not use_silu:
+            res = self._unary("silu", res)
         return res
 
     def _linear(self, x: np.ndarray, w: np.ndarray, bias=None, relu: bool = False,
@@ -696,8 +818,27 @@ class ZeroCompileRuntime:
                                 f"matmul residual 形状不支持：{ar.shape} vs {target}") from exc
                     acc2 = np.ascontiguousarray(ar).reshape(m, n)
                     pending_acc = None
-                res = self._linear(a.reshape(m, k), b.reshape(k, n), bias2,
-                                   acc=acc2).reshape(batch_shape + (m, n))
+                # Z4-36：小幅度激活 × 矩阵（典型为 softmax 概率）在 NPU f16 输入
+                # 转换时 < ~6e-5 的尾部落入次正规区被 flush；先按 2 的幂抬到安全
+                # 正规区，线性内核出结果后在 host 除掉同一 2 的幂（完全等价）。
+                scale_s = 1.0
+                a_mat = a.reshape(m, k)
+                if a_mat.size:
+                    amax = float(np.max(np.abs(a_mat)))
+                    if 0.0 < amax < 0.25:
+                        _e = int(np.floor(np.log2(16.0 / amax)))
+                        if _e > 0:
+                            scale_s = float(min(1024.0, 2.0 ** _e))
+                            a_mat = a_mat * np.float32(scale_s)
+                            if bias2 is not None:
+                                bias2 = bias2 * np.float32(scale_s)
+                            if acc2 is not None:
+                                acc2 = acc2 * np.float32(scale_s)
+                res = self._linear(a_mat, b.reshape(k, n), bias2,
+                                   acc=acc2)
+                if scale_s != 1.0:
+                    res = res / np.float32(scale_s)
+                res = res.reshape(batch_shape + (m, n))
             elif bias_arr is None and batch_elems >= 1 and getattr(self, "_bmm_opts", None):
                 pick = None
                 for (bk, b0, m0, k0, n0) in self._bmm_opts:
@@ -871,7 +1012,11 @@ class ZeroCompileRuntime:
                     diff = self._binary("sub", rows, rmax)
                     exps = self._unary("exp", diff)
                     den = self._reduce_with_axes(exps, [1], 1, "sum")
-                    out = self._binary("div", exps, den)
+                    # 归一化除法放在 host f32 完成：NPU 的 f16 Div 会把 < ~6e-5 的
+                    # 小概率 flush 为 0，长序列 softmax 尾部质量可观（12769 token
+                    # 时可达 ~14%），导致下游 bmm 系统性偏小。exps/den 都在 host
+                    # 内存，host float32 除法保留完整尾部且开销很小。
+                    out = np.ascontiguousarray(exps / den, dtype=np.float32)
             else:
                 # 批量化任意宽度：对全部行一起做 max/sum 分层归约与广播逐元素运算，
                 # 避免逐行逐 64 宽 tile 组合带来的数千次内核命令。
@@ -879,7 +1024,11 @@ class ZeroCompileRuntime:
                 diff = self._binary("sub", rows, rmax)
                 exps = self._unary("exp", diff)
                 den = self._reduce_with_axes(exps, [1], 1, "sum")
-                out = self._binary("div", exps, den)
+                # 归一化除法放在 host f32 完成：NPU 的 f16 Div 会把 < ~6e-5 的
+                # 小概率 flush 为 0，长序列 softmax 尾部质量可观（12769 token 时
+                # 可达 ~14%），导致下游 bmm 系统性偏小。exps/den 都在 host 内存，
+                # host float32 除法保留完整尾部且开销仅为一次逐元素拷贝级操作。
+                out = np.ascontiguousarray(exps / den, dtype=np.float32)
         res = out.reshape(shape)
         if axis != x.ndim - 1:
             res = np.moveaxis(res, -1, axis)
@@ -1061,6 +1210,29 @@ class ZeroCompileRuntime:
             fill = {"sum": 0.0, "prod": 1.0,
                     "max": -np.inf, "min": np.inf}[mode]
             cur = rows
+            if mode == "sum":
+                # Z4-34：大宽度求和只做第一层 64 宽 NPU 部分和，随后在 host
+                # 用 float64 合并。旧的多层 NPU 递推会把上一层部分和再次做
+                # 近似 f16 累加，宽 inner（如 248x376 的 GroupNorm inner≈37万）
+                # 在第三层溢出/丢精度；部分和本身 <=64*max|v|，64 宽内核安全，
+                # host 合并仅涉及总元素/64 个小标量，不改变主激活的 NPU 执行。
+                Rc, Wc = cur.shape
+                nch = (Wc + self.vec - 1) // self.vec
+                if Wc % self.vec == 0:
+                    data = np.ascontiguousarray(cur).reshape(Rc * nch, self.vec)
+                else:
+                    padded = np.zeros((Rc, nch * self.vec), np.float32)
+                    padded[:, :Wc] = cur
+                    data = padded.reshape(Rc * nch, self.vec)
+                vals = self._mrow_reduce_flat(data, "sum")
+                # data 是行优先 (Rc, nch, vec) 展平，故部分和按 (Rc, nch) 还原
+                parts = vals.reshape(Rc, nch).astype(np.float64)
+                out = parts.sum(axis=1).astype(np.float32)
+                res = out.reshape(kept_shape)
+                if keepdims:
+                    kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
+                    res = res.reshape(kshape)
+                return res
             while cur.shape[1] > self.vec:
                 Rc, Wc = cur.shape
                 nch = (Wc + self.vec - 1) // self.vec
@@ -1568,6 +1740,20 @@ class ZeroCompileRuntime:
                     feeds["r"] = rf
                 arr = self._call(nk, **feeds)
                 return np.array(arr, dtype=np.float32, copy=True)
+        # Z4-34：任意 H/W 的空间 tiled 原生卷积。要求 stride=1/dilation=1、
+        # 四边同 padding、输出尺寸与输入相同（VAE/UNet 的 same-padding 卷积）；
+        # 其它形状继续走下面的 im2col + linear 通用路径。
+        if (group == 1 and N == 1 and dh == 1 and dw == 1
+                and sh == 1 and sw == 1 and pretransposed is None and not relu
+                and pt == pl == pb == pr and pt >= 0
+                and H + pt + pb >= eff_h and W + pl + pr >= eff_w):
+            oh_t = H + pt + pb - eff_h + 1
+            ow_t = W + pl + pr - eff_w + 1
+            if oh_t == H and ow_t == W and self._conv_tile_opts:
+                tiled = self._conv2d_tiled_native(
+                    x, w, bias, residual, O, C, kH, kW, pt)
+                if tiled is not None:
+                    return tiled
         # 负 padding 先裁剪再补零（与 Pad 运算符一致）
         ht, hb = max(-pt, 0), max(-pb, 0)
         wl, wr = max(-pl, 0), max(-pr, 0)
@@ -1642,6 +1828,86 @@ class ZeroCompileRuntime:
             res = self._linear(patches, wg, bg, relu=relu, acc=acc_g)
             out[:, g * cout_g:(g + 1) * cout_g] = _fast_nhwc_to_nchw(
                 res, N, out_h, out_w, cout_g)
+        return out
+
+    def _conv2d_tiled_native(self, x: np.ndarray, w: np.ndarray,
+                             bias: np.ndarray | None,
+                             residual: np.ndarray | None,
+                             O: int, C: int, kH: int, kW: int,
+                             pad: int) -> np.ndarray | None:
+        """用固定 S×S 原生 Conv 桶拼出任意 H×W 的同形 same-padding 卷积。
+
+        对 S×S 画布，原生核内部有效输出区为 [pad:S-pad)（S-2p 个像素），
+        把原图按 (y - pad) 偏移放入画布后，有效区与整图卷积逐像素等价；
+        超过画布的原图边界由零填充覆盖。全局只做一次输出分配，画布复用。
+        """
+        H, W = int(x.shape[2]), int(x.shape[3])
+        res_flags = (True, False) if residual is not None else (False, True)
+        chosen = None
+        for use_res in res_flags:
+            opts = self._conv_tile_opts.get(
+                (C, O, kH, kW, pad, use_res))
+            if not opts:
+                continue
+            best = None
+            for S, kind in opts:
+                T = S - 2 * pad
+                if T <= 0 or S < max(kH, kW):
+                    continue
+                # 画布 bytes 上限约 160 MiB，避免单次 NPU/主机缓冲过大；
+                # 选择有效像素总开销最小的桶（等价于最少 halo 浪费）。
+                if S * S * C * 4 > 160 * 1024 * 1024:
+                    continue
+                ty = (H + T - 1) // T
+                tx = (W + T - 1) // T
+                cost = ty * tx * S * S
+                cand = (cost, ty * tx, S, kind, T)
+                if best is None or cand < best:
+                    best = cand
+            if best is not None:
+                chosen = (use_res,) + best
+                break
+        if chosen is None:
+            return None
+        use_res, _cost, _ntiles, S, kind, T = chosen
+        out = np.empty((1, O, H, W), np.float32)
+        wf = w if w.flags["C_CONTIGUOUS"] else np.ascontiguousarray(w)
+        if bias is None:
+            b4 = np.zeros((1, O, 1, 1), np.float32)
+        else:
+            b4 = np.ascontiguousarray(bias.reshape(1, O, 1, 1))
+        canvas = np.zeros((1, C, S, S), np.float32)
+        rcanvas = np.zeros((1, O, S, S), np.float32) if use_res else None
+        rf = None
+        if residual is not None:
+            rf = residual if residual.flags["C_CONTIGUOUS"] else np.ascontiguousarray(residual)
+        for oy in range(0, H, T):
+            th = min(T, H - oy)
+            sy0 = max(0, oy - pad)
+            sy1 = min(H, oy + S - pad)
+            dy0 = sy0 - (oy - pad)
+            for ox in range(0, W, T):
+                tw = min(T, W - ox)
+                sx0 = max(0, ox - pad)
+                sx1 = min(W, ox + S - pad)
+                dx0 = sx0 - (ox - pad)
+                canvas.fill(0.0)
+                canvas[:, :, dy0:dy0 + (sy1 - sy0), dx0:dx0 + (sx1 - sx0)] = \
+                    x[:, :, sy0:sy1, sx0:sx1]
+                if use_res:
+                    rcanvas.fill(0.0)
+                    if rf is not None:
+                        rcanvas[:, :, pad:pad + th, pad:pad + tw] = \
+                            rf[:, :, oy:oy + th, ox:ox + tw]
+                    y = self._call(kind, x=canvas, w=wf, b=b4, r=rcanvas)
+                else:
+                    y = self._call(kind, x=canvas, w=wf, b=b4)
+                ya = np.asarray(y, np.float32)
+                out[:, :, oy:oy + th, ox:ox + tw] = \
+                    ya[0, :, pad:pad + th, pad:pad + tw]
+                if (not use_res) and rf is not None:
+                    out[:, :, oy:oy + th, ox:ox + tw] += \
+                        rf[:, :, oy:oy + th, ox:ox + tw]
         return out
 
     def _conv_bn_fold(self, conv_args: list, conv_attrs: dict,
@@ -1998,33 +2264,25 @@ class ZeroCompileRuntime:
         """centered / sqrt(var + eps)，规避 NPU 内核近似 f16 的溢出/下溢。
 
         var/eps 可以是逐组广播的小数组（GroupNorm 每组动态缩放后 eps 不同）。
-        按组选 2 的幂缩放因子 f，使 (var+eps)*f 落在 [0.5,1)：
-        既不会把 eps 冲成 0，也不会让 var 在近似 f16 下溢出；
-        同时 centered*sqrt(f) 与 sqrt((var+eps)*f) 相除，结果数学不变。
+        Z4-36：sqrt 在 host float64 上求（只涉及统计小张量），避免旧实现把
+        1/(var+eps) 之类的 2 的幂缩放因子直接喂给近似 f16 内核：var>16384
+        时该因子 <2^-14 落入 f16 次正规区会被 flush 成 0，导致 root=0/NaN。
+        主激活除法仍走 NPU 内核；必要时用 host 选的 2 的幂缩放把 num/root
+        都拉回 f16 正常范围。
         """
         v = np.asarray(var, np.float32)
         e = np.broadcast_to(np.asarray(eps, np.float32), v.shape)
-        v64 = v.astype(np.float64)
-        e64 = e.astype(np.float64)
-        den = v64 + e64
-        # 常规档位：var 已在近似 f16 安全区且数量级远高于下溢阈值，
-        # 直接 var+eps -> sqrt -> div，避免每组额外的 centered 缩放/乘法命令。
-        if np.all(v64 >= 2e-4) and np.all(den < 4096.0):
-            shift = self._binary("add", v, e.astype(np.float32))
-            root = self._unary("sqrt", shift)
-            return self._binary("div", _f32(centered), root)
-        den = np.maximum(den, 1e-30)
-        _, ex = np.frexp(den)
-        f64 = np.minimum(np.exp2(-ex), 16384.0)
-        f = f64.astype(np.float32)
-        sf = np.sqrt(f64).astype(np.float32)
-        scaled_var = self._binary("mul", v, f)
-        scaled_eps = self._binary("mul", e.astype(np.float32), f)
-        shift = self._binary("add", scaled_var, scaled_eps)
-        root = self._unary("sqrt", shift)
+        den = np.maximum(v.astype(np.float64) + e.astype(np.float64), 1e-30)
+        root64 = np.sqrt(den)
+        if np.all(root64 >= 1e-3) and np.all(root64 <= 4096.0):
+            return self._binary("div", _f32(centered), root64.astype(np.float32))
+        _, ex = np.frexp(root64)
+        sf64 = np.minimum(np.exp2(-ex), 1024.0)
+        sf = sf64.astype(np.float32)
+        root_s = (root64 * sf64).astype(np.float32)
         num = self._binary("mul", _f32(centered), sf)
-        y = self._binary("div", num, root)
-        bad = ~np.isfinite(root) | (root == 0)
+        y = self._binary("div", num, root_s)
+        bad = ~np.isfinite(root_s) | (root_s == 0)
         if np.any(bad):
             y = np.where(bad, 0.0, y)
         return y
@@ -2059,6 +2317,96 @@ class ZeroCompileRuntime:
         y = self._binary("mul", y, scale)
         y = self._binary("add", y, bias)
         return self._unary("relu", y) if relu else y
+
+    def _gn_stats_mrow(self, work: np.ndarray, inv_gn: np.ndarray):
+        """Z4-36：融合 GroupNorm 统计（按组 2^k 缩放后的 mean/var）。
+
+        work: (n, groups, inner)，inv_gn: (n, groups, 1)。先用 gn_sum 求缩放后
+        分组和，再用 gn_stats 单趟读 x 求 sum((x*scale - mean)^2)。返回
+        (mean_raw, var_raw) 的 float64 (n, groups) 数组；未安装融合内核返回 None。
+        """
+        opts = getattr(self, "_gn_stat_opts", None) or []
+        n, groups, inner = (int(v) for v in work.shape)
+        rg = n * groups
+        if not opts or inner <= 0 or rg <= 0:
+            return None
+        vec = self.vec
+        nch = (inner + vec - 1) // vec
+        total_rows = rg * nch
+        best = None
+        for (M, sk, tk, cost) in opts:
+            calls = (total_rows + M - 1) // M
+            est = calls * cost
+            if best is None or est < best[0]:
+                best = (est, M, sk, tk)
+        if best is None:
+            return None
+        _est, M, sk, tk = best
+        wc = np.ascontiguousarray(work).reshape(rg, inner)
+        wflat = wc.reshape(-1)
+        inv_flat = np.ascontiguousarray(inv_gn, np.float32).reshape(rg)
+        bx = self._scratch_buf(("gn_x", M), (M, vec))
+        bs = self._scratch_buf(("gn_s", M), (M, 1))
+        bm = self._scratch_buf(("gn_m", M), (M, 1))
+        bxflat = bx.reshape(-1)
+
+        def fill_block(r0, rr, mean_flat=None):
+            pos = 0
+            row = r0
+            while pos < rr:
+                g = row // nch
+                j = row - g * nch
+                take = min(rr - pos, nch - j)
+                e0 = j * vec
+                ne = min(take * vec, inner - e0)
+                dst = pos * vec
+                src = g * inner + e0
+                bxflat[dst:dst + ne] = wflat[src:src + ne]
+                tail = take * vec - ne
+                if tail:
+                    bxflat[dst + ne:dst + take * vec] = 0.0
+                bs[pos:pos + take, 0] = inv_flat[g]
+                if mean_flat is not None:
+                    bm[pos:pos + take, 0] = mean_flat[g]
+                pos += take
+                row += take
+
+        partial = np.zeros(rg, np.float64)
+        for r0 in range(0, total_rows, M):
+            rr = min(M, total_rows - r0)
+            fill_block(r0, rr)
+            y = np.asarray(self._call(sk, x=bx, scale=bs), np.float32).reshape(M)
+            pos = 0
+            row = r0
+            while pos < rr:
+                g = row // nch
+                j = row - g * nch
+                take = min(rr - pos, nch - j)
+                partial[g] += y[pos:pos + take].astype(np.float64).sum()
+                pos += take
+                row += take
+        mean_scaled = partial / float(inner)
+        mean_flat = mean_scaled.astype(np.float32)
+        qsum = np.zeros(rg, np.float64)
+        for r0 in range(0, total_rows, M):
+            rr = min(M, total_rows - r0)
+            fill_block(r0, rr, mean_flat)
+            y = np.asarray(
+                self._call(tk, x=bx, scale=bs, mean=bm), np.float32).reshape(M)
+            pos = 0
+            row = r0
+            while pos < rr:
+                g = row // nch
+                j = row - g * nch
+                take = min(rr - pos, nch - j)
+                qsum[g] += y[pos:pos + take].astype(np.float64).sum()
+                pos += take
+                row += take
+        var_scaled = qsum / float(inner)
+        inv64 = inv_flat.astype(np.float64)
+        mean_raw = (mean_scaled / inv64).reshape(n, groups)
+        var_raw = (var_scaled / (inv64 * inv64)).reshape(n, groups)
+        return mean_raw, var_raw
 
     def _group_norm(self, args: list, attrs: dict, instance: bool = False,
                     activate_silu: bool = False) -> np.ndarray:
@@ -2118,27 +2466,107 @@ class ZeroCompileRuntime:
         # 全局统一缩放会让大 group 平方溢出、小 group 平方下溢，因此按组选
         # 2 的幂缩放 s_g 使每组 max|x/s_g|∈[1,2)，同时 eps_g = eps/s_g²；
         # 归一化正尺度不变，2^k 缩放不丢尾数，结果与未缩放数学等价。
-        gmax = np.max(np.abs(work), axis=2, keepdims=True).astype(np.float64)
+        if work.size:
+            wmax = work.max(axis=2, keepdims=True)
+            wmin = work.min(axis=2, keepdims=True)
+            gmax = np.maximum(wmax, -wmin).astype(np.float64)
+        else:
+            gmax = np.zeros((n, groups, 1), np.float64)
+        gn_scale = None
+        inv_gn = None
         if work.size and np.isfinite(gmax).all() and float(np.max(gmax)) > 1.5:
             safe = np.where(gmax > 1e-30, gmax, 1.0)
             exp = np.clip(np.floor(np.log2(safe)), -12, 20)
-            scale = np.exp2(exp).astype(np.float32)
-            scale = np.where(gmax > 0, scale, np.float32(1.0))
-            if np.any(scale != 1.0):
-                work = self._binary("mul", work, (1.0 / scale).astype(np.float32))
-                eps = (eps / (scale.astype(np.float64) ** 2)).astype(np.float32)
-        mean = self._div_scalar_safe(
-            self._reduce_with_axes(work, [2], 1, "sum"), inner)
+            sc = np.exp2(exp).astype(np.float32)
+            sc = np.where(gmax > 0, sc, np.float32(1.0))
+            if np.any(sc != 1.0):
+                gn_scale = sc
+                inv_gn = (1.0 / sc).astype(np.float32)
+        # Z4-36：大张量先走融合统计（gn_sum + gn_stats 只读 x 两趟，替代
+        # scale mul / sub / sq mul / reduce 多趟全张量读写），再在原 x 上做
+        # 一趟 affine(+SiLU)；mean 折进 bias，var 用 2^k 缩放反算回原尺度。
+        if (len(args) >= 3 and work.size >= self.elem_vec
+                and bool(getattr(self, "_gn_stat_opts", None))):
+            if inv_gn is None:
+                gn_scale = np.ones((n, groups, 1), np.float32)
+                inv_gn = np.ones((n, groups, 1), np.float32)
+            got = self._gn_stats_mrow(work, inv_gn)
+            if got is not None:
+                mean_raw, var_raw = got
+                scale_p = _channel_param(args[1], c, x.ndim)
+                bias_p = _channel_param(args[2], c, x.ndim)
+                inv_root = 1.0 / np.sqrt(np.maximum(var_raw + float(eps), 1e-300))
+                cg = c // groups
+                inv_c = np.repeat(inv_root, cg, axis=1)  # (n, c)
+                inv_x = inv_c.reshape((n, c) + (1,) * (x.ndim - 2))
+                eff = inv_x * scale_p.astype(np.float64)
+                mean_c = np.repeat(mean_raw, cg, axis=1).reshape(
+                    (n, c) + (1,) * (x.ndim - 2))
+                bias_adj = bias_p.astype(np.float64) - mean_c * eff
+                if (not os.environ.get("NPUX_ZERO_NO_GN_FOLD")
+                        and np.all(np.isfinite(eff)) and np.all(np.isfinite(bias_adj))
+                        and float(np.max(np.abs(eff))) <= 8192.0
+                        and float(np.max(np.abs(bias_adj))) <= 8192.0):
+                    return self._wide_affine(
+                        work.reshape(x.shape), eff.astype(np.float32),
+                        bias_adj.astype(np.float32), silu=activate_silu)
+                centered = self._binary(
+                    "sub", work, mean_raw.reshape(n, groups, 1).astype(np.float32))
+                # Z4-36：先减均值后，eff 乘到 centered 上不再有大均值抵消；
+                # 与折叠路径共用同一份 host float64 统计，省掉 _norm_div 额外
+                # 小张量 sqrt/缩放内核和独立 SiLU。
+                if (np.all(np.isfinite(eff)) and np.all(np.isfinite(bias_p))
+                        and float(np.max(np.abs(eff))) <= 8192.0
+                        and float(np.max(np.abs(bias_p))) <= 8192.0):
+                    return self._wide_affine(
+                        centered.reshape(x.shape), eff.astype(np.float32),
+                        bias_p, silu=activate_silu)
+                y = self._norm_div(
+                    centered, var_raw.reshape(n, groups, 1).astype(np.float32), eps)
+                y = self._wide_affine(y.reshape(x.shape), scale_p, bias_p)
+                if activate_silu:
+                    y = self._unary("silu", y)
+                return y
+        if inv_gn is not None:
+            # 旧通用路径：先把每组的 2^k 归一化系数乘进主激活并同步缩放 eps。
+            work = self._binary("mul", work, inv_gn)
+            eps = (eps / (gn_scale.astype(np.float64) ** 2)).astype(np.float32)
+        # 统计量只有 (n, groups, 1) 个小张量：归约结果已在 host float64
+        # 合并，直接 host 除 inner 得 mean/var，避免把可能 >65504 的
+        # 平方和再喂给近似 f16 的逐元素除内核造成 inf（Z4-34）。
+        wsum = self._reduce_with_axes(work, [2], 1, "sum")
+        mean = (wsum.astype(np.float64) / float(inner)).astype(np.float32)
         centered = self._binary("sub", work, mean)
         sq = self._binary("mul", centered, centered)
-        var = self._div_scalar_safe(
-            self._reduce_with_axes(sq, [2], 1, "sum"), inner)
-        y = self._norm_div(centered, var, eps).reshape(x.shape)
+        qsum = self._reduce_with_axes(sq, [2], 1, "sum")
+        var = (qsum.astype(np.float64) / float(inner)).astype(np.float32)
+        # Z4-35：带逐通道仿射的通用 GroupNorm 直接把 1/sqrt(var+eps) 在 host
+        # 折算进通道 scale（再融合 SiLU），把原 div + affine + silu 三趟
+        # 全张量内核合并为一趟 affine_silu；inv_root 过大（超出 NPU 近似 f16
+        # 安全区）时退回 _norm_div 的 2 的幂缩放路径保证精度。
         if len(args) >= 3:
             scale = _channel_param(args[1], c, x.ndim)
             bias = _channel_param(args[2], c, x.ndim)
-            y = self._binary("mul", y, scale)
-            y = self._binary("add", y, bias)
+            eps64 = np.broadcast_to(np.asarray(eps, np.float64), var.shape)
+            denom = var.astype(np.float64) + eps64
+            inv_root = 1.0 / np.sqrt(np.maximum(denom, 1e-300))
+            cg = c // groups
+            inv_c = np.repeat(inv_root, cg, axis=1)  # (n, c, 1)
+            inv_x = inv_c.reshape((n, c) + (1,) * (x.ndim - 2))
+            eff = inv_x * scale.astype(np.float64)
+            if (np.all(np.isfinite(eff)) and np.all(np.isfinite(bias))
+                    and float(np.max(np.abs(eff))) <= 8192.0
+                    and float(np.max(np.abs(bias))) <= 8192.0):
+                y = self._wide_affine(
+                    centered.reshape(x.shape), eff.astype(np.float32), bias,
+                    silu=activate_silu)
+                return y
+            y = self._norm_div(centered, var, eps).reshape(x.shape)
+            y = self._wide_affine(y, scale, bias)
+            if activate_silu:
+                y = self._unary("silu", y)
+            return y
+        y = self._norm_div(centered, var, eps).reshape(x.shape)
         if activate_silu:
             y = self._unary("silu", y)
         return y
@@ -3012,6 +3440,17 @@ class ZeroCompileRuntime:
             if _nm in _persistent:
                 continue
             _expire_by_idx.setdefault(_ui, []).append(_nm)
+        # Z4-32：融合 GN+SiLU+Conv 内核的输出默认拷一份留给后续算子；若同一内核
+        # 下一次被调用时，上一次输出已过最后使用点（会被 release），则直接返回
+        # graph 输出视图即可，省掉一次整张量 host copy（decoder 约 46 次/run）。
+        _fused_next = {}
+        _last_fused = {}
+        for _i in sorted(gn_silu_conv_plan):
+            _k = gn_silu_conv_plan[_i][4]
+            _prev_fi = _last_fused.get(_k)
+            if _prev_fi is not None:
+                _fused_next[_prev_fi] = _i
+            _last_fused[_k] = _i
         for idx, op in enumerate(ops):
             _exp = _expire_by_idx.get(idx - 1)
             if _exp:
@@ -3084,7 +3523,16 @@ class ZeroCompileRuntime:
                             f"算子 {op.name} 缺少残差张量 {res_name}")
                     r = _f32(vals[res_name])
                     feeds["r"] = r if r.flags["C_CONTIGUOUS"] else np.ascontiguousarray(r)
-                res = np.array(self._call(kind, **feeds), dtype=np.float32, copy=True)
+                _end_use = _last_use.get(conv_out, idx)
+                if add_out is not None:
+                    _end_use = max(_end_use, _last_use.get(add_out, idx))
+                # Z4-34：启用大内核图 LRU 驱逐后不能把 graph 输出视图留到后续
+                # 算子（图可能在下次调用前被 close/free，导致 use-after-free）；
+                # 统一拷贝一份，Z4-32 的免拷贝视图优化在缓存稳定后再另做引用钉住。
+                _keep_view = False
+                res = self._call(kind, **feeds)
+                if not _keep_view:
+                    res = np.array(res, dtype=np.float32, copy=True)
                 vals[conv_out] = res
                 if add_out is not None:
                     vals[add_out] = res
@@ -3417,7 +3865,8 @@ def _linear_kernel_cost_ms(m: int, k: int, n: int) -> float:
 
 def _mrow_kernel_cost_ms(m: int) -> float:
     # 实测单次调用耗时（ms，3720）
-    return {1024: 0.60, 4096: 1.10, 16384: 1.56}.get(int(m), 0.6 + 0.00006 * int(m))
+    return {1024: 0.60, 4096: 1.10, 16384: 1.10, 65536: 2.85}.get(
+        int(m), 0.6 + 0.00006 * int(m))
 
 
 def _fast_nchw_to_nhwc(x: np.ndarray) -> np.ndarray:
@@ -3441,6 +3890,91 @@ def _fast_nhwc_to_nchw(res: np.ndarray, n: int, out_h: int, out_w: int,
     except Exception:
         return np.ascontiguousarray(
             res.reshape(n, out_h, out_w, cout).transpose(0, 3, 1, 2))
+
+
+def _bcast_chunk_plan(src: np.ndarray, shape: tuple) -> tuple:
+    """为按扁平块取广播源构造零拷贝/低拷贝计划（Z4-36）。
+
+    避免对通道参数 / 行标量等广播源先 ``ascontiguousarray`` 成整个大张量副本
+    （1080P 的 (1,128,1080,1920) GroupNorm 仿射会因此额外分配两份 1GB 临时数组）。
+    """
+    shape = tuple(int(v) for v in shape)
+    total = 1
+    for d in shape:
+        total *= d
+    if src.ndim == 0 or src.size == 1:
+        val = float(src.reshape(-1)[0]) if src.size else 0.0
+        return ("scalar", np.float32(val))
+    if tuple(src.shape) == shape:
+        return ("direct", np.ascontiguousarray(src).reshape(-1))
+    # 2D / 末尾维标量：src shape=(rows,1) 或 (rows,)，广播到 (rows,width)
+    if len(shape) >= 2 and shape[-1] > 0:
+        w = int(shape[-1])
+        if tuple(src.shape) == shape[:-1] + (1,) or tuple(src.shape) == shape[:-1]:
+            arr = np.ascontiguousarray(src).reshape(-1)
+            return ("rows", arr, w, int(arr.size))
+    # NCHW 逐通道参数：src=(1,C,1,1)/(C,1,1)/(C,)/(1,C) 广播到 (N,C,H,W)
+    if len(shape) == 4:
+        _n, c, h, w = shape
+        if (src.size == c and src.shape in (
+                (1, c, 1, 1), (c, 1, 1), (c,), (1, c))):
+            return ("channel", np.ascontiguousarray(src).reshape(-1),
+                    int(h) * int(w), int(c))
+    # 其他广播形态回退：完整物化（罕见路径，保持通用语义）
+    try:
+        bc = np.broadcast_to(src, shape)
+    except ValueError as exc:
+        raise UnsupportedOpError(
+            f"广播形状不支持：{src.shape} -> {shape}") from exc
+    return ("direct", np.ascontiguousarray(bc).reshape(-1))
+
+
+def _fill_bcast_chunk(dst: np.ndarray, plan: tuple, start: int, count: int):
+    """把广播源在扁平区间 [start, start+count) 的值填入 dst[:count]。"""
+    if count <= 0:
+        return
+    kind = plan[0]
+    if kind == "scalar":
+        dst[:count] = plan[1]
+        return
+    if kind == "direct":
+        dst[:count] = plan[1][start:start + count]
+        return
+    if kind == "rows":
+        arr, width, nrows = plan[1], plan[2], plan[3]
+        if width >= 256:
+            pos = 0
+            idx = start
+            end_all = start + count
+            while pos < count:
+                r = (idx // width) % nrows
+                nxt = min(end_all, ((idx // width) + 1) * width)
+                seg = nxt - idx
+                dst[pos:pos + seg] = arr[r]
+                pos += seg
+                idx = nxt
+        else:
+            idx = np.arange(start, start + count, dtype=np.int64)
+            dst[:count] = arr[(idx // width) % nrows]
+        return
+    if kind == "channel":
+        arr, spatial, channels = plan[1], plan[2], plan[3]
+        if spatial >= 256:
+            pos = 0
+            idx = start
+            end_all = start + count
+            while pos < count:
+                ch = (idx // spatial) % channels
+                nxt = min(end_all, ((idx // spatial) + 1) * spatial)
+                seg = nxt - idx
+                dst[pos:pos + seg] = arr[ch]
+                pos += seg
+                idx = nxt
+        else:
+            idx = np.arange(start, start + count, dtype=np.int64)
+            dst[:count] = arr[(idx // spatial) % channels]
+        return
+    raise ZeroRuntimeError(f"未知广播计划：{kind}")
 
 
 def _f32(x) -> np.ndarray:

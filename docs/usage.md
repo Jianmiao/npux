@@ -233,12 +233,14 @@ out = thin.run(x, 0.0, ctx=ctx, emb=emb)   # x:(1,4,136,240) ctx:(1,77,2048) emb
 ### 4.4 零编译运行时（Z2/Z3：任意权重/全新未见架构首次 0 编译）
 
 `npux.zero_runtime.ZeroCompileRuntime` 是独立于 VCL 整图编译的新执行路径：开发/打包阶段用
-`bench/build_zero_kernels.py` 一次性预编译固定形状的通用算子内核（当前 **315 个 f32 内核**，Z4-29 重建 105.293 s，含 Z4-28 的 GN+SiLU+Conv2D 融合桶与 width1024/4096 缩放 Softmax、Z4-29 的 tile64 decoder 原生 Conv/融合桶；
+`bench/build_zero_kernels.py` 一次性预编译固定形状的通用算子内核（当前 **473 个 f32 内核**，Z4-36 最新 manifest；Z4-29 时为 315 内核 / 105.293 s，含 Z4-28 的 GN+SiLU+Conv2D 融合桶与 width1024/4096 缩放 Softmax、Z4-29 的 tile64 decoder 原生 Conv/融合桶；Z4-33/35/36 后续扩展 tile96/tile128 融合桶、1M/4M 宽逐元素内核、`affine_silu` 与 GroupNorm 统计融合内核，详见 `docs/z4_universal_zero_plan.md`；
 Z4-26 时 51,381,096 B / 44.126s，含 3 个 batch=20 与 4 个 batch=10 的 3D batched MatMul 内核、`gelu_tanh`/`geglu_tanh` 融合内核、2 个多行融合 Softmax 内核（`softmax_w256`/`softmax_w77`）、2 个融合标量缩放的多行 Softmax 内核（`softmax_scale_w256`/`softmax_scale_w77`）、1 个精确 K=N=640 的 M=256 linear tile 内核（普通+relu 共 2 个，`linear_mtile_m256_k640_n640`/`_relu`）、14 个常见宽隐藏维（32~4096，含 640）融合 LayerNorm 内核，以及 2 个 2560 行整批缩放 Softmax 内核（`softmax_scale_w256_r2560`/`softmax_scale_w77_r2560`）、1 个 256 行 640 宽 LayerNorm 内核（`layernorm_w640_r256`）、Z4-18 的 N=320 精确 linear tile 2 档（`linear_mtile_m256_k960_n320`/`linear_mtile_m256_k256_n320`，普通+relu 共 4 个）与 Z4-19 的 SDXL VAE Decoder 高频 8 档精确 linear tile（`(256,2304,512)`/`(64,2304,512)`/`(64,64,512)`/`(2048,1152,128)`/`(2048,1152,256)`/`(2048,1152,64)`/`(1024,2304,256)`/`(1024,2304,512)`，普通+relu 共 16 个））；Z4-20 不新增内核，仅优化 host 侧普通 3×3 im2col 与权重重排热缓存；Z4-21 新增 2 档 GroupNorm/GN+SiLU（4 内核）、10 档 Encoder/Decoder 精确 linear tile（20 内核）与 `softmax_scale_rows64_f32_w64`（1 内核）；Z4-22 新增 3 档 CLIP M=128 精确 linear tile（普通+relu 共 6 内核）、`bmm_12x96_k64_n80`/`bmm_12x96_k80_n64` 2 内核、`quick_gelu_f32_vec65536` 1 内核与 `softmax_scale_mask_rows_f32_w77` 1 内核）；Z4-24 新增 CLIP-G 4 档 M=128 与 2 档 M=80 精确 linear tile（普通+relu 共 12 内核）、`bmm_20x96_k64_n80`/`bmm_20x96_k80_n64` 2 内核与 `softmax_scale_mask_rows2560_f32_w77` 1 内核；Z4-25 新增 6 档 VAE 插件高分辨率 GroupNorm 普通+SiLU 共 12 内核（`(1,512,64,64)/(1,512,128,128)/(1,256,128,128)/(1,256,256,256)/(1,128,128,128)/(1,128,256,256)`，g32 eps1e-6），主库扩至 **246 内核 / 38,204,216 B / 31.472s**；Z4-26 新增 29 个原生 Conv2D 桶内核（SDXL VAE decoder/encoder 常见 3×3/1×1、stride2 与 residual 融合形状，x/w/b[/r] 全为运行期端口，未命中形状回退通用 im2col+linear），主库扩至 **275 内核 / 51,381,096 B / 44.126s**；Z4-28 新增 `softmax_scale_rows256_f32_w1024` 与 14 个 GN+SiLU+Conv2D 融合桶（主库 290 内核 / 61.184s）；Z4-29 新增 `softmax_scale_rows256_f32_w4096` 与 decoder tile64 所需原生 Conv/融合桶，主库扩至 **315 内核 / 105.293s**），产物为 `artifacts/zero_kernels/manifest.json` + `*.blob`。用户侧运行时只读 manifest 与
 blob，通过 `npux.zero.Runtime` 在 NPU 上执行；**不 import `npux.vcl`，不调用编译器**。IR 盘点 69 个算子中
 覆盖 68 个（唯一剩余 `Softplus` 在 lowering 中无发射点、会展开为现有算子），包含 Conv/ConvTranspose、
 MaxPool/AveragePool/GlobalPool、Resize(nearest/linear)、Batch/Group/Instance/LayerNorm、任意宽
 Softmax/LogSoftmax、任意轴归约、Shape/Index/Cast/TopK/ArgMax/ScatterND 等。
+
+> **2026-12-21 Z4-32~Z4-36 更新**：零编译运行时现在支持任意 latent / 整图尺寸（非方形、900×900、1080P）的 VAE decode 整图直连（`decode(z, tile=None)`），显式 `tile=64/96/128` 走原生分块，未命中形状自动回退通用零编译实现；`bench/build_zero_kernels.py` 预编译内核库当前为 **473 内核**（含 1M/4M 宽逐元素内核、tile96/tile128 融合桶与 GroupNorm 统计融合内核）；VAE attention 改为不把归一化概率矩阵喂 NPU f16（`k*c**-0.5`、`exp(logits-max) @ v / den`），规避 `<6e-5` 尾部概率 flush 导致的精度骤降；通用 `_softmax` 回退最终除法走 host f32，`_matmul` unit-batch 对小幅度激活自适应 2 的幂放大。全部探针保持 `compile_calls=0`、不加载 `npux.vcl` / `npux.backends.npu`，实测与后续计划见 `docs/z4_universal_zero_plan.md`。
 
 项目入口已接入零编译执行器（Z2-3）：
 
@@ -352,7 +354,7 @@ print(diagnose_graph(ir_graph)["unsupported_ops"])        # [] 表示全覆盖
 ## 8. 自检与排障
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests                  # 295 passed
+.\.venv\Scripts\python.exe -m pytest tests                  # 946 项收集：945 passed / 1 skipped
 .\.venv\Scripts\python.exe bench\selfcheck.py --full        # 单测 + torch.export PoC + mlp_e2e
 ```
 

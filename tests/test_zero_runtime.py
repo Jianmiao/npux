@@ -131,7 +131,10 @@ def _ref_b(x, w):
 def test_manifest_kernel_library_metadata():
     doc = json.load(open(os.path.join(KDIR, "manifest.json"), encoding="utf-8"))
     assert doc["format"] == 1
-    assert doc["tile"] == {"vec": 64, "k": 64, "n": 64, "m": 1024, "elem_vec": 65536}
+    assert doc["tile"] == {"vec": 64, "k": 64, "n": 64, "m": 1024,
+                           "elem_vec": 65536,
+                           "elem_wide_vec": 1048576,
+                           "elem_4m_vec": 4194304}
     kinds = {v["kind"] for v in doc["kernels"].values()}
     assert {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_mtile_k256_n64",
             "add", "sub", "mul", "div", "relu", "silu", "gelu_tanh", "geglu_tanh", "sigmoid", "tanh",
@@ -167,13 +170,24 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 315
+    assert len(doc["kernels"]) == 473
+    assert {"affine_silu", "affine_silu_w1m", "affine_silu_w4m",
+            "mul_w1m", "mul_w4m", "sub_w4m", "reduce_sum_mrow_m65536",
+            "gn_sum_mrow_m16384", "gn_sum_mrow_m65536",
+            "gn_stats_mrow_m16384", "gn_stats_mrow_m65536",
+            "quick_gelu_w1m", "geglu_tanh_w4m"} <= kinds
     assert {
         "conv2d_n1_c4_h32_w32_o4_k1x1_s1x1_p0",
         "conv2d_n1_c128_h256_w256_o128_k3x3_s1x1_p1",
         "conv2d_n1_c128_h256_w256_o128_k3x3_s1x1_p1_res",
         "conv2d_n1_c128_h257_w257_o128_k3x3_s2x2_p0",
         "conv2d_n1_c512_h128_w128_o256_k1x1_s1x1_p0_res",
+        "conv2d_n1_c512_h96_w96_o512_k3x3_s1x1_p1_res",
+        "conv2d_n1_c128_h1024_w1024_o3_k3x3_s1x1_p1",
+        "gn_silu_conv2d_n1_c512_h96_w96_o512_g32_e1em06_k3x3_s1x1_p1",
+        "gn_silu_conv2d_n1_c128_h1024_w1024_o3_g32_e1em06_k3x3_s1x1_p1",
+        "softmax_scale_w9216",
+        "softmax_scale_w16384",
     } <= kinds
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
@@ -2439,12 +2453,29 @@ def test_vae_decoder_adaptive_tile_plan():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     assert mod.choose_decoder_tile(135, 240) == 32   # 1080×1920
-    assert mod.choose_decoder_tile(96, 96) == 32     # 768×768
+    # Z4-36 口径修正：attention 改为未归一化 exp@V 后，单 tile96 实测约 14.8s，
+    # 略高于 16×tile32（约 12.8s），因此 96×96 自动选择回落到 32。
+    assert mod.choose_decoder_tile(96, 96) == 32
     assert mod.choose_decoder_tile(48, 48) == 32     # 太小不选大 tile
     assert mod.choose_decoder_tile(64, 64) == 64     # 512×512：1 tile vs 9
     assert mod.choose_decoder_tile(64, 96) == 64     # 512×768：2 tiles vs 12
+    # Z4-33：512/768/1024 正方形整图均可直接命中各自原生整图桶（不走分块）。
     assert mod.NpuVaeRuntime._decode_plan(64, 64) == (True, 64, 0)
+    assert mod.NpuVaeRuntime._decode_plan(96, 96) == (True, 96, 0)
+    assert mod.NpuVaeRuntime._decode_plan(128, 128) == (True, 128, 0)
     assert mod.NpuVaeRuntime._decode_plan(20, 20) == (True, 20, 0)
+    # Z4-34：任意 H×W 均整图直连（非规则 1080p/900×900 走通用空间分块链）
+    assert mod.NpuVaeRuntime._native_direct_shape(135, 240) is True
+    # 用户显式 tile 只接受 512/768/1024px（latent 64/96/128）及兼容档 32。
+    assert mod.validate_decoder_tile(64) == 64
+    assert mod.validate_decoder_tile(96) == 96
+    assert mod.validate_decoder_tile(128) == 128
+    try:
+        mod.validate_decoder_tile(80)
+    except ValueError as e:
+        assert "640px" in str(e)
+    else:
+        raise AssertionError("不支持的 tile 应直接报错，不能偷偷改成其它 tile")
 
 
 def test_linear_transposed_weight_cache_zero_compile():
