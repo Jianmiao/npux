@@ -3828,3 +3828,18 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 | 精度与回归 | 31×47 **3.470/3.478 s** / cos **0.99983884** / maxabs 0.045717；72×40 **7.576 s** / cos **0.99999040** / maxabs 0.013992；113×113 **30.314 s** / cos **0.99989539** / maxabs 0.037625；插件 tile64 **3.610/3.664 s** / cos **0.999997356** / 0.005995、tile96 **13.632/13.695 s** / cos **0.999996193** / 0.009401、tile128 **36.840/36.869 s** / cos **0.999997037** / 0.016697；任意 72×40 tile32 空间分块对直连 cos **0.995871** / maxabs 0.174866 | `tests/test_zero_runtime.py` **43 passed / 20.92 s**（`_pytest_zero_z438.log`）；全量 `pytest tests` **947 passed, 1 skipped, 0 failed / 812.76 s**（`_pytest_all_z438.log`） |
 
 - Z4 收尾口径：任意尺寸（31×47 / 72×40 / 113×113 / 900×900 / 1080P）均可达、数值 cos ≥0.99（目标 ≥0.999）；固定桶只加速、未命中回退通用实现；整图直连与显式空间分块双通用路径 0 编译；`softmax_div` 与 `_matmul` 缩放通用化；zero/全量测试、插件副本、文档与 git 提交完成后正式宣布 Z4 收尾，后续优化归下一阶段。
+
+## Z5 零编译绑定预热、执行计划缓存与全 SDXL UNet 分块验收（2026-12-22）
+
+> 详细报告见 `docs/z5_universal_zero_plan.md`。全部探针 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`，不加载 `npux.vcl` / `npux.backends.npu`。
+
+| 改动 | 内容 | 实测 |
+|---|---|---|
+| Z5-0 基线剖析 | VAE latent16 / CLIP-L 绑定与首跑 cProfile；定位 CLIP 72 份 `transB=1` 权重首跑整份转 C 连续占 0.194 s，内核图加载 0.060 s、runtime 初始化 0.040 s | VAE 首跑 1.502 s / 稳态 0.665–0.686 s；CLIP-L 首跑 0.653 s / 稳态 0.264–0.283 s |
+| Z5-1 绑定期预排版 + 计划缓存 | `ZeroCompileRuntime.prewarm_graph`：绑定末尾一次性预热 f32 权重、Linear（考虑 `transB` 后有效视图）C 连续缓冲、Conv OHWI 重排（仅未命中原生/折叠/tiled 桶时）；`ZeroCompiledGraph.__init__` 自动调用并记入 `cg.prewarm`；`execute()` 12 元组静态窥孔计划按 `runtime+graph.ops+weights 身份+标量值签名` 缓存，修复初版用临时 `list(topo())` id 永久 miss 的 bug；热换权重仍按数组身份自动失效重建 | CLIP-L bind **0.1658 s**（linear_c=72 / 0.1619 s），三跑 **0.3683 / 0.2595 / 0.2525 s**，bind+首跑 **0.534 s**（基线 0.659 s，**−19.0%**），首跑单独 0.653→0.368（−43.6%），稳态再降 2–4%；VAE bind 0.0056 s，三跑 1.4054 / 0.7022 / 0.6766 s，bind+首跑 1.411 s（基线 1.508 s，−6.4%）；cos 0.999995130 / 0.999998792 |
+| Z5-2 全 SDXL UNet 分块懒加载零编译 | 新增 `bench/z2_unet_whole_bench.py`：覆盖全部 input_blocks 0..8、middle_block 0..2、output_blocks 0..8、out norm+conv 共 **80 块**；`safe_open` 逐块读权重，共享 `ZeroCompileBackend` 绑定预热、每块 torch CPU 对拍 + `--runs 2`，每块结束释放 runner/权重并 `gc + SetProcessWorkingSetSize(-1,-1)` trim 工作集 | 权重 **10.24 GB** 逐块懒加载并释放；`compile_calls=0`、`vcl_loaded=false`、80 块 `degraded=false`；`final_cos=0.9999978821`、`final_maxabs=0.007448`、最差块 cos 0.99998346；`kernel_calls=6795/run`、`graphs_loaded=36`；总墙钟 **209.53 s**（权重读 96.27 s + export 41.83 s + bind 8.32 s + 首跑 10.61 s + 稳态 7.49 s/run）；空闲 RSS 168–225 MB、OS 峰值工作集 **1176 MB** |
+| Z5-3 回归与收口 | `tests/test_zero_runtime.py` 新增 `test_bind_prewarm_linear_and_plan_cache_zero_compile`（Gemm transB=1→Relu，断言 `linear_c>=1`、计划缓存对象复用、换权数值跟随且计划仍命中、compile_calls=0）；文档与 JSON 落盘 | zero 测试 **44 passed / 19.86 s**（`artifacts/_pytest_zero_z5_final.log`）；全量 `pytest tests` **948 passed, 1 skipped, 0 failed / 808.31 s**（`artifacts/_pytest_all_z5.log`，exit 0） |
+
+- 关键修复：计划缓存键改用 `id(graph.ops)` + 算子数，不再受 `list(graph.topo())` 每次新建列表影响；测试以 `pc2[1] is pc1[1]` 锁定真命中。
+- 内存说明：未 trim 的 spatial8 冒烟物理工作集曾累积至 10.6 GB；逐块 `SetProcessWorkingSetSize(-1,-1)` 后峰值工作集稳定 1.18 GB。私有提交高水位 12.91 GB 来自 torch.export 反复导出 80 块残留的 Python/FakeTensor 元数据（诊断确认无存活真实大张量）；生产插件每块只导出一次，不涉及该累积。
+- 下一步：① 将 UNet 分块零编译路径接入 ComfyUI SDXL 节点（采样器按时间步跑整 UNet 零编译）；② 继续压缩 Conv/Linear host 开销与分块调度；③ 评估 checkpoint 权重常驻/增量加载策略，避免逐块 H 盘随机读瓶颈。

@@ -3013,6 +3013,160 @@ class ZeroCompileRuntime:
         cache[key] = (ref, arr)
         return arr
 
+    def prewarm_graph(self, graph) -> dict:
+        """Z5-1：在绑定阶段做一次性权重预排版（f32 副本 / Conv / Linear）。
+
+        只处理图常量权重，不依赖输入 shape 的运行时值（Conv 用图静态 shape
+        判断是否可能走 im2col；命中原生/x 方向 tiled 桶则跳过重排）。所有缓存
+        仍按底层权重数组弱引用失效，权重热换或原地修改后自动重建，零编译不变。
+        """
+        t0 = time.perf_counter()
+        stats = {"weight_f32": 0, "linear_c": 0, "conv_reorder": 0,
+                 "seconds": 0.0, "error": ""}
+        weights = getattr(graph, "weights", None) or {}
+        if not isinstance(weights, dict) or not weights:
+            stats["seconds"] = round(time.perf_counter() - t0, 4)
+            return stats
+        vals = {}
+        for name, w in weights.items():
+            try:
+                arr = self._weight_f32_cached(w)
+            except Exception:
+                continue
+            vals[name] = arr
+            stats["weight_f32"] += 1
+        try:
+            ops = list(graph.topo())
+            next_by_out = {}
+            for oi, op in enumerate(ops[:-1]):
+                for on in list(getattr(op, "outputs", None) or [])[:1]:
+                    next_by_out[on] = ops[oi + 1]
+            for op in ops:
+                t = getattr(op, "type", None)
+                ins = list(getattr(op, "inputs", None) or [])
+                if not ins:
+                    continue
+                if t in ("Gemm", "MatMul"):
+                    if len(ins) < 2:
+                        continue
+                    arr = vals.get(ins[1])
+                    if isinstance(arr, np.ndarray) and arr.ndim == 2:
+                        attrs = getattr(op, "attrs", None) or {}
+                        if t == "Gemm" and int(attrs.get("transB", 0) or 0):
+                            arr = np.swapaxes(arr, -2, -1)
+                        if not arr.flags["C_CONTIGUOUS"]:
+                            self._linear_weight_c(arr)
+                            stats["linear_c"] += 1
+                    continue
+                if t != "Conv" or len(ins) < 2:
+                    continue
+                w = vals.get(ins[1])
+                if not isinstance(w, np.ndarray) or w.ndim != 4:
+                    continue
+                attrs = getattr(op, "attrs", None) or {}
+                if int(attrs.get("group", 1) or 1) != 1:
+                    continue
+                outs = list(getattr(op, "outputs", None) or [])
+                nxt = next_by_out.get(outs[0]) if outs else None
+                if (nxt is not None
+                        and getattr(nxt, "type", None) == "BatchNormalization"
+                        and list(getattr(nxt, "inputs", None) or [])[:1] == outs):
+                    # Conv->BN 折叠路径使用 BN 合成后的预转置权重，不重排原权重。
+                    continue
+                # 静态 shape 判断原生桶 / 任意 H/W 空间 tiled 原生桶：命中时
+                # Conv 直接用 C 连续权重，无需 OIHW→(K,O) 重排。
+                try:
+                    xs = tuple(int(v) for v in graph.shape_of(ins[0]))
+                except Exception:
+                    xs = None
+                nhwc = True
+                if xs is not None and len(xs) == 4:
+                    N, C, H, W = xs
+                    O, _Cg, kH, kW = (int(v) for v in w.shape)
+                    st = _as_int_list(attrs.get("strides", [1, 1]))
+                    st = st * 2 if len(st) == 1 else st
+                    dil = _as_int_list(attrs.get("dilations", [1, 1]))
+                    dil = dil * 2 if len(dil) == 1 else dil
+                    pads = _as_int_list(attrs.get("pads", [0, 0, 0, 0]))
+                    pads = [pads[0], pads[1], pads[0], pads[1]] if len(pads) == 2 else pads
+                    skip_ohwi = False
+                    if len(st) == 2 and len(dil) == 2 and len(pads) == 4:
+                        sh, sw = int(st[0]), int(st[1])
+                        dh, dw = int(dil[0]), int(dil[1])
+                        pt, pl, pb, pr = (int(v) for v in pads)
+                        eff_h = (kH - 1) * dh + 1
+                        eff_w = (kW - 1) * dw + 1
+                        if (N == 1 and dh == 1 and dw == 1
+                                and pt >= 0 and pl >= 0 and pb >= 0 and pr >= 0
+                                and H + pt + pb >= eff_h and W + pl + pr >= eff_w):
+                            oh = (H + pt + pb - eff_h) // sh + 1
+                            ow = (W + pl + pr - eff_w) // sw + 1
+                            for use_res in (False, True):
+                                key = ((N, C, H, W), (O, C, kH, kW), (sh, sw),
+                                       (pt, pl, pb, pr), use_res, (N, O, oh, ow))
+                                if key in self._conv_native:
+                                    skip_ohwi = True
+                                    break
+                            if (not skip_ohwi and sh == 1 and sw == 1
+                                    and pt == pl == pb == pr
+                                    and H + pt + pb - eff_h + 1 == H
+                                    and W + pl + pr - eff_w + 1 == W):
+                                for use_res in (False, True):
+                                    for S, _kind in self._conv_tile_opts.get(
+                                            (C, O, kH, kW, pt, use_res), ()):
+                                        T = S - 2 * pt
+                                        if (T <= 0 or S < max(kH, kW)
+                                                or S * S * C * 4 > 160 * 1024 * 1024):
+                                            continue
+                                        skip_ohwi = True
+                                        break
+                                    if skip_ohwi:
+                                        break
+                        nhwc = (kH * kW > 1 or (sh == 1 and sw == 1
+                                                and dh == 1 and dw == 1))
+                    if skip_ohwi:
+                        continue
+                self._conv_weight_ohwi(w, nhwc=nhwc)
+                stats["conv_reorder"] += 1
+        except Exception as exc:
+            stats["error"] = f"{type(exc).__name__}: {exc}"
+        stats["seconds"] = round(time.perf_counter() - t0, 4)
+        return stats
+
+    def _plan_cache_key(self, graph, ops, vals):
+        weights = getattr(graph, "weights", None) or {}
+        try:
+            scalar_sig = tuple(sorted(
+                (str(k), round(float(np.asarray(v, np.float32).reshape(-1)[0]), 6))
+                for k, v in vals.items()
+                if isinstance(v, np.ndarray) and v.size == 1
+            ))
+        except Exception:
+            scalar_sig = None
+        # 注意不能用 execute 内 list(graph.topo()) 的 id：每次调用都是新 list，
+        # 会让缓存永远 miss；用图自身的静态算子表身份 + 长度作为拓扑指纹。
+        topo_id = id(getattr(graph, "ops", None))
+        return (id(self), topo_id, len(ops), id(weights), len(weights), scalar_sig)
+
+    def _plan_cache_get(self, graph, ops, vals):
+        hit = getattr(graph, "_zero_plan_cache", None)
+        if hit is None:
+            return None
+        try:
+            key = self._plan_cache_key(graph, ops, vals)
+        except Exception:
+            return None
+        if hit[0] != key:
+            return None
+        return hit[1]
+
+    def _plan_cache_set(self, graph, ops, vals, plan):
+        try:
+            key = self._plan_cache_key(graph, ops, vals)
+            graph._zero_plan_cache = (key, plan)
+        except Exception:
+            pass
+
     def execute(self, graph, feeds: dict, copy: bool = True) -> dict:
         """执行一个 npux.ir.Graph；所有权重/输入均按 f32 送入预编译内核。"""
         vals = {}
@@ -3039,7 +3193,13 @@ class ZeroCompileRuntime:
         softmax_scale_plan = {}
         softmax_scale_mask_plan = {}
         skip_idx = set()
-        if len(ops) >= 2:
+        plan_hit = self._plan_cache_get(graph, ops, vals) if len(ops) >= 2 else None
+        if plan_hit is not None:
+            (fuse_plan, conv_fold_plan, add_relu_plan, sub_exp_plan,
+             conv_add_plan, matmul_add_plan, gn_silu_plan, gn_silu_conv_plan,
+             act_plan, softmax_scale_plan, softmax_scale_mask_plan,
+             skip_idx) = plan_hit
+        elif len(ops) >= 2:
             consumers = {}
             consumers_ops = {}
             for _i, op in enumerate(ops):
@@ -3506,6 +3666,12 @@ class ZeroCompileRuntime:
                     continue
                 softmax_scale_mask_plan[i] = (prod_name, scale_name, mask_name, sm_op.outputs[0])
                 skip_idx.update((i + 1, i + 2))
+            self._plan_cache_set(
+                graph, ops, vals,
+                (fuse_plan, conv_fold_plan, add_relu_plan, sub_exp_plan,
+                 conv_add_plan, matmul_add_plan, gn_silu_plan,
+                 gn_silu_conv_plan, act_plan, softmax_scale_plan,
+                 softmax_scale_mask_plan, skip_idx))
         # Z4-29：按最后使用位置释放中间激活，避免大 tile/长链路把整图所有
         # 中间张量一直留到 execute 结束（只保留 feed/权重/图输出）。
         _persistent = set(feeds) | set(getattr(graph, "weights", None) or {}) | {
@@ -3755,6 +3921,13 @@ class ZeroCompiledGraph:
             "op_types": len(self.diagnostics["op_counts"]),
             "all_supported": self.diagnostics["all_supported"],
         }
+        # Z5-1：绑定期一次性权重预排版（f32 副本 / Linear C 连续 / Conv OHWI）。
+        # 仅把原本首跑时的一次性开销前移，权重热换仍由底层数组弱引用失效重建。
+        try:
+            self.prewarm = runtime.prewarm_graph(graph)
+        except Exception as exc:  # noqa: BLE001
+            self.prewarm = {"error": f"{type(exc).__name__}: {exc}", "seconds": 0.0}
+        self.meta["prewarm"] = self.prewarm
 
     def run(self, feeds: dict, copy: bool = True) -> dict:
         return self.runtime.execute(self.graph, feeds, copy=copy)

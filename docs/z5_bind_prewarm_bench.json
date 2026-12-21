@@ -1,0 +1,71 @@
+{
+  "stage": "Z5-1",
+  "title": "绑定期一次性权重重排 + 静态执行计划缓存",
+  "time": "2026-12-22 01:21:22",
+  "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
+  "compile_calls": 0,
+  "vcl_loaded": false,
+  "compiler_backend_loaded": false,
+  "benchmarks": [
+    {
+      "name": "SDXL VAE Decoder latent16",
+      "export_build_s": 4.204,
+      "bind_compile_s": 0.0056,
+      "run_times_s": [
+        1.4054,
+        0.7022,
+        0.6766
+      ],
+      "first_run_s": 1.4054,
+      "second_run_s": 0.7022,
+      "third_run_s": 0.6766,
+      "bind_plus_first_s": 1.411,
+      "cos": 0.9999951298342914,
+      "maxabs": 0.002470521256327629,
+      "coverage_ops": 0,
+      "kernel_calls": 201,
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "prewarm": [
+        {
+          "weight_f32": 144,
+          "linear_c": 0,
+          "conv_reorder": 0,
+          "seconds": 0.0006,
+          "error": ""
+        }
+      ]
+    },
+    {
+      "name": "SDXL CLIP-L Text Encoder",
+      "export_build_s": 2.2889,
+      "bind_compile_s": 0.1658,
+      "run_times_s": [
+        0.3683,
+        0.2595,
+        0.2525
+      ],
+      "first_run_s": 0.3683,
+      "second_run_s": 0.2595,
+      "third_run_s": 0.2525,
+      "bind_plus_first_s": 0.5341,
+      "cos": 0.9999987917071533,
+      "maxabs": 0.023636817932128906,
+      "coverage_ops": 0,
+      "kernel_calls": 654,
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "prewarm": [
+        {
+          "weight_f32": 233,
+          "linear_c": 72,
+          "conv_reorder": 0,
+          "seconds": 0.1619,
+          "error": ""
+        }
+      ]
+    }
+  ]
+}

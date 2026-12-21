@@ -1,0 +1,4776 @@
+{
+  "stage": "Z5-2",
+  "title": "真实 SDXL 全 UNet 分块懒加载首次零编译验收",
+  "model": "SDXL UNet (all input_blocks 0..8, middle_block 0..2, output_blocks 0..8, out conv)",
+  "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
+  "latent_shape": [
+    1,
+    4,
+    16,
+    16
+  ],
+  "temb_shape": [
+    1,
+    1280
+  ],
+  "context_shape": [
+    1,
+    77,
+    2048
+  ],
+  "input_seed": 20261225,
+  "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+  "time": "2026-12-22 01:18:30",
+  "vcl_loaded": false,
+  "compiler_backend_loaded": false,
+  "compile_calls": 0,
+  "chunk_count": 80,
+  "output_shape": [
+    1,
+    4,
+    16,
+    16
+  ],
+  "final_cos": 0.9999978820823496,
+  "final_maxabs": 0.007447972893714905,
+  "final_finite": true,
+  "total_wall_s": 209.53,
+  "peak_rss_mb": 1176.0,
+  "peak_wset_mb_os": 1176.0,
+  "peak_private_mb": 12912.6,
+  "sum_weight_bytes": 10240670736,
+  "sum_export_build_s": 41.825,
+  "sum_bind_compile_s": 8.32,
+  "sum_first_run_s": 10.605,
+  "sum_steady_run_s": 7.486,
+  "sum_kernel_calls_per_run": 6795,
+  "min_chunk_cos": 0.9999834599515063,
+  "min_chunk_maxabs": 0.23942995071411133,
+  "zero_runtime": {
+    "kernel_calls_total": 13590,
+    "graphs_loaded": 36,
+    "load_seconds": 0.1716,
+    "compile_calls": 0,
+    "vcl_loaded": false
+  },
+  "chunks": [
+    {
+      "name": "input_blocks.0.conv_in",
+      "input_shapes": [
+        [
+          1,
+          4,
+          16,
+          16
+        ]
+      ],
+      "output_shape": [
+        1,
+        320,
+        16,
+        16
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 47360,
+      "rss_mb_before": 199.8,
+      "weight_load_s": 1.5997,
+      "torch_local_cpu_ms": 1.521,
+      "torch_branch_cpu_ms": 0.306,
+      "export_build_s": 3.2113,
+      "bind_compile_s": 0.0009,
+      "run_times_s": [
+        0.0508,
+        0.003
+      ],
+      "first_run_s": 0.0508,
+      "steady_run_s": 0.003,
+      "cos": 0.9999999646400409,
+      "maxabs": 0.0005736351013183594,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 1,
+      "kernel_calls_1run": 1,
+      "graphs_loaded": 1,
+      "per_kind": {
+        "linear_mtile_m256_k256_n320": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 349.8,
+      "private_mb_after": 985.3,
+      "rss_mb_after": 168.2
+    },
+    {
+      "name": "input_blocks.1.res",
+      "input_shapes": [
+        [
+          1,
+          320,
+          16,
+          16
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        320,
+        16,
+        16
+      ],
+      "weight_tensors": 10,
+      "weight_bytes": 9020160,
+      "rss_mb_before": 171.1,
+      "weight_load_s": 0.1845,
+      "torch_local_cpu_ms": 7.568,
+      "torch_branch_cpu_ms": 4.217,
+      "export_build_s": 0.2102,
+      "bind_compile_s": 0.0082,
+      "run_times_s": [
+        0.0604,
+        0.0221
+      ],
+      "first_run_s": 0.0604,
+      "steady_run_s": 0.0221,
+      "cos": 0.9999999059312277,
+      "maxabs": 0.0018727779388427734,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 13,
+      "kernel_calls_1run": 13,
+      "graphs_loaded": 5,
+      "per_kind": {
+        "groupnorm_silu_n1_c320_h16_w16_g32_e1em06": 4,
+        "linear_mtile_m256_k960_n320": 12,
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 4,
+        "add": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 349.8,
+      "private_mb_after": 978.6,
+      "rss_mb_after": 169.3
+    },
+    {
+      "name": "input_blocks.2.res",
+      "input_shapes": [
+        [
+          1,
+          320,
+          16,
+          16
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        320,
+        16,
+        16
+      ],
+      "weight_tensors": 10,
+      "weight_bytes": 9020160,
+      "rss_mb_before": 172.2,
+      "weight_load_s": 0.0715,
+      "torch_local_cpu_ms": 4.963,
+      "torch_branch_cpu_ms": 4.252,
+      "export_build_s": 0.1717,
+      "bind_compile_s": 0.0121,
+      "run_times_s": [
+        0.0265,
+        0.0216
+      ],
+      "first_run_s": 0.0265,
+      "steady_run_s": 0.0216,
+      "cos": 0.9999997935080783,
+      "maxabs": 0.002919912338256836,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 13,
+      "kernel_calls_1run": 13,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "groupnorm_silu_n1_c320_h16_w16_g32_e1em06": 4,
+        "linear_mtile_m256_k960_n320": 12,
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 4,
+        "add": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 349.8,
+      "private_mb_after": 995.9,
+      "rss_mb_after": 170.0
+    },
+    {
+      "name": "input_blocks.3.down",
+      "input_shapes": [
+        [
+          1,
+          320,
+          16,
+          16
+        ]
+      ],
+      "output_shape": [
+        1,
+        320,
+        8,
+        8
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 3687680,
+      "rss_mb_before": 172.8,
+      "weight_load_s": 0.0591,
+      "torch_local_cpu_ms": 3.271,
+      "torch_branch_cpu_ms": 1.223,
+      "export_build_s": 0.0857,
+      "bind_compile_s": 0.0058,
+      "run_times_s": [
+        0.0089,
+        0.0063
+      ],
+      "first_run_s": 0.0089,
+      "steady_run_s": 0.0063,
+      "cos": 0.9999999655326184,
+      "maxabs": 0.0027437210083007812,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 3,
+      "kernel_calls_1run": 3,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m256_k960_n320": 6
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 349.8,
+      "private_mb_after": 996.5,
+      "rss_mb_after": 170.1
+    },
+    {
+      "name": "input_blocks.4.res",
+      "input_shapes": [
+        [
+          1,
+          320,
+          8,
+          8
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        8,
+        8
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 26232320,
+      "rss_mb_before": 171.9,
+      "weight_load_s": 0.2894,
+      "torch_local_cpu_ms": 7.117,
+      "torch_branch_cpu_ms": 3.385,
+      "export_build_s": 0.2292,
+      "bind_compile_s": 0.0357,
+      "run_times_s": [
+        0.0903,
+        0.0451
+      ],
+      "first_run_s": 0.0903,
+      "steady_run_s": 0.0451,
+      "cos": 0.9999999086734327,
+      "maxabs": 0.004714012145996094,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 31,
+      "kernel_calls_1run": 31,
+      "graphs_loaded": 7,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 6,
+        "add": 2,
+        "groupnorm_silu_n1_c320_h8_w8_g32_e1em06": 2,
+        "linear_mtile_m64_k1024_n256": 18,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "affine_silu": 2,
+        "linear_mtile_m256_k640_n640": 20
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 349.8,
+      "private_mb_after": 1045.6,
+      "rss_mb_after": 170.7
+    },
+    {
+      "name": "input_blocks.4.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        64,
+        640
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 1646080,
+      "rss_mb_before": 172.9,
+      "weight_load_s": 0.0127,
+      "torch_local_cpu_ms": 1.391,
+      "torch_branch_cpu_ms": 0.707,
+      "export_build_s": 0.1143,
+      "bind_compile_s": 0.0009,
+      "run_times_s": [
+        0.0209,
+        0.0099
+      ],
+      "first_run_s": 0.0209,
+      "steady_run_s": 0.0099,
+      "cos": 0.9999998656359939,
+      "maxabs": 0.002147197723388672,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 1,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "linear_mtile_m256_k640_n640": 2,
+        "affine_wide": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 349.8,
+      "private_mb_after": 1046.4,
+      "rss_mb_after": 171.1
+    },
+    {
+      "name": "input_blocks.4.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          64,
+          640
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        64,
+        640
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 80040960,
+      "rss_mb_before": 175.7,
+      "weight_load_s": 0.7504,
+      "torch_local_cpu_ms": 17.282,
+      "torch_branch_cpu_ms": 12.8,
+      "export_build_s": 0.7432,
+      "bind_compile_s": 0.0348,
+      "run_times_s": [
+        0.1751,
+        0.1124
+      ],
+      "first_run_s": 0.1751,
+      "steady_run_s": 0.1124,
+      "cos": 0.999999419435146,
+      "maxabs": 0.014608621597290039,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 110,
+      "kernel_calls_1run": 110,
+      "graphs_loaded": 8,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 24,
+        "linear_mtile_m256_k640_n640": 56,
+        "layernorm_w640": 12,
+        "bmm_20_k64_n64": 8,
+        "softmax_scale_w64": 40,
+        "linear_mtile_m256_k1024_n256": 48,
+        "bmm_12x96_k64_n80": 4,
+        "softmax_scale_w77": 12,
+        "bmm_12x96_k80_n64": 4,
+        "geglu_tanh": 12
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 433.0,
+      "private_mb_after": 1184.2,
+      "rss_mb_after": 173.9
+    },
+    {
+      "name": "input_blocks.4.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          64,
+          640
+        ],
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        8,
+        8
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 1640960,
+      "rss_mb_before": 176.8,
+      "weight_load_s": 0.0131,
+      "torch_local_cpu_ms": 1.467,
+      "torch_branch_cpu_ms": 0.43,
+      "export_build_s": 0.1173,
+      "bind_compile_s": 0.0009,
+      "run_times_s": [
+        0.0069,
+        0.0031
+      ],
+      "first_run_s": 0.0069,
+      "steady_run_s": 0.0031,
+      "cos": 0.9999999338216906,
+      "maxabs": 0.0076847076416015625,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m256_k640_n640": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 433.0,
+      "private_mb_after": 1178.5,
+      "rss_mb_after": 173.7
+    },
+    {
+      "name": "input_blocks.5.res",
+      "input_shapes": [
+        [
+          1,
+          640,
+          8,
+          8
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        8,
+        8
+      ],
+      "weight_tensors": 10,
+      "weight_bytes": 32785920,
+      "rss_mb_before": 176.0,
+      "weight_load_s": 0.3722,
+      "torch_local_cpu_ms": 6.318,
+      "torch_branch_cpu_ms": 11.163,
+      "export_build_s": 0.2025,
+      "bind_compile_s": 0.0608,
+      "run_times_s": [
+        0.0591,
+        0.0514
+      ],
+      "first_run_s": 0.0591,
+      "steady_run_s": 0.0514,
+      "cos": 0.9999997498394417,
+      "maxabs": 0.014292716979980469,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 35,
+      "kernel_calls_1run": 35,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 6,
+        "add": 2,
+        "mul": 8,
+        "reduce_sum_mrow": 8,
+        "sub": 4,
+        "affine_silu": 4,
+        "linear_mtile_m256_k640_n640": 36
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 433.0,
+      "private_mb_after": 1228.8,
+      "rss_mb_after": 173.9
+    },
+    {
+      "name": "input_blocks.5.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        64,
+        640
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 1646080,
+      "rss_mb_before": 176.1,
+      "weight_load_s": 0.0139,
+      "torch_local_cpu_ms": 1.638,
+      "torch_branch_cpu_ms": 0.518,
+      "export_build_s": 0.1258,
+      "bind_compile_s": 0.001,
+      "run_times_s": [
+        0.0162,
+        0.0081
+      ],
+      "first_run_s": 0.0162,
+      "steady_run_s": 0.0081,
+      "cos": 0.999999873782762,
+      "maxabs": 0.0013918876647949219,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "linear_mtile_m256_k640_n640": 2,
+        "affine_wide": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 433.0,
+      "private_mb_after": 1225.7,
+      "rss_mb_after": 174.0
+    },
+    {
+      "name": "input_blocks.5.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          64,
+          640
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        64,
+        640
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 80040960,
+      "rss_mb_before": 178.8,
+      "weight_load_s": 1.0465,
+      "torch_local_cpu_ms": 15.808,
+      "torch_branch_cpu_ms": 13.764,
+      "export_build_s": 0.6933,
+      "bind_compile_s": 0.0335,
+      "run_times_s": [
+        0.144,
+        0.1123
+      ],
+      "first_run_s": 0.144,
+      "steady_run_s": 0.1123,
+      "cos": 0.9999990618574987,
+      "maxabs": 0.017978429794311523,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 110,
+      "kernel_calls_1run": 110,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 24,
+        "linear_mtile_m256_k640_n640": 56,
+        "layernorm_w640": 12,
+        "bmm_20_k64_n64": 8,
+        "softmax_scale_w64": 40,
+        "linear_mtile_m256_k1024_n256": 48,
+        "bmm_12x96_k64_n80": 4,
+        "softmax_scale_w77": 12,
+        "bmm_12x96_k80_n64": 4,
+        "geglu_tanh": 12
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 433.0,
+      "private_mb_after": 1319.6,
+      "rss_mb_after": 176.2
+    },
+    {
+      "name": "input_blocks.5.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          64,
+          640
+        ],
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        8,
+        8
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 1640960,
+      "rss_mb_before": 179.1,
+      "weight_load_s": 0.0887,
+      "torch_local_cpu_ms": 0.874,
+      "torch_branch_cpu_ms": 0.349,
+      "export_build_s": 0.1387,
+      "bind_compile_s": 0.0009,
+      "run_times_s": [
+        0.0061,
+        0.003
+      ],
+      "first_run_s": 0.0061,
+      "steady_run_s": 0.003,
+      "cos": 0.9999999387311937,
+      "maxabs": 0.007096290588378906,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m256_k640_n640": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 433.0,
+      "private_mb_after": 1310.3,
+      "rss_mb_after": 175.8
+    },
+    {
+      "name": "input_blocks.6.down",
+      "input_shapes": [
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        4,
+        4
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 14748160,
+      "rss_mb_before": 178.1,
+      "weight_load_s": 0.1611,
+      "torch_local_cpu_ms": 3.889,
+      "torch_branch_cpu_ms": 3.896,
+      "export_build_s": 0.0963,
+      "bind_compile_s": 0.0279,
+      "run_times_s": [
+        0.0151,
+        0.0118
+      ],
+      "first_run_s": 0.0151,
+      "steady_run_s": 0.0118,
+      "cos": 0.999999929718258,
+      "maxabs": 0.013387680053710938,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 9,
+      "kernel_calls_1run": 9,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m256_k640_n640": 18
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 433.0,
+      "private_mb_after": 1301.2,
+      "rss_mb_after": 175.9
+    },
+    {
+      "name": "input_blocks.7.res",
+      "input_shapes": [
+        [
+          1,
+          640,
+          4,
+          4
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 98339840,
+      "rss_mb_before": 177.5,
+      "weight_load_s": 3.3717,
+      "torch_local_cpu_ms": 4.821,
+      "torch_branch_cpu_ms": 9.673,
+      "export_build_s": 0.2579,
+      "bind_compile_s": 0.2083,
+      "run_times_s": [
+        0.1294,
+        0.0912
+      ],
+      "first_run_s": 0.1294,
+      "steady_run_s": 0.0912,
+      "cos": 0.9999999405133101,
+      "maxabs": 0.011125564575195312,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 71,
+      "kernel_calls_1run": 71,
+      "graphs_loaded": 2,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 90,
+        "add": 2,
+        "mul": 8,
+        "reduce_sum_mrow": 8,
+        "sub": 4,
+        "affine_silu": 4,
+        "linear_mtile_m256_k640_n640": 4,
+        "linear_mtile_m64_k2048_n512": 18,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 705.4,
+      "private_mb_after": 1690.8,
+      "rss_mb_after": 176.0
+    },
+    {
+      "name": "input_blocks.7.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 6568960,
+      "rss_mb_before": 177.7,
+      "weight_load_s": 0.0485,
+      "torch_local_cpu_ms": 1.921,
+      "torch_branch_cpu_ms": 0.58,
+      "export_build_s": 0.1573,
+      "bind_compile_s": 0.0041,
+      "run_times_s": [
+        0.0144,
+        0.0076
+      ],
+      "first_run_s": 0.0144,
+      "steady_run_s": 0.0076,
+      "cos": 0.9999999260673477,
+      "maxabs": 0.004813194274902344,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "affine_wide": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 705.4,
+      "private_mb_after": 1463.9,
+      "rss_mb_after": 176.1
+    },
+    {
+      "name": "input_blocks.7.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 180.9,
+      "weight_load_s": 7.1367,
+      "torch_local_cpu_ms": 22.583,
+      "torch_branch_cpu_ms": 17.616,
+      "export_build_s": 0.7745,
+      "bind_compile_s": 0.1499,
+      "run_times_s": [
+        0.2641,
+        0.1743
+      ],
+      "first_run_s": 0.2641,
+      "steady_run_s": 0.1743,
+      "cos": 0.999999670180695,
+      "maxabs": 0.014631271362304688,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 6,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 2172.7,
+      "rss_mb_after": 178.4
+    },
+    {
+      "name": "input_blocks.7.1.layers_2_4",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 183.3,
+      "weight_load_s": 6.845,
+      "torch_local_cpu_ms": 19.082,
+      "torch_branch_cpu_ms": 17.207,
+      "export_build_s": 0.7717,
+      "bind_compile_s": 0.151,
+      "run_times_s": [
+        0.2538,
+        0.1906
+      ],
+      "first_run_s": 0.2538,
+      "steady_run_s": 0.1906,
+      "cos": 0.9999997006058174,
+      "maxabs": 0.021045684814453125,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 2455.6,
+      "rss_mb_after": 180.1
+    },
+    {
+      "name": "input_blocks.7.1.layers_4_6",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 184.9,
+      "weight_load_s": 6.6795,
+      "torch_local_cpu_ms": 21.132,
+      "torch_branch_cpu_ms": 19.788,
+      "export_build_s": 0.8138,
+      "bind_compile_s": 0.1515,
+      "run_times_s": [
+        0.241,
+        0.1705
+      ],
+      "first_run_s": 0.241,
+      "steady_run_s": 0.1705,
+      "cos": 0.9999990736918298,
+      "maxabs": 0.023836374282836914,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 2838.5,
+      "rss_mb_after": 181.3
+    },
+    {
+      "name": "input_blocks.7.1.layers_6_8",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 186.1,
+      "weight_load_s": 7.2299,
+      "torch_local_cpu_ms": 20.327,
+      "torch_branch_cpu_ms": 18.853,
+      "export_build_s": 0.7675,
+      "bind_compile_s": 0.1511,
+      "run_times_s": [
+        0.247,
+        0.1726
+      ],
+      "first_run_s": 0.247,
+      "steady_run_s": 0.1726,
+      "cos": 0.9999995080037057,
+      "maxabs": 0.014970779418945312,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 3109.4,
+      "rss_mb_after": 182.4
+    },
+    {
+      "name": "input_blocks.7.1.layers_8_10",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 187.3,
+      "weight_load_s": 6.9471,
+      "torch_local_cpu_ms": 20.257,
+      "torch_branch_cpu_ms": 17.651,
+      "export_build_s": 0.7551,
+      "bind_compile_s": 0.1438,
+      "run_times_s": [
+        0.2454,
+        0.1799
+      ],
+      "first_run_s": 0.2454,
+      "steady_run_s": 0.1799,
+      "cos": 0.9999993713073055,
+      "maxabs": 0.019630908966064453,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 3482.5,
+      "rss_mb_after": 183.8
+    },
+    {
+      "name": "input_blocks.7.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 6558720,
+      "rss_mb_before": 186.0,
+      "weight_load_s": 0.1359,
+      "torch_local_cpu_ms": 1.223,
+      "torch_branch_cpu_ms": 0.493,
+      "export_build_s": 0.1118,
+      "bind_compile_s": 0.0038,
+      "run_times_s": [
+        0.0083,
+        0.0044
+      ],
+      "first_run_s": 0.0083,
+      "steady_run_s": 0.0044,
+      "cos": 0.9999999314686693,
+      "maxabs": 0.0170745849609375,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 3474.1,
+      "rss_mb_after": 183.3
+    },
+    {
+      "name": "input_blocks.8.res",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 10,
+      "weight_bytes": 124554240,
+      "rss_mb_before": 185.2,
+      "weight_load_s": 4.8013,
+      "torch_local_cpu_ms": 5.823,
+      "torch_branch_cpu_ms": 16.292,
+      "export_build_s": 0.2964,
+      "bind_compile_s": 0.2913,
+      "run_times_s": [
+        0.1409,
+        0.1081
+      ],
+      "first_run_s": 0.1409,
+      "steady_run_s": 0.1081,
+      "cos": 0.9999998393423534,
+      "maxabs": 0.0222625732421875,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 105,
+      "kernel_calls_1run": 105,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 180,
+        "add": 2,
+        "mul": 8,
+        "reduce_sum_mrow": 8,
+        "sub": 4,
+        "affine_silu": 4,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 3541.3,
+      "rss_mb_after": 183.6
+    },
+    {
+      "name": "input_blocks.8.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 6568960,
+      "rss_mb_before": 185.4,
+      "weight_load_s": 0.1626,
+      "torch_local_cpu_ms": 2.336,
+      "torch_branch_cpu_ms": 0.848,
+      "export_build_s": 0.187,
+      "bind_compile_s": 0.0063,
+      "run_times_s": [
+        0.0146,
+        0.0082
+      ],
+      "first_run_s": 0.0146,
+      "steady_run_s": 0.0082,
+      "cos": 0.9999999281840117,
+      "maxabs": 0.003945350646972656,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "affine_wide": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 3253.0,
+      "rss_mb_after": 183.7
+    },
+    {
+      "name": "input_blocks.8.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 188.4,
+      "weight_load_s": 7.1924,
+      "torch_local_cpu_ms": 18.668,
+      "torch_branch_cpu_ms": 17.708,
+      "export_build_s": 0.8641,
+      "bind_compile_s": 0.1623,
+      "run_times_s": [
+        0.2504,
+        0.1919
+      ],
+      "first_run_s": 0.2504,
+      "steady_run_s": 0.1919,
+      "cos": 0.9999997480183168,
+      "maxabs": 0.010301589965820312,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 3837.2,
+      "rss_mb_after": 185.4
+    },
+    {
+      "name": "input_blocks.8.1.layers_2_4",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 190.2,
+      "weight_load_s": 2.4055,
+      "torch_local_cpu_ms": 21.18,
+      "torch_branch_cpu_ms": 19.437,
+      "export_build_s": 0.8699,
+      "bind_compile_s": 0.1568,
+      "run_times_s": [
+        0.2489,
+        0.1732
+      ],
+      "first_run_s": 0.2489,
+      "steady_run_s": 0.1732,
+      "cos": 0.9999998093527616,
+      "maxabs": 0.032192230224609375,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 4189.9,
+      "rss_mb_after": 186.9
+    },
+    {
+      "name": "input_blocks.8.1.layers_4_6",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 191.6,
+      "weight_load_s": 0.1055,
+      "torch_local_cpu_ms": 21.289,
+      "torch_branch_cpu_ms": 19.515,
+      "export_build_s": 0.8108,
+      "bind_compile_s": 0.1608,
+      "run_times_s": [
+        0.2531,
+        0.1757
+      ],
+      "first_run_s": 0.2531,
+      "steady_run_s": 0.1757,
+      "cos": 0.9999997371244723,
+      "maxabs": 0.026586532592773438,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 4609.5,
+      "rss_mb_after": 188.1
+    },
+    {
+      "name": "input_blocks.8.1.layers_6_8",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 192.9,
+      "weight_load_s": 0.1151,
+      "torch_local_cpu_ms": 22.969,
+      "torch_branch_cpu_ms": 19.571,
+      "export_build_s": 0.8221,
+      "bind_compile_s": 0.1549,
+      "run_times_s": [
+        0.2484,
+        0.1769
+      ],
+      "first_run_s": 0.2484,
+      "steady_run_s": 0.1769,
+      "cos": 0.9999994629992114,
+      "maxabs": 0.032566070556640625,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 4949.2,
+      "rss_mb_after": 189.3
+    },
+    {
+      "name": "input_blocks.8.1.layers_8_10",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 194.1,
+      "weight_load_s": 0.1241,
+      "torch_local_cpu_ms": 32.511,
+      "torch_branch_cpu_ms": 26.811,
+      "export_build_s": 0.862,
+      "bind_compile_s": 0.1483,
+      "run_times_s": [
+        0.2446,
+        0.1853
+      ],
+      "first_run_s": 0.2446,
+      "steady_run_s": 0.1853,
+      "cos": 0.9999981314756372,
+      "maxabs": 0.03552722930908203,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 5140.4,
+      "rss_mb_after": 190.4
+    },
+    {
+      "name": "input_blocks.8.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 6558720,
+      "rss_mb_before": 192.8,
+      "weight_load_s": 0.0095,
+      "torch_local_cpu_ms": 0.922,
+      "torch_branch_cpu_ms": 0.419,
+      "export_build_s": 0.1339,
+      "bind_compile_s": 0.0039,
+      "run_times_s": [
+        0.0114,
+        0.005
+      ],
+      "first_run_s": 0.0114,
+      "steady_run_s": 0.005,
+      "cos": 0.9999999456413401,
+      "maxabs": 0.012359619140625,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 4912.7,
+      "rss_mb_after": 190.5
+    },
+    {
+      "name": "middle_block.0.res",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 10,
+      "weight_bytes": 124554240,
+      "rss_mb_before": 192.3,
+      "weight_load_s": 0.0424,
+      "torch_local_cpu_ms": 6.887,
+      "torch_branch_cpu_ms": 11.431,
+      "export_build_s": 0.2454,
+      "bind_compile_s": 0.2809,
+      "run_times_s": [
+        0.1425,
+        0.1071
+      ],
+      "first_run_s": 0.1425,
+      "steady_run_s": 0.1071,
+      "cos": 0.9999998231907725,
+      "maxabs": 0.03787803649902344,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 105,
+      "kernel_calls_1run": 105,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 180,
+        "add": 2,
+        "mul": 8,
+        "reduce_sum_mrow": 8,
+        "sub": 4,
+        "affine_silu": 4,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 5311.5,
+      "rss_mb_after": 190.3
+    },
+    {
+      "name": "middle_block.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 6568960,
+      "rss_mb_before": 192.2,
+      "weight_load_s": 0.0096,
+      "torch_local_cpu_ms": 2.438,
+      "torch_branch_cpu_ms": 0.85,
+      "export_build_s": 0.1497,
+      "bind_compile_s": 0.0042,
+      "run_times_s": [
+        0.0142,
+        0.0076
+      ],
+      "first_run_s": 0.0142,
+      "steady_run_s": 0.0076,
+      "cos": 0.9999999078416667,
+      "maxabs": 0.0050067901611328125,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "affine_wide": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 5317.8,
+      "rss_mb_after": 190.4
+    },
+    {
+      "name": "middle_block.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 195.1,
+      "weight_load_s": 0.1161,
+      "torch_local_cpu_ms": 24.432,
+      "torch_branch_cpu_ms": 24.21,
+      "export_build_s": 0.8285,
+      "bind_compile_s": 0.153,
+      "run_times_s": [
+        0.2529,
+        0.1755
+      ],
+      "first_run_s": 0.2529,
+      "steady_run_s": 0.1755,
+      "cos": 0.9999992380522135,
+      "maxabs": 0.01748800277709961,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 5558.9,
+      "rss_mb_after": 192.0
+    },
+    {
+      "name": "middle_block.1.layers_2_4",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 196.8,
+      "weight_load_s": 0.1175,
+      "torch_local_cpu_ms": 21.858,
+      "torch_branch_cpu_ms": 20.91,
+      "export_build_s": 0.9002,
+      "bind_compile_s": 0.1495,
+      "run_times_s": [
+        0.2527,
+        0.1782
+      ],
+      "first_run_s": 0.2527,
+      "steady_run_s": 0.1782,
+      "cos": 0.999999184046697,
+      "maxabs": 0.022268056869506836,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 6053.9,
+      "rss_mb_after": 193.7
+    },
+    {
+      "name": "middle_block.1.layers_4_6",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 198.5,
+      "weight_load_s": 0.1262,
+      "torch_local_cpu_ms": 31.383,
+      "torch_branch_cpu_ms": 23.026,
+      "export_build_s": 0.9329,
+      "bind_compile_s": 0.161,
+      "run_times_s": [
+        0.2461,
+        0.1756
+      ],
+      "first_run_s": 0.2461,
+      "steady_run_s": 0.1756,
+      "cos": 0.9999989102246146,
+      "maxabs": 0.03703784942626953,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 6423.0,
+      "rss_mb_after": 194.8
+    },
+    {
+      "name": "middle_block.1.layers_6_8",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 199.6,
+      "weight_load_s": 0.1224,
+      "torch_local_cpu_ms": 25.492,
+      "torch_branch_cpu_ms": 19.172,
+      "export_build_s": 0.9316,
+      "bind_compile_s": 0.1709,
+      "run_times_s": [
+        0.2466,
+        0.174
+      ],
+      "first_run_s": 0.2466,
+      "steady_run_s": 0.174,
+      "cos": 0.9999983193892009,
+      "maxabs": 0.03800702095031738,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 6709.7,
+      "rss_mb_after": 195.9
+    },
+    {
+      "name": "middle_block.1.layers_8_10",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 200.6,
+      "weight_load_s": 0.1228,
+      "torch_local_cpu_ms": 22.545,
+      "torch_branch_cpu_ms": 19.564,
+      "export_build_s": 0.9456,
+      "bind_compile_s": 0.1823,
+      "run_times_s": [
+        0.2469,
+        0.182
+      ],
+      "first_run_s": 0.2469,
+      "steady_run_s": 0.182,
+      "cos": 0.9999988366875648,
+      "maxabs": 0.028095245361328125,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 7125.3,
+      "rss_mb_after": 197.0
+    },
+    {
+      "name": "middle_block.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 6558720,
+      "rss_mb_before": 199.2,
+      "weight_load_s": 0.0104,
+      "torch_local_cpu_ms": 1.298,
+      "torch_branch_cpu_ms": 0.606,
+      "export_build_s": 0.1904,
+      "bind_compile_s": 0.0045,
+      "run_times_s": [
+        0.0087,
+        0.0045
+      ],
+      "first_run_s": 0.0087,
+      "steady_run_s": 0.0045,
+      "cos": 0.999999930059907,
+      "maxabs": 0.01837158203125,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 6732.7,
+      "rss_mb_after": 196.7
+    },
+    {
+      "name": "middle_block.2.res",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 10,
+      "weight_bytes": 124554240,
+      "rss_mb_before": 198.6,
+      "weight_load_s": 0.0449,
+      "torch_local_cpu_ms": 6.632,
+      "torch_branch_cpu_ms": 13.579,
+      "export_build_s": 0.2972,
+      "bind_compile_s": 0.2951,
+      "run_times_s": [
+        0.1448,
+        0.1085
+      ],
+      "first_run_s": 0.1448,
+      "steady_run_s": 0.1085,
+      "cos": 0.999999782027896,
+      "maxabs": 0.04021453857421875,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 105,
+      "kernel_calls_1run": 105,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 180,
+        "add": 2,
+        "mul": 8,
+        "reduce_sum_mrow": 8,
+        "sub": 4,
+        "affine_silu": 4,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 7131.4,
+      "rss_mb_after": 196.9
+    },
+    {
+      "name": "output_blocks.0.res",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ],
+        [
+          1,
+          1280,
+          4,
+          4
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 196659200,
+      "rss_mb_before": 199.1,
+      "weight_load_s": 0.0851,
+      "torch_local_cpu_ms": 38.67,
+      "torch_branch_cpu_ms": 70.731,
+      "export_build_s": 0.3752,
+      "bind_compile_s": 0.5355,
+      "run_times_s": [
+        0.2092,
+        0.1551
+      ],
+      "first_run_s": 0.2092,
+      "steady_run_s": 0.1551,
+      "cos": 0.9999998871427024,
+      "maxabs": 0.015211105346679688,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 160,
+      "kernel_calls_1run": 160,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 290,
+        "add": 2,
+        "mul": 8,
+        "reduce_sum_mrow": 8,
+        "sub": 4,
+        "affine_silu": 4,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 7558.9,
+      "rss_mb_after": 197.2
+    },
+    {
+      "name": "output_blocks.0.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 6568960,
+      "rss_mb_before": 199.0,
+      "weight_load_s": 0.0109,
+      "torch_local_cpu_ms": 2.04,
+      "torch_branch_cpu_ms": 0.862,
+      "export_build_s": 0.1555,
+      "bind_compile_s": 0.0048,
+      "run_times_s": [
+        0.0159,
+        0.009
+      ],
+      "first_run_s": 0.0159,
+      "steady_run_s": 0.009,
+      "cos": 0.9999999175219875,
+      "maxabs": 0.0026717185974121094,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "affine_wide": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 7565.2,
+      "rss_mb_after": 197.3
+    },
+    {
+      "name": "output_blocks.0.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 202.0,
+      "weight_load_s": 0.1326,
+      "torch_local_cpu_ms": 25.159,
+      "torch_branch_cpu_ms": 19.173,
+      "export_build_s": 1.0015,
+      "bind_compile_s": 0.1704,
+      "run_times_s": [
+        0.2503,
+        0.1715
+      ],
+      "first_run_s": 0.2503,
+      "steady_run_s": 0.1715,
+      "cos": 0.999999455252387,
+      "maxabs": 0.011834144592285156,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 7795.8,
+      "rss_mb_after": 199.2
+    },
+    {
+      "name": "output_blocks.0.1.layers_2_4",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 204.0,
+      "weight_load_s": 0.1137,
+      "torch_local_cpu_ms": 25.737,
+      "torch_branch_cpu_ms": 27.43,
+      "export_build_s": 0.927,
+      "bind_compile_s": 0.1714,
+      "run_times_s": [
+        0.2498,
+        0.1754
+      ],
+      "first_run_s": 0.2498,
+      "steady_run_s": 0.1754,
+      "cos": 0.9999996564994703,
+      "maxabs": 0.019224166870117188,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 8178.0,
+      "rss_mb_after": 200.8
+    },
+    {
+      "name": "output_blocks.0.1.layers_4_6",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 205.5,
+      "weight_load_s": 0.1197,
+      "torch_local_cpu_ms": 21.975,
+      "torch_branch_cpu_ms": 21.013,
+      "export_build_s": 0.8556,
+      "bind_compile_s": 0.1753,
+      "run_times_s": [
+        0.2547,
+        0.1834
+      ],
+      "first_run_s": 0.2547,
+      "steady_run_s": 0.1834,
+      "cos": 0.9999997419455875,
+      "maxabs": 0.048412322998046875,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 8435.0,
+      "rss_mb_after": 202.0
+    },
+    {
+      "name": "output_blocks.0.1.layers_6_8",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 206.8,
+      "weight_load_s": 0.1262,
+      "torch_local_cpu_ms": 24.465,
+      "torch_branch_cpu_ms": 21.805,
+      "export_build_s": 0.9488,
+      "bind_compile_s": 0.1785,
+      "run_times_s": [
+        0.2501,
+        0.181
+      ],
+      "first_run_s": 0.2501,
+      "steady_run_s": 0.181,
+      "cos": 0.9999991070109828,
+      "maxabs": 0.051586151123046875,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 8785.7,
+      "rss_mb_after": 203.2
+    },
+    {
+      "name": "output_blocks.0.1.layers_8_10",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 207.9,
+      "weight_load_s": 0.138,
+      "torch_local_cpu_ms": 27.374,
+      "torch_branch_cpu_ms": 24.929,
+      "export_build_s": 0.9605,
+      "bind_compile_s": 0.1822,
+      "run_times_s": [
+        0.25,
+        0.1759
+      ],
+      "first_run_s": 0.25,
+      "steady_run_s": 0.1759,
+      "cos": 0.9999834599515063,
+      "maxabs": 0.23942995071411133,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 9169.4,
+      "rss_mb_after": 204.3
+    },
+    {
+      "name": "output_blocks.0.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 6558720,
+      "rss_mb_before": 206.5,
+      "weight_load_s": 0.0102,
+      "torch_local_cpu_ms": 1.085,
+      "torch_branch_cpu_ms": 0.458,
+      "export_build_s": 0.1853,
+      "bind_compile_s": 0.0066,
+      "run_times_s": [
+        0.01,
+        0.0051
+      ],
+      "first_run_s": 0.01,
+      "steady_run_s": 0.0051,
+      "cos": 0.9999998882830557,
+      "maxabs": 0.017431259155273438,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 8777.2,
+      "rss_mb_after": 204.2
+    },
+    {
+      "name": "output_blocks.1.res",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ],
+        [
+          1,
+          1280,
+          4,
+          4
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 196659200,
+      "rss_mb_before": 206.5,
+      "weight_load_s": 0.0749,
+      "torch_local_cpu_ms": 23.238,
+      "torch_branch_cpu_ms": 43.965,
+      "export_build_s": 0.4214,
+      "bind_compile_s": 0.4933,
+      "run_times_s": [
+        0.2076,
+        0.1569
+      ],
+      "first_run_s": 0.2076,
+      "steady_run_s": 0.1569,
+      "cos": 0.9999999322673169,
+      "maxabs": 0.0141143798828125,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 160,
+      "kernel_calls_1run": 160,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 290,
+        "add": 2,
+        "mul": 8,
+        "reduce_sum_mrow": 8,
+        "sub": 4,
+        "affine_silu": 4,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 9471.0,
+      "rss_mb_after": 204.3
+    },
+    {
+      "name": "output_blocks.1.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 6568960,
+      "rss_mb_before": 206.1,
+      "weight_load_s": 0.009,
+      "torch_local_cpu_ms": 1.661,
+      "torch_branch_cpu_ms": 0.648,
+      "export_build_s": 0.1662,
+      "bind_compile_s": 0.0047,
+      "run_times_s": [
+        0.0141,
+        0.0079
+      ],
+      "first_run_s": 0.0141,
+      "steady_run_s": 0.0079,
+      "cos": 0.9999999183780758,
+      "maxabs": 0.0026702880859375,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "affine_wide": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 9477.2,
+      "rss_mb_after": 204.4
+    },
+    {
+      "name": "output_blocks.1.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 209.1,
+      "weight_load_s": 0.1585,
+      "torch_local_cpu_ms": 22.991,
+      "torch_branch_cpu_ms": 22.178,
+      "export_build_s": 0.9425,
+      "bind_compile_s": 0.1616,
+      "run_times_s": [
+        0.2498,
+        0.1729
+      ],
+      "first_run_s": 0.2498,
+      "steady_run_s": 0.1729,
+      "cos": 0.9999997168147408,
+      "maxabs": 0.0125885009765625,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 9697.3,
+      "rss_mb_after": 205.9
+    },
+    {
+      "name": "output_blocks.1.1.layers_2_4",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 210.7,
+      "weight_load_s": 0.1348,
+      "torch_local_cpu_ms": 25.506,
+      "torch_branch_cpu_ms": 24.206,
+      "export_build_s": 0.861,
+      "bind_compile_s": 0.164,
+      "run_times_s": [
+        0.2499,
+        0.1787
+      ],
+      "first_run_s": 0.2499,
+      "steady_run_s": 0.1787,
+      "cos": 0.9999997172673817,
+      "maxabs": 0.030303955078125,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 10038.6,
+      "rss_mb_after": 207.5
+    },
+    {
+      "name": "output_blocks.1.1.layers_4_6",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 212.3,
+      "weight_load_s": 0.1436,
+      "torch_local_cpu_ms": 22.847,
+      "torch_branch_cpu_ms": 24.051,
+      "export_build_s": 0.8823,
+      "bind_compile_s": 0.1725,
+      "run_times_s": [
+        0.2546,
+        0.1818
+      ],
+      "first_run_s": 0.2546,
+      "steady_run_s": 0.1818,
+      "cos": 0.9999997455604169,
+      "maxabs": 0.048091888427734375,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 10362.0,
+      "rss_mb_after": 208.7
+    },
+    {
+      "name": "output_blocks.1.1.layers_6_8",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 213.6,
+      "weight_load_s": 0.142,
+      "torch_local_cpu_ms": 23.849,
+      "torch_branch_cpu_ms": 22.594,
+      "export_build_s": 0.9905,
+      "bind_compile_s": 0.1656,
+      "run_times_s": [
+        0.2481,
+        0.1788
+      ],
+      "first_run_s": 0.2481,
+      "steady_run_s": 0.1788,
+      "cos": 0.9999997365017459,
+      "maxabs": 0.0523681640625,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 10702.4,
+      "rss_mb_after": 209.9
+    },
+    {
+      "name": "output_blocks.1.1.layers_8_10",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 214.7,
+      "weight_load_s": 0.1433,
+      "torch_local_cpu_ms": 25.021,
+      "torch_branch_cpu_ms": 26.554,
+      "export_build_s": 0.9601,
+      "bind_compile_s": 0.1767,
+      "run_times_s": [
+        0.2528,
+        0.1744
+      ],
+      "first_run_s": 0.2528,
+      "steady_run_s": 0.1744,
+      "cos": 0.9999995862823893,
+      "maxabs": 0.07292938232421875,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 11027.3,
+      "rss_mb_after": 211.1
+    },
+    {
+      "name": "output_blocks.1.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 6558720,
+      "rss_mb_before": 213.3,
+      "weight_load_s": 0.011,
+      "torch_local_cpu_ms": 1.131,
+      "torch_branch_cpu_ms": 0.738,
+      "export_build_s": 0.1753,
+      "bind_compile_s": 0.0041,
+      "run_times_s": [
+        0.0092,
+        0.0045
+      ],
+      "first_run_s": 0.0092,
+      "steady_run_s": 0.0045,
+      "cos": 0.9999999223004465,
+      "maxabs": 0.03534698486328125,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 10667.2,
+      "rss_mb_after": 210.7
+    },
+    {
+      "name": "output_blocks.2.res",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ],
+        [
+          1,
+          640,
+          4,
+          4
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 163886080,
+      "rss_mb_before": 212.8,
+      "weight_load_s": 0.0522,
+      "torch_local_cpu_ms": 22.916,
+      "torch_branch_cpu_ms": 31.465,
+      "export_build_s": 0.3419,
+      "bind_compile_s": 0.3848,
+      "run_times_s": [
+        0.1888,
+        0.1354
+      ],
+      "first_run_s": 0.1888,
+      "steady_run_s": 0.1354,
+      "cos": 0.9999999234732078,
+      "maxabs": 0.009531021118164062,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 133,
+      "kernel_calls_1run": 133,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 230,
+        "add": 2,
+        "mul": 8,
+        "reduce_sum_mrow": 8,
+        "sub": 4,
+        "affine_silu": 4,
+        "linear_mtile_m64_k2048_n512": 6,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 11172.9,
+      "rss_mb_after": 211.0
+    },
+    {
+      "name": "output_blocks.2.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 6568960,
+      "rss_mb_before": 212.9,
+      "weight_load_s": 0.0125,
+      "torch_local_cpu_ms": 2.54,
+      "torch_branch_cpu_ms": 0.87,
+      "export_build_s": 0.2024,
+      "bind_compile_s": 0.0044,
+      "run_times_s": [
+        0.0145,
+        0.0085
+      ],
+      "first_run_s": 0.0145,
+      "steady_run_s": 0.0085,
+      "cos": 0.9999998921085739,
+      "maxabs": 0.0017588138580322266,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "affine_wide": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 10852.4,
+      "rss_mb_after": 211.1
+    },
+    {
+      "name": "output_blocks.2.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 215.8,
+      "weight_load_s": 0.0973,
+      "torch_local_cpu_ms": 22.64,
+      "torch_branch_cpu_ms": 21.802,
+      "export_build_s": 1.0177,
+      "bind_compile_s": 0.1852,
+      "run_times_s": [
+        0.2508,
+        0.1766
+      ],
+      "first_run_s": 0.2508,
+      "steady_run_s": 0.1766,
+      "cos": 0.9999995344583772,
+      "maxabs": 0.010705947875976562,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 11571.4,
+      "rss_mb_after": 213.1
+    },
+    {
+      "name": "output_blocks.2.1.layers_2_4",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 217.7,
+      "weight_load_s": 2.3339,
+      "torch_local_cpu_ms": 24.735,
+      "torch_branch_cpu_ms": 21.584,
+      "export_build_s": 1.0652,
+      "bind_compile_s": 0.1769,
+      "run_times_s": [
+        0.2523,
+        0.1762
+      ],
+      "first_run_s": 0.2523,
+      "steady_run_s": 0.1762,
+      "cos": 0.9999995065933842,
+      "maxabs": 0.022025108337402344,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 11883.5,
+      "rss_mb_after": 214.2
+    },
+    {
+      "name": "output_blocks.2.1.layers_4_6",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 219.0,
+      "weight_load_s": 6.8488,
+      "torch_local_cpu_ms": 21.226,
+      "torch_branch_cpu_ms": 20.336,
+      "export_build_s": 0.8866,
+      "bind_compile_s": 0.1769,
+      "run_times_s": [
+        0.2554,
+        0.1809
+      ],
+      "first_run_s": 0.2554,
+      "steady_run_s": 0.1809,
+      "cos": 0.9999988355637941,
+      "maxabs": 0.025417327880859375,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12194.4,
+      "rss_mb_after": 215.5
+    },
+    {
+      "name": "output_blocks.2.1.layers_6_8",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 220.4,
+      "weight_load_s": 8.1281,
+      "torch_local_cpu_ms": 20.106,
+      "torch_branch_cpu_ms": 19.249,
+      "export_build_s": 0.8615,
+      "bind_compile_s": 0.1746,
+      "run_times_s": [
+        0.2507,
+        0.1746
+      ],
+      "first_run_s": 0.2507,
+      "steady_run_s": 0.1746,
+      "cos": 0.9999979311166249,
+      "maxabs": 0.043792724609375,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12506.8,
+      "rss_mb_after": 216.6
+    },
+    {
+      "name": "output_blocks.2.1.layers_8_10",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        16,
+        1280
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 278046720,
+      "rss_mb_before": 221.4,
+      "weight_load_s": 7.3811,
+      "torch_local_cpu_ms": 20.672,
+      "torch_branch_cpu_ms": 17.638,
+      "export_build_s": 0.8197,
+      "bind_compile_s": 0.1553,
+      "run_times_s": [
+        0.2441,
+        0.1727
+      ],
+      "first_run_s": 0.2441,
+      "steady_run_s": 0.1727,
+      "cos": 0.999998835398873,
+      "maxabs": 0.0578155517578125,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 164,
+      "kernel_calls_1run": 164,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 160,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "bmm_20_k64_n64": 8,
+        "linear_mtile_m256_k1024_n256": 80,
+        "softmax_scale_w77": 8,
+        "geglu_tanh": 8,
+        "linear_mtile_m80_k1280_n1280": 24,
+        "layernorm_w1280": 12,
+        "reduce_max_mrow": 4,
+        "sub_exp": 4,
+        "bmm_20x96_k64_n80": 4,
+        "bmm_20x96_k80_n64": 4,
+        "linear_mtile_m80_k5120_n1280": 4
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12880.2,
+      "rss_mb_after": 217.6
+    },
+    {
+      "name": "output_blocks.2.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          16,
+          1280
+        ],
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        4,
+        4
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 6558720,
+      "rss_mb_before": 219.9,
+      "weight_load_s": 0.1644,
+      "torch_local_cpu_ms": 1.229,
+      "torch_branch_cpu_ms": 0.588,
+      "export_build_s": 0.1184,
+      "bind_compile_s": 0.0052,
+      "run_times_s": [
+        0.0099,
+        0.0044
+      ],
+      "first_run_s": 0.0099,
+      "steady_run_s": 0.0044,
+      "cos": 0.9999999247953539,
+      "maxabs": 0.01471710205078125,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m80_k1280_n1280": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12873.2,
+      "rss_mb_after": 217.3
+    },
+    {
+      "name": "output_blocks.2.upsample",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          4,
+          4
+        ]
+      ],
+      "output_shape": [
+        1,
+        1280,
+        8,
+        8
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 58987520,
+      "rss_mb_before": 219.2,
+      "weight_load_s": 2.1497,
+      "torch_local_cpu_ms": 19.509,
+      "torch_branch_cpu_ms": 16.38,
+      "export_build_s": 0.1666,
+      "bind_compile_s": 0.1186,
+      "run_times_s": [
+        0.068,
+        0.0691
+      ],
+      "first_run_s": 0.068,
+      "steady_run_s": 0.0691,
+      "cos": 0.9999999067154313,
+      "maxabs": 0.07712554931640625,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 45,
+      "kernel_calls_1run": 45,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 90
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12774.6,
+      "rss_mb_after": 217.4
+    },
+    {
+      "name": "output_blocks.3.res",
+      "input_shapes": [
+        [
+          1,
+          1280,
+          8,
+          8
+        ],
+        [
+          1,
+          640,
+          8,
+          8
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        8,
+        8
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 67205120,
+      "rss_mb_before": 221.3,
+      "weight_load_s": 2.2662,
+      "torch_local_cpu_ms": 18.659,
+      "torch_branch_cpu_ms": 20.327,
+      "export_build_s": 0.2547,
+      "bind_compile_s": 0.1294,
+      "run_times_s": [
+        0.1476,
+        0.0871
+      ],
+      "first_run_s": 0.1476,
+      "steady_run_s": 0.0871,
+      "cos": 0.9999997499367382,
+      "maxabs": 0.014467239379882812,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 69,
+      "kernel_calls_1run": 69,
+      "graphs_loaded": 2,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 90,
+        "add": 2,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "affine_silu": 6,
+        "linear_mtile_m256_k640_n640": 24,
+        "gn_sum_mrow_m16384": 2,
+        "gn_stats_mrow_m16384": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12757.2,
+      "rss_mb_after": 217.7
+    },
+    {
+      "name": "output_blocks.3.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        64,
+        640
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 1646080,
+      "rss_mb_before": 220.3,
+      "weight_load_s": 0.1149,
+      "torch_local_cpu_ms": 2.078,
+      "torch_branch_cpu_ms": 0.769,
+      "export_build_s": 0.1275,
+      "bind_compile_s": 0.0009,
+      "run_times_s": [
+        0.0129,
+        0.0072
+      ],
+      "first_run_s": 0.0129,
+      "steady_run_s": 0.0072,
+      "cos": 0.9999998523857085,
+      "maxabs": 0.002396106719970703,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "linear_mtile_m256_k640_n640": 2,
+        "affine_wide": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12761.0,
+      "rss_mb_after": 217.8
+    },
+    {
+      "name": "output_blocks.3.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          64,
+          640
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        64,
+        640
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 80040960,
+      "rss_mb_before": 222.8,
+      "weight_load_s": 0.8709,
+      "torch_local_cpu_ms": 17.677,
+      "torch_branch_cpu_ms": 13.624,
+      "export_build_s": 0.7796,
+      "bind_compile_s": 0.0383,
+      "run_times_s": [
+        0.1434,
+        0.1178
+      ],
+      "first_run_s": 0.1434,
+      "steady_run_s": 0.1178,
+      "cos": 0.9999983956257349,
+      "maxabs": 0.0261383056640625,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 110,
+      "kernel_calls_1run": 110,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 24,
+        "linear_mtile_m256_k640_n640": 56,
+        "layernorm_w640": 12,
+        "bmm_20_k64_n64": 8,
+        "softmax_scale_w64": 40,
+        "linear_mtile_m256_k1024_n256": 48,
+        "bmm_12x96_k64_n80": 4,
+        "softmax_scale_w77": 12,
+        "bmm_12x96_k80_n64": 4,
+        "geglu_tanh": 12
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12669.2,
+      "rss_mb_after": 219.6
+    },
+    {
+      "name": "output_blocks.3.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          64,
+          640
+        ],
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        8,
+        8
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 1640960,
+      "rss_mb_before": 222.8,
+      "weight_load_s": 0.0152,
+      "torch_local_cpu_ms": 0.932,
+      "torch_branch_cpu_ms": 0.312,
+      "export_build_s": 0.1267,
+      "bind_compile_s": 0.0011,
+      "run_times_s": [
+        0.007,
+        0.0034
+      ],
+      "first_run_s": 0.007,
+      "steady_run_s": 0.0034,
+      "cos": 0.9999999296888252,
+      "maxabs": 0.011953353881835938,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m256_k640_n640": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12668.9,
+      "rss_mb_after": 219.3
+    },
+    {
+      "name": "output_blocks.4.res",
+      "input_shapes": [
+        [
+          1,
+          640,
+          8,
+          8
+        ],
+        [
+          1,
+          640,
+          8,
+          8
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        8,
+        8
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 50816000,
+      "rss_mb_before": 222.7,
+      "weight_load_s": 1.7045,
+      "torch_local_cpu_ms": 23.843,
+      "torch_branch_cpu_ms": 20.018,
+      "export_build_s": 0.2696,
+      "bind_compile_s": 0.102,
+      "run_times_s": [
+        0.0992,
+        0.0676
+      ],
+      "first_run_s": 0.0992,
+      "steady_run_s": 0.0676,
+      "cos": 0.9999998444018303,
+      "maxabs": 0.005998492240905762,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 51,
+      "kernel_calls_1run": 51,
+      "graphs_loaded": 1,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 66,
+        "add": 2,
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "affine_silu": 2,
+        "linear_mtile_m256_k640_n640": 18,
+        "groupnorm_silu_n1_c1280_h8_w8_g32_e1em06": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12778.8,
+      "rss_mb_after": 219.6
+    },
+    {
+      "name": "output_blocks.4.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        64,
+        640
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 1646080,
+      "rss_mb_before": 222.2,
+      "weight_load_s": 0.0895,
+      "torch_local_cpu_ms": 1.269,
+      "torch_branch_cpu_ms": 0.81,
+      "export_build_s": 0.1423,
+      "bind_compile_s": 0.0012,
+      "run_times_s": [
+        0.0131,
+        0.0077
+      ],
+      "first_run_s": 0.0131,
+      "steady_run_s": 0.0077,
+      "cos": 0.9999998714347252,
+      "maxabs": 0.0017228126525878906,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "linear_mtile_m256_k640_n640": 2,
+        "affine_wide": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12780.6,
+      "rss_mb_after": 219.6
+    },
+    {
+      "name": "output_blocks.4.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          64,
+          640
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        64,
+        640
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 80040960,
+      "rss_mb_before": 224.7,
+      "weight_load_s": 1.0574,
+      "torch_local_cpu_ms": 17.217,
+      "torch_branch_cpu_ms": 14.462,
+      "export_build_s": 0.7266,
+      "bind_compile_s": 0.036,
+      "run_times_s": [
+        0.1439,
+        0.1177
+      ],
+      "first_run_s": 0.1439,
+      "steady_run_s": 0.1177,
+      "cos": 0.9999983728842331,
+      "maxabs": 0.018032073974609375,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 110,
+      "kernel_calls_1run": 110,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 24,
+        "linear_mtile_m256_k640_n640": 56,
+        "layernorm_w640": 12,
+        "bmm_20_k64_n64": 8,
+        "softmax_scale_w64": 40,
+        "linear_mtile_m256_k1024_n256": 48,
+        "bmm_12x96_k64_n80": 4,
+        "softmax_scale_w77": 12,
+        "bmm_12x96_k80_n64": 4,
+        "geglu_tanh": 12
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12757.2,
+      "rss_mb_after": 221.6
+    },
+    {
+      "name": "output_blocks.4.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          64,
+          640
+        ],
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        8,
+        8
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 1640960,
+      "rss_mb_before": 224.8,
+      "weight_load_s": 0.1215,
+      "torch_local_cpu_ms": 1.309,
+      "torch_branch_cpu_ms": 0.504,
+      "export_build_s": 0.1114,
+      "bind_compile_s": 0.001,
+      "run_times_s": [
+        0.0064,
+        0.0031
+      ],
+      "first_run_s": 0.0064,
+      "steady_run_s": 0.0031,
+      "cos": 0.9999999253687274,
+      "maxabs": 0.010271072387695312,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m256_k640_n640": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12755.0,
+      "rss_mb_after": 221.3
+    },
+    {
+      "name": "output_blocks.5.res",
+      "input_shapes": [
+        [
+          1,
+          640,
+          8,
+          8
+        ],
+        [
+          1,
+          320,
+          8,
+          8
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        8,
+        8
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 42621440,
+      "rss_mb_before": 224.5,
+      "weight_load_s": 0.981,
+      "torch_local_cpu_ms": 18.246,
+      "torch_branch_cpu_ms": 10.474,
+      "export_build_s": 0.2957,
+      "bind_compile_s": 0.0672,
+      "run_times_s": [
+        0.0864,
+        0.0684
+      ],
+      "first_run_s": 0.0864,
+      "steady_run_s": 0.0684,
+      "cos": 0.9999998149102303,
+      "maxabs": 0.004011392593383789,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 50,
+      "kernel_calls_1run": 50,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 48,
+        "add": 2,
+        "linear_mtile_m64_k1024_n256": 6,
+        "mul": 8,
+        "reduce_sum_mrow": 8,
+        "sub": 4,
+        "affine_silu": 4,
+        "linear_mtile_m256_k640_n640": 18
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12846.8,
+      "rss_mb_after": 221.6
+    },
+    {
+      "name": "output_blocks.5.1.proj_in",
+      "input_shapes": [
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        64,
+        640
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 1646080,
+      "rss_mb_before": 224.2,
+      "weight_load_s": 0.016,
+      "torch_local_cpu_ms": 1.515,
+      "torch_branch_cpu_ms": 0.612,
+      "export_build_s": 0.1238,
+      "bind_compile_s": 0.0008,
+      "run_times_s": [
+        0.0131,
+        0.0075
+      ],
+      "first_run_s": 0.0131,
+      "steady_run_s": 0.0075,
+      "cos": 0.9999998723604,
+      "maxabs": 0.0019664764404296875,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 7,
+      "kernel_calls_1run": 7,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "mul": 4,
+        "reduce_sum_mrow": 4,
+        "sub": 2,
+        "linear_mtile_m256_k640_n640": 2,
+        "affine_wide": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12846.4,
+      "rss_mb_after": 221.9
+    },
+    {
+      "name": "output_blocks.5.1.layers_0_2",
+      "input_shapes": [
+        [
+          1,
+          64,
+          640
+        ],
+        [
+          1,
+          77,
+          2048
+        ]
+      ],
+      "output_shape": [
+        1,
+        64,
+        640
+      ],
+      "weight_tensors": 40,
+      "weight_bytes": 80040960,
+      "rss_mb_before": 226.9,
+      "weight_load_s": 0.9015,
+      "torch_local_cpu_ms": 18.805,
+      "torch_branch_cpu_ms": 14.352,
+      "export_build_s": 0.713,
+      "bind_compile_s": 0.0376,
+      "run_times_s": [
+        0.1439,
+        0.1191
+      ],
+      "first_run_s": 0.1439,
+      "steady_run_s": 0.1191,
+      "cos": 0.9999990671838438,
+      "maxabs": 0.013047456741333008,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 110,
+      "kernel_calls_1run": 110,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m64_k1280_n256": 24,
+        "linear_mtile_m256_k640_n640": 56,
+        "layernorm_w640": 12,
+        "bmm_20_k64_n64": 8,
+        "softmax_scale_w64": 40,
+        "linear_mtile_m256_k1024_n256": 48,
+        "bmm_12x96_k64_n80": 4,
+        "softmax_scale_w77": 12,
+        "bmm_12x96_k80_n64": 4,
+        "geglu_tanh": 12
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12840.4,
+      "rss_mb_after": 223.8
+    },
+    {
+      "name": "output_blocks.5.1.proj_out",
+      "input_shapes": [
+        [
+          1,
+          64,
+          640
+        ],
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        8,
+        8
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 1640960,
+      "rss_mb_before": 227.1,
+      "weight_load_s": 0.115,
+      "torch_local_cpu_ms": 1.338,
+      "torch_branch_cpu_ms": 0.629,
+      "export_build_s": 0.1095,
+      "bind_compile_s": 0.001,
+      "run_times_s": [
+        0.006,
+        0.0032
+      ],
+      "first_run_s": 0.006,
+      "steady_run_s": 0.0032,
+      "cos": 0.9999999149024096,
+      "maxabs": 0.006548881530761719,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 2,
+      "kernel_calls_1run": 2,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "add": 2,
+        "linear_mtile_m256_k640_n640": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12836.8,
+      "rss_mb_after": 223.4
+    },
+    {
+      "name": "output_blocks.5.upsample",
+      "input_shapes": [
+        [
+          1,
+          640,
+          8,
+          8
+        ]
+      ],
+      "output_shape": [
+        1,
+        640,
+        16,
+        16
+      ],
+      "weight_tensors": 2,
+      "weight_bytes": 14748160,
+      "rss_mb_before": 226.2,
+      "weight_load_s": 0.1574,
+      "torch_local_cpu_ms": 16.771,
+      "torch_branch_cpu_ms": 16.242,
+      "export_build_s": 0.1217,
+      "bind_compile_s": 0.0299,
+      "run_times_s": [
+        0.0191,
+        0.0166
+      ],
+      "first_run_s": 0.0191,
+      "steady_run_s": 0.0166,
+      "cos": 0.999999907305826,
+      "maxabs": 0.025259017944335938,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 9,
+      "kernel_calls_1run": 9,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "linear_mtile_m256_k640_n640": 18
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12873.1,
+      "rss_mb_after": 223.5
+    },
+    {
+      "name": "output_blocks.6.res",
+      "input_shapes": [
+        [
+          1,
+          640,
+          16,
+          16
+        ],
+        [
+          1,
+          320,
+          16,
+          16
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        320,
+        16,
+        16
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 17628160,
+      "rss_mb_before": 229.4,
+      "weight_load_s": 0.1476,
+      "torch_local_cpu_ms": 17.653,
+      "torch_branch_cpu_ms": 9.522,
+      "export_build_s": 0.237,
+      "bind_compile_s": 0.0236,
+      "run_times_s": [
+        0.0718,
+        0.0392
+      ],
+      "first_run_s": 0.0718,
+      "steady_run_s": 0.0392,
+      "cos": 0.9999995193012458,
+      "maxabs": 0.013157844543457031,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 20,
+      "kernel_calls_1run": 20,
+      "graphs_loaded": 1,
+      "per_kind": {
+        "groupnorm_silu_n1_c320_h16_w16_g32_e1em06": 2,
+        "linear_mtile_m256_k960_n320": 26,
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 4,
+        "add": 4,
+        "groupnorm_silu_n1_c960_h16_w16_g32_e1em06": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12887.1,
+      "rss_mb_after": 223.9
+    },
+    {
+      "name": "output_blocks.7.res",
+      "input_shapes": [
+        [
+          1,
+          320,
+          16,
+          16
+        ],
+        [
+          1,
+          320,
+          16,
+          16
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        320,
+        16,
+        16
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 13529600,
+      "rss_mb_before": 228.6,
+      "weight_load_s": 0.1257,
+      "torch_local_cpu_ms": 13.185,
+      "torch_branch_cpu_ms": 6.447,
+      "export_build_s": 0.2195,
+      "bind_compile_s": 0.0128,
+      "run_times_s": [
+        0.0584,
+        0.0318
+      ],
+      "first_run_s": 0.0584,
+      "steady_run_s": 0.0318,
+      "cos": 0.9999995212932131,
+      "maxabs": 0.005460500717163086,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 17,
+      "kernel_calls_1run": 17,
+      "graphs_loaded": 1,
+      "per_kind": {
+        "groupnorm_silu_n1_c320_h16_w16_g32_e1em06": 2,
+        "linear_mtile_m256_k960_n320": 20,
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 4,
+        "add": 4,
+        "groupnorm_silu_n1_c640_h16_w16_g32_e1em06": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12900.8,
+      "rss_mb_after": 224.3
+    },
+    {
+      "name": "output_blocks.8.res",
+      "input_shapes": [
+        [
+          1,
+          320,
+          16,
+          16
+        ],
+        [
+          1,
+          320,
+          16,
+          16
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        320,
+        16,
+        16
+      ],
+      "weight_tensors": 12,
+      "weight_bytes": 13529600,
+      "rss_mb_before": 229.0,
+      "weight_load_s": 0.1576,
+      "torch_local_cpu_ms": 9.874,
+      "torch_branch_cpu_ms": 7.064,
+      "export_build_s": 0.2171,
+      "bind_compile_s": 0.0152,
+      "run_times_s": [
+        0.0415,
+        0.0309
+      ],
+      "first_run_s": 0.0415,
+      "steady_run_s": 0.0309,
+      "cos": 0.9999999323781006,
+      "maxabs": 0.005038261413574219,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 17,
+      "kernel_calls_1run": 17,
+      "graphs_loaded": 0,
+      "per_kind": {
+        "groupnorm_silu_n1_c320_h16_w16_g32_e1em06": 2,
+        "linear_mtile_m256_k960_n320": 20,
+        "silu": 2,
+        "linear_mtile_m64_k1280_n256": 4,
+        "add": 4,
+        "groupnorm_silu_n1_c640_h16_w16_g32_e1em06": 2
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12914.3,
+      "rss_mb_after": 224.7
+    },
+    {
+      "name": "out.norm_silu_conv",
+      "input_shapes": [
+        [
+          1,
+          320,
+          16,
+          16
+        ]
+      ],
+      "output_shape": [
+        1,
+        4,
+        16,
+        16
+      ],
+      "weight_tensors": 4,
+      "weight_bytes": 48656,
+      "rss_mb_before": 228.0,
+      "weight_load_s": 0.0187,
+      "torch_local_cpu_ms": 5.477,
+      "torch_branch_cpu_ms": 0.788,
+      "export_build_s": 0.144,
+      "bind_compile_s": 0.0002,
+      "run_times_s": [
+        0.0293,
+        0.0083
+      ],
+      "first_run_s": 0.0293,
+      "steady_run_s": 0.0083,
+      "cos": 0.99999994116592,
+      "maxabs": 0.0012857913970947266,
+      "repeat_maxabs": 0.0,
+      "coverage_ops": 0,
+      "kernel_calls": 4,
+      "kernel_calls_1run": 4,
+      "graphs_loaded": 1,
+      "per_kind": {
+        "groupnorm_silu_n1_c320_h16_w16_g32_e1em06": 2,
+        "linear_mtile_m256_k1024_n128": 6
+      },
+      "compile_calls": 0,
+      "vcl_loaded": false,
+      "degraded": false,
+      "trace": null,
+      "peak_wset_mb": 1176.0,
+      "private_mb_after": 12914.2,
+      "rss_mb_after": 224.7
+    }
+  ]
+}

@@ -386,3 +386,16 @@
   - 1080P（135×240）直连 **88.444–90.588 s** / kernel_calls 9251（旧 23170）/ 峰值工作集 13.924 GB；通用空间分块 tile32 **52.735 s** / 峰值 3.219 GB（60 块合成任意尺寸，coverage 1.0）；
   - 插件 decoder：tile64 **3.610/3.664 s** cos 0.999997356 / maxabs 0.005995；tile96 **13.632/13.695 s** cos 0.999996193 / 0.009401（旧 14.778 s）；tile128 **36.840/36.869 s** cos 0.999997037 / 0.016697（旧 42.709 s）；任意 72×40 tile32 合成对直连 cos 0.995871 / maxabs 0.174866。
 - **回归**：`tests/test_zero_runtime.py` **43 passed / 20.92 s**；全量 `pytest tests` **947 passed, 1 skipped, 0 failed / 812.76 s**（`artifacts/_pytest_all_z438.log`）。Z4 收尾口径全部满足：任意尺寸可达、固定桶只加速 + 通用回退、整图直连与显式空间分块双通用路径 0 编译、长 key Softmax 与 MatMul 缩放通用化、测试与文档/插件/提交同步。
+
+## Z5-1 / Z5-2 绑定期预热、执行计划缓存与全 SDXL UNet 分块验收（2026-12-22，详见 `docs/z5_universal_zero_plan.md`）
+
+- **绑定预热（Z5-1）**：`ZeroCompileRuntime.prewarm_graph(graph)` 在图绑定末尾一次性完成 f32 权重预热、Gemm/MatMul `transB` 后有效视图的 `_linear_weight_c` 重排、未命中原生桶/折叠/tiled 路径的 4D Conv `_conv_weight_ohwi` 重排；结果写入 `cg.prewarm` 与 `cg.meta["prewarm"]`，异常只记统计。执行计划（12 元组静态窥孔计划）缓存在图对象上，键含 runtime、`graph.ops` 表身份、算子数、weights 字典身份/数量、标量权重值签名；修复了临时 `list(topo())` id 导致每次 miss 的问题。
+- **实测（`bench/z5_bind_prewarm_bench.py` → `docs/z5_bind_prewarm_bench.json`，全部 `compile_calls=0`、`vcl_loaded=false`、`degraded=false`）**：
+  - CLIP-L：bind 0.1658 s（`weight_f32=233`、`linear_c=72`、0.1619 s），三跑 **0.3683 / 0.2595 / 0.2525 s**，bind+首跑 **0.5341 s**（基线 0.659 s，**−19.0%**），首跑单独 0.653→0.368 s（−43.6%），稳态 0.264→0.253–0.260 s（计划缓存）；cos 0.999998792、maxabs 0.0236368、654 calls/run。
+  - VAE Decoder latent16：bind 0.0056 s（`weight_f32=144`、无 linear 项），三跑 **1.4054 / 0.7022 / 0.6766 s**，bind+首跑 **1.411 s**（基线 1.508 s，−6.4%）；cos 0.999995130、maxabs 0.0024705、201 calls/run。
+- **全 SDXL UNet（Z5-2）**：新增 `bench/z2_unet_whole_bench.py`，覆盖 input_blocks 0..8 + middle_block 0..2 + output_blocks 0..8 + out norm/conv 共 **80 块**，`safe_open` 逐块读权重、共享 `ZeroCompileBackend` 绑定预热并每块 torch CPU 对拍，每块结束释放 runner/权重并 `gc + SetProcessWorkingSetSize(-1,-1)` trim 工作集。latent 16×16、`--runs 2`（`docs/z2_unet_whole_bench.json`）：
+  - 权重懒加载总量 **10,240,670,736 B**；权重读 96.27 s、export 41.825 s、bind 8.32 s、首跑累计 **10.605 s**、稳态累计 **7.486 s/run**、总墙钟 **209.53 s**；
+  - `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`、80 块 `degraded=false`；`kernel_calls=6795/run`、`graphs_loaded=36`、`load_seconds=0.1716`；
+  - 端到端 `final_cos=0.9999978821`、`final_maxabs=0.007448`、finite；最差单块 cos 0.99998346（output_blocks.0.1.layers_8_10）、repeat_maxabs=0.0；
+  - 内存：空闲 RSS 168–225 MB，OS 峰值工作集 **1176 MB**（未 trim 的 spatial8 冒烟曾累积 10.6 GB）；私有提交高水位 12.91 GB 为 torch.export 反复导出 80 块残留 Python/FakeTensor 元数据，无存活真实大张量。
+- **回归**：`tests/test_zero_runtime.py` 新增 `test_bind_prewarm_linear_and_plan_cache_zero_compile`，最终代码 **44 passed / 19.86 s**（`artifacts/_pytest_zero_z5_final.log`）；全量 `pytest tests` **948 passed, 1 skipped, 0 failed / 808.31 s**（`artifacts/_pytest_all_z5.log`，exit 0）。

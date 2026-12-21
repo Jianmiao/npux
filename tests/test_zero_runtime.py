@@ -3016,3 +3016,64 @@ def test_matmul_adaptive_scale_2d_and_batched_zero_compile():
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
+
+
+def test_bind_prewarm_linear_and_plan_cache_zero_compile():
+    """Z5-1：绑定期一次性 Linear 权重重排 + 静态执行计划缓存 + 换权重自动失效。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileBackend
+
+    rng = np.random.default_rng(20261251)
+    x = _f32(rng.standard_normal((1, 48)))
+    # Gemm transB=1 的权重按 (N,K) C 连续存储，执行时 swapaxes 得到 (K,N)
+    # F 连续视图，需要一次性转成 C 连续缓冲；预排版应在绑定阶段完成。
+    w1 = _f32(rng.standard_normal((64, 48)) * 0.1)
+    b = _f32(np.abs(rng.standard_normal(64)) * 0.05 + 0.01)
+    gb = GraphBuilder("gemm_transb_prewarm")
+    gb.add_input("x", (1, 48), "float32")
+    gb.add_weight("w", w1)
+    gb.add_weight("b", b)
+    gb.set_shape("y", (1, 64), "float32")
+    gb.set_shape("z", (1, 64), "float32")
+    gb.add_op("Gemm", ["x", "w", "b"], ["y"], alpha=1.0, beta=1.0,
+              transA=0, transB=1)
+    gb.add_op("Relu", ["y"], ["z"])
+    gb.add_output("z", (1, 64), "float32")
+    g = gb.build()
+    g.weights.update({"w": w1, "b": b})
+
+    backend = ZeroCompileBackend(kernel_dir=KDIR)
+    try:
+        cg = backend.compile(g)
+        pre = cg.prewarm
+        assert pre["error"] == ""
+        assert pre["weight_f32"] >= 2
+        assert pre["linear_c"] >= 1
+        rt = backend.get_runtime()
+        assert len(rt._linear_weight_cache) >= 1
+        ref = np.maximum(x @ w1.T + b, 0.0)
+        y1 = cg.run({"x": x})["z"]
+        assert _cos(y1, ref) > 0.9999
+        assert float(np.abs(y1 - ref).max()) < 5e-3
+        pc1 = getattr(cg.graph, "_zero_plan_cache", None)
+        assert pc1 is not None
+        y2 = cg.run({"x": x})["z"]
+        pc2 = getattr(cg.graph, "_zero_plan_cache", None)
+        assert pc2 is not None and pc2[1] is pc1[1]
+        assert _cos(y2, y1) > 0.999999
+        assert backend.stats()["compile_calls"] == 0
+
+        # 同拓扑换权重：Linear 缓冲按新数组身份自动重建，结果跟随新权重；
+        # 非标量权重值不改变静态执行计划，计划缓存保持命中。
+        w2 = _f32(rng.standard_normal((64, 48)) * 0.1)
+        g.weights["w"] = w2
+        y3 = cg.run({"x": x})["z"]
+        ref2 = np.maximum(x @ w2.T + b, 0.0)
+        assert _cos(y3, ref2) > 0.9999
+        assert float(np.abs(y3 - ref2).max()) < 5e-3
+        assert float(np.abs(y3 - y1).max()) > 1e-3
+        assert getattr(cg.graph, "_zero_plan_cache")[1] is pc1[1]
+        assert backend.stats()["compile_calls"] == 0
+        cg.close()
+    finally:
+        backend.close()
