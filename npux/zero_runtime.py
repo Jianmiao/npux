@@ -444,6 +444,23 @@ class ZeroCompileRuntime:
         best = min(cands, key=lambda c: ((n + c[1] - 1) // c[1]) * c[2])
         return best[0], best[1]
 
+    def _chunk_feed(self, key, flat: np.ndarray, start: int, m: int, vec: int):
+        """给逐元素内核准备输入分块：整块时直接返回零拷贝视图，尾块走复用缓冲。"""
+        if m == vec:
+            return flat[start:start + m].reshape(1, vec)
+        buf = self._scratch_buf(key, (1, vec))
+        buf[0, :m] = flat[start:start + m]
+        return buf
+
+    def _bcast_chunk_feed(self, plan: tuple, start: int, m: int, vec: int, key: str):
+        """广播参数分块馈送：direct 整块零拷贝，其余用复用缓冲填。"""
+        if plan[0] == "direct" and m == vec:
+            arr = plan[1]
+            return arr[start:start + m].reshape(1, vec)
+        buf = self._scratch_buf(key, (1, vec))
+        _fill_bcast_chunk(buf[0, :m], plan, start, m)
+        return buf
+
     def _unary(self, kind: str, x: np.ndarray) -> np.ndarray:
         x = _f32(x)
         shape = x.shape
@@ -451,12 +468,38 @@ class ZeroCompileRuntime:
         n = flat.size
         kind, vec = self._elem_kernel(kind, n)
         out = np.empty_like(flat)
-        buf = self._scratch_buf("unary", (1, vec))
         for i in range(0, n, vec):
             m = min(vec, n - i)
-            buf[0, :m] = flat[i:i + m]
-            y = self._call(kind, x=buf)
-            out[i:i + m] = y.reshape(-1)[:m]
+            feed = self._chunk_feed("unary", flat, i, m, vec)
+            y = self._call(kind, x=feed)
+            ys = y.reshape(-1)[:m]
+            if m >= 65536:
+                _fast_copy(out[i:i + m], ys)
+            else:
+                out[i:i + m] = ys
+        return out.reshape(shape)
+
+    def _sub_exp(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """融合 exp(a - b)：注意力 softmax 的两步逐元素合并为单内核。"""
+        if "sub_exp" not in self._by_kind:
+            return self._unary("exp", self._binary("sub", a, b))
+        a0, b0 = _f32(a), _f32(b)
+        shape = np.broadcast_shapes(a0.shape, b0.shape)
+        n = int(np.prod(shape)) if shape else 1
+        kind, vec = self._elem_kernel("sub_exp", n)
+        pa = _bcast_chunk_plan(a0, shape)
+        pb = _bcast_chunk_plan(b0, shape)
+        out = np.empty(n, np.float32)
+        for i in range(0, n, vec):
+            m = min(vec, n - i)
+            fa = self._bcast_chunk_feed(pa, i, m, vec, "subexp_a")
+            fb = self._bcast_chunk_feed(pb, i, m, vec, "subexp_b")
+            y = self._call(kind, a=fa, b=fb)
+            ys = y.reshape(-1)[:m]
+            if m >= 65536:
+                _fast_copy(out[i:i + m], ys)
+            else:
+                out[i:i + m] = ys
         return out.reshape(shape)
 
     def _quick_gelu(self, x: np.ndarray, scale: float) -> np.ndarray:
@@ -503,14 +546,16 @@ class ZeroCompileRuntime:
         pa = _bcast_chunk_plan(a0, shape)
         pb = _bcast_chunk_plan(b0, shape)
         out = np.empty(n, np.float32)
-        ba = self._scratch_buf("binary_a", (1, vec))
-        bb = self._scratch_buf("binary_b", (1, vec))
         for i in range(0, n, vec):
             m = min(vec, n - i)
-            _fill_bcast_chunk(ba[0, :m], pa, i, m)
-            _fill_bcast_chunk(bb[0, :m], pb, i, m)
-            y = self._call(kind_b, a=ba, b=bb)
-            out[i:i + m] = y.reshape(-1)[:m]
+            fa = self._bcast_chunk_feed(pa, i, m, vec, "binary_a")
+            fb = self._bcast_chunk_feed(pb, i, m, vec, "binary_b")
+            y = self._call(kind_b, a=fa, b=fb)
+            ys = y.reshape(-1)[:m]
+            if m >= 65536:
+                _fast_copy(out[i:i + m], ys)
+            else:
+                out[i:i + m] = ys
         return out.reshape(shape)
 
     def _wide_affine(self, x: np.ndarray, scale: np.ndarray, bias: np.ndarray,
@@ -534,16 +579,17 @@ class ZeroCompileRuntime:
         n = fx.size
         kind_a, vec = self._elem_kernel(kind, n)
         out = np.empty(n, np.float32)
-        bx = self._scratch_buf("aff_x", (1, vec))
-        bs = self._scratch_buf("aff_s", (1, vec))
-        bb = self._scratch_buf("aff_b", (1, vec))
         for i in range(0, n, vec):
             m = min(vec, n - i)
-            bx[0, :m] = fx[i:i + m]
-            _fill_bcast_chunk(bs[0, :m], ps, i, m)
-            _fill_bcast_chunk(bb[0, :m], pb, i, m)
-            y = self._call(kind_a, x=bx, scale=bs, bias=bb)
-            out[i:i + m] = y.reshape(-1)[:m]
+            fx_feed = self._chunk_feed("aff_x", fx, i, m, vec)
+            fs = self._bcast_chunk_feed(ps, i, m, vec, "aff_s")
+            fb = self._bcast_chunk_feed(pb, i, m, vec, "aff_b")
+            y = self._call(kind_a, x=fx_feed, scale=fs, bias=fb)
+            ys = y.reshape(-1)[:m]
+            if m >= 65536:
+                _fast_copy(out[i:i + m], ys)
+            else:
+                out[i:i + m] = ys
         res = out.reshape(shape)
         if relu and not use_relu and not use_silu:
             res = self._unary("relu", res)
@@ -666,7 +712,10 @@ class ZeroCompileRuntime:
                         cur_kernel = (relu_kernel if (relu and relu_kernel and k0 + kt >= k_eff)
                                       else use_kernel)
                         acc = self._call(cur_kernel, x=xv, w=wv, b=acc)
-                    out[r0:r0 + rows, n0:n0 + nw] = acc[:rows, :nw]
+                    if rows * nw >= 65536:
+                        _fast_copy(out[r0:r0 + rows, n0:n0 + nw], acc[:rows, :nw])
+                    else:
+                        out[r0:r0 + rows, n0:n0 + nw] = acc[:rows, :nw]
             res = out.reshape(lead + (n,))
             if relu and relu_kernel is None:
                 res = self._unary("relu", res)
@@ -736,6 +785,23 @@ class ZeroCompileRuntime:
             b = b.reshape(-1, 1)
         bias_arr = _f32(bias) if bias is not None else None
         acc_arr = _f32(acc) if acc is not None else None
+        # Z4-36b：所有 MatMul 路径统一做小幅度激活 2 的幂自适应放大（典型为
+        # softmax 概率或未归一化注意力权重），避免 NPU f16 把 <6e-5 尾部落入
+        # 次正规区被 flush。放大 A（同步放大 bias/acc）并在输出端除回，完全等价。
+        scale_s = 1.0
+        if a.size:
+            amax = float(np.max(a))
+            amin = float(np.min(a))
+            amax = max(abs(amax), abs(amin))
+            if np.isfinite(amax) and 0.0 < amax < 0.25:
+                _e = int(np.floor(np.log2(16.0 / amax)))
+                if _e > 0:
+                    scale_s = float(min(1024.0, 2.0 ** _e))
+                    a = a * np.float32(scale_s)
+                    if bias_arr is not None:
+                        bias_arr = bias_arr * np.float32(scale_s)
+                    if acc_arr is not None:
+                        acc_arr = acc_arr * np.float32(scale_s)
         pending_acc = acc_arr
         if a.ndim == 2 and b.ndim == 2:
             res = self._linear(a, b, bias_arr, acc=pending_acc)
@@ -818,26 +884,8 @@ class ZeroCompileRuntime:
                                 f"matmul residual 形状不支持：{ar.shape} vs {target}") from exc
                     acc2 = np.ascontiguousarray(ar).reshape(m, n)
                     pending_acc = None
-                # Z4-36：小幅度激活 × 矩阵（典型为 softmax 概率）在 NPU f16 输入
-                # 转换时 < ~6e-5 的尾部落入次正规区被 flush；先按 2 的幂抬到安全
-                # 正规区，线性内核出结果后在 host 除掉同一 2 的幂（完全等价）。
-                scale_s = 1.0
-                a_mat = a.reshape(m, k)
-                if a_mat.size:
-                    amax = float(np.max(np.abs(a_mat)))
-                    if 0.0 < amax < 0.25:
-                        _e = int(np.floor(np.log2(16.0 / amax)))
-                        if _e > 0:
-                            scale_s = float(min(1024.0, 2.0 ** _e))
-                            a_mat = a_mat * np.float32(scale_s)
-                            if bias2 is not None:
-                                bias2 = bias2 * np.float32(scale_s)
-                            if acc2 is not None:
-                                acc2 = acc2 * np.float32(scale_s)
-                res = self._linear(a_mat, b.reshape(k, n), bias2,
+                res = self._linear(a.reshape(m, k), b.reshape(k, n), bias2,
                                    acc=acc2)
-                if scale_s != 1.0:
-                    res = res / np.float32(scale_s)
                 res = res.reshape(batch_shape + (m, n))
             elif bias_arr is None and batch_elems >= 1 and getattr(self, "_bmm_opts", None):
                 pick = None
@@ -883,6 +931,8 @@ class ZeroCompileRuntime:
             # 仅批量 >1 的通用 batched 回退路径会保留 pending_acc；语义仍等价，
             # 只是没有并进 linear 累加器（主路径 2D / 前导维全 1 已零 extra add）。
             res = self._binary("add", res, pending_acc)
+        if scale_s != 1.0:
+            res = res / np.float32(scale_s)
         return np.asarray(res, dtype=np.float32)
 
     def _softmax(self, x: np.ndarray, axis: int = -1, scale=None, mask=None) -> np.ndarray:
@@ -1009,8 +1059,7 @@ class ZeroCompileRuntime:
                         out[r0:r0 + rr] = y[:rr, :width]
                 else:
                     rmax = self._reduce_with_axes(rows, [1], 1, "max")
-                    diff = self._binary("sub", rows, rmax)
-                    exps = self._unary("exp", diff)
+                    exps = self._sub_exp(rows, rmax)
                     den = self._reduce_with_axes(exps, [1], 1, "sum")
                     # 归一化除法放在 host f32 完成：NPU 的 f16 Div 会把 < ~6e-5 的
                     # 小概率 flush 为 0，长序列 softmax 尾部质量可观（12769 token
@@ -1021,8 +1070,7 @@ class ZeroCompileRuntime:
                 # 批量化任意宽度：对全部行一起做 max/sum 分层归约与广播逐元素运算，
                 # 避免逐行逐 64 宽 tile 组合带来的数千次内核命令。
                 rmax = self._reduce_with_axes(rows, [1], 1, "max")
-                diff = self._binary("sub", rows, rmax)
-                exps = self._unary("exp", diff)
+                exps = self._sub_exp(rows, rmax)
                 den = self._reduce_with_axes(exps, [1], 1, "sum")
                 # 归一化除法放在 host f32 完成：NPU 的 f16 Div 会把 < ~6e-5 的
                 # 小概率 flush 为 0，长序列 softmax 尾部质量可观（12769 token 时
@@ -1210,45 +1258,27 @@ class ZeroCompileRuntime:
             fill = {"sum": 0.0, "prod": 1.0,
                     "max": -np.inf, "min": np.inf}[mode]
             cur = rows
-            if mode == "sum":
-                # Z4-34：大宽度求和只做第一层 64 宽 NPU 部分和，随后在 host
-                # 用 float64 合并。旧的多层 NPU 递推会把上一层部分和再次做
-                # 近似 f16 累加，宽 inner（如 248x376 的 GroupNorm inner≈37万）
-                # 在第三层溢出/丢精度；部分和本身 <=64*max|v|，64 宽内核安全，
-                # host 合并仅涉及总元素/64 个小标量，不改变主激活的 NPU 执行。
-                Rc, Wc = cur.shape
-                nch = (Wc + self.vec - 1) // self.vec
-                if Wc % self.vec == 0:
-                    data = np.ascontiguousarray(cur).reshape(Rc * nch, self.vec)
-                else:
-                    padded = np.zeros((Rc, nch * self.vec), np.float32)
-                    padded[:, :Wc] = cur
-                    data = padded.reshape(Rc * nch, self.vec)
-                vals = self._mrow_reduce_flat(data, "sum")
-                # data 是行优先 (Rc, nch, vec) 展平，故部分和按 (Rc, nch) 还原
-                parts = vals.reshape(Rc, nch).astype(np.float64)
-                out = parts.sum(axis=1).astype(np.float32)
-                res = out.reshape(kept_shape)
-                if keepdims:
-                    kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
-                    res = res.reshape(kshape)
-                return res
-            while cur.shape[1] > self.vec:
-                Rc, Wc = cur.shape
-                nch = (Wc + self.vec - 1) // self.vec
+            # Z4-38：所有归约做第一层 64 宽 NPU 部分归约，随后在 host 合并。
+            # 旧的多层 NPU 递推会把上一层部分和再次做近似 f16 累加（宽 inner
+            # 求和/求积会溢出或丢精度），且 max/min 需要多轮往返内核；host
+            # 合并只涉及总元素/64 个小标量，不改变主激活的 NPU 执行。
+            Rc, Wc = cur.shape
+            nch = (Wc + self.vec - 1) // self.vec
+            if Wc % self.vec == 0:
+                data = np.ascontiguousarray(cur).reshape(Rc * nch, self.vec)
+            else:
                 padded = np.full((Rc, nch * self.vec), fill, np.float32)
                 padded[:, :Wc] = cur
-                data = padded.reshape(Rc, nch, self.vec).transpose(1, 0, 2).reshape(
-                    Rc * nch, self.vec)
-                vals = self._mrow_reduce_flat(data, mode)
-                cur = vals.reshape(nch, Rc).T.copy()
-            wcur = cur.shape[1]
-            if wcur == 1:
-                out = cur[:, 0].copy()
+                data = padded.reshape(Rc * nch, self.vec)
+            vals = self._mrow_reduce_flat(data, mode).reshape(Rc, nch)
+            if mode == "sum":
+                out = vals.astype(np.float64).sum(axis=1).astype(np.float32)
+            elif mode == "max":
+                out = vals.max(axis=1)
+            elif mode == "min":
+                out = vals.min(axis=1)
             else:
-                padded = np.full((cur.shape[0], self.vec), fill, np.float32)
-                padded[:, :wcur] = cur
-                out = self._mrow_reduce_flat(padded, mode)
+                out = vals.astype(np.float64).prod(axis=1).astype(np.float32)
             res = out.reshape(kept_shape)
             if keepdims:
                 kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
@@ -1891,23 +1921,37 @@ class ZeroCompileRuntime:
                 sx0 = max(0, ox - pad)
                 sx1 = min(W, ox + S - pad)
                 dx0 = sx0 - (ox - pad)
-                canvas.fill(0.0)
-                canvas[:, :, dy0:dy0 + (sy1 - sy0), dx0:dx0 + (sx1 - sx0)] = \
-                    x[:, :, sy0:sy1, sx0:sx1]
+                full_patch = (sy1 - sy0 == S and sx1 - sx0 == S
+                              and dy0 == 0 and dx0 == 0)
+                if not full_patch:
+                    _fast_zero(canvas)
+                patch_area = (sx1 - sx0) * (sy1 - sy0)
+                if patch_area >= 65536:
+                    _fast_copy(
+                        canvas[:, :, dy0:dy0 + (sy1 - sy0), dx0:dx0 + (sx1 - sx0)],
+                        x[:, :, sy0:sy1, sx0:sx1])
+                else:
+                    canvas[:, :, dy0:dy0 + (sy1 - sy0), dx0:dx0 + (sx1 - sx0)] = \
+                        x[:, :, sy0:sy1, sx0:sx1]
                 if use_res:
-                    rcanvas.fill(0.0)
+                    # rcanvas 边缘永久为零；有效输出区每次整块覆盖，无需清零。
                     if rf is not None:
-                        rcanvas[:, :, pad:pad + th, pad:pad + tw] = \
-                            rf[:, :, oy:oy + th, ox:ox + tw]
+                        if patch_area >= 65536:
+                            _fast_copy(
+                                rcanvas[:, :, pad:pad + th, pad:pad + tw],
+                                rf[:, :, oy:oy + th, ox:ox + tw])
+                        else:
+                            rcanvas[:, :, pad:pad + th, pad:pad + tw] = \
+                                rf[:, :, oy:oy + th, ox:ox + tw]
                     y = self._call(kind, x=canvas, w=wf, b=b4, r=rcanvas)
                 else:
                     y = self._call(kind, x=canvas, w=wf, b=b4)
                 ya = np.asarray(y, np.float32)
-                out[:, :, oy:oy + th, ox:ox + tw] = \
-                    ya[0, :, pad:pad + th, pad:pad + tw]
+                _fast_copy(out[:, :, oy:oy + th, ox:ox + tw],
+                           ya[0, :, pad:pad + th, pad:pad + tw])
                 if (not use_res) and rf is not None:
-                    out[:, :, oy:oy + th, ox:ox + tw] += \
-                        rf[:, :, oy:oy + th, ox:ox + tw]
+                    _fast_add(out[:, :, oy:oy + th, ox:ox + tw],
+                              rf[:, :, oy:oy + th, ox:ox + tw])
         return out
 
     def _conv_bn_fold(self, conv_args: list, conv_attrs: dict,
@@ -2361,7 +2405,10 @@ class ZeroCompileRuntime:
                 ne = min(take * vec, inner - e0)
                 dst = pos * vec
                 src = g * inner + e0
-                bxflat[dst:dst + ne] = wflat[src:src + ne]
+                if ne >= 65536:
+                    _fast_copy(bxflat[dst:dst + ne], wflat[src:src + ne])
+                else:
+                    bxflat[dst:dst + ne] = wflat[src:src + ne]
                 tail = take * vec - ne
                 if tail:
                     bxflat[dst + ne:dst + take * vec] = 0.0
@@ -2372,10 +2419,27 @@ class ZeroCompileRuntime:
                 row += take
 
         partial = np.zeros(rg, np.float64)
+        exact_rows = (inner % vec == 0)
+
+        def block_feed(r0, rr, mean_flat=None):
+            """返回整块输入：同组连续整块直接视图，跨组/尾块走 fill_block。"""
+            if rr == M and exact_rows:
+                g0 = r0 // nch
+                g1 = (r0 + rr - 1) // nch
+                if g0 == g1:
+                    j0 = r0 - g0 * nch
+                    bs[:, 0] = inv_flat[g0]
+                    if mean_flat is not None:
+                        bm[:, 0] = mean_flat[g0]
+                    src = g0 * inner + j0 * vec
+                    return wflat[src:src + rr * vec].reshape(rr, vec)
+            fill_block(r0, rr, mean_flat)
+            return bx
+
         for r0 in range(0, total_rows, M):
             rr = min(M, total_rows - r0)
-            fill_block(r0, rr)
-            y = np.asarray(self._call(sk, x=bx, scale=bs), np.float32).reshape(M)
+            xfeed = block_feed(r0, rr)
+            y = np.asarray(self._call(sk, x=xfeed, scale=bs), np.float32).reshape(M)
             pos = 0
             row = r0
             while pos < rr:
@@ -2390,9 +2454,9 @@ class ZeroCompileRuntime:
         qsum = np.zeros(rg, np.float64)
         for r0 in range(0, total_rows, M):
             rr = min(M, total_rows - r0)
-            fill_block(r0, rr, mean_flat)
+            xfeed = block_feed(r0, rr, mean_flat)
             y = np.asarray(
-                self._call(tk, x=bx, scale=bs, mean=bm), np.float32).reshape(M)
+                self._call(tk, x=xfeed, scale=bs, mean=bm), np.float32).reshape(M)
             pos = 0
             row = r0
             while pos < rr:
@@ -2966,6 +3030,7 @@ class ZeroCompileRuntime:
         fuse_plan = {}
         conv_fold_plan = {}
         add_relu_plan = {}
+        sub_exp_plan = {}
         conv_add_plan = {}
         matmul_add_plan = {}
         gn_silu_plan = {}
@@ -3039,6 +3104,24 @@ class ZeroCompileRuntime:
                             and list(nxt.inputs) == [add.outputs[0]]):
                         add_relu_plan[i] = nxt.outputs[0]
                         skip_idx.add(i + 1)
+            # 3a) Sub -> Exp（注意力 softmax 的 logits-max -> exp）：合并为
+            #     sub_exp 单内核，少一趟全张量读写；未命中内核则保持原样执行。
+            if "sub_exp" in self._by_kind:
+                for i in range(len(ops) - 1):
+                    if i in skip_idx or (i + 1) in skip_idx:
+                        continue
+                    sub, exp = ops[i], ops[i + 1]
+                    if (getattr(sub, "type", None) != "Sub"
+                            or len(sub.inputs) != 2 or len(sub.outputs) != 1
+                            or getattr(exp, "type", None) != "Exp"
+                            or len(exp.inputs) != 1 or len(exp.outputs) != 1):
+                        continue
+                    sout = sub.outputs[0]
+                    if (sout in out_names or consumers_ops.get(sout) != [i + 1]
+                            or list(exp.inputs) != [sout]):
+                        continue
+                    sub_exp_plan[i] = exp.outputs[0]
+                    skip_idx.add(i + 1)
             # 3b0) Z4-28 GroupNorm -> SiLU -> Conv2D [-> residual Add]：命中融合桶时
             #     单内核执行（x/scale/bias/w/cb[/r] 全运行期端口），任意权重零重编。
             #     未命中或形状/属性不符则留给下面 3b 的两步路径，不影响任意架构回退。
@@ -3602,6 +3685,11 @@ class ZeroCompileRuntime:
                 if name not in vals:
                     raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {name}")
                 args.append(vals[name])
+            if idx in sub_exp_plan:
+                res = self._sub_exp(args[0], args[1])
+                vals[op.outputs[0]] = res
+                vals[sub_exp_plan[idx]] = res
+                continue
             if idx in fuse_plan:
                 res = self._batchnorm(args, getattr(op, "attrs", None) or {}, relu=True)
             elif idx in add_relu_plan:
@@ -3642,6 +3730,16 @@ class ZeroCompiledGraph:
     backend = "zero"
 
     def __init__(self, graph, runtime: "ZeroCompileRuntime", name: str | None = None):
+        # Z4-36b：通用零编译图统一做长 key Softmax→MatMul 算后除改写，
+        # 避免 NPU f16 把归一化概率的长尾质量提前 flush；短 key/其他消费保留原样。
+        try:
+            from .ir.softmax_div import rewrite_softmax_matmul
+            g2, sd_stats = rewrite_softmax_matmul(graph, min_key_len=512)
+            self.softmax_div = sd_stats
+            if sd_stats.get("rewritten"):
+                graph = g2
+        except Exception as exc:
+            self.softmax_div = {"rewritten": 0, "skipped": 0, "error": f"{type(exc).__name__}: {exc}"}
         self.graph = graph
         self.runtime = runtime
         self.name = name or getattr(graph, "name", "graph")
@@ -3810,6 +3908,9 @@ for (_kt5, _nt5, _c5) in (
 # Z4-15：M=256 精确 K=N=640 tile（转置权重视图实测单次约 1.91ms）
 _LINEAR_TILE_COST_MS[(256, 640, 640)] = 1.91
 
+# Z4-38：N=512 大 tile 微基准实测 2.23ms（两次 N=256 约 2.74ms）
+_LINEAR_TILE_COST_MS[(1024, 512, 512)] = 2.23
+
 # Z4-18：M=256 精确 K=960/N=320 与 K=256/N=320 tile（转置权重视图微基准实测中位 1.60 / 0.90ms）
 _LINEAR_TILE_COST_MS[(256, 960, 320)] = 1.60
 _LINEAR_TILE_COST_MS[(256, 256, 320)] = 0.90
@@ -3867,6 +3968,36 @@ def _mrow_kernel_cost_ms(m: int) -> float:
     # 实测单次调用耗时（ms，3720）
     return {1024: 0.60, 4096: 1.10, 16384: 1.10, 65536: 2.85}.get(
         int(m), 0.6 + 0.00006 * int(m))
+
+
+def _fast_copy(dst: np.ndarray, src: np.ndarray) -> None:
+    """大块/跨步切片复制走 torch 并行 copy，回退 numpy 赋值。"""
+    try:
+        import torch
+        torch.from_numpy(dst).copy_(torch.from_numpy(src))
+    except Exception:
+        dst[...] = src
+
+
+def _fast_zero(arr: np.ndarray) -> None:
+    """大缓冲清零走 torch zero_，回退 numpy fill。"""
+    if arr.size >= 65536:
+        try:
+            import torch
+            torch.from_numpy(arr).zero_()
+            return
+        except Exception:
+            pass
+    arr.fill(0.0)
+
+
+def _fast_add(dst: np.ndarray, src: np.ndarray) -> None:
+    """原地加法：大块/跨步切片走 torch add_，回退 numpy。"""
+    try:
+        import torch
+        torch.from_numpy(dst).add_(torch.from_numpy(src))
+    except Exception:
+        dst += src
 
 
 def _fast_nchw_to_nhwc(x: np.ndarray) -> np.ndarray:
@@ -3935,10 +4066,21 @@ def _fill_bcast_chunk(dst: np.ndarray, plan: tuple, start: int, count: int):
         return
     kind = plan[0]
     if kind == "scalar":
-        dst[:count] = plan[1]
+        val = plan[1]
+        if count >= 65536:
+            try:
+                import torch
+                torch.from_numpy(dst[:count]).fill_(float(val))
+                return
+            except Exception:
+                pass
+        dst[:count] = val
         return
     if kind == "direct":
-        dst[:count] = plan[1][start:start + count]
+        if count >= 65536:
+            _fast_copy(dst[:count], plan[1][start:start + count])
+        else:
+            dst[:count] = plan[1][start:start + count]
         return
     if kind == "rows":
         arr, width, nrows = plan[1], plan[2], plan[3]
@@ -3950,7 +4092,14 @@ def _fill_bcast_chunk(dst: np.ndarray, plan: tuple, start: int, count: int):
                 r = (idx // width) % nrows
                 nxt = min(end_all, ((idx // width) + 1) * width)
                 seg = nxt - idx
-                dst[pos:pos + seg] = arr[r]
+                if seg >= 65536:
+                    try:
+                        import torch
+                        torch.from_numpy(dst[pos:pos + seg]).fill_(float(arr[r]))
+                    except Exception:
+                        dst[pos:pos + seg] = arr[r]
+                else:
+                    dst[pos:pos + seg] = arr[r]
                 pos += seg
                 idx = nxt
         else:
@@ -3967,7 +4116,14 @@ def _fill_bcast_chunk(dst: np.ndarray, plan: tuple, start: int, count: int):
                 ch = (idx // spatial) % channels
                 nxt = min(end_all, ((idx // spatial) + 1) * spatial)
                 seg = nxt - idx
-                dst[pos:pos + seg] = arr[ch]
+                if seg >= 65536:
+                    try:
+                        import torch
+                        torch.from_numpy(dst[pos:pos + seg]).fill_(float(arr[ch]))
+                    except Exception:
+                        dst[pos:pos + seg] = arr[ch]
+                else:
+                    dst[pos:pos + seg] = arr[ch]
                 pos += seg
                 idx = nxt
         else:

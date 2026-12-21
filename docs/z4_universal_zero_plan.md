@@ -6,7 +6,7 @@
 > - **0 编译**：用户侧 `compile_calls == 0`，不加载 `npux.vcl` / `npux.backends.npu`；所有预编译内核只在开发期构建。
 > - 保留 512/768/1024 原生分块档位与 ComfyUI 节点语义（`tile` 透传、通道/节点行为不变）。
 
-## 当前进度（Z4-32 ~ Z4-37 已完成）
+## 当前进度（Z4-32 ~ Z4-38 已完成）
 
 ### Z4-32 共享命令队列、内核图 LRU 与视图生命周期修复
 - `npux/zero.py`：`Runtime._shared_queue` / `get_command_queue()` 共享单条命令队列，`ZeroGraph._ensure_pipeline` 复用共享队列并置 `_owns_queue=False`，`close()` 仅释放自有资源，修复多图频繁创建/销毁队列导致的 `zeCommandQueueCreate 0x70000002`。
@@ -61,9 +61,44 @@
 - 全量 `pytest tests -o addopts="" -q`：**945 passed, 1 skipped, 0 failed / 828.54 s**（`artifacts/_pytest_all_z436_final.log`，exit 0）。
 - 文档已同步：`docs/goal.md`、`docs/roadmap.md`、`docs/usage.md`、`docs/z2_zero_runtime_2026-12-20.md`、本文档。
 - D 盘插件同步：`comfy_plugin/ComfyUI-NPUX/npux_npu_vae.py` 已复制到 `D:\ComfyUI_windows_portable_intel\ComfyUI\custom_nodes\ComfyUI-NPUX\` 并校验哈希一致。
-- git commit/push：待本轮收尾执行。
+- git commit/push：已于提交 `d0d75b5` 推送到 `main`（Z4-32~37 基线）。
 
-## 后续任务队列
+### Z4-38 大尺寸整图性能、通用归约/线性与长 key Softmax 通用化（2026-12-22）
+
+- **运行时零拷贝与宿主复制/归约融合**：
+  - `npux/zero_runtime.py` 新增 `_chunk_feed` / `_bcast_chunk_feed`：`_unary` / `_binary` / `_wide_affine` 整块命中 `m == vec` 时直接把输入切片 reshape 成 `(1, vec)` 视图喂 NPU，仅尾块写 `_scratch_buf`；输出 `m >= 65536` 用 `_fast_copy`（torch `from_numpy(...).copy_`，失败回退 numpy）。
+  - `_reduce_with_axes` 大宽度路径改为第一层 64 宽 NPU 部分归约 + host float64/float32 合并（sum/prod 用 float64，max/min 直接合并），去掉多层 NPU 递推与 transpose 拷贝；`_softmax` 通用分支改调 `_sub_exp`。
+  - `_gn_stats_mrow` 新增 `block_feed`：整块属于同 group 时直接以权重视图喂入，`bs[:,0]` / `bm[:,0]` 走标量填充，其余情况回退 `fill_block`；`fill_block` 大块用 `_fast_copy`。
+  - `_conv2d_tiled_native`：覆盖整 S×S canvas 的内部完整 patch 跳过 `canvas.fill(0)`；移除 `rcanvas.fill(0)`（边缘永久为零且有效区每次覆盖）；patch/residual/output 与 residual add 使用阈值 65536 的 `_fast_copy` / `_fast_add` / `_fast_zero`。
+  - `_fill_bcast_chunk` 的 scalar/direct/rows/channel 分支在合适尺寸改用 torch fill/copy；`_linear` 输出大块走 `_fast_copy`。
+- **新内核与静态窥孔（manifest 473 → 478）**：
+  - 新增融合 `sub_exp` 内核 `sub_exp_f32_vec64` / `_w1m` / `_w4m`（`exp(a-b)`），`execute` 增加单消费者 Sub→Exp 静态融合 `sub_exp_plan` 并跳过原 Exp。
+  - 新增 `linear_mtile_f32_m1024_k512_n512` 及 `_relu`；`_LINEAR_TILE_COST_MS[(1024,512,512)] = 2.23` ms（微基准 2.227 ms vs 两次 n256 2×1.367=2.734 ms，约省 19%）。
+- **通用化闭环**：
+  - `ZeroCompiledGraph.__init__` 对所有零编译图自动调用 `npux.ir.softmax_div.rewrite_softmax_matmul(graph, min_key_len=512)`（结果记入 `cg.softmax_div`），覆盖 `TorchExportRunner(zero_compile=True)`、`ZeroCompileBackend.compile` 与 `nf.load(zero_compile=True)`；长 key 图自动改写为 `ReduceMax/Sub/Exp/ReduceSum/MatMul/Div`，短 key 与非 MatMul 消费保持原样。
+  - `_matmul` 的自适应 2 的幂缩放从 unit-batch 推广到全部路径：2D×2D、ND×2D、batched bmm/回退统一在入口扫描 `amax`（`0 < amax < 0.25` 时 `scale_s = min(1024, 2**floor(log2(16/amax)))`），同步放大 bias/acc，输出末尾统一除回；任意 `MatMul` 不再漏掉小幅度激活。
+- **实测（全部 `compile_calls=0`、`vcl_loaded=false`、`npu_backend_loaded=false`）**：
+
+| 项目 | Z4-36 基线 | Z4-38 最终 | 说明 / 日志 |
+|---|---|---|---|
+| 31×47 整图 | 3.738 s / cos 0.99984582 / 0.044344 | **3.470 / 3.478 s** / cos **0.99983884** / maxabs **0.045717** | run0 4.340 s；kernel_calls 652/2runs；`_z438_whole31x47_final.log` / `_final2.log` |
+| 72×40 整图 | 8.142 s / cos 0.99999299 / 0.012649 | **7.576 s** / cos **0.99999040** / maxabs **0.013992** | run0 8.351 s；kernel_calls 1468/2runs（734/run，旧 746/run）；`_z438_whole72x40_final2.log` |
+| 113×113 整图 | 34.557 s / cos 0.99989539 / 0.037625 | **30.314 s**（run0 31.871 s） / cos **0.99989539** / maxabs **0.037625** | kernel_calls 1893/run；`_z438_whole113x113_final2.log` / `_final3.log` |
+| 135×240 1080P 直连 | 106.223 / 108.946 s；kernel_calls 23170 | **88.444–90.588 s**（run0）；kernel_calls **9251**；峰值工作集 **13.924 GB** | 无 OOM/DEVICE_LOST；`_z438_whole135x240_final.log` / `_z438_whole135x240_mem.log` |
+| 135×240 1080P 通用空间分块（tile32） | — | **52.735 s**；峰值工作集 **3.219 GB**；`('tile',32,8)` | 60 块合成任意 1080P 输出，`compile_calls=0`、coverage 1.0、`vcl_loaded=false`；`_z438_tiled1080_probe.log` |
+| 插件 decoder tile64 | 3.934 s / cos 0.999996135 / 0.009700 | **3.610 / 3.664 s** / cos **0.999997356** / maxabs **0.005995** | coverage 1.0；`_z438_plugin_dec_tile64.log` |
+| 插件 decoder tile96 | 14.778 s / cos 0.999993998 / 0.011290 | **13.632 / 13.695 s** / cos **0.999996193** / maxabs **0.009401** | coverage 1.0；`_z438_plugin_dec_tile96.log` |
+| 插件 decoder tile128 | 42.709 s / cos 0.999997342 / 0.015613 | **36.840 / 36.869 s** / cos **0.999997037** / maxabs **0.016697** | coverage 1.0；`_z438_plugin_dec_tile128.log` |
+| 任意空间分块（72×40 tile32） | — | 对直连 cos **0.995871** / maxabs **0.174866** | 两条路径均 `compile_calls=0`、coverage 1.0；`_z438_tiled_probe.log` |
+
+- **测试**：
+  - 新增 `test_softmax_div_auto_rewrite_on_zero_compile_paths`（IR + `TorchExportRunner` 长 key 自动改写）与 `test_matmul_adaptive_scale_2d_and_batched_zero_compile`（2D×2D / batch>1 小幅度激活）；`tests/test_zero_runtime.py` **43 passed / 20.92 s**（`artifacts/_pytest_zero_z438.log`）。
+  - 全量 `pytest tests -o addopts="" -q`：**947 passed, 1 skipped, 0 failed / 812.76 s**（`artifacts/_pytest_all_z438.log`）。
+- **Z4 收尾口径（已全部满足，2026-12-22）**：任意尺寸（31×47 / 72×40 / 113×113 / 900×900 / 1080P）可达且数值 ≥0.99，固定桶仅加速 + 未命中通用回退，通用显式空间分块/直连双路径均 0 编译，softmax_div 与 `_matmul` 缩放已通用化，zero（43 passed）与全量（947 passed / 1 skipped）测试通过；D 盘插件副本、文档与 git 提交同步后 Z4 正式收尾；后续性能优化进入下一阶段。
+
+## 后续任务队列（Z4-38 已逐项闭环，保留作历史记录）
+
+> Z4-36a 大图通用路径（显式空间分块任意尺寸合成 + 1080P tile32 52.735 s / 3.219 GB 验证）、Z4-36b 性能（`sub_exp`、n512 linear、零拷贝/归约/Conv 宿主优化、`softmax_div` 自动改写、`_matmul` 全路径缩放）与 Z4-37 测试/文档/插件/提交均已在 Z4-38 完成；下一阶段从 Z5 继续。
 
 ### Z4-36a 收尾
 1. 113×113 / 1080P 整图最终版已复测无 OOM/DEVICE_LOST。

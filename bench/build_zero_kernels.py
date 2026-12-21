@@ -135,6 +135,17 @@ def _geglu_tanh_kernel(gb, evec=EVEC):
     gb.add_output("y", (1, evec), "float32")
 
 
+def _sub_exp(gb, evec=EVEC):
+    # y = exp(a - b)：注意力 softmax 的 (logits - max) -> exp 两步合并一趟。
+    gb.add_input("a", (1, evec), "float32")
+    gb.add_input("b", (1, evec), "float32")
+    gb.set_shape("d", (1, evec), "float32")
+    gb.add_op("Sub", ["a", "b"], ["d"])
+    gb.set_shape("y", (1, evec), "float32")
+    gb.add_op("Exp", ["d"], ["y"])
+    gb.add_output("y", (1, evec), "float32")
+
+
 def _affine_relu(gb, evec=EVEC):
     # EVEC=1024 宽融合仿射 + ReLU：y = relu(x * scale + bias)，用于 BN+ReLU 融合。
     gb.add_input("x", (1, evec), "float32")
@@ -516,6 +527,8 @@ KERNELS = {
                                 {"y": [1, EVEC]}),
     "add_f32_vec64": ("add", _binary("Add"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "sub_f32_vec64": ("sub", _binary("Sub"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
+    "sub_exp_f32_vec64": ("sub_exp", lambda gb: _sub_exp(gb),
+                          {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "mul_f32_vec64": ("mul", _binary("Mul"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "div_f32_vec64": ("div", _binary("Div"), {"a": [1, VEC], "b": [1, VEC]}, {"y": [1, VEC]}),
     "relu_f32_vec64": ("relu", _unary("Relu"), {"x": [1, VEC]}, {"y": [1, VEC]}),
@@ -634,6 +647,8 @@ _EXTRA_LINEAR_TILES = [
     (2048, 1152, 128), (2048, 1152, 256), (2048, 1152, 64),
     (1024, 2304, 256), (1024, 2304, 512),
     (1024, 512, 64), (1024, 512, 128), (1024, 512, 256),
+    # Z4-38：通用 attention 大 N tile（N=512 一次覆盖整头宽，减少半宽双发）
+    (1024, 512, 512),
     (2048, 256, 64), (2048, 256, 128),
     (2048, 512, 64), (2048, 512, 128),
     # Z4-21：真实 SDXL VAE Encoder/Decoder 精确通道×空间档：
@@ -714,6 +729,8 @@ _wsh1o = {"y": [1, WIDE_EVEC]}
 for _wname, _wop in _WIDE_BINARY_OPS:
     KERNELS[f"{_wname}_f32_w1m"] = (
         f"{_wname}_w1m", _binary(_wop, evec=WIDE_EVEC), _wsh1, _wsh1o)
+KERNELS["sub_exp_f32_w1m"] = (
+    "sub_exp_w1m", (lambda gb: _sub_exp(gb, evec=WIDE_EVEC)), _wsh1, _wsh1o)
 for _wname, _wop, _wattrs in _WIDE_UNARY_OPS:
     KERNELS[f"{_wname}_f32_w1m"] = (
         f"{_wname}_w1m", _unary(_wop, evec=WIDE_EVEC, **_wattrs),
@@ -753,6 +770,8 @@ _w4sho = {"y": [1, WIDE4_EVEC]}
 for _wname, _wop in _WIDE_BINARY_OPS:
     KERNELS[f"{_wname}_f32_w4m"] = (
         f"{_wname}_w4m", _binary(_wop, evec=WIDE4_EVEC), _w4sh, _w4sho)
+KERNELS["sub_exp_f32_w4m"] = (
+    "sub_exp_w4m", (lambda gb: _sub_exp(gb, evec=WIDE4_EVEC)), _w4sh, _w4sho)
 for _wname, _wop, _wattrs in _WIDE_UNARY_OPS:
     KERNELS[f"{_wname}_f32_w4m"] = (
         f"{_wname}_w4m", _unary(_wop, evec=WIDE4_EVEC, **_wattrs),

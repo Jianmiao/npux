@@ -3815,3 +3815,16 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 - 全量 `pytest tests -o addopts="" -q`：**945 passed, 1 skipped, 0 failed / 828.54 s**（`artifacts/_pytest_all_z436_final.log`，exit 0）。
 - 插件同步：`npux_npu_vae.py` 已同步 D 盘部署副本并校验哈希；文档 `goal.md` / `roadmap.md` / `usage.md` / `z2_zero_runtime_2026-12-20.md` / `z4_universal_zero_plan.md` 已更新。
 - 下一步：① 设计通用流式/分块合成大图路径（不依赖固定尺寸桶，压缩 1080P 108.9 s / 23170 calls）；② 优化不经过 `Softmax` op 的 attention softmax 分解（融合 `sub+exp`、reduce_max 宽档）追回 tile96/128 耗时；③ 将 softmax 算后除改写接入通用 `TorchExportRunner` 长 key 路径并把 `_matmul` 缩放推广到 2D×2D / batch>1。
+
+## Z4-38 大尺寸整图性能、通用归约/线性与长 key Softmax 通用化（2026-12-22）
+
+> 详细报告见 `docs/z4_universal_zero_plan.md`。全部探针 `compile_calls=0`、`vcl_loaded=false`、`npu_backend_loaded=false`。
+
+| 改动 | 内容 | 实测 |
+|---|---|---|
+| 运行时零拷贝/宿主复制与归约 | `_chunk_feed`/`_bcast_chunk_feed` 整块视图；`_fast_copy`/`_fast_zero`/`_fast_add`（阈值 65536）；`_reduce_with_axes` 第一层 NPU 部分归约 + host f64/f32 合并；`_gn_stats_mrow` block_feed；Conv 内部 patch 跳 fill、去 `rcanvas.fill`；`_fill_bcast_chunk` torch fill/copy；`_linear` 输出 `_fast_copy` | 113×113 34.557 → **30.314 s**（run0 31.871），kernel_calls 4568 → **1893/run**；72×40 8.142 → **7.576 s**，kernel_calls 746 → **734/run**；1080P 106.223/108.946 → **88.444–90.588 s**（run0），kernel_calls 23170 → **9251**，峰值工作集 **13.924 GB**（tile32 通用空间分块 52.735 s / 3.219 GB） |
+| 新内核与窥孔 | manifest **473 → 478**：新增 `sub_exp_f32_vec64/w1m/w4m` 与 `linear_mtile_f32_m1024_k512_n512`（+`_relu`）；`execute` 增加 `sub_exp_plan` 单消费者 Sub→Exp 融合；`_LINEAR_TILE_COST_MS[(1024,512,512)]=2.23 ms` | `sub_exp_w4m` 在 72×40 / 113×113 分别 6 / 50 calls/run；n512 线性 72×40 72 calls/2runs、113×113 325 calls/run |
+| 通用化 | `ZeroCompiledGraph.__init__` 自动 `rewrite_softmax_matmul(min_key_len=512)`，覆盖 `TorchExportRunner`/`ZeroCompileBackend`/`nf.load`；`_matmul` 自适应 2 的幂缩放推广到 2D×2D/batch>1，同步缩放 bias/acc 并输出除回 | 新增 2 项测试通过；长 key Softmax→MatMul 自动改写（IR + `TorchExportRunner`），2D/batched 小幅度激活缩放 cos >0.999 |
+| 精度与回归 | 31×47 **3.470/3.478 s** / cos **0.99983884** / maxabs 0.045717；72×40 **7.576 s** / cos **0.99999040** / maxabs 0.013992；113×113 **30.314 s** / cos **0.99989539** / maxabs 0.037625；插件 tile64 **3.610/3.664 s** / cos **0.999997356** / 0.005995、tile96 **13.632/13.695 s** / cos **0.999996193** / 0.009401、tile128 **36.840/36.869 s** / cos **0.999997037** / 0.016697；任意 72×40 tile32 空间分块对直连 cos **0.995871** / maxabs 0.174866 | `tests/test_zero_runtime.py` **43 passed / 20.92 s**（`_pytest_zero_z438.log`）；全量 `pytest tests` **947 passed, 1 skipped, 0 failed / 812.76 s**（`_pytest_all_z438.log`） |
+
+- Z4 收尾口径：任意尺寸（31×47 / 72×40 / 113×113 / 900×900 / 1080P）均可达、数值 cos ≥0.99（目标 ≥0.999）；固定桶只加速、未命中回退通用实现；整图直连与显式空间分块双通用路径 0 编译；`softmax_div` 与 `_matmul` 缩放通用化；zero/全量测试、插件副本、文档与 git 提交完成后正式宣布 Z4 收尾，后续优化归下一阶段。

@@ -170,8 +170,9 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 473
+    assert len(doc["kernels"]) == 478
     assert {"affine_silu", "affine_silu_w1m", "affine_silu_w4m",
+            "sub_exp", "sub_exp_w1m", "sub_exp_w4m",
             "mul_w1m", "mul_w4m", "sub_w4m", "reduce_sum_mrow_m65536",
             "gn_sum_mrow_m16384", "gn_sum_mrow_m65536",
             "gn_stats_mrow_m16384", "gn_stats_mrow_m65536",
@@ -396,8 +397,9 @@ def test_arbitrary_width_norm_softmax_zero_compile():
         # 通用组合：批量化 max/sum 归约（宽向量折叠或 mrow/逐行 reduce 依 shape 自动选）
         # + exp/div/mul 逐元素广播组合；不再绑定某一种归约内核 key。
         per_kind = rt.stats()["per_kind"]
-        for kind in ("exp", "div", "mul"):
+        for kind in ("div", "mul"):
             assert per_kind.get(kind, 0) > 0, kind
+        assert (per_kind.get("sub_exp", 0) + per_kind.get("exp", 0)) > 0
         assert per_kind.get("max", 0) + per_kind.get("reduce_max", 0) > 0
         assert (per_kind.get("add", 0) + per_kind.get("reduce_sum", 0)
                 + sum(v for k, v in per_kind.items()
@@ -670,7 +672,8 @@ def test_batched_attention_zero_compile():
         # 归约内核可能选宽向量 max/add 折叠或 reduce_max/reduce_sum）
         assert (st["per_kind"].get("reduce_max", 0)
                 + st["per_kind"].get("max", 0)) > 0
-        assert st["per_kind"].get("exp", 0) > 0
+        assert (st["per_kind"].get("sub_exp", 0)
+                + st["per_kind"].get("exp", 0)) > 0
         assert any((k.startswith("linear") or k.startswith("bmm")) and v > 0
                    for k, v in st["per_kind"].items())
     finally:
@@ -2898,6 +2901,118 @@ def test_graph_weight_f32_cache_f16_zero_compile():
         y3 = rt.execute(g, {"x": x})["y"]
         assert _cos(y3, ref2) > 0.9999
         assert wb1.dtype == np.float16 and wb2.dtype == np.float16
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_softmax_div_auto_rewrite_on_zero_compile_paths():
+    """Z4-36b：长 key Softmax→MatMul 在零编译通用图/TorchExportRunner 自动算后除改写。"""
+    import torch
+    import torch.nn as nn
+    from npux.ir import GraphBuilder
+    from npux.frontend.torch_export import TorchExportRunner
+    from npux.zero_runtime import ZeroCompileBackend
+
+    rng = np.random.default_rng(20261241)
+    M, K, N = 4, 600, 16
+    logits = _f32(rng.standard_normal((1, M, K)) * 0.7)
+    v = _f32(rng.standard_normal((K, N)) * 0.2)
+
+    # 1) 纯 IR 图谱：ZeroCompileBackend.compile 自动改写并把 Softmax 从执行图移除。
+    gb = GraphBuilder("long_key_softmax_matmul")
+    gb.add_input("x", (1, M, K), "float32")
+    gb.add_weight("v", v)
+    gb.set_shape("p", (1, M, K), "float32")
+    gb.add_op("Softmax", ["x"], ["p"], axis=-1)
+    gb.set_shape("y", (1, M, N), "float32")
+    gb.add_op("MatMul", ["p", "v"], ["y"])
+    gb.add_output("y", (1, M, N), "float32")
+    g = gb.build()
+    g.weights.update({"v": v})
+    backend = ZeroCompileBackend(kernel_dir=KDIR)
+    try:
+        cg = backend.compile(g)
+        assert cg.softmax_div["rewritten"] == 1
+        assert "Softmax" not in {op.type for op in cg.graph.ops}
+        out = cg.run({"x": logits})["y"]
+        e = np.exp(logits.astype(np.float64) - logits.astype(np.float64).max(-1, keepdims=True))
+        p = e / e.sum(-1, keepdims=True)
+        ref = (p @ v.astype(np.float64)).astype(np.float32)
+        assert _cos(out, ref) > 0.9999
+        assert float(np.abs(out - ref).max()) < 2e-2
+        assert backend.stats()["compile_calls"] == 0
+    finally:
+        backend.close()
+
+    # 2) TorchExportRunner(zero_compile=True) 导出路径同样自动触发改写。
+    class LongKeyAttn(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.v = nn.Parameter(torch.from_numpy(v.copy()))
+
+        def forward(self, x):
+            return torch.softmax(x, dim=-1) @ self.v
+
+    torch.manual_seed(20261242)
+    mod = LongKeyAttn().eval()
+    xt = torch.from_numpy(logits.copy())
+    with torch.no_grad():
+        ref_t = mod(xt).detach().numpy()
+    runner = TorchExportRunner.from_module(mod, (xt,), zero_compile=True, strict=False)
+    try:
+        assert runner.degraded is False
+        with torch.no_grad():
+            out_t = runner.run(xt).detach().numpy()
+        assert _cos(out_t, ref_t) > 0.9999
+        assert float(np.abs(out_t - ref_t).max()) < 2e-2
+        assert any(getattr(c, "softmax_div", {}).get("rewritten") == 1
+                   for c in runner.compiled.values())
+        assert runner.summary()["zero_runtime"]["compile_calls"] == 0
+    finally:
+        runner.close()
+
+
+def test_matmul_adaptive_scale_2d_and_batched_zero_compile():
+    """Z4-36b：小幅度激活自适应 2 的幂缩放覆盖 2D×2D 与 batch>1 MatMul。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261243)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # 2D×2D：所有元素 ~1e-5，未缩放会被 f16 输入 flush 成全 0。
+        a2 = _f32(np.full((4, 64), 1e-5))
+        w2 = _f32(rng.standard_normal((64, 16)) * 0.1)
+        ref2 = a2 @ w2
+        gb = GraphBuilder("scale_2d")
+        gb.add_input("a", (4, 64), "float32")
+        gb.add_weight("w", w2)
+        gb.set_shape("y", (4, 16), "float32")
+        gb.add_op("MatMul", ["a", "w"], ["y"])
+        gb.add_output("y", (4, 16), "float32")
+        g2 = gb.build()
+        g2.weights.update({"w": w2})
+        y2 = rt.execute(g2, {"a": a2})["y"]
+        assert _cos(y2, ref2) > 0.999
+        assert float(np.abs(y2 - ref2).max()) < 1e-6
+
+        # batch>1：2×3×64 @ 2×64×16，A 同样为 ~1e-5。
+        ab = _f32(np.full((2, 3, 64), 1e-5))
+        wb = _f32(rng.standard_normal((2, 64, 16)) * 0.1)
+        refb = ab @ wb
+        gb = GraphBuilder("scale_batched")
+        gb.add_input("a", (2, 3, 64), "float32")
+        gb.add_weight("w", wb)
+        gb.set_shape("y", (2, 3, 16), "float32")
+        gb.add_op("MatMul", ["a", "w"], ["y"])
+        gb.add_output("y", (2, 3, 16), "float32")
+        gb2 = gb.build()
+        gb2.weights.update({"w": wb})
+        yb = rt.execute(gb2, {"a": ab})["y"]
+        assert yb.shape == (2, 3, 16)
+        assert _cos(yb, refb) > 0.999
+        assert float(np.abs(yb - refb).max()) < 1e-6
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
