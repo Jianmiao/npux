@@ -343,6 +343,10 @@ class NpuVaeRuntime:
         """返回 (direct, tile_latent, overlap_latent)。"""
         if h <= TILE_LATENT and w <= TILE_LATENT:
             return True, h, 0
+        # Z4-31：512×512 latent64² 正好命中单个 512px 原生 tile64 图，
+        # 直接整图运行并跳过 mask/分母与羽化合成（与单 tile 数学等价）。
+        if h == 64 and w == 64:
+            return True, 64, 0
         tile = choose_decoder_tile(h, w)
         return False, tile, max(1, tile // 4)
 

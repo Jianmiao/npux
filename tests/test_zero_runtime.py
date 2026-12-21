@@ -2443,7 +2443,7 @@ def test_vae_decoder_adaptive_tile_plan():
     assert mod.choose_decoder_tile(48, 48) == 32     # 太小不选大 tile
     assert mod.choose_decoder_tile(64, 64) == 64     # 512×512：1 tile vs 9
     assert mod.choose_decoder_tile(64, 96) == 64     # 512×768：2 tiles vs 12
-    assert mod.NpuVaeRuntime._decode_plan(64, 64) == (False, 64, 16)
+    assert mod.NpuVaeRuntime._decode_plan(64, 64) == (True, 64, 0)
     assert mod.NpuVaeRuntime._decode_plan(20, 20) == (True, 20, 0)
 
 

@@ -363,3 +363,7 @@
 - 微基准（三档 decoder 上采样形状）相位切片较旧 `take+astype` 快约 2.3–2.4×（32→64 0.0079→0.0035 s、64→128 0.0155→0.0080 s、128→256 0.0343→0.0140 s，`artifacts/_z430_resize_bench.py`）。
 - decoder tile32：cProfile `_resize` cumulative 0.119→0.046 s（−61%），总 profile 0.895→0.795 s（`artifacts/_z430_dec_profile3.log`）；direct 稳态 0.901/0.927→0.815/0.793 s；512×512 4×tile64 稳态 4.235/4.553→4.037/3.836 s；cos/maxabs 不变（0.999988196/0.007379、0.999763196/0.052802），全部 `compile_calls=0`、`vcl_loaded=false`、`npu_backend_loaded=false`。
 - 插件 `DEC_TILE_COST_S={32:0.800,64:3.840}`，自适应 tile 规划不变；zero 测试 41 passed / 27.62 s。
+
+## Z4-31 512×512 整图直连路径（2026-12-21）
+
+- `NpuVaeRuntime._decode_plan(64,64)` 返回 `(True,64,0)`，512×512 直接走单个 tile64 整图图并跳过 mask/den 合成；稳态 3.841/3.761 s，cos 0.999763196、maxabs 0.052802 不变，`compile_calls=0`；zero 测试 41 passed。

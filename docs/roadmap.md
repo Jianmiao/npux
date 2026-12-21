@@ -3771,3 +3771,8 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 - **插件同步**：`comfy_plugin/ComfyUI-NPUX/npux_npu_vae.py` 的 `DEC_TILE_COST_S` 按新实测更新为 `{32:0.800, 64:3.840}`，tile 规划不变（512×512 单 tile64、512×768 2×tile64、1080×1920 仍选 tile32）；同步到 D 盘部署副本。
 - **回归**：`tests/test_zero_runtime.py` **41 passed / 27.62 s**（覆盖 nearest asymmetric 2× 快速路径对拍）。
 - **下一步**：① 整图 VAE 模式需先补齐整图原生 Conv/attention 桶或用其他优化让数值与耗时达标（当前通用整图 48² 32.16 s cos0.9676、80² 91.89 s cos0.9271，仅 512² 单 tile64 实际等价整图）；② encoder 自适应 tile512；③ 输出 copy 热点（46 次/run、约 0.117 s）与 kernel 本体耗时（约 0.58 s）仍需核心/内核层优化；④ UNet 旧预编译共享池与 `build_frontend_cache.py` 处置待用户拍板。
+
+## Z4-31 512×512 整图直连路径（2026-12-21）
+
+- `npux_npu_vae.py::NpuVaeRuntime._decode_plan`：latent 64×64 直接返回 `(True, 64, 0)`，复用已有原生 tile64 桶整图图，跳过单 tile 的 mask/分母羽化合成；其他尺寸继续自适应分块。
+- 实测 `artifacts/_z431_adaptive_probe.log`：64×64 整图 run0 7.978 s、稳态 3.841/3.761 s（Z4-30 4.037/3.836 s，约 1.02–1.05×），cos 0.999763196 / maxabs 0.052802 不变；`compile_calls=0`、`vcl_loaded=false`、`npu_backend_loaded=false`；zero 测试 41 passed / 25.65 s。
