@@ -1,4 +1,4 @@
-"""Z4-9 SDXL UNet Down/Up stage 分块懒加载首次零编译验收。
+"""Z4-10 SDXL UNet Down/Up stage 分块懒加载首次零编译验收。
 
 把真实 SDXL checkpoint 的 UNet 拆成 stage 级子图，每个 stage 只从
 safetensors 按需读取本 stage 的权重张量，跑完即释放 runner/权重并
@@ -322,7 +322,7 @@ def main():
               f"compile_calls={rec['zero_runtime'].get('compile_calls')}", flush=True)
 
     rep = {
-        "stage": "Z4-9",
+        "stage": "Z4-10",
         "title": "真实 SDXL UNet Down/Up stage 分块懒加载首次零编译实机验收",
         "model": f"SDXL UNet down stage input_blocks.0-3 + up stage output_blocks.6-8 "
                  f"(S={S}, 真实权重, 每 stage 独立懒加载并释放)",

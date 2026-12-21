@@ -180,7 +180,7 @@ def main():
     b3 = out3.detach().cpu().numpy()
 
     rep = {
-        "stage": "Z2-5",
+        "stage": "Z4-10",
         "title": "真实 SDXL VAE Decoder 首次零编译实机验收",
         "model": "npux.diffusion.vae.VaeDecoder (SDXL checkpoint decoder)",
         "checkpoint": ckpt,

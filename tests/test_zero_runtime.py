@@ -1308,6 +1308,34 @@ def test_conv_bn_relu_and_add_relu_fusion_zero_compile():
         assert float(np.abs(y2 - ref2).max()) < 3e-3
         assert rt.stats()["per_kind"].get("add_relu", 0) > 0
         assert rt.stats()["compile_calls"] == 0
+
+        # Z4-10 residual Add 融合：Conv 单消费者输出 + 等形 residual -> 残差并进
+        # 卷积 linear 累加器，不再产生独立 add 内核命令（仍零编译）。
+        x3 = _f32(rng.standard_normal((1, 4, 8, 8)))
+        w3 = _f32(rng.standard_normal((8, 4, 3, 3)) * 0.12)
+        b3 = _f32(rng.standard_normal(8) * 0.05)
+        r3 = _f32(rng.standard_normal((1, 8, 8, 8)))
+        ref3 = F.conv2d(torch.from_numpy(x3), torch.from_numpy(w3),
+                        torch.from_numpy(b3), padding=1).numpy() + r3
+        gb3 = GraphBuilder("conv_residual_add_fused")
+        gb3.add_input("x", x3.shape, "float32")
+        gb3.add_input("r", r3.shape, "float32")
+        gb3.add_weight("w", w3); gb3.add_weight("b", b3)
+        gb3.set_shape("c", ref3.shape, "float32")
+        gb3.add_op("Conv", ["x", "w", "b"], ["c"], strides=[1, 1],
+                   pads=[1, 1, 1, 1], dilations=[1, 1], group=1,
+                   kernel_shape=[3, 3], auto_pad="NOTSET")
+        gb3.set_shape("y", ref3.shape, "float32")
+        gb3.add_op("Add", ["r", "c"], ["y"])
+        gb3.add_output("y", ref3.shape, "float32")
+        g3 = gb3.build()
+        g3.weights.update({"w": w3, "b": b3})
+        add_before = rt.stats()["per_kind"].get("add", 0)
+        y3 = rt.execute(g3, {"x": x3, "r": r3})["y"]
+        assert _cos(y3, ref3) > 0.9999
+        assert float(np.abs(y3 - ref3).max()) < 3e-3
+        assert rt.stats()["per_kind"].get("add", 0) == add_before
+        assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
 

@@ -1,5 +1,5 @@
 {
-  "stage": "Z4-9",
+  "stage": "Z4-10",
   "title": "真实 SDXL UNet SpatialTransformer 子图首次零编译实机验收",
   "model": "SDXL middle_block.1 SpatialTransformer (transformer_blocks[0:10], 真实权重)",
   "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
@@ -24,19 +24,19 @@
   ],
   "input_seed": 20261220,
   "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
-  "time": "2026-12-21 08:30:51",
+  "time": "2026-12-21 08:51:15",
   "vcl_loaded": false,
   "compiler_backend_loaded": false,
   "compile_calls": 0,
-  "export_build_s": 6.3807,
-  "torch_cpu_ms": 205.451,
-  "first_run_s": 2.1371,
-  "second_run_s": 2.0353,
-  "third_run_s": 2.0519,
+  "export_build_s": 6.1798,
+  "torch_cpu_ms": 266.397,
+  "first_run_s": 2.0716,
+  "second_run_s": 1.9474,
+  "third_run_s": 1.9414,
   "repeat_maxabs": 0.0,
   "repeat3_maxabs": 0.0,
-  "cos": 0.9999945199545363,
-  "maxabs": 0.07488879561424255,
+  "cos": 0.9999938508433279,
+  "maxabs": 0.056867122650146484,
   "zero_runtime": {
     "coverage": 1.0,
     "supported_count": 538,
@@ -70,8 +70,8 @@
       }
     },
     "graphs_loaded": 16,
-    "kernel_calls": 3543,
-    "load_seconds": 0.10206280001148116,
+    "kernel_calls": 3363,
+    "load_seconds": 0.10134129996004049,
     "per_kind": {
       "groupnorm_n1_c1280_h8_w8_g32_e1em06": 3,
       "linear_mtile_m64_k1280_n512": 1284,
@@ -83,12 +83,12 @@
       "exp": 120,
       "reduce_sum_mrow_m4096": 90,
       "div": 120,
-      "add": 186,
       "linear_mtile_m256_k1024_n256": 600,
       "bmm_20_k64_n128": 30,
       "bmm_20_k128_n64": 30,
       "geglu_tanh": 150,
-      "linear_mtile_m64_k1024_n512": 450
+      "linear_mtile_m64_k1024_n512": 450,
+      "add": 6
     },
     "vcl_loaded": false
   },
@@ -97,9 +97,9 @@
       "kind": "npu",
       "segment": 0,
       "backend": "zero",
-      "ms": 2049.466,
-      "compute_ms": 2043.333,
-      "boundary_ms": 6.129,
+      "ms": 1938.558,
+      "compute_ms": 1932.557,
+      "boundary_ms": 5.996,
       "reason": null
     }
   ],

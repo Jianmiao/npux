@@ -224,7 +224,7 @@ def main():
     b3 = out3.detach().cpu().numpy()
 
     rep = {
-        "stage": "Z4-9",
+        "stage": "Z4-10",
         "title": "真实 SDXL UNet SpatialTransformer 子图首次零编译实机验收",
         "model": f"SDXL middle_block.1 SpatialTransformer (transformer_blocks[0:{args.blocks}], 真实权重)",
         "checkpoint": ckpt,

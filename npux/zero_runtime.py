@@ -372,7 +372,8 @@ class ZeroCompileRuntime:
             res = self._unary("relu", res)
         return res
 
-    def _linear(self, x: np.ndarray, w: np.ndarray, bias=None, relu: bool = False) -> np.ndarray:
+    def _linear(self, x: np.ndarray, w: np.ndarray, bias=None, relu: bool = False,
+                acc=None) -> np.ndarray:
         # 权重/激活保持原布局（可含转置视图）：tile 切片本身无需连续，
         # Graph.run 喂数据时直接按步长拷入 NPU host 输入缓冲，避免每次整权重转连续。
         x = np.asarray(x, dtype=np.float32)
@@ -404,6 +405,17 @@ class ZeroCompileRuntime:
             else:
                 raise UnsupportedOpError(
                     f"linear bias 形状不支持：bias {bb.shape}, x {x.shape}, out N={n}")
+        acc_rows = None
+        if acc is not None:
+            ar = _f32(acc)
+            target = lead + (n,)
+            if tuple(ar.shape) != target:
+                try:
+                    ar = np.broadcast_to(ar, target)
+                except ValueError as exc:
+                    raise UnsupportedOpError(
+                        f"linear residual 形状不支持：{ar.shape} vs {target}") from exc
+            acc_rows = np.ascontiguousarray(ar).reshape(m_rows, n)
         out = np.empty((m_rows, n), np.float32)
         kt, nt = self.kt, self.nt
         # 选择预计总耗时（tile 调用数 × 单次耗时）最低的档位；
@@ -432,12 +444,14 @@ class ZeroCompileRuntime:
                     full_mn = rows == mt and nw == nt
                     # 整块 tile 直接切 x/w 视图喂给内核，省掉每块先拷进
                     # xt/wt 临时数组的二次拷贝与分配；只有边缘补齐才用零缓冲。
-                    if full_mn and bias_rows is not None:
+                    if full_mn and bias_rows is not None and acc_rows is None:
                         acc = bias_rows[r0:r0 + mt, n0:n0 + nt]
                     else:
                         acc = np.zeros((mt, nt), np.float32)
                         if bias_rows is not None:
                             acc[:rows, :nw] = bias_rows[r0:r0 + rows, n0:n0 + nw]
+                        if acc_rows is not None:
+                            acc[:rows, :nw] += acc_rows[r0:r0 + rows, n0:n0 + nw]
                     for k0 in range(0, k_eff, kt):
                         kk_cur = min(kt, max(k - k0, 0))
                         if rows == mt and kk_cur == kt:
@@ -477,6 +491,8 @@ class ZeroCompileRuntime:
                     acc = np.zeros((mt, nt), np.float32)
                     if bias_rows is not None:
                         acc[:rows, :nw] = bias_rows[r0:r0 + rows, n0:n0 + nw]
+                    if acc_rows is not None:
+                        acc[:rows, :nw] += acc_rows[r0:r0 + rows, n0:n0 + nw]
                     for k0 in range(0, k_eff, kt):
                         kk_cur = min(kt, max(k - k0, 0))
                         xt = np.zeros((mt, kt), np.float32)
@@ -499,6 +515,8 @@ class ZeroCompileRuntime:
                 acc = np.zeros((1, nt), np.float32)
                 if b_row is not None:
                     acc[0, :nw] = b_row[n0:n0 + nw]
+                if acc_rows is not None:
+                    acc[0, :nw] += acc_rows[row, n0:n0 + nw]
                 for k0 in range(0, max(k, 1), kt):
                     kk = min(kt, max(k - k0, 0))
                     xt = np.zeros((1, kt), np.float32)
@@ -513,7 +531,7 @@ class ZeroCompileRuntime:
             res = self._unary("relu", res)
         return res
 
-    def _matmul(self, a: np.ndarray, b: np.ndarray, bias=None) -> np.ndarray:
+    def _matmul(self, a: np.ndarray, b: np.ndarray, bias=None, acc=None) -> np.ndarray:
         """通用 MatMul/Gemm：2D 权重走线性 tiling，batched 激活×激活按 batch 广播拆行。"""
         # 只统一 dtype，不强求连续：2D 权重常是 swapaxes 后的转置视图，
         # 整块 ascontiguousarray 会在每轮重复拷贝数 MB 权重（UNet 单块约 0.23s）。
@@ -527,8 +545,11 @@ class ZeroCompileRuntime:
         if b_was_1d:
             b = b.reshape(-1, 1)
         bias_arr = _f32(bias) if bias is not None else None
+        acc_arr = _f32(acc) if acc is not None else None
+        pending_acc = acc_arr
         if a.ndim == 2 and b.ndim == 2:
-            res = self._linear(a, b, bias_arr)
+            res = self._linear(a, b, bias_arr, acc=pending_acc)
+            pending_acc = None
         else:
             batch_shape = np.broadcast_shapes(a.shape[:-2], b.shape[:-2])
             A = np.broadcast_to(a, batch_shape + a.shape[-2:])
@@ -558,8 +579,20 @@ class ZeroCompileRuntime:
                     bias2 = bias_arr.reshape(m, n)
                 else:
                     bias2 = bias_arr
-                res = self._linear(a.reshape(m, k), b.reshape(k, n), bias2).reshape(
-                    batch_shape + (m, n))
+                acc2 = None
+                if pending_acc is not None:
+                    target = batch_shape + (m, n)
+                    ar = pending_acc
+                    if tuple(ar.shape) != target:
+                        try:
+                            ar = np.broadcast_to(ar, target)
+                        except ValueError as exc:
+                            raise UnsupportedOpError(
+                                f"matmul residual 形状不支持：{ar.shape} vs {target}") from exc
+                    acc2 = np.ascontiguousarray(ar).reshape(m, n)
+                    pending_acc = None
+                res = self._linear(a.reshape(m, k), b.reshape(k, n), bias2,
+                                   acc=acc2).reshape(batch_shape + (m, n))
             elif bias_arr is None and batch_elems >= 1 and getattr(self, "_bmm_opts", None):
                 pick = None
                 for (bk, b0, m0, k0, n0) in self._bmm_opts:
@@ -600,6 +633,10 @@ class ZeroCompileRuntime:
             res = np.squeeze(res, axis=-2)
         if b_was_1d:
             res = np.squeeze(res, axis=-1)
+        if pending_acc is not None:
+            # 仅批量 >1 的通用 batched 回退路径会保留 pending_acc；语义仍等价，
+            # 只是没有并进 linear 累加器（主路径 2D / 前导维全 1 已零 extra add）。
+            res = self._binary("add", res, pending_acc)
         return np.asarray(res, dtype=np.float32)
 
     def _softmax(self, x: np.ndarray, axis: int = -1) -> np.ndarray:
@@ -1154,7 +1191,8 @@ class ZeroCompileRuntime:
                       constant_values=val)
 
     def _conv2d(self, args: list, attrs: dict, relu: bool = False,
-                pretransposed: np.ndarray | None = None) -> np.ndarray:
+                pretransposed: np.ndarray | None = None,
+                residual: np.ndarray | None = None) -> np.ndarray:
         """Conv2D（NCHW × OIHW）：host 侧 im2col，矩阵乘走预编译 linear kernel。"""
         if len(args) < 2:
             raise UnsupportedOpError("Conv 需要 x/weight 两个输入")
@@ -1216,6 +1254,11 @@ class ZeroCompileRuntime:
             elif bias.shape != (O,):
                 raise UnsupportedOpError(f"Conv bias 形状应为 [{O}]，得到 {bias.shape}")
         cin_g, cout_g = C // group, O // group
+        if residual is not None:
+            residual = _f32(residual)
+            if tuple(residual.shape) != (N, O, out_h, out_w):
+                raise UnsupportedOpError(
+                    f"Conv residual 形状不匹配：{residual.shape} vs {(N, O, out_h, out_w)}")
         out = np.empty((N, O, out_h, out_w), np.float32)
         for g in range(group):
             xg = xc[:, g * cin_g:(g + 1) * cin_g, :, :]
@@ -1233,7 +1276,12 @@ class ZeroCompileRuntime:
                 wg = w[g * cout_g:(g + 1) * cout_g].reshape(
                     cout_g, cin_g * kH * kW).T
             bg = None if bias is None else bias[g * cout_g:(g + 1) * cout_g]
-            res = self._linear(patches, wg, bg, relu=relu)
+            acc_g = None
+            if residual is not None:
+                acc_g = np.ascontiguousarray(
+                    residual[:, g * cout_g:(g + 1) * cout_g].transpose(0, 2, 3, 1)
+                ).reshape(N * out_h * out_w, cout_g)
+            res = self._linear(patches, wg, bg, relu=relu, acc=acc_g)
             out[:, g * cout_g:(g + 1) * cout_g] = res.reshape(
                 N, out_h, out_w, cout_g).transpose(0, 3, 1, 2)
         return out
@@ -1895,7 +1943,7 @@ class ZeroCompileRuntime:
         raise UnsupportedOpError(f"Cast to={to} 暂不支持")
 
     # ------------------------------------------------------------ 图解释
-    def _run_op(self, op, args):
+    def _run_op(self, op, args, residual=None):
         t = op.type
         attrs = getattr(op, "attrs", None) or {}
         if t == "Identity":
@@ -1917,7 +1965,7 @@ class ZeroCompileRuntime:
             if int(attrs.get("transB", 0) or 0) and w.ndim >= 2:
                 w = np.swapaxes(w, -2, -1)
             bias = args[2] if len(args) >= 3 else None
-            return self._matmul(x, w, bias)
+            return self._matmul(x, w, bias, acc=residual)
         if t == "Mod":
             return self._mod(args, attrs)
         if t in _BINARY_KINDS:
@@ -2050,6 +2098,8 @@ class ZeroCompileRuntime:
         fuse_plan = {}
         conv_fold_plan = {}
         add_relu_plan = {}
+        conv_add_plan = {}
+        matmul_add_plan = {}
         gn_silu_plan = {}
         act_plan = {}
         skip_idx = set()
@@ -2139,6 +2189,46 @@ class ZeroCompileRuntime:
                         gn_silu_plan[i] = (mul_op, mul_op.outputs[0])
                         skip_idx.add(i + 1)
                         skip_idx.add(i + 2)
+            # 3c) Z4-10 residual Add 融合：Conv/Gemm/MatMul 输出只被 Add 消费且
+            #     Add 两输入与输出形状完全一致时，把 residual 作为线性层的初始
+            #     累加器（A@W + bias + residual），省去一次 Add 命令；
+            #     不新增内核，形状不等/广播/已被 Add->Relu 占用则不融合。
+            for i in range(len(ops)):
+                if (i in skip_idx or i in add_relu_plan
+                        or getattr(ops[i], "type", None) != "Add"
+                        or len(ops[i].outputs) != 1 or len(ops[i].inputs) != 2):
+                    continue
+                add_op = ops[i]
+                a_nm, b_nm = add_op.inputs[0], add_op.inputs[1]
+                cands = []
+                for other_nm, conv_nm in ((b_nm, a_nm), (a_nm, b_nm)):
+                    pi = producer_idx.get(conv_nm, -1)
+                    if (pi >= 0 and pi < i
+                            and getattr(ops[pi], "type", None) in ("Conv", "Gemm", "MatMul")
+                            and pi not in skip_idx and pi not in conv_fold_plan
+                            and pi not in conv_add_plan and pi not in matmul_add_plan
+                            and producer_idx.get(other_nm, -1) < pi):
+                        cands.append((pi, other_nm))
+                if not cands:
+                    continue
+                pi, rn = max(cands)
+                conv_out = ops[pi].outputs[0]
+                add_out = add_op.outputs[0]
+                if (consumers.get(conv_out, 0) != 1 or conv_out in out_names):
+                    continue
+                try:
+                    s_conv = tuple(graph.shape_of(conv_out))
+                    s_res = tuple(graph.shape_of(rn))
+                    s_add = tuple(graph.shape_of(add_out))
+                except Exception:
+                    continue
+                if s_conv != s_res or s_add != s_conv:
+                    continue
+                if ops[pi].type == "Conv":
+                    conv_add_plan[pi] = (rn, add_out)
+                else:
+                    matmul_add_plan[pi] = (rn, add_out)
+                skip_idx.add(i)
             # 4) 激活融合：SiLU(Sigmoid+Mul)、GELU tanh 8 算子链 -> gelu_tanh、
             #    GELU 输出再接 Mul -> geglu_tanh（均为单消费者静态窥孔，未命中则原样执行）。
             def _scalar_eq(name, target, tol=1e-4):
@@ -2269,6 +2359,33 @@ class ZeroCompileRuntime:
                                        activate_silu=True)
                 vals[op.outputs[0]] = res
                 vals[silu_out] = res
+                continue
+            if idx in matmul_add_plan:
+                rn, add_out = matmul_add_plan[idx]
+                args = []
+                for name in op.inputs:
+                    if name not in vals:
+                        raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {name}")
+                    args.append(vals[name])
+                if rn not in vals:
+                    raise ZeroRuntimeError(f"算子 {op.name} 缺少残差张量 {rn}")
+                res = self._run_op(op, args, residual=vals[rn])
+                vals[op.outputs[0]] = res
+                vals[add_out] = res
+                continue
+            if idx in conv_add_plan:
+                rn, add_out = conv_add_plan[idx]
+                conv_args = []
+                for name in op.inputs:
+                    if name not in vals:
+                        raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {name}")
+                    conv_args.append(vals[name])
+                if rn not in vals:
+                    raise ZeroRuntimeError(f"算子 {op.name} 缺少残差张量 {rn}")
+                res = self._conv2d(conv_args, getattr(op, "attrs", None) or {},
+                                   residual=vals[rn])
+                vals[op.outputs[0]] = res
+                vals[add_out] = res
                 continue
             if idx in conv_fold_plan:
                 bn_op, relu_op = conv_fold_plan[idx]
