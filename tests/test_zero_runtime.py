@@ -1222,6 +1222,57 @@ def test_torch_export_runner_zero_compile_path():
     runner.close()
 
 
+def test_torch_export_runner_owns_backend_close_zero_compile():
+    """Z4-27：from_module 内部创建的 zero backend 随 runner.close() 释放；显式 backend 不代管。"""
+    import torch
+    import torch.nn as nn
+    from npux.frontend.torch_export import TorchExportRunner
+    from npux.zero_runtime import ZeroCompileBackend
+
+    mod = nn.Sequential(nn.Linear(32, 16)).eval()
+    x = torch.randn(4, 32)
+    runner = TorchExportRunner.from_module(mod, (x,), zero_compile=True, strict=False)
+    assert runner.degraded is False
+    assert runner._owns_backend is True
+    calls = []
+    orig_close = runner.backend.close
+
+    def spy_close():
+        calls.append(1)
+        return orig_close()
+
+    runner.backend.close = spy_close
+    runner.close()
+    assert calls == [1]
+
+    backend = ZeroCompileBackend(kernel_dir=KDIR)
+    ext_calls = []
+    orig_ext_close = backend.close
+    backend.close = lambda: (ext_calls.append(1), orig_ext_close())[1]
+    runner2 = TorchExportRunner.from_module(
+        mod, (x,), backend=backend, zero_compile=True, strict=False
+    )
+    assert runner2._owns_backend is False
+    runner2.close()
+    assert ext_calls == []
+    backend.close()
+
+    class EagerOnly(nn.Module):
+        def forward(self, z):
+            if z.sum().item() > 0:
+                return z + 1
+            return z - 1
+
+    er = TorchExportRunner.from_module(EagerOnly().eval(), (x,), zero_compile=True, strict=False)
+    assert er.degraded is True
+    assert er._owns_backend is True
+    e_calls = []
+    e_orig = er.backend.close
+    er.backend.close = lambda: (e_calls.append(1), e_orig())[1]
+    er.close()
+    assert e_calls == [1]
+
+
 def test_zero_entry_paths_isolated_process_never_import_vcl():
     """Z2-3：Engine / nf.load / TorchExportRunner 零编译入口全链路不加载 VCL。"""
     code = r"""

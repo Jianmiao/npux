@@ -1998,13 +1998,14 @@ class TorchExportRunner:
         external_weights: bool = False,
         zero_compile: bool = False,
         zero_kernel_dir=None,
+        owns_backend: bool | None = None,
     ):
         import torch  # noqa: F401  （确保有 torch 才允许构造）
 
         self.ep = ep
         self.zero_compile = bool(zero_compile)
         self.zero_kernel_dir = zero_kernel_dir
-        self._owns_backend = backend is None
+        self._owns_backend = (backend is None) if owns_backend is None else bool(owns_backend)
         if backend is None:
             if self.zero_compile:
                 from ..zero_runtime import ZeroCompileBackend
@@ -2180,6 +2181,8 @@ class TorchExportRunner:
                 from ..backends.npu import NpuBackend
                 backend = NpuBackend()
             kwargs["backend"] = backend
+            # 内部创建的 backend 由 runner.close() 负责释放；显式传入的归调用方管理。
+            kwargs["owns_backend"] = True
         # 先 zeInit(0) 建好 NPU runtime 再 export：torch.export 内部可能先碰
         # XPU/ze_loader，一旦以 GPU-only 初始化，NPU driver 之后就不再可见。
         try:
@@ -2273,7 +2276,7 @@ class TorchExportRunner:
         self.ep = None
         self.zero_compile = bool(kwargs.get("zero_compile", False))
         self.zero_kernel_dir = kwargs.get("zero_kernel_dir")
-        self._owns_backend = kwargs.get("backend") is None
+        self._owns_backend = bool(kwargs.get("owns_backend", False)) or kwargs.get("backend") is None
         if kwargs.get("backend") is not None:
             self.backend = kwargs["backend"]
         elif self.zero_compile:
