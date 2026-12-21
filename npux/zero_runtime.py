@@ -188,6 +188,23 @@ class ZeroCompileRuntime:
             if b0 > 0 and b0 == b1 and k0 == k1 and m0 > 0 and k0 > 0 and n0 > 0:
                 self._bmm_opts.append((kind, b0, m0, k0, n0))
         self._bmm_opts.sort(key=lambda t: (t[1], t[2], t[3], t[4]))
+        # Z4-26：原生 Conv2D 桶（固定 x/w/b[/r] 运行期端口）；未命中的任意卷积形状
+        # 继续走下面的 im2col + linear 组合，因此任意架构仍保持零编译。
+        self._conv_native = {}
+        for kind, (_key, rec) in self._by_kind.items():
+            cm = rec.get("conv")
+            if not isinstance(cm, dict):
+                continue
+            try:
+                nx = tuple(int(v) for v in cm["x"])
+                nw = tuple(int(v) for v in cm["w"])
+                ny = tuple(int(v) for v in cm["y"])
+                st = tuple(int(v) for v in cm["strides"])
+                pd = tuple(int(v) for v in cm["pads"])
+                nres = bool(cm.get("residual", False))
+            except Exception:
+                continue
+            self._conv_native[(nx, nw, st, pd, nres, ny)] = kind
         # Z3-3：收集多行归约档位（reduce_{sum,max,min,prod}_mrow[_mM]），按行数选最省档位。
         self._mrow_opts = {}
         for kind, (_key, rec) in self._by_kind.items():
@@ -1493,7 +1510,44 @@ class ZeroCompileRuntime:
         dh, dw = dilations
         if sh <= 0 or sw <= 0 or dh <= 0 or dw <= 0:
             raise UnsupportedOpError(f"Conv strides/dilations 必须 >0：{strides}/{dilations}")
-        pt, pl, pb, pr = pads_raw
+        pt, pl, pb, pr = (int(v) for v in pads_raw)
+        eff_h = (kH - 1) * dh + 1
+        eff_w = (kW - 1) * dw + 1
+        if bias is not None:
+            if bias.ndim == 0 or bias.size == 1:
+                bias = np.full(O, float(bias.reshape(-1)[0]), np.float32)
+            elif bias.shape != (O,):
+                raise UnsupportedOpError(f"Conv bias 形状应为 [{O}]，得到 {bias.shape}")
+        # Z4-26：优先命中开发期预编译的原生 Conv2D 桶（x/w/b[/r] 均运行期端口，
+        # 任意权重零重编）。未命中时继续走下方零编译 im2col + linear 组合。
+        native_res = residual is not None
+        if (group == 1 and N == 1 and dh == 1 and dw == 1
+                and pretransposed is None and not relu
+                and pt >= 0 and pl >= 0 and pb >= 0 and pr >= 0
+                and H + pt + pb >= eff_h and W + pl + pr >= eff_w):
+            oh = (H + pt + pb - eff_h) // sh + 1
+            ow = (W + pl + pr - eff_w) // sw + 1
+            nk = self._conv_native.get(
+                ((N, C, H, W), (O, Cg, kH, kW), (sh, sw),
+                 (pt, pl, pb, pr), native_res, (N, O, oh, ow)))
+            if nk is not None:
+                if residual is not None:
+                    residual = _f32(residual)
+                    if tuple(residual.shape) != (N, O, oh, ow):
+                        raise UnsupportedOpError(
+                            f"Conv residual 形状不匹配：{residual.shape} vs {(N, O, oh, ow)}")
+                xf = x if x.flags["C_CONTIGUOUS"] else np.ascontiguousarray(x)
+                wf = w if w.flags["C_CONTIGUOUS"] else np.ascontiguousarray(w)
+                if bias is None:
+                    b4 = np.zeros((1, O, 1, 1), np.float32)
+                else:
+                    b4 = np.ascontiguousarray(bias.reshape(1, O, 1, 1))
+                feeds = {"x": xf, "w": wf, "b": b4}
+                if residual is not None:
+                    rf = residual if residual.flags["C_CONTIGUOUS"] else np.ascontiguousarray(residual)
+                    feeds["r"] = rf
+                arr = self._call(nk, **feeds)
+                return np.array(arr, dtype=np.float32, copy=True)
         # 负 padding 先裁剪再补零（与 Pad 运算符一致）
         ht, hb = max(-pt, 0), max(-pb, 0)
         wl, wr = max(-pl, 0), max(-pr, 0)
@@ -1505,18 +1559,11 @@ class ZeroCompileRuntime:
             xc = np.pad(xc, ((0, 0), (0, 0), (ptp, pbp), (plp, prp)),
                         mode="constant", constant_values=0.0)
         Hp, Wp = xc.shape[2], xc.shape[3]
-        eff_h = (kH - 1) * dh + 1
-        eff_w = (kW - 1) * dw + 1
         if Hp < eff_h or Wp < eff_w:
             raise UnsupportedOpError(
                 f"Conv 输入补零后尺寸不足：Hp={Hp}, Wp={Wp}, kernel=({kH},{kW}), dilation=({dh},{dw})")
         out_h = (Hp - eff_h) // sh + 1
         out_w = (Wp - eff_w) // sw + 1
-        if bias is not None:
-            if bias.ndim == 0 or bias.size == 1:
-                bias = np.full(O, float(bias.reshape(-1)[0]), np.float32)
-            elif bias.shape != (O,):
-                raise UnsupportedOpError(f"Conv bias 形状应为 [{O}]，得到 {bias.shape}")
         cin_g, cout_g = C // group, O // group
         if residual is not None:
             residual = _f32(residual)
@@ -1527,19 +1574,20 @@ class ZeroCompileRuntime:
         # 普通 group=1 Conv 走 NHWC 顺序 im2col：先 NCHW→NHWC（连续拷贝），
         # 再按 kh,kw,C 展开 patches（读源为连续 C 块）；搭配缓存重排后的权重。
         # 相比旧 NCHW 直接滑动窗口 gather，真实 3×3 层 im2col 提速约 1.6–2×。
+        # Z4-26：host 侧转置改走 torch 并行 copy（比 numpy 快约 8~10×），
+        # 因此 1×1 Conv 也统一走 NHWC 无拷贝 reshape，不再走旧 NCHW im2col。
         use_nhwc = (group == 1 and pretransposed is None
-                    and kH * kW > 1
-                    and 10 * N * out_h * out_w >= 3 * O)
+                    and (kH * kW > 1
+                         or (sh == 1 and sw == 1 and dh == 1 and dw == 1)))
         if use_nhwc:
             wg_nhwc = self._conv_weight_ohwi(w)
         for g in range(group):
             xg = xc[:, g * cin_g:(g + 1) * cin_g, :, :]
             if use_nhwc:
-                xh = np.ascontiguousarray(xg.transpose(0, 2, 3, 1))
+                xh = _fast_nchw_to_nhwc(xg)
                 if (kH == 1 and kW == 1 and sh == 1 and sw == 1
                         and dh == 1 and dw == 1):
-                    patches = np.ascontiguousarray(xh).reshape(
-                        N * out_h * out_w, cin_g)
+                    patches = xh.reshape(N * out_h * out_w, cin_g)
                 else:
                     swv = np.lib.stride_tricks.sliding_window_view(
                         xh, (eff_h, eff_w), axis=(1, 2))
@@ -1572,8 +1620,8 @@ class ZeroCompileRuntime:
                     residual[:, g * cout_g:(g + 1) * cout_g].transpose(0, 2, 3, 1)
                 ).reshape(N * out_h * out_w, cout_g)
             res = self._linear(patches, wg, bg, relu=relu, acc=acc_g)
-            out[:, g * cout_g:(g + 1) * cout_g] = res.reshape(
-                N, out_h, out_w, cout_g).transpose(0, 3, 1, 2)
+            out[:, g * cout_g:(g + 1) * cout_g] = _fast_nhwc_to_nchw(
+                res, N, out_h, out_w, cout_g)
         return out
 
     def _conv_bn_fold(self, conv_args: list, conv_attrs: dict,
@@ -3158,6 +3206,29 @@ def _linear_kernel_cost_ms(m: int, k: int, n: int) -> float:
 def _mrow_kernel_cost_ms(m: int) -> float:
     # 实测单次调用耗时（ms，3720）
     return {1024: 0.60, 4096: 1.10, 16384: 1.56}.get(int(m), 0.6 + 0.00006 * int(m))
+
+
+def _fast_nchw_to_nhwc(x: np.ndarray) -> np.ndarray:
+    """Host 侧 NCHW→NHWC 连续化：优先借 torch 的并行 copy/transpose，回退 numpy。"""
+    try:
+        import torch
+        xin = x if x.flags.writeable else np.array(x, copy=True)
+        return torch.from_numpy(xin).permute(0, 2, 3, 1).contiguous().numpy()
+    except Exception:
+        return np.ascontiguousarray(x.transpose(0, 2, 3, 1))
+
+
+def _fast_nhwc_to_nchw(res: np.ndarray, n: int, out_h: int, out_w: int,
+                       cout: int) -> np.ndarray:
+    """Host 侧 GEMM 输出 (N*OH*OW, C) 转回 NCHW 连续块。"""
+    try:
+        import torch
+        rin = res if res.flags.writeable else np.array(res, copy=True)
+        return torch.from_numpy(rin).reshape(n, out_h, out_w, cout).permute(
+            0, 3, 1, 2).contiguous().numpy()
+    except Exception:
+        return np.ascontiguousarray(
+            res.reshape(n, out_h, out_w, cout).transpose(0, 3, 1, 2))
 
 
 def _f32(x) -> np.ndarray:

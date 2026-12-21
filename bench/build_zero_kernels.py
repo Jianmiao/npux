@@ -641,6 +641,96 @@ for _key, (_kind, _fn, _ins, _outs) in list(KERNELS.items()):
     KERNELS[_key] = (_kind, _fn, _new_ins, _new_outs)
 
 
+# Z4-26：常见 Conv2D 形状的原生 NPU 内核（x/w/b 全为运行期端口，任意权重零重编）。
+# 只覆盖常见 SDXL VAE 桶；未命中的任意卷积形状仍由运行时零编译 im2col+linear 组合执行。
+# 每个条目为 (x_shape, w_shape, strides, pads, residual_flags)：bias 端口始终存在，
+# residual_flags 为 True 的变体内核额外带 r 端口并在内核内融合 Add。
+_CONV2D_SPECS = [
+    ((1, 3, 256, 256), (128, 3, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 4, 32, 32), (4, 4, 1, 1), (1, 1), (0, 0, 0, 0), (False,)),
+    ((1, 4, 32, 32), (512, 4, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 8, 32, 32), (8, 8, 1, 1), (1, 1), (0, 0, 0, 0), (False,)),
+    ((1, 128, 128, 128), (256, 128, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
+    ((1, 128, 128, 128), (256, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 128, 256, 256), (3, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 128, 256, 256), (128, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 128, 257, 257), (128, 128, 3, 3), (2, 2), (0, 0, 0, 0), (False,)),
+    ((1, 256, 64, 64), (512, 256, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
+    ((1, 256, 64, 64), (512, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 256, 128, 128), (256, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 256, 129, 129), (256, 256, 3, 3), (2, 2), (0, 0, 0, 0), (False,)),
+    ((1, 256, 256, 256), (128, 256, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
+    ((1, 256, 256, 256), (128, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 256, 256, 256), (256, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 512, 32, 32), (8, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 512, 32, 32), (512, 512, 1, 1), (1, 1), (0, 0, 0, 0), (False, True)),
+    ((1, 512, 32, 32), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 512, 64, 64), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 512, 65, 65), (512, 512, 3, 3), (2, 2), (0, 0, 0, 0), (False,)),
+    ((1, 512, 128, 128), (256, 512, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
+    ((1, 512, 128, 128), (256, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 512, 128, 128), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+]
+KERNEL_CONV_META = {}
+
+
+def _conv2d_fixed_kernel(xs, ws, ys, strides, pads, residual=False):
+    def build(gb):
+        _, _, kh, kw = ws
+        gb.add_input("x", tuple(xs), "float32")
+        gb.add_input("w", tuple(ws), "float32")
+        gb.add_input("b", (1, ws[0], 1, 1), "float32")
+        if residual:
+            gb.add_input("r", tuple(ys), "float32")
+        gb.set_shape("c", tuple(ys), "float32")
+        gb.add_op(
+            "Conv", ["x", "w"], ["c"],
+            strides=[int(strides[0]), int(strides[1])],
+            pads=[int(v) for v in pads],
+            dilations=[1, 1], group=1,
+            kernel_shape=[int(kh), int(kw)], auto_pad="NOTSET",
+        )
+        if residual:
+            gb.set_shape("a", tuple(ys), "float32")
+            gb.add_op("Add", ["c", "b"], ["a"])
+            gb.set_shape("y", tuple(ys), "float32")
+            gb.add_op("Add", ["a", "r"], ["y"])
+        else:
+            gb.set_shape("y", tuple(ys), "float32")
+            gb.add_op("Add", ["c", "b"], ["y"])
+        gb.add_output("y", tuple(ys), "float32")
+    return build
+
+
+for _xs, _ws, _st, _pads, _flags in _CONV2D_SPECS:
+    _n, _c, _h, _w = _xs
+    _o, _cg, _kh, _kw = _ws
+    _oh = (_h + _pads[0] + _pads[2] - _kh) // _st[0] + 1
+    _ow = (_w + _pads[1] + _pads[3] - _kw) // _st[1] + 1
+    _ys = [_n, _o, _oh, _ow]
+    _pdesc = f"{_pads[0]}" if len(set(_pads)) == 1 else "".join(str(v) for v in _pads)
+    _kshape = f"k{_kh}x{_kw}"
+    _sshape = f"s{_st[0]}x{_st[1]}"
+    for _res in _flags:
+        _kind = f"conv2d_n{_n}_c{_c}_h{_h}_w{_w}_o{_o}_{_kshape}_{_sshape}_p{_pdesc}"
+        if _res:
+            _kind += "_res"
+        _key = "conv2d_f32_" + _kind[len("conv2d_"):]
+        _ins = {"x": list(_xs), "w": list(_ws), "b": [1, _o, 1, 1]}
+        if _res:
+            _ins["r"] = list(_ys)
+        KERNELS[_key] = (
+            _kind, _conv2d_fixed_kernel(_xs, _ws, _ys, _st, _pads, residual=_res),
+            _ins, {"y": list(_ys)},
+        )
+        KERNEL_CONV_META[_key] = {
+            "conv": {
+                "x": list(_xs), "w": list(_ws), "y": list(_ys),
+                "strides": list(_st), "pads": list(_pads), "residual": bool(_res),
+            }
+        }
+
+
 def build_kernel(key: str, spec, backend: NpuBackend, dtype: str = "float32"):
     kind, fn, in_shapes, out_shapes = spec
     gb = GraphBuilder(f"npux_kernel_{key}")
@@ -650,7 +740,7 @@ def build_kernel(key: str, spec, backend: NpuBackend, dtype: str = "float32"):
     g = gb.build()
     t0 = time.perf_counter()
     blob, meta, ports = backend.compile_blob(g, shapes=g.shapes, dtype=dtype)
-    return {
+    rec = {
         "kind": kind,
         "blob": blob,
         "inputs": in_shapes,
@@ -662,6 +752,9 @@ def build_kernel(key: str, spec, backend: NpuBackend, dtype: str = "float32"):
         "compile_seconds": round(time.perf_counter() - t0, 3),
         "meta": meta,
     }
+    if key in KERNEL_CONV_META:
+        rec.update(KERNEL_CONV_META[key])
+    return rec
 
 
 def main():

@@ -167,7 +167,14 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 246
+    assert len(doc["kernels"]) == 275
+    assert {
+        "conv2d_n1_c4_h32_w32_o4_k1x1_s1x1_p0",
+        "conv2d_n1_c128_h256_w256_o128_k3x3_s1x1_p1",
+        "conv2d_n1_c128_h256_w256_o128_k3x3_s1x1_p1_res",
+        "conv2d_n1_c128_h257_w257_o128_k3x3_s2x2_p0",
+        "conv2d_n1_c512_h128_w128_o256_k1x1_s1x1_p0_res",
+    } <= kinds
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -2122,6 +2129,87 @@ def test_nhwc_im2col_weight_reorder_cache_zero_compile():
         assert _cos(y3, ref(w2)) > 0.9999
         assert float(np.abs(y3 - y2).max()) > 1e-2
         assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_native_conv2d_kernel_dispatch_weight_swap_zero_compile():
+    """Z4-26：原生 Conv2D 桶按 x/w/b[/r] 运行期端口执行，换权重不重编且零编译。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261230)
+    xs = (1, 4, 32, 32)
+    x = _f32(rng.standard_normal(xs) * 0.4)
+    ws = (4, 4, 1, 1)
+    w1 = _f32(rng.standard_normal(ws) * 0.2)
+    w2 = _f32(rng.standard_normal(ws) * 0.2)
+    b1 = _f32(rng.standard_normal(4) * 0.05)
+    b2 = _f32(rng.standard_normal(4) * 0.05)
+    attrs = dict(strides=[1, 1], pads=[0, 0, 0, 0], dilations=[1, 1],
+                 group=1, kernel_shape=[1, 1], auto_pad="NOTSET")
+    gb = GraphBuilder("native_conv2d_weight_swap")
+    gb.add_input("x", xs, "float32")
+    gb.add_weight("w", w1)
+    gb.add_weight("b", b1)
+    gb.set_shape("y", xs, "float32")
+    gb.add_op("Conv", ["x", "w", "b"], ["y"], **attrs)
+    gb.add_output("y", xs, "float32")
+    g = gb.build()
+    g.weights.update({"w": w1, "b": b1})
+    kind = "conv2d_n1_c4_h32_w32_o4_k1x1_s1x1_p0"
+
+    def ref(w, b):
+        return F.conv2d(torch.from_numpy(x), torch.from_numpy(w),
+                        torch.from_numpy(b)).numpy()
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        y1 = rt.execute(g, {"x": x})["y"]
+        assert _cos(y1, ref(w1, b1)) > 0.9999
+        assert float(np.abs(y1 - ref(w1, b1)).max()) < 5e-3
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["per_kind"].get(kind) == 1
+        g.weights.update({"w": w2, "b": b2})
+        y2 = rt.execute(g, {"x": x})["y"]
+        assert _cos(y2, ref(w2, b2)) > 0.9999
+        assert float(np.abs(y2 - y1).max()) > 1e-2
+        assert rt.stats()["compile_calls"] == 0
+        assert rt.stats()["per_kind"].get(kind) == 2
+
+        # 带残差 Add 融合的原生 Conv2D 桶（内核内完成 Conv+bias+residual）。
+        xr = _f32(rng.standard_normal((1, 128, 128, 128)) * 0.2)
+        wr = _f32(rng.standard_normal((256, 128, 1, 1)) * 0.08)
+        br = _f32(rng.standard_normal(256) * 0.05)
+        rr = _f32(rng.standard_normal((1, 256, 128, 128)) * 0.3)
+        gbr = GraphBuilder("native_conv2d_residual")
+        gbr.add_input("x", xr.shape, "float32")
+        gbr.add_input("r", rr.shape, "float32")
+        gbr.add_weight("w", wr)
+        gbr.add_weight("b", br)
+        gbr.set_shape("c", rr.shape, "float32")
+        gbr.add_op("Conv", ["x", "w", "b"], ["c"], strides=[1, 1],
+                   pads=[0, 0, 0, 0], dilations=[1, 1], group=1,
+                   kernel_shape=[1, 1], auto_pad="NOTSET")
+        gbr.set_shape("y", rr.shape, "float32")
+        gbr.add_op("Add", ["r", "c"], ["y"])
+        gbr.add_output("y", rr.shape, "float32")
+        gr = gbr.build()
+        gr.weights.update({"w": wr, "b": br})
+        add_before = rt.stats()["per_kind"].get("add", 0)
+        yr = rt.execute(gr, {"x": xr, "r": rr})["y"]
+        refr = F.conv2d(torch.from_numpy(xr), torch.from_numpy(wr),
+                        torch.from_numpy(br)).numpy() + rr
+        assert _cos(yr, refr) > 0.999
+        assert float(np.abs(yr - refr).max()) < 0.05
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["per_kind"].get("add", 0) == add_before
+        assert st["per_kind"].get(
+            "conv2d_n1_c128_h128_w128_o256_k1x1_s1x1_p0_res") == 1
     finally:
         rt.close()
 
