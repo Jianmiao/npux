@@ -30,7 +30,8 @@ import numpy as np
 
 PREFIX = "model.diffusion_model."
 GROUPS = 32
-EPS_GN = 1e-6
+EPS_GN_RES = 1e-5   # ResBlock / out 的 GroupNorm 默认 eps（与 ComfyUI nn.GroupNorm 一致）
+EPS_GN_TF = 1e-6    # SpatialTransformer.norm 的显式 eps
 EPS_LN = 1e-5
 
 RES_KEYS = (
@@ -314,7 +315,7 @@ def _make_module(spec: _ChunkSpec, local: dict[str, Any]):
         class OutConv(WeightModule):
             def forward(self, x):
                 h = F.group_norm(x, GROUPS, self._p("norm.weight"),
-                                 self._p("norm.bias"), EPS_GN)
+                                 self._p("norm.bias"), EPS_GN_RES)
                 h = F.silu(h)
                 return F.conv2d(h, self._p("conv.weight"),
                                 self._p("conv.bias"), padding=1)
@@ -325,7 +326,7 @@ def _make_module(spec: _ChunkSpec, local: dict[str, Any]):
             def _resnet(self, x, temb):
                 p = "rb."
                 h = F.group_norm(x, GROUPS, self._p(p + "in_layers.0.weight"),
-                                 self._p(p + "in_layers.0.bias"), EPS_GN)
+                                 self._p(p + "in_layers.0.bias"), EPS_GN_RES)
                 h = F.silu(h)
                 h = F.conv2d(h, self._p(p + "in_layers.2.weight"),
                              self._p(p + "in_layers.2.bias"), padding=1)
@@ -334,7 +335,7 @@ def _make_module(spec: _ChunkSpec, local: dict[str, Any]):
                              self._p(p + "emb_layers.1.bias"))
                 h = h + t[:, :, None, None]
                 h = F.group_norm(h, GROUPS, self._p(p + "out_layers.0.weight"),
-                                 self._p(p + "out_layers.0.bias"), EPS_GN)
+                                 self._p(p + "out_layers.0.bias"), EPS_GN_RES)
                 h = F.silu(h)
                 h = F.conv2d(h, self._p(p + "out_layers.3.weight"),
                              self._p(p + "out_layers.3.bias"), padding=1)
@@ -374,7 +375,7 @@ def _make_module(spec: _ChunkSpec, local: dict[str, Any]):
         class ProjIn(WeightModule):
             def forward(self, x):
                 h = F.group_norm(x, GROUPS, self._p("norm.weight"),
-                                 self._p("norm.bias"), EPS_GN)
+                                 self._p("norm.bias"), EPS_GN_TF)
                 h = h.permute(0, 2, 3, 1)
                 h = F.linear(h, self._p("proj_in.weight"),
                              self._p("proj_in.bias"))
@@ -430,7 +431,7 @@ def _make_module(spec: _ChunkSpec, local: dict[str, Any]):
                 proj = F.linear(h, self._p(p + ".net.0.proj.weight"),
                                 self._p(p + ".net.0.proj.bias"))
                 val, gate = proj.chunk(2, dim=-1)
-                h = val * F.gelu(gate, approximate="tanh")
+                h = val * F.gelu(gate)
                 return F.linear(h, self._p(p + ".net.2.weight"),
                                 self._p(p + ".net.2.bias"))
 
@@ -523,7 +524,8 @@ class ZeroSDXLUNet:
 
     def __init__(self, ckpt_path: str | None = None, *, loras=None,
                  weight_mode: str = "f16", kernel_dir: str | None = None,
-                 max_plans: int = 2, log: Callable[[str], None] | None = None):
+                 max_plans: int = 2, prefetch: bool = True,
+                 log: Callable[[str], None] | None = None):
         if weight_mode not in ("f32", "f16"):
             raise ValueError(f"weight_mode 只能是 f32 或 f16: {weight_mode!r}")
         self.log = log or (lambda _m: None)
@@ -533,14 +535,19 @@ class ZeroSDXLUNet:
         self.kernel_dir = kernel_dir or DEFAULT_KERNEL_DIR
         self.weight_mode = weight_mode
         self.max_plans = max(1, int(max_plans))
+        self.prefetch = bool(prefetch)
         self.loras_spec = list(loras or [])
 
         self._topo = build_sdxl_topology()
         if len(self._topo) != 80:
             raise RuntimeError(f"SDXL 分块数异常: {len(self._topo)}")
 
-        self._weights_f16: dict[str, Any] | None = None   # local_name -> torch f16
+        self._weights_f16: dict[str, np.ndarray] | None = None  # rel -> f16 ndarray（Z7 预排版）
         self._weights_f32: dict[str, np.ndarray] | None = None  # local -> f32 ndarray
+        # Z7：f16 常驻权重的一次性布局预排版记录
+        self._f16_layouts: dict[str, str] = {}       # rel -> linear_f / conv_ohwi_*
+        # rel -> (连续 f16 底层数组, 逻辑 shape, 逻辑 strides)
+        self._f16_view_meta: dict[str, tuple[np.ndarray, tuple[int, ...], tuple[int, ...]]] = {}
         self._loras = None
         self._placeholder = np.zeros(0, dtype=np.float32)
         self._lock = threading.RLock()
@@ -557,6 +564,11 @@ class ZeroSDXLUNet:
             "total_forward_s": 0.0,
             "weight_mode": weight_mode,
             "max_plans": self.max_plans,
+            "prelayout_linear": 0,
+            "prelayout_conv": 0,
+            "prelayout_bytes": 0,
+            "prelayout_s": 0.0,
+            "prelayout_conflicts": [],
         }
 
         from safetensors import safe_open
@@ -597,8 +609,12 @@ class ZeroSDXLUNet:
             self._lock = lock
         return lock
 
-    def _weight_f16(self, rel_key: str, f) -> Any:
-        """读 checkpoint 一个键（f16），按 legacy 口径合并 LoRA。"""
+    def _weight_f16(self, rel_key: str, f) -> np.ndarray:
+        """读 checkpoint 一个键（f16 ndarray），按 legacy 口径合并 LoRA 并转置 3×3 卷积核。
+
+        运行时内部在「H/W 互换」的转置空间执行（与 legacy transpose=True 同口径），
+        因此 3×3 卷积核的空间两维也必须在合并 LoRA 后转置；1×1 卷积核不变。
+        """
         import torch
         full = PREFIX + rel_key
         base = f.get_tensor(full)
@@ -610,7 +626,11 @@ class ZeroSDXLUNet:
             arr = (base.float() + delta).to(torch.float16)
         else:
             arr = base.to(torch.float16)
-        return arr
+        if arr.ndim == 4 and tuple(int(v) for v in arr.shape[2:]) == (3, 3):
+            arr = arr.permute(0, 1, 3, 2).contiguous()
+        elif not arr.is_contiguous():
+            arr = arr.contiguous()
+        return arr.numpy()
 
     def _load_f16_all(self):
         """f16 模式：一次读齐全部所需权重，按 checkpoint 相对键存（跨块唯一）。"""
@@ -650,19 +670,24 @@ class ZeroSDXLUNet:
                     out[local] = torch.from_numpy(self._weights_f32[rel])
                 else:
                     t16 = self._weight_f16(rel, f)
-                    out[local] = t16.float().clone()
+                    out[local] = torch.from_numpy(
+                        np.ascontiguousarray(t16)).float().clone()
             return out
-        # f16 模式：从常驻 f16 转临时 f32
+        # f16 模式：从常驻 f16 视图/原数组转临时 f32（逻辑值正确，建图/参考路径）
         if self._weights_f16 is not None and all(
                 rel in self._weights_f16 for rel in rel_of.values()):
-            return {local: self._weights_f16[rel_of[local]].float().clone()
+            return {local: torch.from_numpy(
+                        np.ascontiguousarray(self._weights_f16[rel_of[local]])
+                    ).float().clone()
                     for local in spec.local_names}
         # 兜底：直接从 checkpoint 读
         if f is None:
             from safetensors import safe_open
             with safe_open(self.ckpt_path, framework="pt", device="cpu") as fh:
                 return self._local_weights_for_build(spec, fh)
-        return {local: self._weight_f16(rel, f).float().clone()
+        return {local: torch.from_numpy(
+                    np.ascontiguousarray(self._weight_f16(rel, f))
+                ).float().clone()
                 for local, rel in spec.pairs}
 
     # ------------------------------------------------------------------ 建图
@@ -866,6 +891,8 @@ class ZeroSDXLUNet:
         if tuple(cur_shape) != (1, 4, int(hp), int(wp)):
             raise RuntimeError(f"建图输出形状异常: {cur_shape} != {(1, 4, hp, wp)}")
         build_s = time.perf_counter() - t0
+        if self.weight_mode == "f16" and self._weights_f16 is not None:
+            self._apply_f16_prelayout(steps)
         self._stats["plans_built"] += 1
         self._stats["chunks_built"] += len(steps)
         self._stats["last_build_s"] = round(build_s, 4)
@@ -875,6 +902,129 @@ class ZeroSDXLUNet:
             export_s=round(sum_export, 4), bind_s=round(sum_bind, 4),
             built_at=time.time(),
         )
+
+    def _apply_f16_prelayout(self, steps):
+        """Z7-1：按当前图 prewarm 需求对 f16 常驻权重做一次性布局预排版。
+
+        - linear transB 权重：预转置成 F 连续视图（逻辑 shape 不变），f32 转换后
+          ``swapaxes`` 直接得到 C 连续，运行时 ``_linear_weight_c`` 零拷贝；
+        - 走 im2col OHWI 重排的 Conv 权重：底层按 (kH,kW,C,O) 顺序存，用
+          ``as_strided`` 暴露原 (O,C,kH,kW) 逻辑视图；f32 转换只转底层连续缓冲
+          一次，运行时 ``transpose(2,3,1,0)`` 已是 C 连续，跳过重排。
+        预排版替换原 f16 数组（不保留双份），常驻内存不变；布局只与 NumPy 视图
+        有关，逻辑数值与参考/后续形状建图完全一致。
+        """
+        assert self._weights_f16 is not None
+        import torch
+        t0 = time.perf_counter()
+        reqs: dict[str, str] = {}
+        for step in steps:
+            pre = step.prewarm or {}
+            exp_to_local = dict(step.exported_to_local)
+            local_to_rel = dict(step.local_to_rel)
+            for exp_name in pre.get("linear_names", ()) or ():
+                local = exp_to_local.get(exp_name)
+                if local is not None and local in local_to_rel:
+                    reqs.setdefault(local_to_rel[local], "linear_f")
+            for pair in pre.get("conv_names", ()) or ():
+                if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                    continue
+                local = exp_to_local.get(pair[0])
+                if local is None or local not in local_to_rel:
+                    continue
+                kind = ("conv_ohwi_nhwc" if str(pair[1]) == "nhwc"
+                        else "conv_ohwi_nchw")
+                reqs.setdefault(local_to_rel[local], kind)
+
+        n_lin = n_conv = n_bytes = 0
+        for rel, kind in reqs.items():
+            arr = self._weights_f16.get(rel)
+            if arr is None or not isinstance(arr, np.ndarray):
+                continue
+            cur = self._f16_layouts.get(rel)
+            if cur is not None:
+                if cur != kind and [rel, cur, kind] not in self._stats["prelayout_conflicts"]:
+                    self._stats["prelayout_conflicts"].append([rel, cur, kind])
+                continue
+            if kind == "linear_f":
+                if arr.ndim != 2 or arr.flags["F_CONTIGUOUS"]:
+                    continue
+                # arr (N,K) C → backing (K,N) C → view (N,K) F；逻辑值相等。
+                # 用 torch 的连续转置拷贝（比 numpy 转置拷贝快约 8-12×）。
+                backing = torch.from_numpy(
+                    np.ascontiguousarray(arr)).transpose(-2, -1).contiguous().numpy()
+                view = backing.T
+                self._weights_f16[rel] = view
+                self._f16_view_meta[rel] = (
+                    backing, tuple(int(v) for v in view.shape),
+                    tuple(int(v) for v in view.strides),
+                )
+                self._f16_layouts[rel] = kind
+                n_lin += 1
+                n_bytes += int(arr.nbytes)
+            else:
+                if arr.ndim != 4:
+                    continue
+                o, c, kh, kw = (int(v) for v in arr.shape)
+                # OHWI 顺序 (kh,kw,c,o) 连续存储；按原逻辑 shape (o,c,kh,kw) 重设 strides
+                backing = torch.from_numpy(
+                    np.ascontiguousarray(arr)).permute(2, 3, 1, 0).contiguous().numpy()
+                strides_el = (1, o, c * o * kw, c * o)
+                view = np.lib.stride_tricks.as_strided(
+                    backing, shape=(o, c, kh, kw),
+                    strides=tuple(s * backing.itemsize for s in strides_el),
+                )
+                self._weights_f16[rel] = view
+                self._f16_view_meta[rel] = (
+                    backing, tuple(int(v) for v in view.shape), tuple(int(v) for v in view.strides),
+                )
+                self._f16_layouts[rel] = kind
+                n_conv += 1
+                n_bytes += int(arr.nbytes)
+        if n_lin or n_conv:
+            # 预排版已替换 5GB 级大权重；剩余少量未预排版张量仍可能是
+            # safetensors mmap 视图（共享底层映射），会让旧文件页继续留在
+            # 工作集（实测约 +2GB RSS）。把它们拷成独立小数组即可释放整个
+            # mmap 映射，常驻内存回到 ~5.1GB 权重本身。
+            detached = getattr(self, "_f16_detached_small", None)
+            if detached is None:
+                detached = set()
+                self._f16_detached_small = detached
+            for rel, arr in list(self._weights_f16.items()):
+                if rel in self._f16_layouts or rel in detached:
+                    continue
+                if isinstance(arr, np.ndarray):
+                    self._weights_f16[rel] = np.array(arr, copy=True)
+                    detached.add(rel)
+        dt = time.perf_counter() - t0
+        self._stats["prelayout_linear"] += n_lin
+        self._stats["prelayout_conv"] += n_conv
+        self._stats["prelayout_bytes"] += n_bytes
+        self._stats["prelayout_s"] = round(float(self._stats["prelayout_s"]) + dt, 4)
+        if n_lin or n_conv:
+            self.log(
+                f"ZeroSDXLUNet f16 预排版完成: linear_f={n_lin} conv_ohwi={n_conv} "
+                f"{n_bytes / 1e6:.1f}MB in {dt:.2f}s "
+                f"(累计 {len(self._f16_layouts)} 个张量)"
+            )
+
+    def _f16_weight_f32(self, rel: str) -> np.ndarray:
+        """把预排版后的 f16 权重转成本块临时 f32（保持目标布局，单次转换拷贝）。"""
+        assert self._weights_f16 is not None
+        meta = self._f16_view_meta.get(rel)
+        if meta is not None:
+            backing, shape, strides = meta
+            # 只做一次连续 f16→f32 转换（无转置/重排），再按原 strides 还原逻辑视图
+            b32 = backing.astype(np.float32, order="C", copy=True)
+            ratio = int(b32.itemsize) // max(1, int(backing.itemsize))
+            return np.lib.stride_tricks.as_strided(
+                b32, shape=shape, strides=tuple(int(s) * ratio for s in strides),
+            )
+        arr = self._weights_f16[rel]
+        if arr.dtype == np.float32:
+            return arr
+        # order="K"：C 连续保持 C、F 连续保持 F（linear transB 依赖 F 序）
+        return arr.astype(np.float32, order="K", copy=True)
 
     # ------------------------------------------------------------------ 执行
     def _get_plan(self, key: tuple[int, int, int]) -> tuple[_ShapePlan, bool]:
@@ -909,60 +1059,85 @@ class ZeroSDXLUNet:
                  "temb": temb, "context": context}
         skips: list[Any] = []
         use_stream = zero and self.weight_mode == "f16"
+        do_prefetch = use_stream and bool(getattr(self, "prefetch", True))
         zr = self._zr
-        for step in plan.steps:
-            if step.save_residual:
-                state["residual"] = state["x"]
-            feeds: dict[str, Any] = {}
-            for in_name, src in zip(step.cg_inputs, step.source_names):
-                if src == "skip":
-                    if not skips:
-                        raise RuntimeError(f"{step.chunk.name} skip 栈下溢")
-                    val = skips.pop()
-                else:
-                    val = state[src]
-                if val is None:
-                    raise RuntimeError(f"{step.chunk.name} 输入 {in_name} 为空")
-                feeds[in_name] = val
+        pool = None
+        if do_prefetch and plan.steps:
+            from concurrent.futures import ThreadPoolExecutor
+            pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="npux-f16-cast")
+        next_fut = None
+        try:
+            if pool is not None:
+                next_fut = pool.submit(self._f16_locals_for_step, plan.steps[0])
+            for step_idx, step in enumerate(plan.steps):
+                if step.save_residual:
+                    state["residual"] = state["x"]
+                feeds: dict[str, Any] = {}
+                for in_name, src in zip(step.cg_inputs, step.source_names):
+                    if src == "skip":
+                        if not skips:
+                            raise RuntimeError(f"{step.chunk.name} skip 栈下溢")
+                        val = skips.pop()
+                    else:
+                        val = state[src]
+                    if val is None:
+                        raise RuntimeError(f"{step.chunk.name} 输入 {in_name} 为空")
+                    feeds[in_name] = val
 
-            locals_arr = None
-            if zero:
-                if use_stream:
-                    # f16 常驻 → 本块临时 f32，绑定到 graph.weights；计划 key 仅看
-                    # 字典身份和权重数量，值替换不影响静态计划缓存命中。
-                    assert self._weights_f16 is not None
-                    rel_of = dict(step.local_to_rel)
-                    locals_arr = {
-                        local: np.asarray(
-                            self._weights_f16[rel_of[local]].float().numpy(),
-                            dtype=np.float32)
-                        for local in step.chunk.local_names
-                    }
-                    for exp, local in step.exported_to_local:
-                        step.cg.graph.weights[exp] = locals_arr[local]
-                try:
-                    out = step.cg.run(feeds)
-                finally:
+                locals_arr = None
+                if zero:
                     if use_stream:
-                        for exp, _local in step.exported_to_local:
-                            step.cg.graph.weights[exp] = self._placeholder
-                        locals_arr = None
-                        try:
-                            zr.clear_weight_cache()
-                        except Exception:
-                            pass
-                if step.out_name not in out:
-                    raise RuntimeError(
-                        f"{step.chunk.name} 输出缺少 {step.out_name}: {list(out)}")
-                out = out[step.out_name]
-            else:
-                raise RuntimeError("_exec_plan(zero=False) 请使用 reference_forward")
-            state[step.out_slot] = out
-            if step.push_skip:
-                skips.append(out)
+                        # f16 常驻 → 本块临时 f32，绑定到 graph.weights；计划 key 仅看
+                        # 字典身份和权重数量，值替换不影响静态计划缓存命中。
+                        assert self._weights_f16 is not None
+                        if pool is not None:
+                            assert next_fut is not None
+                            locals_arr = next_fut.result()
+                            next_fut = None
+                            # 当前块计算期间后台预取下一块 f32（最多多驻留一个块，
+                            # 最大块约 278MB），隐藏 f16→f32 转换。
+                            if step_idx + 1 < len(plan.steps):
+                                next_fut = pool.submit(
+                                    self._f16_locals_for_step, plan.steps[step_idx + 1])
+                        else:
+                            locals_arr = self._f16_locals_for_step(step)
+                        for exp, local in step.exported_to_local:
+                            step.cg.graph.weights[exp] = locals_arr[local]
+                    try:
+                        out = step.cg.run(feeds)
+                    finally:
+                        if use_stream:
+                            for exp, _local in step.exported_to_local:
+                                step.cg.graph.weights[exp] = self._placeholder
+                            locals_arr = None
+                            try:
+                                zr.clear_weight_cache()
+                            except Exception:
+                                pass
+                    if step.out_name not in out:
+                        raise RuntimeError(
+                            f"{step.chunk.name} 输出缺少 {step.out_name}: {list(out)}")
+                    out = out[step.out_name]
+                else:
+                    raise RuntimeError("_exec_plan(zero=False) 请使用 reference_forward")
+                state[step.out_slot] = out
+                if step.push_skip:
+                    skips.append(out)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
         if skips:
             raise RuntimeError(f"执行结束 skip 栈未清空: {len(skips)}")
         return state["x"]
+
+    def _f16_locals_for_step(self, step) -> dict[str, np.ndarray]:
+        """把一个分块的预排版 f16 权重转成临时 f32（可在线程中执行，只读权重）。"""
+        assert self._weights_f16 is not None
+        rel_of = dict(step.local_to_rel)
+        return {
+            local: self._f16_weight_f32(rel_of[local])
+            for local in step.chunk.local_names
+        }
 
     def forward_padded(self, xp: np.ndarray, temb: np.ndarray,
                        context: np.ndarray) -> np.ndarray:
@@ -1040,7 +1215,8 @@ class ZeroSDXLUNet:
                             self._weights_f32[rel])
                     else:
                         assert self._weights_f16 is not None
-                        local[local_name] = self._weights_f16[rel].float()
+                        local[local_name] = torch.from_numpy(
+                            self._weights_f16[rel]).float()
                 mod = _make_module(step.chunk, local)
                 args = []
                 for src in step.source_names:
@@ -1093,9 +1269,9 @@ class ZeroSDXLUNet:
         out["stored_weight_bytes"] = (
             sum(int(a.nbytes) for a in (self._weights_f32 or {}).values())
             if self.weight_mode == "f32"
-            else sum(int(t.numel() * t.element_size())
-                     for t in (self._weights_f16 or {}).values()))
-        out["compile_calls"] = 0
+            else sum(int(a.nbytes) for a in (self._weights_f16 or {}).values())
+        )
+        out["f16_layouts"] = dict(self._f16_layouts)
         out["vcl_loaded"] = ("npux.vcl" in __import__("sys").modules)
         out["compiler_backend_loaded"] = (
             "npux.backends.npu" in __import__("sys").modules)
@@ -1111,6 +1287,10 @@ class ZeroSDXLUNet:
             self._plans.clear()
             self._weights_f32 = {} if self.weight_mode == "f32" else self._weights_f32
             self._weights_f16 = {} if self.weight_mode == "f16" else self._weights_f16
+            self._f16_layouts.clear()
+            self._f16_view_meta.clear()
+            if hasattr(self, "_f16_detached_small"):
+                self._f16_detached_small.clear()
             try:
                 self._zr.clear_weight_cache()
             except Exception:

@@ -20,6 +20,8 @@ if ROOT not in sys.path:
 
 from npux.diffusion.zero_sdxl_unet import (  # noqa: E402
     ZeroSDXLUNet,
+    _PlanStep,
+    _ShapePlan,
     _pad8,
     build_sdxl_topology,
 )
@@ -128,6 +130,204 @@ def test_plan_cache_lru_and_hits_without_real_build():
     assert list(obj._plans.keys()) == [(24, 16, 77), (8, 32, 77)]
     p1c, hit = obj._get_plan((16, 16, 77))
     assert not hit and len(built) == 4
+
+
+def _dummy_prelayout_obj():
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    rng = np.random.default_rng(20261271)
+    obj._weights_f16 = {
+        "lin": rng.standard_normal((8, 5)).astype(np.float16),
+        "conv": rng.standard_normal((6, 4, 3, 3)).astype(np.float16),
+    }
+    obj._f16_layouts = {}
+    obj._f16_view_meta = {}
+    obj._stats = {
+        "prelayout_linear": 0, "prelayout_conv": 0, "prelayout_bytes": 0,
+        "prelayout_s": 0.0, "prelayout_conflicts": [],
+    }
+    obj.log = lambda _m: None
+    return obj
+
+
+def _fake_prelayout_step(lin="e_lin", conv="e_conv"):
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        prewarm={
+            "linear_names": [lin] if lin else [],
+            "conv_names": [[conv, "nhwc"]] if conv else [],
+        },
+        exported_to_local=[("e_lin", "l_lin"), ("e_conv", "l_conv")],
+        local_to_rel=[("l_lin", "lin"), ("l_conv", "conv")],
+    )
+
+
+def test_z7_f16_prelayout_views_convert_to_runtime_contiguous_layouts():
+    obj = _dummy_prelayout_obj()
+    orig_lin = obj._weights_f16["lin"].copy()
+    orig_conv = obj._weights_f16["conv"].copy()
+    before = sum(int(a.nbytes) for a in obj._weights_f16.values())
+    ZeroSDXLUNet._apply_f16_prelayout(obj, [_fake_prelayout_step()])
+
+    assert obj._f16_layouts == {"lin": "linear_f", "conv": "conv_ohwi_nhwc"}
+    assert obj._stats["prelayout_linear"] == 1
+    assert obj._stats["prelayout_conv"] == 1
+    assert sum(int(a.nbytes) for a in obj._weights_f16.values()) == before
+    lin_v = obj._weights_f16["lin"]
+    conv_v = obj._weights_f16["conv"]
+    np.testing.assert_array_equal(lin_v, orig_lin)
+    np.testing.assert_array_equal(conv_v, orig_conv)
+    assert lin_v.flags["F_CONTIGUOUS"]
+    assert conv_v.transpose(2, 3, 1, 0).flags["C_CONTIGUOUS"]
+
+    # f16→f32 保持布局：linear transB 后直接 C 连续；conv transpose 后直接 C 连续
+    lin32 = ZeroSDXLUNet._f16_weight_f32(obj, "lin")
+    conv32 = ZeroSDXLUNet._f16_weight_f32(obj, "conv")
+    assert lin32.flags["F_CONTIGUOUS"]
+    assert np.swapaxes(lin32, -2, -1).flags["C_CONTIGUOUS"]
+    assert np.array_equal(lin32, orig_lin.astype(np.float32))
+    assert conv32.transpose(2, 3, 1, 0).flags["C_CONTIGUOUS"]
+    assert np.array_equal(conv32, orig_conv.astype(np.float32))
+
+    # 幂等 + 冲突记录：同一布局不重复计数，新需求不同布局只记冲突不改视图
+    ZeroSDXLUNet._apply_f16_prelayout(obj, [_fake_prelayout_step()])
+    assert obj._stats["prelayout_linear"] == 1
+    assert obj._stats["prelayout_conv"] == 1
+    ZeroSDXLUNet._apply_f16_prelayout(
+        obj, [_fake_prelayout_step(lin=None, conv=None)])
+    assert obj._stats["prelayout_conflicts"] == []
+
+
+def test_z7_runtime_keeps_prelaid_f32_views_zero_copy():
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    obj = _dummy_prelayout_obj()
+    ZeroSDXLUNet._apply_f16_prelayout(obj, [_fake_prelayout_step()])
+    lin32 = ZeroSDXLUNet._f16_weight_f32(obj, "lin")
+    conv32 = ZeroSDXLUNet._f16_weight_f32(obj, "conv")
+    rt = ZeroCompileRuntime.__new__(ZeroCompileRuntime)
+
+    # f32 权重不再被 _weight_f32_cached 强制转 C，保留预排版视图
+    assert ZeroCompileRuntime._weight_f32_cached(rt, lin32) is lin32
+    assert ZeroCompileRuntime._weight_f32_cached(rt, conv32) is conv32
+    # 线性层 Gemm transB 交换后直接 C 连续（_linear 不触发重排缓存）
+    lin_t = np.swapaxes(lin32, -2, -1)
+    assert lin_t.flags["C_CONTIGUOUS"]
+    assert np.ascontiguousarray(lin_t) is lin_t
+    # Conv OIHW→(K,O) 直接得到 C 连续视图且共享内存（不二次拷贝）
+    wk = ZeroCompileRuntime._conv_weight_ohwi(rt, conv32)
+    assert wk.flags["C_CONTIGUOUS"]
+    assert np.shares_memory(wk, conv32)
+    np.testing.assert_array_equal(wk, np.ascontiguousarray(
+        obj._weights_f16["conv"].astype(np.float32).transpose(2, 3, 1, 0)
+    ).reshape(3 * 3 * 4, 6))
+
+
+def test_conv_3x3_weights_spatially_transposed_for_transposed_latent_space():
+    """内部 H/W 互换运行空间要求 3×3 卷积核空间两维同样转置（与 legacy transpose=True 一致）。"""
+    import torch
+
+    class FakeF:
+        def get_tensor(self, full):
+            if full.endswith("conv3.weight"):
+                return torch.arange(2 * 3 * 3 * 3, dtype=torch.float32).reshape(2, 3, 3, 3).to(torch.float16)
+            if full.endswith("conv1.weight"):
+                return torch.arange(2 * 3, dtype=torch.float32).reshape(2, 3, 1, 1).to(torch.float16)
+            return torch.arange(6, dtype=torch.float32).reshape(2, 3).to(torch.float16)
+
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj._loras = None
+    f = FakeF()
+    w3 = ZeroSDXLUNet._weight_f16(obj, "conv3.weight", f)
+    w1 = ZeroSDXLUNet._weight_f16(obj, "conv1.weight", f)
+    lin = ZeroSDXLUNet._weight_f16(obj, "lin.weight", f)
+    np.testing.assert_array_equal(w3, f.get_tensor("conv3.weight").numpy().transpose(0, 1, 3, 2))
+    np.testing.assert_array_equal(w1, f.get_tensor("conv1.weight").numpy())
+    np.testing.assert_array_equal(lin, f.get_tensor("lin.weight").numpy())
+
+
+def test_geglu_eps_constants_match_comfyui_sdxl():
+    from npux.diffusion.zero_sdxl_unet import EPS_GN_RES, EPS_GN_TF, EPS_LN
+    assert EPS_GN_RES == 1e-5   # ResBlock / out: nn.GroupNorm 默认
+    assert EPS_GN_TF == 1e-6    # SpatialTransformer.norm 显式
+    assert EPS_LN == 1e-5
+
+
+def test_f32_build_fallback_accepts_f16_numpy_weights():
+    import torch
+    from types import SimpleNamespace
+
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj.weight_mode = "f32"
+    obj._weights_f32 = {}
+    src = np.arange(6, dtype=np.float16).reshape(2, 3)
+    obj._weight_f16 = lambda _rel, _f: src
+
+    spec = SimpleNamespace(local_names=("w",), pairs=(("w", "w"),))
+    out = ZeroSDXLUNet._local_weights_for_build(obj, spec, f=object())
+    assert "w" in out and torch.is_tensor(out["w"])
+    assert out["w"].dtype == torch.float32
+    np.testing.assert_array_equal(out["w"].numpy(), src.astype(np.float32))
+
+
+def test_z7_f16_prefetch_serial_and_parallel_produce_same_result_and_clear_each_step():
+    from types import SimpleNamespace
+
+    class FakeGraph:
+        def __init__(self, key):
+            self.weights = {key: np.zeros(0, np.float32)}
+
+    class FakeCG:
+        def __init__(self, key):
+            self.inputs = ("x",)
+            self.graph = FakeGraph(key)
+
+        def run(self, feeds):
+            return {"y": feeds["x"] + float(self.graph.weights[next(iter(self.graph.weights))].sum())}
+
+    class FakeZR:
+        def __init__(self):
+            self.cleared = 0
+
+        def clear_weight_cache(self):
+            self.cleared += 1
+
+    def run_with(prefetch):
+        obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+        obj.weight_mode = "f16"
+        obj.prefetch = prefetch
+        obj._weights_f16 = {
+            "r0": np.array([1.0, 2.0], dtype=np.float16),
+            "r1": np.array([3.0], dtype=np.float16),
+        }
+        obj._f16_view_meta = {}
+        obj._placeholder = np.zeros(0, np.float32)
+        obj._zr = FakeZR()
+        obj._stats = {}
+        steps = []
+        for i in range(2):
+            step = _PlanStep(
+                chunk=SimpleNamespace(name=f"c{i}", local_names=("w",)),
+                cg=FakeCG(f"e{i}"), cg_inputs=("x",), source_names=("x",),
+                out_slot="x", save_residual=False, push_skip=False,
+                exported_to_local=((f"e{i}", "w"),),
+                local_to_rel=(("w", f"r{i}"),),
+                out_name="y", input_shapes=[[1, 1]], output_shape=[1, 1],
+                export_s=0.0, bind_s=0.0, prewarm=None,
+            )
+            steps.append(step)
+        plan = _ShapePlan(key=(16, 16, 77), steps=steps, build_s=0.0,
+                          export_s=0.0, bind_s=0.0, built_at=0.0)
+        xp = np.zeros((1, 4, 16, 16), np.float32)
+        out = ZeroSDXLUNet._exec_plan(
+            obj, plan, xp, np.zeros((1, 1280), np.float32),
+            np.zeros((1, 77, 2048), np.float32), zero=True)
+        # 权重只有 2 维形状 (2,) 等，其 sum 与位置无关；仅验证流程与清理
+        assert obj._zr.cleared == 2
+        assert all(step.cg.graph.weights[f"e{i}"] is obj._placeholder
+                   for i, step in enumerate(steps))
+        return float(np.asarray(out).reshape(-1)[0])
+
+    assert run_with(True) == run_with(False)
 
 
 def _load_plugin_runtime():

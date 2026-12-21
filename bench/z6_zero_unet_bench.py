@@ -25,6 +25,9 @@ from npux.diffusion.zero_sdxl_unet import ZeroSDXLUNet, _cos, _pad8  # noqa: E40
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=("f16", "f32"), default="f16")
+    ap.add_argument("--no-prefetch", action="store_true",
+                    help="Z7：f16 流式模式关闭下一块权重转换预取（A/B 基准用）")
+    ap.add_argument("--stage", default="Z7-2")
     ap.add_argument("--spatial", type=int, default=16)
     ap.add_argument("--height", type=int, default=None, help="标准 latent H（默认=spatial）")
     ap.add_argument("--width", type=int, default=None, help="标准 latent W（默认=spatial）")
@@ -60,11 +63,13 @@ def main():
 
     t_all = time.perf_counter()
     log(f"构建 ZeroSDXLUNet mode={args.mode} latent={(h,w)} padded={(w, h)}")
-    u = ZeroSDXLUNet(args.ckpt, weight_mode=args.mode, log=log)
+    u = ZeroSDXLUNet(args.ckpt, weight_mode=args.mode,
+                     prefetch=not args.no_prefetch, log=log)
     log(f"构造完成 init={time.perf_counter() - t_all:.2f}s rss={rss_mb():.0f}MB")
     st0 = u.stats(include_runtime=False)
 
     times = []
+    run_rss_mb = []
     outs = []
     try:
         for i in range(max(1, int(args.runs))):
@@ -72,6 +77,7 @@ def main():
             y = u.forward(x, temb, ctx)
             dt = time.perf_counter() - t0
             times.append(round(dt, 4))
+            run_rss_mb.append(round(rss_mb(), 1))
             outs.append(y.copy())
             st = u.stats(include_runtime=True)
             zr = st.get("zero_runtime") or {}
@@ -79,7 +85,9 @@ def main():
                 f"run {i + 1}/{args.runs}: {dt:.3f}s out={tuple(y.shape)} "
                 f"finite={bool(np.isfinite(y).all())} "
                 f"rss={rss_mb():.0f}MB kernel_calls={zr.get('kernel_calls')} "
-                f"plans={st['plans_built']} hits={st['plan_cache_hits']}"
+                f"plans={st['plans_built']} hits={st['plan_cache_hits']} "
+                f"prelayout={st.get('prelayout_linear')}/{st.get('prelayout_conv')} "
+                f"prefetch={not args.no_prefetch}"
             )
         y0 = outs[0]
         repeat_maxabs = (
@@ -103,17 +111,19 @@ def main():
         peak_wset_mb = round(getattr(mi, "peak_wset", mi.rss) / (1024 * 1024), 1)
         peak_private_mb = round(getattr(mi, "private", 0) / (1024 * 1024), 1)
         result = {
-            "stage": "Z6-2",
-            "title": "ZeroSDXLUNet 重复前向（计划缓存 + 权重流式）基准",
+            "stage": args.stage,
+            "title": "ZeroSDXLUNet 重复前向（计划缓存 + 权重流式/预排版）基准",
             "model": "SDXL UNet (80 zero-compiled chunks)",
             "checkpoint": u.ckpt_path,
             "weight_mode": args.mode,
+            "prefetch": not args.no_prefetch,
             "latent_shape": [1, 4, h, w],
             "internal_padded_shape": [1, 4, _pad8(w), _pad8(h)],
             "temb_shape": [1, 1280],
             "context_shape": [1, 77, 2048],
             "runs": len(times),
             "run_times_s": times,
+            "run_rss_mb": run_rss_mb,
             "first_run_s": times[0],
             "steady_run_s": times[-1],
             "repeat_maxabs": repeat_maxabs,
@@ -128,6 +138,12 @@ def main():
             "total_build_s": round(st_end["total_build_s"], 3),
             "stored_weight_tensors": st_end["stored_weight_tensors"],
             "stored_weight_bytes": st_end["stored_weight_bytes"],
+            "prelayout_linear": st_end.get("prelayout_linear", 0),
+            "prelayout_conv": st_end.get("prelayout_conv", 0),
+            "prelayout_bytes": st_end.get("prelayout_bytes", 0),
+            "prelayout_s": st_end.get("prelayout_s", 0.0),
+            "prelayout_conflicts": st_end.get("prelayout_conflicts", []),
+            "f16_layouts_count": len(st_end.get("f16_layouts") or {}),
             "compile_calls": 0,
             "vcl_loaded": bool(st_end["vcl_loaded"]),
             "compiler_backend_loaded": bool(st_end["compiler_backend_loaded"]),

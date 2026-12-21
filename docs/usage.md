@@ -164,10 +164,13 @@ SDXL checkpoint/LoRA 生成 `artifacts/blobs/136x240_dyn/index.json`（及 `pack
 3. 重启 ComfyUI（prestartup 会在 torch.xpu 初始化前建好共享池并走 `SDXLThinRuntime` 薄适配层）。
 4. 工作流：`NPUX SDXL 共享池加载器` → CLIP 文本编码×2 → 空 Latent (1080×1920) →
    `NPUX KSampler`（或 `NPUX 推理模式切换` + 标准 `KSampler`）→ VAE 解码 → 保存图像。
-5. 可选 opt-in 零编译 UNet（Z6）：在 `npux_config.json` 加
+5. 可选 opt-in 零编译 UNet（Z6/Z7）：在 `npux_config.json` 加
    `"npu_unet_backend": "zero"`、`"zero_unet_weight_mode": "f16"`（默认内存优先；充足内存可设
-   `"f32"` 换取稳态速度）。zero 模式下 NPU 分支走 `ZeroSDXLUNet` 80 分块懒建图（首次采样约 90 s），
-   接受任意 latent 尺寸、自动关闭 `hybrid_positive`；GPU 负向/纯 GPU/热切换仍走 legacy 共享池。
+   `"f32"` 换取稳态速度）。zero 模式下 NPU 分支走 `ZeroSDXLUNet` 80 分块懒建图（首次采样含
+   建图/预排版约 3–6 分钟，之后每步复用图与计划缓存；16×16 f16 裸 bench 稳态约 11.3 s/步，
+   真实 256×256 ComfyUI 8 步稳态约 13.5–16.1 s/步），接受任意 latent 尺寸、自动关闭
+   `hybrid_positive`；GPU 负向/纯 GPU/热切换仍走 legacy 共享池。1080×1920 大 latent 尚未实测
+   （attention 二次项预计显著慢，见 `docs/z7_plugin_unet_perf_plan.md` 边界评估）。
 
 插件节点、配置项与 8/10 步实测见 `comfy_plugin/ComfyUI-NPUX/README.md`：
 1080×1920 8 步 NPU+GPU 并行 API wall 134.95s（纯 GPU 基线 159.44s），采样 97.35s；
@@ -248,7 +251,9 @@ Softmax/LogSoftmax、任意轴归约、Shape/Index/Cast/TopK/ArgMax/ScatterND �
 
 > **2026-12-22 Z5 更新**：`ZeroCompiledGraph` 绑定期自动执行 `prewarm_graph`——一次性把图常量权重转 f32、把 Gemm/MatMul 的 `transB` 有效视图权重提前转 C 连续、把未命中桶/折叠/tiled 原生路径的 4D Conv 权重重排为 OHWI（统计见 `cg.prewarm`）；`execute()` 的 12 元组静态窥孔融合计划缓存到图对象（`runtime/ops 表/weights 身份 + 标量值签名`），换任意权重仍自动失效重建且零编译。真实 CLIP-L bind 0.1658 s（linear_c=72）、三跑 0.3683/0.2595/0.2525 s，bind+首跑 0.534 s（基线 0.659 s，−19%）；VAE latent16 首跑 1.4054 s、bind+首跑 1.411 s（−6.4%）（`bench/z5_bind_prewarm_bench.py` → `docs/z5_bind_prewarm_bench.json`）。新增 `bench/z2_unet_whole_bench.py` 全 SDXL UNet 80 分块懒加载验收：10.24 GB 权重逐块读入释放，全部块 `compile_calls=0`、`vcl_loaded=false`、`degraded=false`，`final_cos=0.9999978821`、`final_maxabs=0.007448`、6795 kernel_calls/run、总墙钟 209.53 s、OS 峰值工作集 1176 MB（`docs/z2_unet_whole_bench.json`）。主内核库仍为 **478 内核**；`tests/test_zero_runtime.py` **44 passed**，详见 `docs/z5_universal_zero_plan.md`。
 
-> **2026-12-22 Z6 更新**：新增 `npux.diffusion.zero_sdxl_unet.ZeroSDXLUnet` 通用 SDXL 零编译 UNet 运行时——80 分块按形状懒建 `ZeroCompiledGraph` 并 LRU 缓存，`forward(x,temb,context)` 接受任意 latent `(1,4,H,W)`（内部转置+右下 pad8 后裁回），不加载 `npux.vcl`/`npux.backends.npu`、`compile_calls=0`；权重模式 `f16`（默认，5.12 GB 常驻流式转 f32）或 `f32`（10.24 GB 常驻、重排缓存跨步保持）。真实 checkpoint 16×16 `f16` 建图 91.03 s、稳态 21.21 s、cos 0.999998115、峰值 6012 MB；15×21 非方图 `f16` cos 0.999999358、稳态 21.61 s；16×16 `f32` 稳态 **8.30 s**、峰值 11740 MB（`docs/z6_zero_unet_bench*.json`）。ComfyUI 插件新增 opt-in `npu_unet_backend="zero"` 与 `zero_unet_weight_mode`（默认 `legacy`/`f16`，见 §4.1），zero 分支按每步实际 latent 执行并自动关闭 `hybrid_positive`，热切 checkpoint 时重建 zero 实例；`tests/test_z6_zero_unet.py` 11 项，与 `test_zero_runtime.py` 合计 **55 passed**；全量 `pytest tests` **959 passed / 1 skipped / exit 0**。边界：完整 ComfyUI zero 采样与 1080×1920 大 latent 性能待 Z7 验收。
+> **2026-12-22 Z6 更新**：新增 `npux.diffusion.zero_sdxl_unet.ZeroSDXLUnet` 通用 SDXL 零编译 UNet 运行时——80 分块按形状懒建 `ZeroCompiledGraph` 并 LRU 缓存，`forward(x,temb,context)` 接受任意 latent `(1,4,H,W)`（内部转置+右下 pad8 后裁回），不加载 `npux.vcl`/`npux.backends.npu`、`compile_calls=0`；权重模式 `f16`（默认，5.12 GB 常驻流式转 f32）或 `f32`（10.24 GB 常驻、重排缓存跨步保持）。ComfyUI 插件新增 opt-in `npu_unet_backend="zero"` 与 `zero_unet_weight_mode`（默认 `legacy`/`f16`，见 §4.1），zero 分支按每步实际 latent 执行并自动关闭 `hybrid_positive`，热切 checkpoint 时重建 zero 实例。（注：Z6 原基准 21.21 s / 8.30 s 等基于修复前错误内核口径，最终口径见下方 Z7 更新。）
+
+> **2026-12-22 Z7 更新**：`ZeroSDXLUNet` 对 790 个 f16 权重（linear_f=739 / conv_ohwi=51，5117.2 MB）做一次性布局预排版（linear F 连续、conv OHWI backing + `as_strided` 逻辑视图，直接替换不保双份），`_f16_weight_f32` 单次连续转换重建 strides 视图，默认单线程 `prefetch` 下一块 f32 权重；修复 Z7-3 真实 ComfyUI 冒烟暴露的 Z6 三处正确性 bug（3×3 卷积核随内部 H/W 转置空间 `permute(0,1,3,2)`、ResBlock eps=1e-5 / SpatialTransformer eps=1e-6、GEGLU 改精确 `F.gelu`）。修复后裸 bench（全部 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`）：16×16 f16 建图 311.19 s + 预排版 9.41 s、三跑 387.03/10.954/**11.2615 s**（较 Z6 21.21 s 约 1.9×）、cos 0.9999991215 / maxabs 0.0061207、7590 calls/run、graphs 31、RSS 5343.8–5345.9 MB；24×24 f16 稳态 **12.5462 s**（cos 0.9999997859，8169 calls/run、graphs 36）；32×32 f16 稳态 **13.8186 s**（cos 0.9999997806，9507 calls/run、graphs 38）；16×16 f32 稳态 **8.3069 s**（cos 0.9999991214，RSS 10294.2 MB），f16/f32 数值一致到 1e-9、稳态差 2.95 s/步。真实 ComfyUI 0.19.3 便携版 zero/f16 256×256 8 步 NPU+GPU `status=success`：懒建图 32×32（f16 载入 44.43 s + 80 块建图 190.2 s + 预排版 13.47 s），step1 wall 266.92 s，step2–8 稳态 13.49–16.11 s，API wall 449.31 s，输出 coherent 屋顶人物场景（`artifacts/z7_comfy_zero_256_8step_fixed.png` 93608 B，与 GPU-only 对照 spatial_cos 0.8583）；VAE NPU 零编译绑定后因 32 GB 内存压力 `zeGraphInitialize 0x70000002` 回退 GPU 完成出图（非 zero UNet 错误）。1080×1920（latent 135×240 → 内部 padded 240×136，attention 8160 tokens）列为未实测边界，后续需通用空间/attention 分块。`tests/test_z6_zero_unet.py` 17 项 + `test_zero_runtime.py` 合计 **61 passed / 22.95 s**；全量 `pytest tests`：**965 passed / 1 skipped / 0 failed / 806.09 s**（exit 0），详见 `docs/z7_plugin_unet_perf_plan.md` 与 `docs/z7_zero_unet_*.json`。
 
 项目入口已接入零编译执行器（Z2-3）：
 

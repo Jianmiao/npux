@@ -1700,7 +1700,9 @@ class ZeroCompileRuntime:
         if len(args) < 2:
             raise UnsupportedOpError("Conv 需要 x/weight 两个输入")
         x = _f32(args[0])
-        w = _f32(args[1])
+        # 权重保留原布局：预排版视图在 _conv_weight_ohwi 转置后直接成为
+        # C 连续 (K,O)，避免先强制 ascontiguousarray 再重排的双重拷贝。
+        w = np.asarray(args[1], dtype=np.float32)
         bias = _f32(args[2]) if len(args) >= 3 and args[2] is not None else None
         if x.ndim != 4 or w.ndim != 4:
             raise UnsupportedOpError(f"Conv 当前只支持 4D NCHW/OIHW：x={x.shape}, w={w.shape}")
@@ -2988,7 +2990,9 @@ class ZeroCompileRuntime:
         if not isinstance(w, np.ndarray):
             return _f32(w)
         if w.dtype == np.float32:
-            return _f32(w)
+            # 已是 f32 时保留原布局/转置视图：流式预排版权重依赖非 C 视图
+            # 在 Gemm transB 或 Conv 重排后零拷贝得到 C 连续布局。
+            return w
         try:
             ptr = int(w.ctypes.data)
         except Exception:
@@ -3022,6 +3026,7 @@ class ZeroCompileRuntime:
         """
         t0 = time.perf_counter()
         stats = {"weight_f32": 0, "linear_c": 0, "conv_reorder": 0,
+                 "linear_names": [], "conv_names": [],
                  "seconds": 0.0, "error": ""}
         weights = getattr(graph, "weights", None) or {}
         if not isinstance(weights, dict) or not weights:
@@ -3057,6 +3062,8 @@ class ZeroCompileRuntime:
                         if not arr.flags["C_CONTIGUOUS"]:
                             self._linear_weight_c(arr)
                             stats["linear_c"] += 1
+                            if isinstance(ins[1], str) and ins[1] not in stats["linear_names"]:
+                                stats["linear_names"].append(ins[1])
                     continue
                 if t != "Conv" or len(ins) < 2:
                     continue
@@ -3128,6 +3135,9 @@ class ZeroCompileRuntime:
                         continue
                 self._conv_weight_ohwi(w, nhwc=nhwc)
                 stats["conv_reorder"] += 1
+                if isinstance(ins[1], str):
+                    stats["conv_names"].append(
+                        [ins[1], "nhwc" if nhwc else "nchw"])
         except Exception as exc:
             stats["error"] = f"{type(exc).__name__}: {exc}"
         stats["seconds"] = round(time.perf_counter() - t0, 4)
