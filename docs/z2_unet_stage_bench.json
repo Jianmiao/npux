@@ -1,0 +1,224 @@
+{
+  "stage": "Z4-9",
+  "title": "真实 SDXL UNet Down/Up stage 分块懒加载首次零编译实机验收",
+  "model": "SDXL UNet down stage input_blocks.0-3 + up stage output_blocks.6-8 (S=16, 真实权重, 每 stage 独立懒加载并释放)",
+  "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
+  "spatial": 16,
+  "input_seed": 20261224,
+  "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+  "time": "2026-12-21 08:32:20",
+  "vcl_loaded": false,
+  "compiler_backend_loaded": false,
+  "compile_calls": 0,
+  "stages_sequential": true,
+  "stage_weight_tensors_total": 60,
+  "max_stage_weight_bytes": 44687360,
+  "peak_stage_weights_mb": 42.62,
+  "rss_mb_start": 530.9,
+  "stages": {
+    "down_stage_input_blocks_0_3": {
+      "stage_name": "down_stage_input_blocks_0_3",
+      "input_names": [
+        "x",
+        "temb"
+      ],
+      "input_shapes": [
+        [
+          1,
+          4,
+          16,
+          16
+        ],
+        [
+          1,
+          1280
+        ]
+      ],
+      "output_shape": [
+        1,
+        320,
+        8,
+        8
+      ],
+      "weight_tensors": 24,
+      "weight_bytes": 21775360,
+      "rss_mb_before": 31.9,
+      "torch_cpu_ms": 13.444,
+      "export_build_s": 3.311,
+      "first_run_s": 0.2423,
+      "second_run_s": 0.1113,
+      "third_run_s": 0.1045,
+      "repeat_maxabs": 0.0,
+      "repeat3_maxabs": 0.0,
+      "cos": 0.9999994703739413,
+      "maxabs": 0.005708277225494385,
+      "coverage_ops": 0,
+      "zero_runtime": {
+        "zero_compile": true,
+        "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+        "compile_calls": 0,
+        "graphs_loaded": 12,
+        "kernel_calls": 387,
+        "per_kind": {
+          "linear_mtile_m256_k256_n256": 6,
+          "mul": 72,
+          "reduce_sum_mrow_m4096": 24,
+          "reduce_sum_mrow": 24,
+          "div": 48,
+          "sub": 24,
+          "add": 60,
+          "sqrt": 12,
+          "silu": 30,
+          "linear_mtile_m256_k1024_n256": 72,
+          "linear_mtile_m64_k1280_n512": 6,
+          "linear_mtile_m64_k1024_n512": 9
+        },
+        "load_seconds": 0.11158030001388397,
+        "covered_segments": 1,
+        "zero_segments": 1,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "total_ops": 32,
+        "supported_count": 32,
+        "coverage": 1.0,
+        "segments": {
+          "0": {
+            "total_ops": 32,
+            "supported_count": 32,
+            "unsupported_count": 0,
+            "coverage": 1.0,
+            "all_supported": true,
+            "supported_ops": [
+              "Add",
+              "Conv",
+              "Gemm",
+              "GroupNormalization",
+              "Mul",
+              "Sigmoid",
+              "Unsqueeze"
+            ],
+            "unsupported_ops": [],
+            "unsupported_op_counts": {}
+          }
+        },
+        "vcl_loaded": false
+      },
+      "trace": null,
+      "degraded": false,
+      "strict": false,
+      "rss_mb_after": 435.8
+    },
+    "up_stage_output_blocks_6_8": {
+      "stage_name": "up_stage_output_blocks_6_8",
+      "input_names": [
+        "h",
+        "temb",
+        "skip6",
+        "skip7",
+        "skip8"
+      ],
+      "input_shapes": [
+        [
+          1,
+          640,
+          16,
+          16
+        ],
+        [
+          1,
+          1280
+        ],
+        [
+          1,
+          320,
+          16,
+          16
+        ],
+        [
+          1,
+          320,
+          16,
+          16
+        ],
+        [
+          1,
+          320,
+          16,
+          16
+        ]
+      ],
+      "output_shape": [
+        1,
+        320,
+        16,
+        16
+      ],
+      "weight_tensors": 36,
+      "weight_bytes": 44687360,
+      "rss_mb_before": 435.8,
+      "torch_cpu_ms": 27.055,
+      "export_build_s": 0.4025,
+      "first_run_s": 0.3019,
+      "second_run_s": 0.2062,
+      "third_run_s": 0.207,
+      "repeat_maxabs": 0.0,
+      "repeat3_maxabs": 0.0,
+      "cos": 0.9999991711899763,
+      "maxabs": 0.012581586837768555,
+      "coverage_ops": 0,
+      "zero_runtime": {
+        "zero_compile": true,
+        "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
+        "compile_calls": 0,
+        "graphs_loaded": 10,
+        "kernel_calls": 750,
+        "per_kind": {
+          "mul": 144,
+          "reduce_sum_mrow_m4096": 36,
+          "reduce_sum_mrow": 54,
+          "div": 84,
+          "sub": 48,
+          "add": 102,
+          "sqrt": 18,
+          "silu": 57,
+          "linear_mtile_m256_k1024_n256": 198,
+          "linear_mtile_m64_k1280_n512": 9
+        },
+        "load_seconds": 0.015231900004437193,
+        "covered_segments": 1,
+        "zero_segments": 1,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "total_ops": 51,
+        "supported_count": 51,
+        "coverage": 1.0,
+        "segments": {
+          "0": {
+            "total_ops": 51,
+            "supported_count": 51,
+            "unsupported_count": 0,
+            "coverage": 1.0,
+            "all_supported": true,
+            "supported_ops": [
+              "Add",
+              "Concat",
+              "Conv",
+              "Gemm",
+              "GroupNormalization",
+              "Mul",
+              "Sigmoid",
+              "Unsqueeze"
+            ],
+            "unsupported_ops": [],
+            "unsupported_op_counts": {}
+          }
+        },
+        "vcl_loaded": false
+      },
+      "trace": null,
+      "degraded": false,
+      "strict": false,
+      "rss_mb_after": 530.9
+    }
+  }
+}

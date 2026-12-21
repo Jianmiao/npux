@@ -1634,7 +1634,8 @@ class ZeroCompileRuntime:
         y = self._binary("add", y, bias)
         return self._unary("relu", y) if relu else y
 
-    def _group_norm(self, args: list, attrs: dict, instance: bool = False) -> np.ndarray:
+    def _group_norm(self, args: list, attrs: dict, instance: bool = False,
+                    activate_silu: bool = False) -> np.ndarray:
         if not args:
             raise UnsupportedOpError("GroupNormalization 缺少输入")
         x = _f32(args[0])
@@ -1671,8 +1672,19 @@ class ZeroCompileRuntime:
                 else:
                     b = None
                 if s is not None and b is not None:
-                    y = self._call(gn_kind, x=np.ascontiguousarray(x), scale=s, bias=b)
-                    return np.asarray(y, np.float32).reshape(x.shape)
+                    use_kind = gn_kind
+                    need_silu = False
+                    if activate_silu:
+                        silu_kind = gn_kind.replace("groupnorm_", "groupnorm_silu_", 1)
+                        if silu_kind in self._by_kind:
+                            use_kind = silu_kind
+                        else:
+                            need_silu = True
+                    y = np.asarray(self._call(use_kind, x=np.ascontiguousarray(x),
+                                              scale=s, bias=b), np.float32)
+                    if need_silu:
+                        y = self._unary("silu", y)
+                    return y.reshape(x.shape)
         work = x.reshape(n, groups, inner)
         # NPU 内核按近似 f16 执行：不同 group 的动态范围可能相差几个数量级
         # （SDXL VAE 同一层里既有 max≈700 的 group，也有 std≈0.24 的 group）。
@@ -1701,6 +1713,8 @@ class ZeroCompileRuntime:
             bias = _channel_param(args[2], c, x.ndim)
             y = self._binary("mul", y, scale)
             y = self._binary("add", y, bias)
+        if activate_silu:
+            y = self._unary("silu", y)
         return y
 
     def _conv_transpose2d(self, args: list, attrs: dict) -> np.ndarray:
@@ -2036,6 +2050,7 @@ class ZeroCompileRuntime:
         fuse_plan = {}
         conv_fold_plan = {}
         add_relu_plan = {}
+        gn_silu_plan = {}
         act_plan = {}
         skip_idx = set()
         if len(ops) >= 2:
@@ -2103,6 +2118,27 @@ class ZeroCompileRuntime:
                             and list(nxt.inputs) == [add.outputs[0]]):
                         add_relu_plan[i] = nxt.outputs[0]
                         skip_idx.add(i + 1)
+            # 3b) Z4-9 GroupNorm -> SiLU：命中常见形状桶时走单内核
+            #     groupnorm_silu_*；未命中桶仍按 GN 分解 + silu 组合执行。
+            for i in range(len(ops) - 2):
+                if i in skip_idx or (i + 1) in skip_idx or (i + 2) in skip_idx:
+                    continue
+                gn, sig_op, mul_op = ops[i], ops[i + 1], ops[i + 2]
+                if (getattr(gn, "type", None) == "GroupNormalization"
+                        and len(gn.outputs) == 1 and len(mul_op.outputs) == 1):
+                    g = gn.outputs[0]
+                    sig = sig_op.outputs[0] if len(sig_op.outputs) == 1 else None
+                    if (g not in out_names
+                            and getattr(sig_op, "type", None) == "Sigmoid"
+                            and list(sig_op.inputs) == [g]
+                            and sig is not None and sig not in out_names
+                            and consumers_ops.get(sig) == [i + 2]
+                            and getattr(mul_op, "type", None) == "Mul"
+                            and len(mul_op.inputs) == 2
+                            and set(mul_op.inputs) == {g, sig} and g != sig):
+                        gn_silu_plan[i] = (mul_op, mul_op.outputs[0])
+                        skip_idx.add(i + 1)
+                        skip_idx.add(i + 2)
             # 4) 激活融合：SiLU(Sigmoid+Mul)、GELU tanh 8 算子链 -> gelu_tanh、
             #    GELU 输出再接 Mul -> geglu_tanh（均为单消费者静态窥孔，未命中则原样执行）。
             def _scalar_eq(name, target, tol=1e-4):
@@ -2221,6 +2257,18 @@ class ZeroCompileRuntime:
                 else:
                     res = self._unary(kind, vals[a_name])
                 vals[out_name] = res
+                continue
+            if idx in gn_silu_plan:
+                _silu_op, silu_out = gn_silu_plan[idx]
+                gn_args = []
+                for name in op.inputs:
+                    if name not in vals:
+                        raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {name}")
+                    gn_args.append(vals[name])
+                res = self._group_norm(gn_args, getattr(op, "attrs", None) or {},
+                                       activate_silu=True)
+                vals[op.outputs[0]] = res
+                vals[silu_out] = res
                 continue
             if idx in conv_fold_plan:
                 bn_op, relu_op = conv_fold_plan[idx]

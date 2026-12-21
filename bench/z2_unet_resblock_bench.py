@@ -156,7 +156,7 @@ def main():
     b2 = out2.detach().cpu().numpy()
     b3 = out3.detach().cpu().numpy()
     result = {
-        "stage": "Z4-8",
+        "stage": "Z4-9",
         "title": "真实 SDXL UNet ResNetBlock 子图首次零编译实机验收",
         "model": "SDXL middle_block.0 ResnetBlock2D (1280ch, latent8, 真实权重)",
         "checkpoint": ckpt,

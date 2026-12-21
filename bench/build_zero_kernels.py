@@ -223,14 +223,21 @@ def _groupnorm_kind(n, c, h, w, groups, eps):
     return f"groupnorm_n{n}_c{c}_h{h}_w{w}_g{groups}_e{_gn_eps_tag(eps)}"
 
 
-def _groupnorm_kernel(n, c, h, w, groups, eps):
+def _groupnorm_kernel(n, c, h, w, groups, eps, silu=False):
     def build(gb):
         gb.add_input("x", (n, c, h, w), "float32")
         gb.add_input("scale", (c,), "float32")
         gb.add_input("bias", (c,), "float32")
-        gb.set_shape("y", (n, c, h, w), "float32")
-        gb.add_op("GroupNormalization", ["x", "scale", "bias"], ["y"],
-                  num_groups=groups, epsilon=eps)
+        if silu:
+            gb.set_shape("g", (n, c, h, w), "float32")
+            gb.add_op("GroupNormalization", ["x", "scale", "bias"], ["g"],
+                      num_groups=groups, epsilon=eps)
+            gb.set_shape("y", (n, c, h, w), "float32")
+            gb.add_op("Silu", ["g"], ["y"])
+        else:
+            gb.set_shape("y", (n, c, h, w), "float32")
+            gb.add_op("GroupNormalization", ["x", "scale", "bias"], ["y"],
+                      num_groups=groups, epsilon=eps)
         gb.add_output("y", (n, c, h, w), "float32")
     return build
 
@@ -416,11 +423,14 @@ for _lw in LAYERNORM_WIDTHS:
 
 for _gn in GROUPNORM_SHAPES:
     _n, _c, _h, _w, _g, _e = _gn
-    KERNELS[f"{_groupnorm_kind(*_gn)}_f32"] = (
-        _groupnorm_kind(*_gn), _groupnorm_kernel(*_gn),
-        {"x": [_n, _c, _h, _w], "scale": [_c], "bias": [_c]},
-        {"y": [_n, _c, _h, _w]},
-    )
+    _gk = _groupnorm_kind(*_gn)
+    _gshapes = ({"x": [_n, _c, _h, _w], "scale": [_c], "bias": [_c]},
+                {"y": [_n, _c, _h, _w]})
+    KERNELS[f"{_gk}_f32"] = (_gk, _groupnorm_kernel(*_gn), *_gshapes)
+    # Z4-9：GN 紧接 SiLU 的单内核融合（GroupNormalization -> Silu）
+    _gsk = _gk.replace("groupnorm_", "groupnorm_silu_", 1)
+    KERNELS[f"{_gsk}_f32"] = (
+        _gsk, _groupnorm_kernel(*_gn, silu=True), *_gshapes)
 
 
 # Z3-3：多 M/K/N tile 档位（小空间尺寸用小 M 内核、大矩阵用大 K/N 内核）。
