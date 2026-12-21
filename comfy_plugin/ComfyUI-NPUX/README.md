@@ -21,7 +21,13 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
 - `index`：`artifacts/blobs/136x240_dyn/index.json`
 - `loras`：`[[lora_path, scale], ...]`，必须与生成池时一致
 - `transpose`：true（池内 3x3 卷积核已空间转置，GPU 分支自动转置/裁剪）
-- `latent_height` / `latent_width`：240 / 135（对应 1920×1080；其他尺寸回退 GPU 分支）
+- `latent_height` / `latent_width`：240 / 135（对应 1920×1080；legacy 后端下其他尺寸回退 GPU 分支）
+- `npu_unet_backend`：`legacy`（默认，共享池 + VCL 预编译图）/ `zero`（Z6 opt-in：UNet NPU 分支走
+  `ZeroSDXLUNet` 零编译 80 分块，任意 latent 尺寸/context 长度，不加载 VCL；首次采样约 90s 建图，
+  之后每步复用图与计划缓存。zero 模式下自动关闭 `hybrid_positive`，GPU 负向分支仍走共享池）
+- `zero_unet_weight_mode`：`f16`（默认，常驻约 5.1GB f16 权重、逐块转 f32 流式执行，内存优先；
+  16×16 实测稳态 21.2s/步）/ `f32`（常驻约 10.2GB f32，重排缓存跨步保持，吞吐优先；16×16
+  稳态 8.3s/步，但建图在 31.5GB 内存机约 196s；与 legacy 共享池同开时需充足内存）
 - `keep_heavy`：true（4 个重段/共享拓扑图常驻 NPU，稳态省约 1.9s/步，代价是多占约 5GB NPU 驱动 workspace）
 - `hybrid_positive`：true（并行模式下正向分支改为 NPU 跑 prefix + GPU 接续剩余 output_blocks 的混合流水）
 - `hybrid_stop_after`：`out1`（稳态时 NPU 跑到 output_blocks.1，GPU 跑 out2→out8 与 out；当前最优切分）
@@ -149,3 +155,7 @@ register_torch_submodule("my_filter", MyImageFilter().eval(),
 - NPU CLIP 只接受 batch=1、单条、seq=77 的 SDXL 文本条件（CLIPTextEncode 的常规路径）；
   其他形状回退原 transformer（`NPU only` 下回退会先抛错）。
 - `NPU+GPU` 为保持三档一致，CLIP/VAE 走 NPU（不走 GPU 并行）；只有 UNet 采样做 NPU+GPU 并行。
+- Z6 `npu_unet_backend=zero` 是 opt-in 实验路径：legacy 共享池仍会初始化以支持 GPU 负向/纯 GPU
+  与热切换，因此同进程内存 = 共享池约 5.1GB + ZeroSDXLUNet（f16 模式约 5.1GB，f32 模式约 10.2GB+）。
+  zero 后端暂不支持 hybrid prefix（`run_prefix`）与 1080×1920 性能验收，大 latent 下预计显著慢于
+  legacy NPU prefix；当前适合验证任意尺寸、重复前向零编译与内存/正确性。

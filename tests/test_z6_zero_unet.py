@@ -1,0 +1,298 @@
+"""Z6：ZeroSDXLUNet 拓扑/任意形状/pad 切回与插件 opt-in 配置测试。
+
+真实 checkpoint 的 80 块建图与数值对拍由 bench/z6_zero_unet_bench.py 覆盖；
+这里保持纯 CPU/无大权重依赖，跑得快。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+
+import numpy as np
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from npux.diffusion.zero_sdxl_unet import (  # noqa: E402
+    ZeroSDXLUNet,
+    _pad8,
+    build_sdxl_topology,
+)
+
+
+def test_topology_has_80_unique_chunks_and_balanced_skips():
+    topo = build_sdxl_topology()
+    assert len(topo) == 80
+    names = [t.spec.name for t in topo]
+    assert len(set(names)) == 80
+    # 9 个 input skip push，9 个 output ResBlockCat 各 pop 一个 skip
+    assert sum(1 for t in topo if t.push_skip) == 9
+    assert sum(1 for t in topo if t.spec.kind == "rescat") == 9
+    # 所有分块权重对都有非空且不重复的本地名 / checkpoint 键
+    for t in topo:
+        assert t.spec.pairs
+        assert len({local for local, _rel in t.spec.pairs}) == len(t.spec.pairs)
+        assert len({rel for _local, rel in t.spec.pairs}) == len(t.spec.pairs)
+
+
+def _simulate(hp, wp, ctx_len=77):
+    class Dummy:
+        _ctx_shape = (1, ctx_len, 2048)
+    d = Dummy()
+    cur = (1, 4, hp, wp)
+    skips = []
+    residual = None
+    for item in build_sdxl_topology():
+        _args, out, residual = ZeroSDXLUNet._simulate_shape(
+            d, item, cur, skips, residual)
+        cur = out
+        if item.push_skip:
+            skips.append(out)
+    return cur, len(skips)
+
+
+@pytest.mark.parametrize("hp,wp", [(16, 16), (24, 16), (8, 32), (240, 136)])
+def test_shape_simulation_arbitrary_multiples_of_8(hp, wp):
+    out, left = _simulate(hp, wp)
+    assert out == (1, 4, hp, wp)
+    assert left == 0
+
+
+def test_forward_pads_arbitrary_latent_transposes_and_crops():
+    h, w = 15, 21
+    hp, wp = _pad8(w), _pad8(h)  # internal = (W, H)，与 legacy 转置空间一致
+    assert (hp, wp) == (24, 16)
+    seen = {}
+
+    def fake_padded(self, xp, temb, context):
+        seen["xp"] = xp.copy()
+        seen["temb"] = temb
+        seen["ctx"] = context
+        return xp * 2.0
+
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj.forward_padded = fake_padded.__get__(obj, ZeroSDXLUNet)
+    rng = np.random.default_rng(7)
+    x = rng.standard_normal((1, 4, h, w)).astype(np.float32)
+    temb = np.zeros((1, 1280), dtype=np.float32)
+    ctx = np.zeros((1, 77, 2048), dtype=np.float32)
+    y = obj.forward(x, temb, ctx)
+
+    assert seen["xp"].shape == (1, 4, hp, wp)
+    np.testing.assert_array_equal(seen["xp"][:, :, :w, :h],
+                                  x.transpose(0, 1, 3, 2))
+    assert float(np.abs(seen["xp"][:, :, w:, :]).max()) == 0.0
+    assert float(np.abs(seen["xp"][:, :, :, h:]).max()) == 0.0
+    assert y.shape == (1, 4, h, w)
+    np.testing.assert_allclose(y, x * 2.0, rtol=0, atol=1e-6)
+
+
+def test_forward_padded_rejects_non_multiple_of_8():
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    xp = np.zeros((1, 4, 15, 24), dtype=np.float32)
+    with pytest.raises(ValueError, match="8 的倍数"):
+        obj.forward_padded(xp, np.zeros((1, 1280), np.float32),
+                           np.zeros((1, 77, 2048), np.float32))
+
+
+def test_plan_cache_lru_and_hits_without_real_build():
+    from npux.diffusion.zero_sdxl_unet import _ShapePlan
+
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj._plans = type("O", (), {"__init__": lambda self: None})()  # 占位
+    from collections import OrderedDict
+    obj._plans = OrderedDict()
+    obj.max_plans = 2
+    obj.weight_mode = "f16"
+    obj._stats = {"plans_built": 0}
+    obj.log = lambda _m: None
+    built = []
+
+    def fake_build(key):
+        built.append(key)
+        return _ShapePlan(key=key, steps=[], build_s=0.0, export_s=0.0,
+                          bind_s=0.0, built_at=0.0)
+
+    obj._build_plan = fake_build
+    p1, hit = obj._get_plan((16, 16, 77))
+    assert not hit and built == [(16, 16, 77)]
+    p1b, hit = obj._get_plan((16, 16, 77))
+    assert hit and p1b is p1 and len(built) == 1
+    obj._get_plan((24, 16, 77))
+    obj._get_plan((8, 32, 77))   # 触发 LRU 淘汰最早的 (16,16,77)
+    assert list(obj._plans.keys()) == [(24, 16, 77), (8, 32, 77)]
+    p1c, hit = obj._get_plan((16, 16, 77))
+    assert not hit and len(built) == 4
+
+
+def _load_plugin_runtime():
+    pdir = os.path.join(ROOT, "comfy_plugin", "ComfyUI-NPUX")
+    if pdir not in sys.path:
+        sys.path.insert(0, pdir)
+    path = os.path.join(pdir, "npux_plugin_runtime.py")
+    spec = importlib.util.spec_from_file_location("npux_plugin_runtime_z6test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
+    npr = _load_plugin_runtime()
+
+    base = {
+        "enabled": True,
+        "project_root": str(tmp_path),
+        "checkpoint": str(tmp_path / "model.safetensors"),
+        "index": str(tmp_path / "index.json"),
+        "loras": [],
+    }
+    p = tmp_path / "legacy.json"
+    p.write_text(json.dumps(base), encoding="utf-8")
+    cfg = npr.load_config(str(p))
+    assert cfg["npu_unet_backend"] == "legacy"
+    assert cfg["zero_unet_weight_mode"] == "f16"
+
+    p2 = tmp_path / "zero.json"
+    p2.write_text(json.dumps({
+        **base, "npu_unet_backend": "ZERO", "zero_unet_weight_mode": "F32",
+    }), encoding="utf-8")
+    cfg2 = npr.load_config(str(p2))
+    assert cfg2["npu_unet_backend"] == "zero"
+    assert cfg2["zero_unet_weight_mode"] == "f32"
+
+    p3 = tmp_path / "bad.json"
+    p3.write_text(json.dumps({**base, "npu_unet_backend": "vcl"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="npu_unet_backend"):
+        npr.load_config(str(p3))
+    p4 = tmp_path / "bad2.json"
+    p4.write_text(json.dumps({**base, "npu_unet_backend": "zero",
+                              "zero_unet_weight_mode": "bf16"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="zero_unet_weight_mode"):
+        npr.load_config(str(p4))
+
+
+def test_plugin_zero_eps_helper_any_shape_and_shape_check():
+    npr = _load_plugin_runtime()
+
+    class FakeZero:
+        def __init__(self):
+            self.calls = []
+
+        def forward(self, xc, emb, ctx):
+            self.calls.append((tuple(xc.shape), tuple(emb.shape), tuple(ctx.shape)))
+            return np.arange(xc.shape[2] * xc.shape[3], dtype=np.float32).reshape(
+                1, 1, xc.shape[2], xc.shape[3]).repeat(4, axis=1)
+
+    fz = FakeZero()
+    xc = np.zeros((1, 4, 15, 21), dtype=np.float32)  # 非 8 倍数、非方图
+    eps = npr._zero_unet_eps(fz, xc, np.zeros((1, 1280), np.float32),
+                            np.zeros((1, 77, 2048), np.float32), 15, 21)
+    assert fz.calls == [((1, 4, 15, 21), (1, 1280), (1, 77, 2048))]
+    assert tuple(eps.shape) == (1, 4, 15, 21)
+
+    class BadZero:
+        def forward(self, xc, emb, ctx):
+            return np.zeros((1, 4, 16, 16), dtype=np.float32)
+
+    with pytest.raises(RuntimeError, match="eps shape"):
+        npr._zero_unet_eps(BadZero(), xc, np.zeros((1, 1280), np.float32),
+                           np.zeros((1, 77, 2048), np.float32), 15, 21)
+
+
+def test_plugin_make_npu_hook_zero_backend_any_latent_and_hybrid_disabled(
+        tmp_path, monkeypatch):
+    import threading
+    import types
+    import torch
+
+    npr = _load_plugin_runtime()
+
+    class FakeZero:
+        def __init__(self):
+            self.calls = []
+
+        def forward(self, xc, emb, ctx):
+            self.calls.append((tuple(xc.shape), tuple(emb.shape), tuple(ctx.shape)))
+            # 用常数 eps=1 校验 hook 的 den_pos/x 归一化链路
+            return np.ones_like(xc, dtype=np.float32)
+
+    class FakeEmb:
+        def __call__(self, t):
+            return torch.zeros((1, 1280), dtype=torch.float32)
+
+    class FakeMS:
+        def timestep(self, s):
+            return s * 1000.0
+
+    class FakeConds:
+        def __init__(self):
+            self.cond = torch.zeros((1, 77, 2048), dtype=torch.float32)
+
+    class FakeY:
+        def __init__(self):
+            self.cond = torch.zeros((1, 2816), dtype=torch.float32)
+
+    fake_zero = FakeZero()
+    cfg = {
+        "npu_unet_backend": "zero",
+        "hybrid_positive": True,
+        "hybrid_stop_after": "out1",
+        "hybrid_first_stop_after": "",
+        "latent_height": 240,
+        "latent_width": 135,
+        "log_file": str(tmp_path / "plugin.log"),
+    }
+    npr._STATE.update({
+        "ready": True,
+        "error": None,
+        "config": cfg,
+        "rt": object(),
+        "thin": None,
+        "te": FakeEmb(),
+        "le": FakeEmb(),
+        "zero_unet": fake_zero,
+        "npu_lock": threading.Lock(),
+    })
+
+    # 造一个最小 comfy.samplers，hook 的 GPU 负向分支走它
+    comfy = types.ModuleType("comfy")
+    samplers = types.ModuleType("comfy.samplers")
+    gpu_calls = []
+
+    def fake_calc(model, conds, x, sigma, mo):
+        gpu_calls.append((conds, tuple(x.shape)))
+        return [torch.zeros_like(x)]
+
+    samplers.calc_cond_batch = fake_calc
+    comfy.samplers = samplers
+    monkeypatch.setitem(sys.modules, "comfy", comfy)
+    monkeypatch.setitem(sys.modules, "comfy.samplers", samplers)
+
+    logs = []
+    hook = npr.make_npu_hook(parallel=True, log=logs.append)
+    # zero 后端应自动关闭 hybrid_positive（否则会调用不存在的 run_prefix）
+    assert any("自动关闭 hybrid_positive" in m for m in logs)
+
+    conds = [
+        [{"model_conds": {"c_crossattn": FakeConds(), "y": FakeY()}}],
+        [{"model_conds": {"c_crossattn": FakeConds(), "y": FakeY()}}],
+    ]
+    x = torch.full((1, 4, 15, 21), 2.0, dtype=torch.float32)  # 非配置尺寸/非方图
+    sigma = torch.tensor([0.5], dtype=torch.float32)
+    model = types.SimpleNamespace(model_sampling=FakeMS())
+    out = hook({
+        "conds": conds, "input": x, "sigma": sigma,
+        "model": model, "model_options": {},
+    })
+    assert len(out) == 2
+    assert tuple(out[0].shape) == (1, 4, 15, 21)
+    assert fake_zero.calls == [((1, 4, 15, 21), (1, 1280), (1, 77, 2048))]
+    # x=2, normalized=2/sqrt(1.25), eps=1 -> den=x - eps*sigma = 1.5
+    assert torch.allclose(out[0], torch.full_like(x, 1.5), atol=1e-6)
+    assert any("backend=zero" in m for m in logs)
+    assert len(gpu_calls) == 1  # 负向 GPU 分支仍调用了一次 calc_cond_batch

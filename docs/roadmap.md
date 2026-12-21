@@ -3843,3 +3843,17 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 - 关键修复：计划缓存键改用 `id(graph.ops)` + 算子数，不再受 `list(graph.topo())` 每次新建列表影响；测试以 `pc2[1] is pc1[1]` 锁定真命中。
 - 内存说明：未 trim 的 spatial8 冒烟物理工作集曾累积至 10.6 GB；逐块 `SetProcessWorkingSetSize(-1,-1)` 后峰值工作集稳定 1.18 GB。私有提交高水位 12.91 GB 来自 torch.export 反复导出 80 块残留的 Python/FakeTensor 元数据（诊断确认无存活真实大张量）；生产插件每块只导出一次，不涉及该累积。
 - 下一步：① 将 UNet 分块零编译路径接入 ComfyUI SDXL 节点（采样器按时间步跑整 UNet 零编译）；② 继续压缩 Conv/Linear host 开销与分块调度；③ 评估 checkpoint 权重常驻/增量加载策略，避免逐块 H 盘随机读瓶颈。
+
+## Z6 通用 SDXL 零编译 UNet 运行时与插件 opt-in（2026-12-22）
+
+> 详细计划与结果见 `docs/z6_plugin_zero_unet_plan.md`。用户侧全部 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`，不加载 `npux.vcl` / `npux.backends.npu`。
+
+| 改动 | 内容 | 实测 |
+|---|---|---|
+| Z6-1 通用运行时 | 新增 `npux/diffusion/zero_sdxl_unet.py::ZeroSDXLUNet`：从内存权重字典构建 SDXL 80 分块（ConvIn / ResBlock / ResBlockCat / Down / Up / SpatialTransformer proj_in+2 层分组 layers+proj_out / OutConv），按 `(padded_h,padded_w,context_len)` 懒建 `ZeroCompiledGraph` 并 LRU 缓存（默认 2 套）；`forward` 接收任意 `(1,4,H,W)`，内部转置+右下 pad8、执行后裁回转置回原形状；提供 `forward_padded`/`reference_forward`；修掉非方图 pad 维度写反 bug；每块导出后 `gc` + Win32 工作集 trim 控残留。权重模式：`f16`（默认，1672 张量 5.120 GB 常驻、逐块转 f32 流式执行并 `clear_weight_cache()`）/ `f32`（10.241 GB 常驻、重排缓存跨步保持）；LoRA 沿用 legacy `(base.float()+delta_comfy).to(f16)` 口径 | 16×16 `f16`：建图 91.03 s（export 39.89 / bind 8.26），三跑 113.6686/21.9826/21.2069 s，cos **0.999998115**、maxabs 0.00814435、repeat 0，kernel_calls 6795/run、graphs 36，峰值工作集 6012 MB；15×21 `f16`（padded 24×16）：建图 93.27 s，两跑 116.8534/21.6114 s，cos 0.999999358、maxabs 0.00700930、6815 calls/run；16×16 `f32`：建图 196.01 s，两跑 220.2098/**8.304** s，峰值 11740 MB、二跑 RSS 10044 MB；f16 每步约 13 s 权重重排开销 |
+| Z6-2 测试与基准 | 新增 `bench/z6_zero_unet_bench.py`（f16/f32、高度/宽度、reference 对拍、JSON）与 `docs/z6_zero_unet_bench.json`、`docs/z6_zero_unet_nonsquare_bench.json`、`docs/z6_zero_unet_bench_f32.json`；新增 `tests/test_z6_zero_unet.py` 覆盖拓扑/skip 平衡/形状模拟/pad-transpose-crop/LRU/插件配置与 hook | Z6 11 项 + `test_zero_runtime.py` 44 项合计 **55 passed / 23.01 s**（`artifacts/_pytest_z6_zero.log`） |
+| Z6-3 插件 opt-in | `comfy_plugin/ComfyUI-NPUX/npux_plugin_runtime.py`：`load_config` 新增/校验 `npu_unet_backend`（`legacy` 默认 / `zero`）与 `zero_unet_weight_mode`（`f16` 默认 / `f32`）；prestartup 懒构造 `ZeroSDXLUNet` 并保留 legacy 共享池；hook zero 分支按每步实际 latent 调用、自动关闭 `hybrid_positive`，GPU 负向仍走 legacy；热切 checkpoint 重建 zero 实例；更新 `npux_config.example.json` 与插件 `README.md` | 配置默认不变、zero 为 opt-in；插件分支由轻量测试覆盖（未启动完整 ComfyUI） |
+| Z6-4 回归与收尾 | 同步 D 盘部署副本，跑专项与全量 pytest，更新 `docs/goal.md`、`docs/roadmap.md`、`docs/usage.md` 与 `docs/z6_plugin_zero_unet_plan.md`，提交并推送 `main` | 专项 Z6 11 + zero 44 = **55 passed / 23.01 s**（`artifacts/_pytest_z6_zero.log`）；全量 `pytest tests` **960 项：959 passed / 1 skipped / 0 failed，exit 0 / 823.2 s**（`artifacts/_pytest_all_z6.log`、`.exit`） |
+
+- 取舍与边界：`f16` 为默认内存优先（双份 legacy 池 + zero 同进程约 10.2 GB），`f32` 吞吐优先但同开约 15 GB+；zero 后端暂不支持 hybrid prefix（`run_prefix`），1080×1920 大 latent 性能未验收（16×16 每步 21 s 已显著慢于 legacy NPU prefix）。
+- 下一步：① 完整 ComfyUI zero 后端端到端采样与 1080×1920 性能验收；② 优化 f16 流式权重重排（每步约 13 s）与 checkpoint 权重常驻/增量加载；③ 继续压缩 Conv/Linear host 发射开销与分块调度，并评估 zero 后端 hybrid prefix。

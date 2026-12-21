@@ -164,6 +164,10 @@ SDXL checkpoint/LoRA 生成 `artifacts/blobs/136x240_dyn/index.json`（及 `pack
 3. 重启 ComfyUI（prestartup 会在 torch.xpu 初始化前建好共享池并走 `SDXLThinRuntime` 薄适配层）。
 4. 工作流：`NPUX SDXL 共享池加载器` → CLIP 文本编码×2 → 空 Latent (1080×1920) →
    `NPUX KSampler`（或 `NPUX 推理模式切换` + 标准 `KSampler`）→ VAE 解码 → 保存图像。
+5. 可选 opt-in 零编译 UNet（Z6）：在 `npux_config.json` 加
+   `"npu_unet_backend": "zero"`、`"zero_unet_weight_mode": "f16"`（默认内存优先；充足内存可设
+   `"f32"` 换取稳态速度）。zero 模式下 NPU 分支走 `ZeroSDXLUNet` 80 分块懒建图（首次采样约 90 s），
+   接受任意 latent 尺寸、自动关闭 `hybrid_positive`；GPU 负向/纯 GPU/热切换仍走 legacy 共享池。
 
 插件节点、配置项与 8/10 步实测见 `comfy_plugin/ComfyUI-NPUX/README.md`：
 1080×1920 8 步 NPU+GPU 并行 API wall 134.95s（纯 GPU 基线 159.44s），采样 97.35s；
@@ -243,6 +247,8 @@ Softmax/LogSoftmax、任意轴归约、Shape/Index/Cast/TopK/ArgMax/ScatterND �
 > **2026-12-22 Z4-32~Z4-38 更新**：零编译运行时支持任意 latent / 整图尺寸（非方形、900×900、1080P）的 VAE decode 整图直连（`decode(z, tile=None)`），显式 `tile=32/64/96/128` 走任意 H×W 空间分块合成（1080P tile32 52.735 s / 峰值 3.219 GB，直连 88.444–90.588 s / 13.924 GB），未命中形状自动回退通用零编译实现；`bench/build_zero_kernels.py` 预编译内核库当前为 **478 内核**（含 1M/4M 宽逐元素内核、tile96/tile128 融合桶、GroupNorm 统计融合内核、`sub_exp` 融合与 M1024/K512/N512 线性档）；VAE attention 改为 `k*c**-0.5`、`exp(logits-max) @ v / den`，规避 `<6e-5` 尾部概率 flush；通用 `_softmax` 最终除法走 host f32，`ZeroCompiledGraph` 对所有零编译图自动执行长 key `Softmax→MatMul` 算后除改写（`cg.softmax_div`），`_matmul` 自适应 2 的幂缩放覆盖 2D×2D 与 batch>1 全部路径。全部探针保持 `compile_calls=0`、不加载 `npux.vcl` / `npux.backends.npu`；1080P 直连 kernel_calls 23170→9251，113×113 34.557→30.314 s，72×40 8.142→7.576 s，tile96 14.778→13.632 s（cos 0.999996193）、tile128 42.709→36.840 s（cos 0.999997037）；`tests/test_zero_runtime.py` 43 passed，全量 947 passed / 1 skipped / 812.76 s，详见 `docs/z4_universal_zero_plan.md`。
 
 > **2026-12-22 Z5 更新**：`ZeroCompiledGraph` 绑定期自动执行 `prewarm_graph`——一次性把图常量权重转 f32、把 Gemm/MatMul 的 `transB` 有效视图权重提前转 C 连续、把未命中桶/折叠/tiled 原生路径的 4D Conv 权重重排为 OHWI（统计见 `cg.prewarm`）；`execute()` 的 12 元组静态窥孔融合计划缓存到图对象（`runtime/ops 表/weights 身份 + 标量值签名`），换任意权重仍自动失效重建且零编译。真实 CLIP-L bind 0.1658 s（linear_c=72）、三跑 0.3683/0.2595/0.2525 s，bind+首跑 0.534 s（基线 0.659 s，−19%）；VAE latent16 首跑 1.4054 s、bind+首跑 1.411 s（−6.4%）（`bench/z5_bind_prewarm_bench.py` → `docs/z5_bind_prewarm_bench.json`）。新增 `bench/z2_unet_whole_bench.py` 全 SDXL UNet 80 分块懒加载验收：10.24 GB 权重逐块读入释放，全部块 `compile_calls=0`、`vcl_loaded=false`、`degraded=false`，`final_cos=0.9999978821`、`final_maxabs=0.007448`、6795 kernel_calls/run、总墙钟 209.53 s、OS 峰值工作集 1176 MB（`docs/z2_unet_whole_bench.json`）。主内核库仍为 **478 内核**；`tests/test_zero_runtime.py` **44 passed**，详见 `docs/z5_universal_zero_plan.md`。
+
+> **2026-12-22 Z6 更新**：新增 `npux.diffusion.zero_sdxl_unet.ZeroSDXLUnet` 通用 SDXL 零编译 UNet 运行时——80 分块按形状懒建 `ZeroCompiledGraph` 并 LRU 缓存，`forward(x,temb,context)` 接受任意 latent `(1,4,H,W)`（内部转置+右下 pad8 后裁回），不加载 `npux.vcl`/`npux.backends.npu`、`compile_calls=0`；权重模式 `f16`（默认，5.12 GB 常驻流式转 f32）或 `f32`（10.24 GB 常驻、重排缓存跨步保持）。真实 checkpoint 16×16 `f16` 建图 91.03 s、稳态 21.21 s、cos 0.999998115、峰值 6012 MB；15×21 非方图 `f16` cos 0.999999358、稳态 21.61 s；16×16 `f32` 稳态 **8.30 s**、峰值 11740 MB（`docs/z6_zero_unet_bench*.json`）。ComfyUI 插件新增 opt-in `npu_unet_backend="zero"` 与 `zero_unet_weight_mode`（默认 `legacy`/`f16`，见 §4.1），zero 分支按每步实际 latent 执行并自动关闭 `hybrid_positive`，热切 checkpoint 时重建 zero 实例；`tests/test_z6_zero_unet.py` 11 项，与 `test_zero_runtime.py` 合计 **55 passed**；全量 `pytest tests` **959 passed / 1 skipped / exit 0**。边界：完整 ComfyUI zero 采样与 1080×1920 大 latent 性能待 Z7 验收。
 
 项目入口已接入零编译执行器（Z2-3）：
 

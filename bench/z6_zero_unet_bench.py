@@ -1,0 +1,162 @@
+"""Z6-2：ZeroSDXLUNet 重复前向 / 任意形状 / 内存基准。
+
+用法：
+    .\\.venv\\Scripts\\python.exe bench\\z6_zero_unet_bench.py --mode f16 \\
+        --runs 3 --reference --json docs\\z6_zero_unet_bench.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from npux.diffusion.zero_sdxl_unet import ZeroSDXLUNet, _cos, _pad8  # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=("f16", "f32"), default="f16")
+    ap.add_argument("--spatial", type=int, default=16)
+    ap.add_argument("--height", type=int, default=None, help="标准 latent H（默认=spatial）")
+    ap.add_argument("--width", type=int, default=None, help="标准 latent W（默认=spatial）")
+    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--reference", action="store_true")
+    ap.add_argument("--ckpt", default=None)
+    ap.add_argument("--json", default=os.path.join(ROOT, "docs", "z6_zero_unet_bench.json"))
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args()
+
+    import psutil
+
+    proc = psutil.Process()
+
+    def rss_mb():
+        return proc.memory_info().rss / (1024 * 1024)
+
+    logs = []
+    t_log0 = time.perf_counter()
+
+    def log(m):
+        line = f"[{time.perf_counter() - t_log0:7.2f}s] {m}"
+        if not args.quiet:
+            print(line, flush=True)
+        logs.append(line)
+
+    h = int(args.height if args.height is not None else args.spatial)
+    w = int(args.width if args.width is not None else args.spatial)
+    rng = np.random.default_rng(20261222)
+    x = (rng.standard_normal((1,4,h,w)) * 0.5).astype(np.float32)
+    temb = (rng.standard_normal((1,1280)) * 0.5).astype(np.float32)
+    ctx = (rng.standard_normal((1,77,2048)) * 0.5).astype(np.float32)
+
+    t_all = time.perf_counter()
+    log(f"构建 ZeroSDXLUNet mode={args.mode} latent={(h,w)} padded={(w, h)}")
+    u = ZeroSDXLUNet(args.ckpt, weight_mode=args.mode, log=log)
+    log(f"构造完成 init={time.perf_counter() - t_all:.2f}s rss={rss_mb():.0f}MB")
+    st0 = u.stats(include_runtime=False)
+
+    times = []
+    outs = []
+    try:
+        for i in range(max(1, int(args.runs))):
+            t0 = time.perf_counter()
+            y = u.forward(x, temb, ctx)
+            dt = time.perf_counter() - t0
+            times.append(round(dt, 4))
+            outs.append(y.copy())
+            st = u.stats(include_runtime=True)
+            zr = st.get("zero_runtime") or {}
+            log(
+                f"run {i + 1}/{args.runs}: {dt:.3f}s out={tuple(y.shape)} "
+                f"finite={bool(np.isfinite(y).all())} "
+                f"rss={rss_mb():.0f}MB kernel_calls={zr.get('kernel_calls')} "
+                f"plans={st['plans_built']} hits={st['plan_cache_hits']}"
+            )
+        y0 = outs[0]
+        repeat_maxabs = (
+            float(max(np.abs(y0 - o).max() for o in outs[1:]))
+            if len(outs) > 1 else 0.0
+        )
+        st_end = u.stats(include_runtime=True)
+        zr = st_end.get("zero_runtime") or {}
+        ref_cos = None
+        ref_maxabs = None
+        ref_s = None
+        if args.reference:
+            t0 = time.perf_counter()
+            ref = u.reference_forward(x, temb, ctx)
+            ref_s = round(time.perf_counter() - t0, 3)
+            ref_cos = _cos(y0, ref)
+            ref_maxabs = float(np.abs(y0 - ref).max())
+            log(f"reference: {ref_s}s cos={ref_cos:.9f} maxabs={ref_maxabs:.4g}")
+
+        mi = proc.memory_info()
+        peak_wset_mb = round(getattr(mi, "peak_wset", mi.rss) / (1024 * 1024), 1)
+        peak_private_mb = round(getattr(mi, "private", 0) / (1024 * 1024), 1)
+        result = {
+            "stage": "Z6-2",
+            "title": "ZeroSDXLUNet 重复前向（计划缓存 + 权重流式）基准",
+            "model": "SDXL UNet (80 zero-compiled chunks)",
+            "checkpoint": u.ckpt_path,
+            "weight_mode": args.mode,
+            "latent_shape": [1, 4, h, w],
+            "internal_padded_shape": [1, 4, _pad8(w), _pad8(h)],
+            "temb_shape": [1, 1280],
+            "context_shape": [1, 77, 2048],
+            "runs": len(times),
+            "run_times_s": times,
+            "first_run_s": times[0],
+            "steady_run_s": times[-1],
+            "repeat_maxabs": repeat_maxabs,
+            "reference_forward_s": ref_s,
+            "reference_cos": ref_cos,
+            "reference_maxabs": ref_maxabs,
+            "plans_built": st_end["plans_built"],
+            "plan_cache_hits": st_end["plan_cache_hits"],
+            "plans": st_end["plans"],
+            "chunks_built": st_end["chunks_built"],
+            "build_s": st_end["last_build_s"],
+            "total_build_s": round(st_end["total_build_s"], 3),
+            "stored_weight_tensors": st_end["stored_weight_tensors"],
+            "stored_weight_bytes": st_end["stored_weight_bytes"],
+            "compile_calls": 0,
+            "vcl_loaded": bool(st_end["vcl_loaded"]),
+            "compiler_backend_loaded": bool(st_end["compiler_backend_loaded"]),
+            "zero_runtime": {
+                "kernel_calls": int(zr.get("kernel_calls", 0)),
+                "kernel_calls_per_run": round(
+                    int(zr.get("kernel_calls", 0)) / max(1, len(times)), 1),
+                "graphs_loaded": int(zr.get("graphs_loaded", 0)),
+                "load_seconds": round(float(zr.get("load_seconds", 0.0)), 4),
+                "compile_calls": int(zr.get("compile_calls", 0) or 0),
+            },
+            "rss_mb_after": round(rss_mb(), 1),
+            "peak_wset_mb": peak_wset_mb,
+            "peak_private_mb": peak_private_mb,
+            "total_wall_s": round(time.perf_counter() - t_all, 3),
+            "log_tail": logs[-12:],
+        }
+        with open(args.json, "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=2)
+        print(
+            f"Z6 BENCH mode={args.mode} shape={(h,w)} runs={times} "
+            f"repeat_maxabs={repeat_maxabs:.4g} ref_cos={ref_cos} "
+            f"ref_maxabs={ref_maxabs} peak_wset={peak_wset_mb:.0f}MB "
+            f"rss_after={rss_mb():.0f}MB -> {args.json}",
+            flush=True,
+        )
+    finally:
+        u.close()
+
+
+if __name__ == "__main__":
+    main()

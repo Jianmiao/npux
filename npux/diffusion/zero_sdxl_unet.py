@@ -1,0 +1,1129 @@
+"""Z6：通用 SDXL 零编译 UNet 运行时（任意 latent 尺寸 + 计划缓存 + 权重重绑）。
+
+把 Z5-2 的一次性全 UNet 分块验收推进成可复用运行时：
+
+- 首次遇到某个 ``(padded_h, padded_w, context_len)`` 形状时，逐块构建 SDXL
+  UNet 的 80 个分块模块并走 ``TorchExportRunner(zero_compile=True)`` 导出；
+  导出后丢弃 module/runner，只保留 ``ZeroCompiledGraph``，后续重复前向直接
+  ``cg.run(np.ndarray)``，不重复 torch.export、不加载 VCL、不触发编译。
+- 支持任意 latent 尺寸：内部按传统 NPU 空间转置+右下 pad 到 8 的倍数，
+  执行后切回标准 ``(1, 4, H, W)``；不同形状按 LRU 各自缓存一套分块图。
+- 权重两种驻留模式：
+  - ``f32``：首次建图时把每块导出权重（f32 ndarray）直接留作该块
+    ``graph.weights`` 的稳定数组，runtime 的 linear/conv 重排缓存跨前向保持；
+  - ``f16``：常驻 checkpoint f16 权重，每块运行前转 f32 临时数组、运行后换回
+    空占位并清空 runtime 权重重排缓存；图 key/数量不变，静态计划缓存继续命中。
+- LoRA 合并口径与 legacy 共享池一致：``(base.float() + delta_comfy).to(f16)``。
+"""
+
+from __future__ import annotations
+
+import gc
+import os
+import threading
+import time
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import numpy as np
+
+PREFIX = "model.diffusion_model."
+GROUPS = 32
+EPS_GN = 1e-6
+EPS_LN = 1e-5
+
+RES_KEYS = (
+    "in_layers.0.weight", "in_layers.0.bias",
+    "in_layers.2.weight", "in_layers.2.bias",
+    "emb_layers.1.weight", "emb_layers.1.bias",
+    "out_layers.0.weight", "out_layers.0.bias",
+    "out_layers.3.weight", "out_layers.3.bias",
+)
+SKIP_KEYS = ("skip_connection.weight", "skip_connection.bias")
+TRANSFORMER_BLOCK_KEYS = (
+    "norm1.weight", "norm1.bias",
+    "norm2.weight", "norm2.bias",
+    "norm3.weight", "norm3.bias",
+    "attn1.to_q.weight", "attn1.to_k.weight", "attn1.to_v.weight",
+    "attn1.to_out.0.weight", "attn1.to_out.0.bias",
+    "attn2.to_q.weight", "attn2.to_k.weight", "attn2.to_v.weight",
+    "attn2.to_out.0.weight", "attn2.to_out.0.bias",
+    "ff.net.0.proj.weight", "ff.net.0.proj.bias",
+    "ff.net.2.weight", "ff.net.2.bias",
+)
+
+DEFAULT_CKPT_CANDIDATES = (
+    r"H:\Stablediffusion模型\checkpoint\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
+    r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\checkpoints\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
+)
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_KERNEL_DIR = os.environ.get("NPUX_ZERO_KERNEL_DIR") or os.path.join(
+    _ROOT, "artifacts", "zero_kernels"
+)
+
+
+def _pad8(v: int) -> int:
+    return (int(v) + 7) // 8 * 8
+
+
+def _cos(a: np.ndarray, b: np.ndarray) -> float:
+    a = np.asarray(a, dtype=np.float64).reshape(-1)
+    b = np.asarray(b, dtype=np.float64).reshape(-1)
+    return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))
+
+
+@dataclass
+class _ChunkSpec:
+    name: str
+    kind: str
+    pairs: list[tuple[str, str]]          # (local_name, checkpoint_relative_key)
+    feeds: tuple[str, ...]                # module forward 参数名（按顺序）
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def local_names(self) -> tuple[str, ...]:
+        return tuple(local for local, _rel in self.pairs)
+
+    @property
+    def exported_names(self) -> tuple[str, ...]:
+        # TorchExportRunner 对模块 Parameter 的命名规则：p_w_<local 里的 . 换成 __>
+        return tuple("p_w_" + local.replace(".", "__") for local in self.local_names)
+
+
+@dataclass
+class _TopoItem:
+    spec: _ChunkSpec
+    bindings: dict[str, str]              # forward 参数名 -> 运行时变量源名
+    out_slot: str = "x"                   # "x" | "tokens"
+    save_residual: bool = False
+    push_skip: bool = False
+
+
+def _res_pairs(prefix: str, in_ch: int, out_ch: int) -> list[tuple[str, str]]:
+    pairs = [("rb." + k, prefix + k) for k in RES_KEYS]
+    if in_ch != out_ch:
+        pairs += [("rb." + k, prefix + k) for k in SKIP_KEYS]
+    return pairs
+
+
+def _res_item(name: str, prefix: str, in_ch: int, out_ch: int,
+              concat_skip: bool = False, push_skip: bool = False) -> _TopoItem:
+    kind = "rescat" if concat_skip else "res"
+    spec = _ChunkSpec(
+        name=name, kind=kind, pairs=_res_pairs(prefix, in_ch, out_ch),
+        feeds=("h", "skip", "temb") if concat_skip else ("h", "temb"),
+        meta={"in_ch": in_ch, "out_ch": out_ch},
+    )
+    bindings = ({"h": "x", "skip": "skip", "temb": "temb"} if concat_skip
+                else {"h": "x", "temb": "temb"})
+    return _TopoItem(spec=spec, bindings=bindings, out_slot="x",
+                     push_skip=push_skip)
+
+
+def _transformer_items(prefix: str, channels: int, depth: int,
+                       push_skip_final: bool = False) -> list[_TopoItem]:
+    items: list[_TopoItem] = []
+    p_in = _ChunkSpec(
+        name=prefix + ".proj_in", kind="proj_in",
+        pairs=[
+            ("norm.weight", prefix + ".norm.weight"),
+            ("norm.bias", prefix + ".norm.bias"),
+            ("proj_in.weight", prefix + ".proj_in.weight"),
+            ("proj_in.bias", prefix + ".proj_in.bias"),
+        ],
+        feeds=("x",), meta={"channels": channels},
+    )
+    items.append(_TopoItem(
+        spec=p_in, bindings={"x": "x"}, out_slot="tokens", save_residual=True))
+
+    for g in range(0, depth, 2):
+        cnt = min(2, depth - g)
+        pairs = []
+        for j in range(cnt):
+            src = f"{prefix}.transformer_blocks.{g + j}."
+            for k in TRANSFORMER_BLOCK_KEYS:
+                pairs.append((f"blocks.{j}.{k}", src + k))
+        spec = _ChunkSpec(
+            name=f"{prefix}.layers_{g}_{g + cnt}", kind="layers",
+            pairs=pairs, feeds=("x", "context"),
+            meta={"channels": channels, "layer_start": g, "depth_chunk": cnt},
+        )
+        items.append(_TopoItem(
+            spec=spec, bindings={"x": "tokens", "context": "context"},
+            out_slot="tokens"))
+
+    p_out = _ChunkSpec(
+        name=prefix + ".proj_out", kind="proj_out",
+        pairs=[
+            ("proj_out.weight", prefix + ".proj_out.weight"),
+            ("proj_out.bias", prefix + ".proj_out.bias"),
+        ],
+        feeds=("tokens", "residual"), meta={"channels": channels},
+    )
+    items.append(_TopoItem(
+        spec=p_out, bindings={"tokens": "tokens", "residual": "residual"},
+        out_slot="x", push_skip=push_skip_final))
+    return items
+
+
+def build_sdxl_topology() -> list[_TopoItem]:
+    """按真实 SDXL UNet 执行顺序返回 80 个分块拓扑项（与形状无关）。"""
+    items: list[_TopoItem] = []
+
+    items.append(_TopoItem(
+        spec=_ChunkSpec(
+            name="input_blocks.0.conv_in", kind="conv_in",
+            pairs=[
+                ("conv.weight", "input_blocks.0.0.weight"),
+                ("conv.bias", "input_blocks.0.0.bias"),
+            ], feeds=("x",), meta={"out_ch": 320},
+        ),
+        bindings={"x": "x"}, out_slot="x", push_skip=True))
+
+    for blk in (1, 2):
+        items.append(_res_item(
+            f"input_blocks.{blk}.res", f"input_blocks.{blk}.0.",
+            320, 320, push_skip=True))
+
+    items.append(_TopoItem(
+        spec=_ChunkSpec(
+            name="input_blocks.3.down", kind="down",
+            pairs=[
+                ("op.weight", "input_blocks.3.0.op.weight"),
+                ("op.bias", "input_blocks.3.0.op.bias"),
+            ], feeds=("x",), meta={"channels": 320},
+        ),
+        bindings={"x": "x"}, out_slot="x", push_skip=True))
+
+    for blk, in_ch, out_ch, depth, ch in (
+        (4, 320, 640, 2, 640),
+        (5, 640, 640, 2, 640),
+    ):
+        items.append(_res_item(
+            f"input_blocks.{blk}.res", f"input_blocks.{blk}.0.",
+            in_ch, out_ch))
+        items.extend(_transformer_items(
+            f"input_blocks.{blk}.1", ch, depth, push_skip_final=True))
+
+    items.append(_TopoItem(
+        spec=_ChunkSpec(
+            name="input_blocks.6.down", kind="down",
+            pairs=[
+                ("op.weight", "input_blocks.6.0.op.weight"),
+                ("op.bias", "input_blocks.6.0.op.bias"),
+            ], feeds=("x",), meta={"channels": 640},
+        ),
+        bindings={"x": "x"}, out_slot="x", push_skip=True))
+
+    for blk, in_ch, out_ch, depth, ch in (
+        (7, 640, 1280, 10, 1280),
+        (8, 1280, 1280, 10, 1280),
+    ):
+        items.append(_res_item(
+            f"input_blocks.{blk}.res", f"input_blocks.{blk}.0.",
+            in_ch, out_ch))
+        items.extend(_transformer_items(
+            f"input_blocks.{blk}.1", ch, depth, push_skip_final=True))
+
+    items.append(_res_item(
+        "middle_block.0.res", "middle_block.0.", 1280, 1280))
+    items.extend(_transformer_items("middle_block.1", 1280, 10))
+    items.append(_res_item(
+        "middle_block.2.res", "middle_block.2.", 1280, 1280))
+
+    out_specs = [
+        (0, 2560, 1280, True, 10, 1280, False),
+        (1, 2560, 1280, True, 10, 1280, False),
+        (2, 1920, 1280, True, 10, 1280, True),
+        (3, 1920, 640, True, 2, 640, False),
+        (4, 1280, 640, True, 2, 640, False),
+        (5, 960, 640, True, 2, 640, True),
+        (6, 960, 320, False, 0, 0, False),
+        (7, 640, 320, False, 0, 0, False),
+        (8, 640, 320, False, 0, 0, False),
+    ]
+    for blk, in_ch, out_ch, has_tr, depth, ch, upsample in out_specs:
+        items.append(_res_item(
+            f"output_blocks.{blk}.res", f"output_blocks.{blk}.0.",
+            in_ch, out_ch, concat_skip=True))
+        if has_tr:
+            items.extend(_transformer_items(
+                f"output_blocks.{blk}.1", ch, depth))
+        if upsample:
+            pref = f"output_blocks.{blk}.2"
+            items.append(_TopoItem(
+                spec=_ChunkSpec(
+                    name=f"output_blocks.{blk}.upsample", kind="up",
+                    pairs=[
+                        ("conv.weight", pref + ".conv.weight"),
+                        ("conv.bias", pref + ".conv.bias"),
+                    ], feeds=("x",), meta={"channels": out_ch},
+                ),
+                bindings={"x": "x"}, out_slot="x"))
+
+    items.append(_TopoItem(
+        spec=_ChunkSpec(
+            name="out.norm_silu_conv", kind="out",
+            pairs=[
+                ("norm.weight", "out.0.weight"),
+                ("norm.bias", "out.0.bias"),
+                ("conv.weight", "out.2.weight"),
+                ("conv.bias", "out.2.bias"),
+            ], feeds=("x",), meta={"out_ch": 4},
+        ),
+        bindings={"x": "x"}, out_slot="x"))
+    return items
+
+
+def _make_module(spec: _ChunkSpec, local: dict[str, Any]):
+    """用给定本地权重 dict（local_name -> torch f32 Tensor）构建分块模块。"""
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    class WeightModule(nn.Module):
+        def __init__(self, w):
+            super().__init__()
+            self._param_names = set()
+            for name, t in w.items():
+                attr = "w_" + name.replace(".", "__")
+                self.register_parameter(attr, nn.Parameter(t, requires_grad=False))
+                self._param_names.add(name)
+
+        def _p(self, name):
+            return getattr(self, "w_" + name.replace(".", "__"))
+
+        def _has(self, name):
+            return name in self._param_names
+
+        def _b(self, name):
+            return self._p(name) if self._has(name) else None
+
+    kind = spec.kind
+
+    if kind == "conv_in":
+        class ConvIn(WeightModule):
+            def forward(self, x):
+                return F.conv2d(x, self._p("conv.weight"),
+                                self._p("conv.bias"), padding=1)
+        return ConvIn(local).eval()
+
+    if kind == "out":
+        class OutConv(WeightModule):
+            def forward(self, x):
+                h = F.group_norm(x, GROUPS, self._p("norm.weight"),
+                                 self._p("norm.bias"), EPS_GN)
+                h = F.silu(h)
+                return F.conv2d(h, self._p("conv.weight"),
+                                self._p("conv.bias"), padding=1)
+        return OutConv(local).eval()
+
+    if kind in ("res", "rescat"):
+        class ResBlock(WeightModule):
+            def _resnet(self, x, temb):
+                p = "rb."
+                h = F.group_norm(x, GROUPS, self._p(p + "in_layers.0.weight"),
+                                 self._p(p + "in_layers.0.bias"), EPS_GN)
+                h = F.silu(h)
+                h = F.conv2d(h, self._p(p + "in_layers.2.weight"),
+                             self._p(p + "in_layers.2.bias"), padding=1)
+                t = F.silu(temb)
+                t = F.linear(t, self._p(p + "emb_layers.1.weight"),
+                             self._p(p + "emb_layers.1.bias"))
+                h = h + t[:, :, None, None]
+                h = F.group_norm(h, GROUPS, self._p(p + "out_layers.0.weight"),
+                                 self._p(p + "out_layers.0.bias"), EPS_GN)
+                h = F.silu(h)
+                h = F.conv2d(h, self._p(p + "out_layers.3.weight"),
+                             self._p(p + "out_layers.3.bias"), padding=1)
+                if self._has(p + "skip_connection.weight"):
+                    res = F.conv2d(x, self._p(p + "skip_connection.weight"),
+                                   self._p(p + "skip_connection.bias"))
+                else:
+                    res = x
+                return res + h
+
+            def forward(self, h, temb):
+                return self._resnet(h, temb)
+
+        class ResBlockCat(ResBlock):
+            def forward(self, h, skip, temb):
+                return self._resnet(torch.cat((h, skip), dim=1), temb)
+
+        cls = ResBlockCat if kind == "rescat" else ResBlock
+        return cls(local).eval()
+
+    if kind == "down":
+        class Down(WeightModule):
+            def forward(self, x):
+                return F.conv2d(x, self._p("op.weight"), self._p("op.bias"),
+                                stride=2, padding=1)
+        return Down(local).eval()
+
+    if kind == "up":
+        class Up(WeightModule):
+            def forward(self, x):
+                h = F.interpolate(x, scale_factor=2, mode="nearest")
+                return F.conv2d(h, self._p("conv.weight"),
+                                self._p("conv.bias"), padding=1)
+        return Up(local).eval()
+
+    if kind == "proj_in":
+        class ProjIn(WeightModule):
+            def forward(self, x):
+                h = F.group_norm(x, GROUPS, self._p("norm.weight"),
+                                 self._p("norm.bias"), EPS_GN)
+                h = h.permute(0, 2, 3, 1)
+                h = F.linear(h, self._p("proj_in.weight"),
+                             self._p("proj_in.bias"))
+                b, hh, ww, c = (int(s) for s in h.shape)
+                return h.reshape(b, hh * ww, c)
+        return ProjIn(local).eval()
+
+    if kind == "proj_out":
+        class ProjOut(WeightModule):
+            def forward(self, tokens, residual):
+                b, _n, c = (int(s) for s in tokens.shape)
+                hh, ww = int(residual.shape[2]), int(residual.shape[3])
+                h = F.linear(tokens, self._p("proj_out.weight"),
+                             self._p("proj_out.bias"))
+                h = h.reshape(b, hh, ww, c).permute(0, 3, 1, 2)
+                return h + residual
+        return ProjOut(local).eval()
+
+    if kind == "layers":
+        channels = int(spec.meta["channels"])
+        depth_chunk = int(spec.meta["depth_chunk"])
+        heads = channels // 64
+        head_dim = 64
+
+        class Layers(WeightModule):
+            def _ln(self, x, p):
+                return F.layer_norm(x, (channels,), self._p(p + ".weight"),
+                                    self._p(p + ".bias"), EPS_LN)
+
+            def _attn(self, x, p, norm_p, context=None):
+                h = self._ln(x, norm_p)
+                q = F.linear(h, self._p(p + ".to_q.weight"),
+                             self._b(p + ".to_q.bias"))
+                src = h if context is None else context
+                k = F.linear(src, self._p(p + ".to_k.weight"),
+                             self._b(p + ".to_k.bias"))
+                v = F.linear(src, self._p(p + ".to_v.weight"),
+                             self._b(p + ".to_v.bias"))
+                b, n, _ = (int(s) for s in q.shape)
+                m = int(k.shape[1])
+                q = q.reshape(b, n, heads, head_dim).permute(0, 2, 1, 3)
+                k = k.reshape(b, m, heads, head_dim).permute(0, 2, 1, 3)
+                v = v.reshape(b, m, heads, head_dim).permute(0, 2, 1, 3)
+                scores = torch.matmul(q, k.transpose(-1, -2)) * (64.0 ** -0.5)
+                probs = torch.softmax(scores, dim=-1)
+                out = torch.matmul(probs, v)
+                out = out.permute(0, 2, 1, 3).reshape(b, n, channels)
+                return F.linear(out, self._p(p + ".to_out.0.weight"),
+                                self._p(p + ".to_out.0.bias"))
+
+            def _ff(self, x, p, norm_p):
+                h = self._ln(x, norm_p)
+                proj = F.linear(h, self._p(p + ".net.0.proj.weight"),
+                                self._p(p + ".net.0.proj.bias"))
+                val, gate = proj.chunk(2, dim=-1)
+                h = val * F.gelu(gate, approximate="tanh")
+                return F.linear(h, self._p(p + ".net.2.weight"),
+                                self._p(p + ".net.2.bias"))
+
+            def forward(self, x, context):
+                for j in range(depth_chunk):
+                    p = f"blocks.{j}."
+                    x = x + self._attn(x, p + "attn1", p + "norm1", None)
+                    x = x + self._attn(x, p + "attn2", p + "norm2", context)
+                    x = x + self._ff(x, p + "ff", p + "norm3")
+                return x
+
+        return Layers(local).eval()
+
+    raise ValueError(f"未知分块类型: {kind}")
+
+
+def _trim_working_set() -> None:
+    """Windows 下回收已释放页的 working set，避免构建期 RSS 虚高触发换页。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetProcessWorkingSetSize.argtypes = [
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+        k.SetProcessWorkingSetSize.restype = ctypes.c_int
+        k.SetProcessWorkingSetSize(
+            k.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+    except Exception:
+        pass
+
+
+def _prune_dead_f32_cache(zr) -> None:
+    """清掉 runtime._weight_f32_cache 里已失效键的残留 f32 副本。
+
+    Z5 的 ``_weight_f32_cached`` 只在缓存条目达到 4096 时才清理死弱引用；
+    建第二套形状图时被换下的导出权重会留下整份 f32 副本，长期占内存，这里主动清。
+    """
+    cache = getattr(zr, "_weight_f32_cache", None)
+    if not cache:
+        return
+    dead = [k for k, v in cache.items() if v[0]() is None]
+    for k in dead:
+        cache.pop(k, None)
+
+
+@dataclass
+class _PlanStep:
+    chunk: _ChunkSpec
+    cg: Any
+    cg_inputs: tuple[str, ...]
+    source_names: tuple[str, ...]
+    out_slot: str
+    save_residual: bool
+    push_skip: bool
+    exported_to_local: tuple[tuple[str, str], ...]
+    local_to_rel: tuple[tuple[str, str], ...]
+    out_name: str
+    input_shapes: list[list[int]]
+    output_shape: list[int]
+    export_s: float
+    bind_s: float
+    prewarm: dict | None
+
+
+@dataclass
+class _ShapePlan:
+    key: tuple[int, int, int]
+    steps: list[_PlanStep]
+    build_s: float
+    export_s: float
+    bind_s: float
+    built_at: float
+
+
+class ZeroSDXLUNet:
+    """SDXL UNet 零编译运行时（任意 latent 尺寸 + 计划缓存 + 权重重绑）。
+
+    参数：
+    - ``ckpt_path``：SDXL safetensors checkpoint；
+    - ``loras``：可选 ``[(path, strength), ...]``，合并口径与 legacy 共享池一致；
+    - ``weight_mode``：``"f16"``（默认，常驻 checkpoint f16 约 5.1GB，逐块转 f32
+      流式运行，内存优先）或 ``"f32"``（常驻 f32 + 重排缓存约 12GB，吞吐优先）；
+    - ``kernel_dir``：零编译预编译内核目录（默认 ``artifacts/zero_kernels``）；
+    - ``max_plans``：按形状缓存的图集合上限（LRU，默认 2）；
+    - ``log``：可选日志回调 ``log(str)``。
+    """
+
+    def __init__(self, ckpt_path: str | None = None, *, loras=None,
+                 weight_mode: str = "f16", kernel_dir: str | None = None,
+                 max_plans: int = 2, log: Callable[[str], None] | None = None):
+        if weight_mode not in ("f32", "f16"):
+            raise ValueError(f"weight_mode 只能是 f32 或 f16: {weight_mode!r}")
+        self.log = log or (lambda _m: None)
+        self.ckpt_path = ckpt_path or self._pick_ckpt()
+        if not os.path.isfile(self.ckpt_path):
+            raise FileNotFoundError(self.ckpt_path)
+        self.kernel_dir = kernel_dir or DEFAULT_KERNEL_DIR
+        self.weight_mode = weight_mode
+        self.max_plans = max(1, int(max_plans))
+        self.loras_spec = list(loras or [])
+
+        self._topo = build_sdxl_topology()
+        if len(self._topo) != 80:
+            raise RuntimeError(f"SDXL 分块数异常: {len(self._topo)}")
+
+        self._weights_f16: dict[str, Any] | None = None   # local_name -> torch f16
+        self._weights_f32: dict[str, np.ndarray] | None = None  # local -> f32 ndarray
+        self._loras = None
+        self._placeholder = np.zeros(0, dtype=np.float32)
+        self._lock = threading.RLock()
+        self._plans: "OrderedDict[tuple[int, int, int], _ShapePlan]" = OrderedDict()
+
+        self._stats = {
+            "plans_built": 0,
+            "chunks_built": 0,
+            "plan_cache_hits": 0,
+            "forward_calls": 0,
+            "last_forward_s": 0.0,
+            "last_build_s": 0.0,
+            "total_build_s": 0.0,
+            "total_forward_s": 0.0,
+            "weight_mode": weight_mode,
+            "max_plans": self.max_plans,
+        }
+
+        from safetensors import safe_open
+        from npux.zero_runtime import ZeroCompileBackend
+
+        with safe_open(self.ckpt_path, framework="pt", device="cpu") as f:
+            all_keys = list(f.keys())
+        stems = [k[len(PREFIX):-len(".weight")] for k in all_keys
+                 if k.startswith(PREFIX) and k.endswith(".weight")]
+        if self.loras_spec:
+            from npux.diffusion.lora import LoraSet
+            self._loras = LoraSet(self.loras_spec, stems)
+            self.log(f"ZeroSDXLUNet LoRA 命中权重 {len(self._loras)} 个: "
+                     f"{[(os.path.basename(p), s) for p, s in self.loras_spec]}")
+        if self.weight_mode == "f32":
+            self._weights_f32 = {}
+        else:
+            self._weights_f16 = {}
+
+        self._backend = ZeroCompileBackend(kernel_dir=self.kernel_dir)
+        if not self._backend.available():
+            err = getattr(self._backend, "_err", "unavailable")
+            raise RuntimeError(f"零编译内核库不可用: {err}")
+        self._zr = self._backend.get_runtime()
+
+    # ------------------------------------------------------------------ 基础
+    @staticmethod
+    def _pick_ckpt() -> str:
+        for p in DEFAULT_CKPT_CANDIDATES:
+            if os.path.isfile(p):
+                return p
+        raise FileNotFoundError("找不到 SDXL checkpoint，请显式传入 ckpt_path")
+
+    def _ensure_lock(self):
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._lock = lock
+        return lock
+
+    def _weight_f16(self, rel_key: str, f) -> Any:
+        """读 checkpoint 一个键（f16），按 legacy 口径合并 LoRA。"""
+        import torch
+        full = PREFIX + rel_key
+        base = f.get_tensor(full)
+        if (self._loras is not None and rel_key.endswith(".weight")
+                and self._loras.has(rel_key[:-len(".weight")])):
+            delta = self._loras.delta(
+                rel_key[:-len(".weight")], tuple(int(v) for v in base.shape),
+                mode="comfy")
+            arr = (base.float() + delta).to(torch.float16)
+        else:
+            arr = base.to(torch.float16)
+        return arr
+
+    def _load_f16_all(self):
+        """f16 模式：一次读齐全部所需权重，按 checkpoint 相对键存（跨块唯一）。"""
+        assert self._weights_f16 is not None
+        from safetensors import safe_open
+        t0 = time.perf_counter()
+        seen: set[str] = set()
+        with safe_open(self.ckpt_path, framework="pt", device="cpu") as f:
+            keys = set(f.keys())
+            for item in self._topo:
+                for _local, rel in item.spec.pairs:
+                    full = PREFIX + rel
+                    if full not in keys:
+                        raise KeyError(f"checkpoint 缺少 {full}")
+                    if rel not in seen:
+                        self._weights_f16[rel] = self._weight_f16(rel, f)
+                        seen.add(rel)
+        self.log(f"ZeroSDXLUNet 载入权重 f16 完成: "
+                 f"{len(self._weights_f16)} 个张量，{time.perf_counter() - t0:.2f}s")
+
+    def _local_weights_for_build(self, spec: _ChunkSpec, f=None):
+        """给模块构建器提供本块 f32 torch Tensor 字典；f32 首次建图时按需读盘。"""
+        import torch
+        rel_of = {local: rel for local, rel in spec.pairs}
+        if self.weight_mode == "f32" and self._weights_f32 is not None:
+            have_all = all(rel in self._weights_f32 for rel in rel_of.values())
+            if have_all:
+                return {local: torch.from_numpy(self._weights_f32[rel_of[local]])
+                        for local in spec.local_names}
+            if f is None:
+                from safetensors import safe_open
+                with safe_open(self.ckpt_path, framework="pt", device="cpu") as fh:
+                    return self._local_weights_for_build(spec, fh)
+            out = {}
+            for local, rel in spec.pairs:
+                if rel in self._weights_f32:
+                    out[local] = torch.from_numpy(self._weights_f32[rel])
+                else:
+                    t16 = self._weight_f16(rel, f)
+                    out[local] = t16.float().clone()
+            return out
+        # f16 模式：从常驻 f16 转临时 f32
+        if self._weights_f16 is not None and all(
+                rel in self._weights_f16 for rel in rel_of.values()):
+            return {local: self._weights_f16[rel_of[local]].float().clone()
+                    for local in spec.local_names}
+        # 兜底：直接从 checkpoint 读
+        if f is None:
+            from safetensors import safe_open
+            with safe_open(self.ckpt_path, framework="pt", device="cpu") as fh:
+                return self._local_weights_for_build(spec, fh)
+        return {local: self._weight_f16(rel, f).float().clone()
+                for local, rel in spec.pairs}
+
+    # ------------------------------------------------------------------ 建图
+    def _simulate_shape(self, item: _TopoItem, cur_shape: tuple[int, ...],
+                        skips_shapes: list[tuple[int, ...]],
+                        residual_shape: tuple[int, ...] | None):
+        """返回 (arg_shapes, out_shape, new_residual_shape)。"""
+        kind = item.spec.kind
+        if kind == "conv_in":
+            arg_shapes = {"x": cur_shape}
+            out = (1, int(item.spec.meta["out_ch"]), cur_shape[2], cur_shape[3])
+        elif kind == "out":
+            arg_shapes = {"x": cur_shape}
+            out = (1, int(item.spec.meta["out_ch"]), cur_shape[2], cur_shape[3])
+        elif kind == "res":
+            arg_shapes = {"h": cur_shape, "temb": (1, 1280)}
+            out = (1, int(item.spec.meta["out_ch"]), cur_shape[2], cur_shape[3])
+        elif kind == "rescat":
+            if not skips_shapes:
+                raise RuntimeError(f"skip 栈下溢: {item.spec.name}")
+            skip_shape = skips_shapes.pop()
+            arg_shapes = {"h": cur_shape, "skip": skip_shape, "temb": (1, 1280)}
+            out = (1, int(item.spec.meta["out_ch"]), cur_shape[2], cur_shape[3])
+        elif kind == "down":
+            arg_shapes = {"x": cur_shape}
+            out = (1, int(item.spec.meta["channels"]),
+                   cur_shape[2] // 2, cur_shape[3] // 2)
+        elif kind == "up":
+            arg_shapes = {"x": cur_shape}
+            out = (1, int(item.spec.meta["channels"]),
+                   cur_shape[2] * 2, cur_shape[3] * 2)
+        elif kind == "proj_in":
+            arg_shapes = {"x": cur_shape}
+            out = (1, cur_shape[2] * cur_shape[3], int(item.spec.meta["channels"]))
+        elif kind == "layers":
+            arg_shapes = {"x": cur_shape, "context": self._ctx_shape}
+            out = cur_shape
+        elif kind == "proj_out":
+            if residual_shape is None:
+                raise RuntimeError("proj_out 缺少 residual")
+            arg_shapes = {"tokens": cur_shape, "residual": residual_shape}
+            out = residual_shape
+        else:
+            raise ValueError(kind)
+        new_residual = cur_shape if kind == "proj_in" else residual_shape
+        return arg_shapes, out, new_residual
+
+    def _compile_step(self, item: _TopoItem, arg_shapes: dict[str, tuple[int, ...]],
+                      out_shape: tuple[int, ...], f=None) -> _PlanStep:
+        import torch
+        from npux.frontend.torch_export import TorchExportRunner
+
+        spec = item.spec
+        local_t = self._local_weights_for_build(spec, f)
+        mod = _make_module(spec, local_t)
+        feed_shapes = [tuple(int(v) for v in arg_shapes[name])
+                       for name in spec.feeds]
+        dummy = tuple(torch.zeros(s, dtype=torch.float32) for s in feed_shapes)
+
+        t_exp = time.perf_counter()
+        runner = TorchExportRunner.from_module(
+            mod, dummy, zero_compile=True, strict=False, bucketing=False,
+            backend=self._backend, owns_backend=False,
+        )
+        export_s = time.perf_counter() - t_exp
+        if runner.degraded:
+            raise RuntimeError(
+                f"{spec.name} TorchExportRunner degraded: {runner.degrade_reason}")
+        t_bind = time.perf_counter()
+        runner.compile(allow_compile=False)
+        bind_s = time.perf_counter() - t_bind
+        if not runner.compiled:
+            raise RuntimeError(f"{spec.name} 零编译未产出图")
+        cg = next(iter(runner.compiled.values()))
+
+        # 图输入名与模块 forward 参数名一致；输出必须单张量
+        cg_inputs = tuple(cg.inputs)
+        if set(cg_inputs) != set(spec.feeds) or len(cg_inputs) != len(spec.feeds):
+            raise RuntimeError(
+                f"{spec.name} 图输入名不匹配: cg={cg_inputs} feeds={spec.feeds}")
+
+        # torch.export/IR 可能把若干中间节点也列进 graph.outputs（如 attention 的
+        # linear 输出），模块真正的返回值由 export 的 output 节点指明；按名字取。
+        out_node = next((n for n in runner.ep.graph.nodes if n.op == "output"), None)
+        cand = None
+        if out_node is not None:
+            raw_out = out_node.args[0] if len(out_node.args) == 1 else out_node.args
+            if isinstance(raw_out, (tuple, list)) and len(raw_out) == 1:
+                raw_out = raw_out[0]
+            if isinstance(raw_out, tuple) and len(raw_out) == 1:
+                raw_out = raw_out[0]
+            cand = getattr(raw_out, "name", None)
+        if cand in cg.outputs:
+            out_name = cand
+        elif len(cg.outputs) == 1:
+            out_name = cg.outputs[0]
+        else:
+            raise RuntimeError(
+                f"{spec.name} 无法定位真实输出: export_out={cand} cg={cg.outputs}")
+        if int((cg.meta or {}).get("compile_calls", 0) or 0) != 0:
+            raise RuntimeError(f"{spec.name} compile_calls 非 0: {cg.meta}")
+
+        gweights = cg.graph.weights
+        exp_names = spec.exported_names
+        missing = [e for e in exp_names if e not in gweights]
+        if missing:
+            raise RuntimeError(
+                f"{spec.name} 导出权重缺少:\n"
+                f"  缺少 {missing}\n  实际 {tuple(gweights.keys())}")
+        # 导出器可能在图里放少量非参数的常量权重（如 add__c0_bcs 广播常量），
+        # 这些常量属于图本身：f32 模式原样保留，f16 流式模式也不替换。
+        extra_weights = tuple(k for k in gweights.keys() if k not in set(exp_names))
+        exp_to_local = {exp: local for exp, local in
+                        zip(exp_names, spec.local_names)}
+        local_to_rel = dict(spec.pairs)
+        if self.weight_mode == "f32":
+            assert self._weights_f32 is not None
+            for exp, local in exp_to_local.items():
+                rel = local_to_rel[local]
+                if rel in self._weights_f32:
+                    gweights[exp] = self._weights_f32[rel]
+                else:
+                    arr = np.asarray(gweights[exp], dtype=np.float32)
+                    if not arr.flags["C_CONTIGUOUS"]:
+                        arr = np.ascontiguousarray(arr)
+                    gweights[exp] = arr
+                    self._weights_f32[rel] = arr
+        else:
+            for exp in exp_to_local:
+                gweights[exp] = self._placeholder
+
+        source_names = tuple(item.bindings[name] for name in cg_inputs)
+        prewarm = (cg.meta or {}).get("prewarm")
+        step = _PlanStep(
+            chunk=spec, cg=cg, cg_inputs=cg_inputs, source_names=source_names,
+            out_slot=item.out_slot, save_residual=item.save_residual,
+            push_skip=item.push_skip,
+            exported_to_local=tuple(exp_to_local.items()),
+            local_to_rel=tuple(spec.pairs),
+            out_name=out_name,
+            input_shapes=[list(s) for s in feed_shapes],
+            output_shape=list(out_shape),
+            export_s=round(export_s, 4), bind_s=round(bind_s, 4),
+            prewarm=dict(prewarm) if isinstance(prewarm, dict) else None,
+        )
+        # 释放 module/runner；图只保留 ZeroCompiledGraph / IR graph
+        try:
+            runner.close()   # ZeroCompiledGraph.close 为空操作，不影响已取出的 cg
+        except Exception:
+            pass
+        del runner, mod, local_t, dummy
+        if self.weight_mode == "f32":
+            _prune_dead_f32_cache(self._zr)
+        return step
+
+    def _build_plan(self, key: tuple[int, int, int]) -> _ShapePlan:
+        hp, wp, ctx_len = key
+        if self.weight_mode == "f16" and self._weights_f16 is not None \
+                and not self._weights_f16:
+            self._load_f16_all()
+
+        from safetensors import safe_open
+        t0 = time.perf_counter()
+        self._ctx_shape = (1, int(ctx_len), 2048)
+        cur_shape = (1, 4, int(hp), int(wp))
+        skips_shapes: list[tuple[int, ...]] = []
+        residual_shape = None
+        steps: list[_PlanStep] = []
+        sum_export = 0.0
+        sum_bind = 0.0
+        log_every = max(1, len(self._topo) // 8)
+
+        fh = safe_open(self.ckpt_path, framework="pt", device="cpu") \
+            if self.weight_mode == "f32" else None
+        try:
+            for idx, item in enumerate(self._topo):
+                arg_shapes, out_shape, residual_shape = self._simulate_shape(
+                    item, cur_shape, skips_shapes, residual_shape)
+                step = self._compile_step(item, arg_shapes, out_shape, fh)
+                steps.append(step)
+                sum_export += step.export_s
+                sum_bind += step.bind_s
+                cur_shape = out_shape
+                if item.push_skip:
+                    skips_shapes.append(out_shape)
+                if (idx + 1) % log_every == 0 or idx + 1 == len(self._topo):
+                    self.log(
+                        f"ZeroSDXLUNet 建图 {idx + 1}/{len(self._topo)} "
+                        f"({item.spec.name}) shape={hp}x{wp} ctx={ctx_len} "
+                        f"build={time.perf_counter() - t0:.1f}s")
+                # 避免 FakeTensor/Python 元数据跨块累积；及时 trim working set，防止换页
+                gc.collect()
+                _trim_working_set()
+                gc.collect()
+                time.sleep(0.01)
+        finally:
+            if fh is not None:
+                fh.__exit__(None, None, None)
+        if skips_shapes:
+            raise RuntimeError(f"建图结束 skip 栈未清空: {len(skips_shapes)}")
+        if tuple(cur_shape) != (1, 4, int(hp), int(wp)):
+            raise RuntimeError(f"建图输出形状异常: {cur_shape} != {(1, 4, hp, wp)}")
+        build_s = time.perf_counter() - t0
+        self._stats["plans_built"] += 1
+        self._stats["chunks_built"] += len(steps)
+        self._stats["last_build_s"] = round(build_s, 4)
+        self._stats["total_build_s"] += build_s
+        return _ShapePlan(
+            key=key, steps=steps, build_s=round(build_s, 4),
+            export_s=round(sum_export, 4), bind_s=round(sum_bind, 4),
+            built_at=time.time(),
+        )
+
+    # ------------------------------------------------------------------ 执行
+    def _get_plan(self, key: tuple[int, int, int]) -> tuple[_ShapePlan, bool]:
+        plan = self._plans.get(key)
+        if plan is not None:
+            self._plans.move_to_end(key)
+            return plan, True
+        self.log(f"ZeroSDXLUNet 首次建图 shape={key[0]}x{key[1]} ctx={key[2]} "
+                 f"mode={self.weight_mode}")
+        plan = self._build_plan(key)
+        self._plans[key] = plan
+        while len(self._plans) > self.max_plans:
+            old_key, old_plan = self._plans.popitem(last=False)
+            self.log(f"ZeroSDXLUNet 淘汰形状计划 {old_key} "
+                     f"({len(old_plan.steps)} 块)")
+        return plan, False
+
+    def _exec_plan(self, plan: _ShapePlan, xp: np.ndarray, temb: np.ndarray,
+                   context: np.ndarray, *, zero: bool):
+        xp = np.ascontiguousarray(xp, dtype=np.float32)
+        temb = np.ascontiguousarray(temb, dtype=np.float32)
+        context = np.ascontiguousarray(context, dtype=np.float32)
+        if tuple(xp.shape[-2:]) != (plan.key[0], plan.key[1]):
+            raise ValueError(
+                f"padded shape {(xp.shape[-2], xp.shape[-1])} != "
+                f"plan {(plan.key[0], plan.key[1])}")
+        if tuple(context.shape[:2]) != (1, plan.key[2]):
+            raise ValueError(
+                f"context shape {context.shape} 与 plan ctx={plan.key[2]} 不匹配")
+
+        state = {"x": xp, "tokens": None, "residual": None,
+                 "temb": temb, "context": context}
+        skips: list[Any] = []
+        use_stream = zero and self.weight_mode == "f16"
+        zr = self._zr
+        for step in plan.steps:
+            if step.save_residual:
+                state["residual"] = state["x"]
+            feeds: dict[str, Any] = {}
+            for in_name, src in zip(step.cg_inputs, step.source_names):
+                if src == "skip":
+                    if not skips:
+                        raise RuntimeError(f"{step.chunk.name} skip 栈下溢")
+                    val = skips.pop()
+                else:
+                    val = state[src]
+                if val is None:
+                    raise RuntimeError(f"{step.chunk.name} 输入 {in_name} 为空")
+                feeds[in_name] = val
+
+            locals_arr = None
+            if zero:
+                if use_stream:
+                    # f16 常驻 → 本块临时 f32，绑定到 graph.weights；计划 key 仅看
+                    # 字典身份和权重数量，值替换不影响静态计划缓存命中。
+                    assert self._weights_f16 is not None
+                    rel_of = dict(step.local_to_rel)
+                    locals_arr = {
+                        local: np.asarray(
+                            self._weights_f16[rel_of[local]].float().numpy(),
+                            dtype=np.float32)
+                        for local in step.chunk.local_names
+                    }
+                    for exp, local in step.exported_to_local:
+                        step.cg.graph.weights[exp] = locals_arr[local]
+                try:
+                    out = step.cg.run(feeds)
+                finally:
+                    if use_stream:
+                        for exp, _local in step.exported_to_local:
+                            step.cg.graph.weights[exp] = self._placeholder
+                        locals_arr = None
+                        try:
+                            zr.clear_weight_cache()
+                        except Exception:
+                            pass
+                if step.out_name not in out:
+                    raise RuntimeError(
+                        f"{step.chunk.name} 输出缺少 {step.out_name}: {list(out)}")
+                out = out[step.out_name]
+            else:
+                raise RuntimeError("_exec_plan(zero=False) 请使用 reference_forward")
+            state[step.out_slot] = out
+            if step.push_skip:
+                skips.append(out)
+        if skips:
+            raise RuntimeError(f"执行结束 skip 栈未清空: {len(skips)}")
+        return state["x"]
+
+    def forward_padded(self, xp: np.ndarray, temb: np.ndarray,
+                       context: np.ndarray) -> np.ndarray:
+        """输入/输出均在内部转置+pad8 空间 ``(1,4,padW,padH)``。"""
+        xp = np.ascontiguousarray(xp, dtype=np.float32)
+        if xp.ndim != 4 or xp.shape[0] != 1 or xp.shape[1] != 4:
+            raise ValueError(f"padded latent 形状应为 (1,4,H,W): {xp.shape}")
+        if int(xp.shape[2]) % 8 or int(xp.shape[3]) % 8:
+            raise ValueError(
+                f"padded 空间应为 8 的倍数（避免下/上采样 skip 错位）: {xp.shape}")
+        temb = np.ascontiguousarray(temb, dtype=np.float32)
+        context = np.ascontiguousarray(context, dtype=np.float32)
+        key = (int(xp.shape[2]), int(xp.shape[3]), int(context.shape[1]))
+        with self._ensure_lock():
+            t0 = time.perf_counter()
+            plan, hit = self._get_plan(key)
+            if hit:
+                self._stats["plan_cache_hits"] += 1
+            out = self._exec_plan(plan, xp, temb, context, zero=True)
+            dt = time.perf_counter() - t0
+            self._stats["forward_calls"] += 1
+            self._stats["last_forward_s"] = round(dt, 4)
+            self._stats["total_forward_s"] += dt
+            return out
+
+    def forward(self, x: np.ndarray, temb: np.ndarray,
+                context: np.ndarray) -> np.ndarray:
+        """标准 ComfyUI 口径：x=(1,4,H,W) f32，temb=(1,1280)，context=(1,L,2048)。
+
+        任意 H/W（无需 8 的倍数）都会转置+右下 pad8 后执行，再切回原形状。
+        """
+        x = np.ascontiguousarray(x, dtype=np.float32)
+        if x.ndim != 4 or x.shape[0] != 1 or x.shape[1] != 4:
+            raise ValueError(f"latent 形状应为 (1,4,H,W): {x.shape}")
+        h, w = int(x.shape[2]), int(x.shape[3])
+        hp, wp = _pad8(w), _pad8(h)   # 内部转置空间 (rows=W, cols=H)
+        xp_src = np.ascontiguousarray(x.transpose(0, 1, 3, 2))
+        if (hp, wp) != (w, h):
+            xp = np.zeros((1, 4, hp, wp), dtype=np.float32)
+            xp[:, :, :w, :h] = xp_src
+        else:
+            xp = xp_src
+        out = self.forward_padded(xp, temb, context)
+        cropped = np.ascontiguousarray(out[:, :, :w, :h])
+        out_std = np.ascontiguousarray(cropped.transpose(0, 1, 3, 2))
+        if tuple(out_std.shape) != (1, 4, h, w):
+            raise RuntimeError(f"输出形状异常: {out_std.shape} != {(1, 4, h, w)}")
+        return out_std
+
+    # ------------------------------------------------------------------ 参考
+    def reference_forward_padded(self, xp: np.ndarray, temb: np.ndarray,
+                                 context: np.ndarray) -> np.ndarray:
+        """torch CPU 逐块参考（用于验收对拍，非性能路径）。"""
+        import torch
+        xp_t = torch.from_numpy(np.ascontiguousarray(xp, dtype=np.float32))
+        temb_t = torch.from_numpy(np.ascontiguousarray(temb, dtype=np.float32))
+        context_t = torch.from_numpy(np.ascontiguousarray(context, dtype=np.float32))
+        key = (int(xp_t.shape[2]), int(xp_t.shape[3]), int(context_t.shape[1]))
+        with self._ensure_lock():
+            plan, _hit = self._get_plan(key)
+        state = {"x": xp_t, "tokens": None, "residual": None,
+                 "temb": temb_t, "context": context_t}
+        skips: list[Any] = []
+        with torch.no_grad():
+            for step in plan.steps:
+                if step.save_residual:
+                    state["residual"] = state["x"]
+                local = {}
+                rel_of = dict(step.local_to_rel)
+                for local_name in step.chunk.local_names:
+                    rel = rel_of[local_name]
+                    if self.weight_mode == "f32":
+                        assert self._weights_f32 is not None
+                        local[local_name] = torch.from_numpy(
+                            self._weights_f32[rel])
+                    else:
+                        assert self._weights_f16 is not None
+                        local[local_name] = self._weights_f16[rel].float()
+                mod = _make_module(step.chunk, local)
+                args = []
+                for src in step.source_names:
+                    if src == "skip":
+                        if not skips:
+                            raise RuntimeError(f"{step.chunk.name} skip 栈下溢")
+                        val = skips.pop()
+                    else:
+                        val = state[src]
+                    if val is None:
+                        raise RuntimeError(f"{step.chunk.name} 参考输入为空")
+                    args.append(val)
+                out = mod(*args)
+                del mod, local, args
+                state[step.out_slot] = out
+                if step.push_skip:
+                    skips.append(out)
+        if skips:
+            raise RuntimeError(f"参考执行 skip 栈未清空: {len(skips)}")
+        return state["x"].detach().cpu().numpy().astype(np.float32, copy=False)
+
+    def reference_forward(self, x: np.ndarray, temb: np.ndarray,
+                          context: np.ndarray) -> np.ndarray:
+        x = np.ascontiguousarray(x, dtype=np.float32)
+        h, w = int(x.shape[2]), int(x.shape[3])
+        hp, wp = _pad8(w), _pad8(h)
+        xp_src = np.ascontiguousarray(x.transpose(0, 1, 3, 2))
+        if (hp, wp) != (w, h):
+            xp = np.zeros((1, 4, hp, wp), dtype=np.float32)
+            xp[:, :, :w, :h] = xp_src
+        else:
+            xp = xp_src
+        out = self.reference_forward_padded(xp, temb, context)
+        return np.ascontiguousarray(out[:, :, :w, :h].transpose(0, 1, 3, 2))
+
+    # ------------------------------------------------------------------ 状态
+    def stats(self, *, include_runtime: bool = True) -> dict:
+        out = dict(self._stats)
+        out["plans"] = [
+            {
+                "key": list(k), "chunks": len(p.steps),
+                "build_s": p.build_s, "export_s": p.export_s, "bind_s": p.bind_s,
+            }
+            for k, p in self._plans.items()
+        ]
+        out["plan_cache_size"] = len(self._plans)
+        out["stored_weight_tensors"] = (
+            len(self._weights_f32 or {}) if self.weight_mode == "f32"
+            else len(self._weights_f16 or {}))
+        out["stored_weight_bytes"] = (
+            sum(int(a.nbytes) for a in (self._weights_f32 or {}).values())
+            if self.weight_mode == "f32"
+            else sum(int(t.numel() * t.element_size())
+                     for t in (self._weights_f16 or {}).values()))
+        out["compile_calls"] = 0
+        out["vcl_loaded"] = ("npux.vcl" in __import__("sys").modules)
+        out["compiler_backend_loaded"] = (
+            "npux.backends.npu" in __import__("sys").modules)
+        if include_runtime:
+            try:
+                out["zero_runtime"] = dict(self._zr.stats())
+            except Exception as e:  # noqa: BLE001
+                out["zero_runtime"] = {"error": repr(e)}
+        return out
+
+    def close(self):
+        with self._ensure_lock():
+            self._plans.clear()
+            self._weights_f32 = {} if self.weight_mode == "f32" else self._weights_f32
+            self._weights_f16 = {} if self.weight_mode == "f16" else self._weights_f16
+            try:
+                self._zr.clear_weight_cache()
+            except Exception:
+                pass
+            try:
+                self._backend.close()
+            except Exception:
+                pass
+            gc.collect()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False

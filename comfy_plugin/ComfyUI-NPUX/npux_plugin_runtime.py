@@ -51,6 +51,8 @@ _STATE = {
     "last_switch_s": None,
     "bundle_cache": None,
     "switch_state": None,
+    "zero_unet": None,
+    "zero_unet_backend": "legacy",
 }
 
 _SAFE_DTYPE = {
@@ -136,6 +138,16 @@ def load_config(path=None):
     cfg.setdefault("prewarm", True)
     cfg.setdefault("latent_height", 240)
     cfg.setdefault("latent_width", 135)
+    backend = str(cfg.get("npu_unet_backend", "legacy")).strip().lower()
+    if backend not in ("legacy", "zero"):
+        raise ValueError(
+            f"npu_unet_backend 只能是 legacy 或 zero，得到 {backend!r}")
+    cfg["npu_unet_backend"] = backend
+    wmode = str(cfg.get("zero_unet_weight_mode", "f16")).strip().lower()
+    if wmode not in ("f16", "f32"):
+        raise ValueError(
+            f"zero_unet_weight_mode 只能是 f16 或 f32，得到 {wmode!r}")
+    cfg["zero_unet_weight_mode"] = wmode
     return cfg
 
 
@@ -342,6 +354,26 @@ def init_runtime_from_config():
             lazy = (sum(1 for g_ in rt.nets.values() if g_ is None)
                     + sum(1 for grp in getattr(rt, "_shared", {}).values()
                           if grp.get("graph") is None))
+
+            # Z6：可选零编译 UNet 后端（legacy 默认不变）。构造只读 header/索引，
+            # 分块图与权重转换延迟到首次采样前向（首次约 90s 建 80 块图）。
+            zero_unet = None
+            if cfg.get("npu_unet_backend") == "zero":
+                from npux.diffusion.zero_sdxl_unet import ZeroSDXLUNet
+
+                t_z0 = time.perf_counter()
+                zero_unet = ZeroSDXLUNet(
+                    ckpt,
+                    loras=cfg.get("loras") or None,
+                    weight_mode=cfg.get("zero_unet_weight_mode", "f16"),
+                    log=lambda m: plugin_log(m, cfg),
+                )
+                plugin_log(
+                    f"zero UNet 就绪（懒建图） mode={cfg.get('zero_unet_weight_mode', 'f16')} "
+                    f"init={time.perf_counter() - t_z0:.2f}s loras={len(zero_unet._loras or [])}",
+                    cfg,
+                )
+
             _STATE.update(
                 ready=True,
                 error=None,
@@ -352,6 +384,8 @@ def init_runtime_from_config():
                 pool_generation=1,
                 bundle_cache=bundle_cache,
                 switch_state=switch_state,
+                zero_unet=zero_unet,
+                zero_unet_backend=cfg.get("npu_unet_backend", "legacy"),
                 init_time_s=round(time.perf_counter() - t_all, 2),
                 pool_fill_s=round(float(getattr(rt, "pool_fill_time", 0.0)), 2),
                 graph_load_s=round(float(getattr(rt, "graph_load_time", 0.0)), 2),
@@ -541,6 +575,24 @@ def _hot_switch_pool(ckpt_path, log):
             _STATE["switch_count"] = int(_STATE.get("switch_count") or 0) + 1
             _STATE["last_switch_s"] = round(t_refill, 2)
         _STATE["pool_fill_s"] = round(float(info.get("fill_s", t_refill)), 2)
+        old_zero = _STATE.get("zero_unet") if cfg.get("npu_unet_backend") == "zero" else None
+    if cfg.get("npu_unet_backend") == "zero":
+        from npux.diffusion.zero_sdxl_unet import ZeroSDXLUNet
+
+        new_zero = ZeroSDXLUNet(
+            ckpt_path,
+            loras=cfg.get("loras") or None,
+            weight_mode=cfg.get("zero_unet_weight_mode", "f16"),
+            log=log,
+        )
+        with _STATE_LOCK:
+            _STATE["zero_unet"] = new_zero
+        if old_zero is not None:
+            try:
+                old_zero.close()
+            except Exception:
+                pass
+        log(f"hot-switch: zero UNet 已切到新 checkpoint（懒重建图）")
     log(
         f"hot-switch: 共享池已就地切到 {os.path.basename(ckpt_path)} "
         f"refill={info.get('fill_s')}s weights={info.get('n_weights')} lora_hits={info.get('lora_hits')} "
@@ -837,11 +889,26 @@ def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat
         return eps
 
 
+def _zero_unet_eps(zero_unet, xc_np, emb_np, ctx_np, lat_h, lat_w):
+    """调用 ZeroSDXLUNet 算 eps；输入标准 latent 空间，输出标准 NCHW f32 tensor。"""
+    import numpy as np
+    import torch
+
+    out = zero_unet.forward(xc_np, emb_np, ctx_np)
+    arr = np.ascontiguousarray(out, dtype=np.float32)
+    if tuple(arr.shape) != (1, 4, int(lat_h), int(lat_w)):
+        raise RuntimeError(
+            f"zero UNet eps shape 异常: {arr.shape} != "
+            f"{(1, 4, int(lat_h), int(lat_w))}")
+    return torch.from_numpy(arr).float()
+
+
 def make_npu_hook(parallel=True, log=None):
     """构造 sampler_calc_cond_batch_function hook。
 
-    hook 只处理 SDXL 1080x1920（latent 240x135）、batch=1 的单条文本 cond；
-    遇到不支持的结构/分辨率会记录日志并回退普通 GPU calc_cond_batch。
+    legacy 后端只处理 SDXL 1080x1920（latent 240x135）、batch=1 的单条文本 cond；
+    zero 后端（npu_unet_backend=zero）支持任意 latent 尺寸与任意 context 长度；
+    遇到不支持的结构仍记录日志并回退普通 GPU calc_cond_batch。
     """
     with _STATE_LOCK:
         if not _STATE.get("ready"):
@@ -852,6 +919,9 @@ def make_npu_hook(parallel=True, log=None):
         te = _STATE["te"]
         le = _STATE["le"]
         npu_lock = _STATE["npu_lock"]
+        zero_enabled = str(cfg.get("npu_unet_backend", "legacy")) == "zero"
+        if zero_enabled and _STATE.get("zero_unet") is None:
+            raise RuntimeError("npu_unet_backend=zero 但 zero_unet 未初始化")
 
     log = log or (lambda m: plugin_log(m, cfg))
     lat_h = int(cfg.get("latent_height", 240))
@@ -860,6 +930,9 @@ def make_npu_hook(parallel=True, log=None):
     hybrid_stop_after = str(cfg.get("hybrid_stop_after", "out1") or "out1")
     hybrid_first_stop_after = str(cfg.get("hybrid_first_stop_after", "") or "")
     step_holder = {"i": 0}
+    if zero_enabled and hybrid_cfg:
+        log("zero UNet 后端：自动关闭 hybrid_positive（ZeroSDXLUNet 暂不支持 prefix 切分）")
+        hybrid_cfg = False
 
     def hook(call_args):
         import numpy as np
@@ -887,8 +960,12 @@ def make_npu_hook(parallel=True, log=None):
                 return fallback("conds 结构非 [pos, neg]")
             if x is None or x.ndim != 4 or x.shape[0] != 1 or x.shape[1] != 4:
                 return fallback(f"latent shape 不支持: {None if x is None else tuple(x.shape)}")
-            if tuple(x.shape[2:]) != (lat_h, lat_w):
-                return fallback(f"latent 尺寸 {tuple(x.shape[2:])} != 配置 ({lat_h}, {lat_w})")
+            lat_h_cur, lat_w_cur = int(x.shape[2]), int(x.shape[3])
+            if lat_h_cur <= 0 or lat_w_cur <= 0:
+                return fallback(f"latent 尺寸非法: {(lat_h_cur, lat_w_cur)}")
+            if not zero_enabled and (lat_h_cur, lat_w_cur) != (lat_h, lat_w):
+                return fallback(
+                    f"latent 尺寸 {(lat_h_cur, lat_w_cur)} != 配置 ({lat_h}, {lat_w})")
             pos = _extract_cond_arrays(conds[0])
             if pos is None:
                 return fallback("positive cond 结构不支持（需单条 batch=1 SDXL 文本条件）")
@@ -907,10 +984,12 @@ def make_npu_hook(parallel=True, log=None):
             xc_np = (
                 x.detach().float() / ((sig_val * sig_val + 1.0) ** 0.5)
             ).cpu().numpy().astype(np.float32, copy=True)
-            xc_t = torch.from_numpy(np.ascontiguousarray(xc_np))
-            xp = _pad8_cpu(xc_t.transpose(-1, -2)).contiguous().numpy().astype(
-                np.float32, copy=False
-            )
+            xp = None
+            if not zero_enabled:
+                xc_t = torch.from_numpy(np.ascontiguousarray(xc_np))
+                xp = _pad8_cpu(xc_t.transpose(-1, -2)).contiguous().numpy().astype(
+                    np.float32, copy=False
+                )
 
             def npu_eps(ctx_np, y_np):
                 """在 CPU/NPU 侧算 eps，返回 CPU f32 tensor（不碰 torch.xpu）。"""
@@ -922,21 +1001,29 @@ def make_npu_hook(parallel=True, log=None):
                     np.float32, copy=True
                 )
                 with npu_lock:
-                    if thin is not None:
-                        out = thin.run(xp, 0.0, ctx_np, emb=emb_np)
+                    if zero_enabled:
+                        zu = _STATE.get("zero_unet")
+                        if zu is None:
+                            raise RuntimeError("zero UNet 未就绪")
+                        eps = _zero_unet_eps(
+                            zu, xc_np, emb_np, ctx_np, lat_h_cur, lat_w_cur)
                     else:
-                        out = rt.run(xp, 0.0, ctx_np, emb=emb_np)
-                eps = (
-                    torch.from_numpy(np.ascontiguousarray(out))[:, :, :lat_w, :lat_h]
-                    .transpose(-1, -2)
-                    .contiguous()
-                    .float()
-                )
-                if tuple(eps.shape) != (1, 4, lat_h, lat_w):
+                        if thin is not None:
+                            out = thin.run(xp, 0.0, ctx_np, emb=emb_np)
+                        else:
+                            out = rt.run(xp, 0.0, ctx_np, emb=emb_np)
+                        eps = (
+                            torch.from_numpy(np.ascontiguousarray(out))[:, :, :lat_w, :lat_h]
+                            .transpose(-1, -2)
+                            .contiguous()
+                            .float()
+                        )
+                if tuple(eps.shape) != (1, 4, lat_h_cur, lat_w_cur):
                     raise RuntimeError(f"NPU eps shape 异常: {tuple(eps.shape)}")
                 return eps
 
-            use_hybrid = bool(hybrid_cfg and parallel and conds[1] is not None)
+            use_hybrid = bool(
+                hybrid_cfg and parallel and conds[1] is not None and not zero_enabled)
             if parallel:
                 res = {}
 
@@ -1056,7 +1143,8 @@ def make_npu_hook(parallel=True, log=None):
                 den_pos = (x.float() - eps_t * sig_val).to(dtype=out_neg.dtype)
                 log(
                     f"step {step + 1}: mode=NPU+GPU parallel sigma={sig_val:.4f} "
-                    f"t={t_val:.0f} NPU {res['t1'] - res['t0']:.2f}s "
+                    f"t={t_val:.0f} backend={'zero' if zero_enabled else 'legacy'} "
+                    f"NPU {res['t1'] - res['t0']:.2f}s "
                     f"GPU {gpu_s:.2f}s wall {t_end - t_hook0:.2f}s"
                 )
                 return [den_pos, out_neg]
@@ -1072,7 +1160,8 @@ def make_npu_hook(parallel=True, log=None):
                 den_neg = torch.zeros_like(x)
             log(
                 f"step {step + 1}: mode=NPU only sigma={sig_val:.4f} "
-                f"t={t_val:.0f} NPU total {time.perf_counter() - t0:.2f}s"
+                f"t={t_val:.0f} backend={'zero' if zero_enabled else 'legacy'} "
+                f"NPU total {time.perf_counter() - t0:.2f}s"
             )
             return [den_pos, den_neg]
         except Exception as e:  # noqa: BLE001
