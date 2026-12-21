@@ -238,6 +238,9 @@ GROUPNORM_SHAPES = (
     (1, 256, 32, 32, 32, 1e-6),
     (1, 256, 64, 64, 32, 1e-6),
     (1, 128, 64, 64, 32, 1e-6),
+    # Z4-21：真实 SDXL VAE Encoder 的下采样通道过渡 resnet block0 归一化形状
+    (1, 128, 32, 32, 32, 1e-6),
+    (1, 256, 16, 16, 32, 1e-6),
     (1, 1280, 8, 8, 32, 1e-6),
     # Z4-11：SDXL UNet Down/Up stage 的 320 通道 16×16 与 latent8 首段 8×8
     (1, 320, 16, 16, 32, 1e-6),
@@ -397,6 +400,9 @@ KERNELS = {
                                         {"x": [2560, 256], "s": [1]}, {"y": [2560, 256]}),
     "softmax_scale_rows2560_f32_w77": ("softmax_scale_w77_r2560", _softmax_rows_scale(2560, 80),
                                        {"x": [2560, 80], "s": [1]}, {"y": [2560, 80]}),
+    # Z4-21：SDXL VAE Encoder/Decoder mid-attention 8×8=64 token、宽度 64 的缩放 Softmax
+    "softmax_scale_rows64_f32_w64": ("softmax_scale_w64", _softmax_rows_scale(64, 64),
+                                     {"x": [64, 64], "s": [1]}, {"y": [64, 64]}),
     "affine_wide_f32_vec1024": ("affine_wide", _affine_wide,
                                 {"x": [1, EVEC], "scale": [1, EVEC], "bias": [1, EVEC]},
                                 {"y": [1, EVEC]}),
@@ -525,6 +531,14 @@ _EXTRA_LINEAR_TILES = [
     (1024, 512, 64), (1024, 512, 128), (1024, 512, 256),
     (2048, 256, 64), (2048, 256, 128),
     (2048, 512, 64), (2048, 512, 128),
+    # Z4-21：真实 SDXL VAE Encoder/Decoder 精确通道×空间档：
+    # 覆盖 conv_in K=27、下采样 128/256/512 通道、1×1 shortcut、小 N conv_out。
+    (4096, 32, 128),
+    (4096, 1152, 128), (4096, 1152, 16),
+    (1024, 1152, 256), (1024, 1152, 128),
+    (256, 2304, 256), (256, 256, 512),
+    (1024, 128, 256),
+    (64, 4608, 16), (64, 512, 512),
 ]
 for _m, _kt, _nt in _EXTRA_LINEAR_TILES:
     _base_kind = (f"linear_mtile_k{_kt}_n{_nt}" if _m == M_TILE

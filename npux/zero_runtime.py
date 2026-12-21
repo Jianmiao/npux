@@ -383,6 +383,11 @@ class ZeroCompileRuntime:
         w = np.asarray(w, dtype=np.float32)
         if w.ndim != 2:
             raise UnsupportedOpError(f"linear 权重必须是 2D，得到 {w.shape}")
+        if not w.flags["C_CONTIGUOUS"]:
+            # Z4-21：Graph.run 每次把权重 tile 拷入设备端口；F 连续转置视图
+            # 的 strided 赋值明显慢于 C 连续。按原权重数组身份缓存 C 连续副本，
+            # 换权重自动重建，仍然零编译。
+            w = self._linear_weight_c(w)
         if x.ndim == 0:
             raise UnsupportedOpError("linear 输入不能是标量")
         if x.ndim == 1:
@@ -1301,32 +1306,75 @@ class ZeroCompileRuntime:
         return np.pad(y, tuple(zip(pos_beg, pos_end)), mode="constant",
                       constant_values=val)
 
-    def _conv_weight_ohwi(self, w: np.ndarray) -> np.ndarray:
-        """普通 Conv 权重 OIHW → (kh*kw*C, O) 的零重排热缓存（按原数组弱引用失效）。
+    def _linear_weight_c(self, w: np.ndarray) -> np.ndarray:
+        """非 C 连续 2D linear 权重的 C 连续副本热缓存。
 
-        搭配 NHWC 顺序 im2col（K 维按 kh,kw,C 排列），避免每轮重复拷贝权重；
-        换权重绑定新数组后自动重建，仍然完全免编译。
+        导出图每次执行可能生成新的转置视图对象（同一底层缓冲区），因此按
+        data_ptr+形状+步长作 key，并弱引用底层 base 数组失效；换权重/释放
+        自动重建，零编译。
+        """
+        cache = getattr(self, "_linear_weight_cache", None)
+        if cache is None:
+            self._linear_weight_cache = cache = {}
+        if isinstance(w, np.ndarray) and w.ndim == 2:
+            data_ptr = int(w.__array_interface__["data"][0])
+            key = (data_ptr, w.shape, w.strides, w.dtype.str)
+            ent = cache.get(key)
+            if ent is not None and ent[0]() is not None:
+                return ent[1]
+            base = w
+            while isinstance(getattr(base, "base", None), np.ndarray):
+                base = base.base
+            wc = np.ascontiguousarray(w)
+            holder = [None]
+            def _evict(_ref, _key=key, _cache=cache, _holder=holder):
+                if _cache.get(_key) is _holder[0]:
+                    _cache.pop(_key, None)
+            entry = (weakref.ref(base, _evict), wc)
+            holder[0] = entry
+            cache[key] = entry
+            return wc
+        return np.ascontiguousarray(w)
+
+    def _conv_weight_ohwi(self, w: np.ndarray, nhwc: bool = True) -> np.ndarray:
+        """普通 Conv 权重 OIHW → (K, O) 的零重排热缓存（按原数组弱引用失效）。
+
+        Z4-21：返回 **C 连续 (K, O)**（而不是转置视图）。Graph.run 每块把
+        权重切片拷入设备端口；F 连续转置视图的逐元素 strided 赋值很慢
+        （实测 64×2304×512 单次 4.28ms → C 连续 2.79ms）。缓存只在换权重
+        时重排一次，仍然完全免编译。
+        - nhwc=True：K 维顺序 (kh,kw,C)，搭配 NHWC 顺序 im2col；
+        - nhwc=False：K 维顺序 (C,kh,kw)，搭配旧 NCHW 顺序 im2col。
         """
         cache = getattr(self, "_conv_weight_cache", None)
         if cache is None:
             self._conv_weight_cache = cache = {}
         if isinstance(w, np.ndarray) and w.ndim == 4:
             data_ptr = int(w.__array_interface__["data"][0])
-            key = (id(w), data_ptr, w.shape, w.strides, w.dtype.str)
+            key = (id(w), data_ptr, w.shape, w.strides, w.dtype.str,
+                   "nhwc" if nhwc else "nchw")
             ent = cache.get(key)
             if ent is not None and ent[0]() is w:
                 return ent[1]
             o, c, kh, kw = w.shape
-            wk = np.ascontiguousarray(
-                w.transpose(0, 2, 3, 1)
-            ).reshape(o, kh * kw * c).T
+            if nhwc:
+                wk = np.ascontiguousarray(
+                    w.transpose(2, 3, 1, 0)
+                ).reshape(kh * kw * c, o)
+            else:
+                wk = np.ascontiguousarray(
+                    w.transpose(1, 2, 3, 0)
+                ).reshape(c * kh * kw, o)
             def _evict(_ref, _key=key, _cache=cache):
                 _cache.pop(_key, None)
             cache[key] = (weakref.ref(w, _evict), wk)
             return wk
         o, c, kh, kw = w.shape
-        return np.ascontiguousarray(w.transpose(0, 2, 3, 1)).reshape(
-            o, kh * kw * c).T
+        if nhwc:
+            return np.ascontiguousarray(w.transpose(2, 3, 1, 0)).reshape(
+                kh * kw * c, o)
+        return np.ascontiguousarray(w.transpose(1, 2, 3, 0)).reshape(
+            c * kh * kw, o)
 
     def _conv2d(self, args: list, attrs: dict, relu: bool = False,
                 pretransposed: np.ndarray | None = None,
@@ -1432,6 +1480,10 @@ class ZeroCompileRuntime:
                 ).reshape(N * out_h * out_w, cin_g * kH * kW)
                 if group == 1 and pretransposed is not None:
                     wg = pretransposed
+                elif group == 1:
+                    # 普通单组卷积（含 1×1、或小空间不走 NHWC 的 3×3）同样用
+                    # C 连续 (K,O) 重排热缓存，避免每块权重 F-order 慢拷贝。
+                    wg = self._conv_weight_ohwi(w, nhwc=False)
                 else:
                     wg = w[g * cout_g:(g + 1) * cout_g].reshape(
                         cout_g, cin_g * kH * kW).T
@@ -1536,7 +1588,7 @@ class ZeroCompileRuntime:
 
     def clear_weight_cache(self) -> None:
         """清空按权重数组身份缓存的折叠/重排权重（权重被原地修改后调用）。"""
-        for attr in ("_fold_cache", "_conv_weight_cache"):
+        for attr in ("_fold_cache", "_conv_weight_cache", "_linear_weight_cache"):
             cache = getattr(self, attr, None)
             if cache:
                 cache.clear()
@@ -2853,6 +2905,17 @@ for (_m6, _k6, _n6, _c6) in (
     (1024, 2304, 256, 5.99), (1024, 2304, 512, 8.67),
 ):
     _LINEAR_TILE_COST_MS[(_m6, _k6, _n6)] = _c6
+
+# Z4-21：真实 SDXL VAE Encoder/Decoder 精确通道×空间档（微基准中位耗时 ms）
+for (_m7, _k7, _n7, _c7) in (
+    (4096, 32, 128, 1.71),
+    (4096, 1152, 128, 6.88), (4096, 1152, 16, 5.04),
+    (1024, 1152, 256, 3.64), (1024, 1152, 128, 2.22),
+    (256, 2304, 256, 3.02), (256, 256, 512, 1.09),
+    (1024, 128, 256, 1.27),
+    (64, 4608, 16, 0.92), (64, 512, 512, 1.21),
+):
+    _LINEAR_TILE_COST_MS[(_m7, _k7, _n7)] = _c7
 
 
 def _linear_kernel_cost_ms(m: int, k: int, n: int) -> float:

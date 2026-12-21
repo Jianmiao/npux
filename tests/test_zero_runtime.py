@@ -150,6 +150,16 @@ def test_manifest_kernel_library_metadata():
             "linear_mtile_k2304_n512", "linear_mtile_k2304_n512_relu",
             "linear_mtile_m256_k640_n640", "linear_mtile_m256_k640_n640_relu",
             "linear_mtile_m2048_k256_n64", "linear_mtile_m2048_k256_n64_relu",
+            "linear_mtile_m4096_k32_n128", "linear_mtile_m4096_k32_n128_relu",
+            "linear_mtile_m4096_k1152_n128", "linear_mtile_m4096_k1152_n128_relu",
+            "linear_mtile_m4096_k1152_n16", "linear_mtile_m4096_k1152_n16_relu",
+            "linear_mtile_k1152_n256", "linear_mtile_k1152_n256_relu",
+            "linear_mtile_k1152_n128", "linear_mtile_k1152_n128_relu",
+            "linear_mtile_m256_k2304_n256", "linear_mtile_m256_k2304_n256_relu",
+            "linear_mtile_m256_k256_n512", "linear_mtile_m256_k256_n512_relu",
+            "linear_mtile_k128_n256_relu", "linear_mtile_k128_n256",
+            "linear_mtile_m64_k4608_n16", "linear_mtile_m64_k4608_n16_relu",
+            "linear_mtile_m64_k512_n512", "linear_mtile_m64_k512_n512_relu",
             "reduce_sum_mrow", "reduce_max_mrow", "reduce_min_mrow", "reduce_prod_mrow",
             "reduce_sum_mrow_m4096", "reduce_max_mrow_m4096",
             "reduce_sum_mrow_m16384", "reduce_max_mrow_m16384",
@@ -157,7 +167,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 184
+    assert len(doc["kernels"]) == 209
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -166,16 +176,20 @@ def test_manifest_kernel_library_metadata():
             "groupnorm_silu_n1_c320_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c320_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c640_h16_w16_g32_e1em06",
-            "groupnorm_silu_n1_c960_h16_w16_g32_e1em06"} <= kinds
+            "groupnorm_silu_n1_c960_h16_w16_g32_e1em06",
+            "groupnorm_silu_n1_c128_h32_w32_g32_e1em06",
+            "groupnorm_silu_n1_c256_h16_w16_g32_e1em06"} <= kinds
     assert {"groupnorm_n1_c512_h8_w8_g32_e1em06", "groupnorm_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_n1_c512_h32_w32_g32_e1em06", "groupnorm_n1_c256_h32_w32_g32_e1em06",
             "groupnorm_n1_c256_h64_w64_g32_e1em06", "groupnorm_n1_c128_h64_w64_g32_e1em06",
             "groupnorm_n1_c1280_h8_w8_g32_e1em06", "groupnorm_n1_c320_h16_w16_g32_e1em06",
             "groupnorm_n1_c320_h8_w8_g32_e1em06", "groupnorm_n1_c640_h16_w16_g32_e1em06",
-            "groupnorm_n1_c960_h16_w16_g32_e1em06"} <= kinds
+            "groupnorm_n1_c960_h16_w16_g32_e1em06",
+            "groupnorm_n1_c128_h32_w32_g32_e1em06",
+            "groupnorm_n1_c256_h16_w16_g32_e1em06"} <= kinds
     assert {"bmm_20_k64_n64", "bmm_20_k64_n128", "bmm_20_k128_n64",
             "bmm_10_k64_n256", "bmm_10_k256_n64", "bmm_10_k64_n128", "bmm_10_k128_n64"} <= kinds
-    assert {"softmax_w256", "softmax_w77"} <= kinds
+    assert {"softmax_w256", "softmax_w77", "softmax_scale_w64"} <= kinds
     assert {"softmax_scale_w256", "softmax_scale_w77"} <= kinds
     assert {"softmax_scale_w256_r2560", "softmax_scale_w77_r2560"} <= kinds
     assert "layernorm_w640_r256" in kinds
@@ -1997,11 +2011,11 @@ def test_vae_decoder_linear_tiles_zero_compile():
     cases = [
         ((256, 4608, 512), "linear_mtile_m256_k2304_n512", 2),
         ((64, 4608, 512), "linear_mtile_m64_k2304_n512", 2),
-        ((4096, 1152, 128), "linear_mtile_m2048_k1152_n128", 2),
+        ((4096, 1152, 128), "linear_mtile_m4096_k1152_n128", 1),
         ((1024, 2304, 256), "linear_mtile_k2304_n256", 1),
         ((4096, 2304, 256), "linear_mtile_m2048_k1152_n256", 4),
         ((1024, 4608, 512), "linear_mtile_k2304_n512", 2),
-        ((4096, 1152, 3), "linear_mtile_m2048_k1152_n64", 2),
+        ((4096, 1152, 3), "linear_mtile_m4096_k1152_n16", 1),
         ((64, 64, 512), "linear_mtile_m64_k64_n512", 1),
     ]
     rt = ZeroCompileRuntime(kernel_dir=KDIR)
@@ -2086,6 +2100,65 @@ def test_nhwc_im2col_weight_reorder_cache_zero_compile():
         y3 = rt.execute(g, {"x": x})["y"]
         assert _cos(y3, ref(w2)) > 0.9999
         assert float(np.abs(y3 - y2).max()) > 1e-2
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_linear_transposed_weight_cache_zero_compile():
+    """Z4-21：Gemm transB 的 F 连续转置权重视图按底层数组缓存 C 连续副本。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261229)
+    m, k, n = 64, 96, 32
+    x = _f32(rng.standard_normal((m, k)) * 0.2)
+    w1_base = _f32(rng.standard_normal((n, k)) * 0.2)
+    w2_base = _f32(rng.standard_normal((n, k)) * 0.2)
+    b = _f32(rng.standard_normal(n) * 0.05)
+
+    gb = GraphBuilder("linear_transB_weight_cache")
+    gb.add_input("x", (m, k), "float32")
+    gb.add_weight("w", w1_base)
+    gb.add_weight("b", b)
+    gb.set_shape("y", (m, n), "float32")
+    gb.add_op("Gemm", ["x", "w", "b"], ["y"], transB=1)
+    gb.add_output("y", (m, n), "float32")
+    g = gb.build()
+    g.weights.update({"w": w1_base, "b": b})
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        y1 = rt.execute(g, {"x": x})["y"]
+        ref1 = x @ w1_base.T + b
+        assert _cos(y1, ref1) > 0.9999
+        assert float(np.abs(y1 - ref1).max()) < 2e-2
+        cache = rt._linear_weight_cache
+        assert len(cache) == 1
+        wc1 = next(iter(cache.values()))[1]
+        assert wc1.flags["C_CONTIGUOUS"] and wc1.shape == (k, n)
+        assert np.array_equal(wc1, w1_base.T)
+        # 每次执行 swapaxes 生成新的转置视图对象，仍命中同一份 C 连续缓存
+        y1b = rt.execute(g, {"x": x})["y"]
+        assert len(cache) == 1
+        assert next(iter(cache.values()))[1] is wc1
+        assert np.allclose(y1, y1b, atol=1e-6)
+        # 换权重：建立新副本、输出跟随新权重，零编译
+        g.weights["w"] = w2_base
+        y2 = rt.execute(g, {"x": x})["y"]
+        ref2 = x @ w2_base.T + b
+        assert _cos(y2, ref2) > 0.9999
+        assert float(np.abs(y2 - y1).max()) > 1e-3
+        wcs = [v[1] for v in cache.values()]
+        assert any(wc is not wc1 and np.array_equal(wc, w2_base.T) for wc in wcs)
+        # 原地改权重后清缓存：输出跟随修改
+        w2_base[:] *= 0.5
+        rt.clear_weight_cache()
+        assert len(cache) == 0
+        y3 = rt.execute(g, {"x": x})["y"]
+        ref3 = x @ w2_base.T + b
+        assert _cos(y3, ref3) > 0.9999
+        assert float(np.abs(y3 - ref3).max()) < 2e-2
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
