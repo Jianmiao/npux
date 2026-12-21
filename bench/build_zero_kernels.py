@@ -185,6 +185,23 @@ def _softmax_rows(rows, width):
     return build
 
 
+def _softmax_rows_scale(rows, width):
+    """Z4-14：多行融合 (x * s) -> Softmax 内核，s 是运行期标量端口（1 元素）。
+
+    注意力头缩放（如 1/sqrt(head_dim)=0.125）合并进 Softmax 同一次命令，
+    任意标量缩放值仍零编译；s 形状 (1,) 广播到 (rows, width)。
+    """
+    def build(gb):
+        gb.add_input("x", (rows, width), "float32")
+        gb.add_input("s", (1,), "float32")
+        gb.set_shape("xs", (rows, width), "float32")
+        gb.add_op("Mul", ["x", "s"], ["xs"])
+        gb.set_shape("y", (rows, width), "float32")
+        gb.add_op("Softmax", ["xs"], ["y"], axis=1)
+        gb.add_output("y", (rows, width), "float32")
+    return build
+
+
 def _layernorm(gb):
     gb.add_input("x", (1, VEC), "float32")
     gb.add_input("scale", (VEC,), "float32")
@@ -370,6 +387,11 @@ KERNELS = {
                               {"x": [256, 256]}, {"y": [256, 256]}),
     "softmax_rows_f32_w77": ("softmax_w77", _softmax_rows(256, 80),
                              {"x": [256, 80]}, {"y": [256, 80]}),
+    # Z4-14：融合标量缩放（运行期端口 s）的多行 Softmax 内核
+    "softmax_scale_rows_f32_w256": ("softmax_scale_w256", _softmax_rows_scale(256, 256),
+                                    {"x": [256, 256], "s": [1]}, {"y": [256, 256]}),
+    "softmax_scale_rows_f32_w77": ("softmax_scale_w77", _softmax_rows_scale(256, 80),
+                                   {"x": [256, 80], "s": [1]}, {"y": [256, 80]}),
     "affine_wide_f32_vec1024": ("affine_wide", _affine_wide,
                                 {"x": [1, EVEC], "scale": [1, EVEC], "bias": [1, EVEC]},
                                 {"y": [1, EVEC]}),

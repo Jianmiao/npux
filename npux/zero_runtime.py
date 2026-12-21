@@ -550,6 +550,43 @@ class ZeroCompileRuntime:
         if a.ndim == 2 and b.ndim == 2:
             res = self._linear(a, b, bias_arr, acc=pending_acc)
             pending_acc = None
+        elif b.ndim == 2 and a.ndim >= 3:
+            # Z4-14：(..., M, K) @ 2D 权重 (K, N) 合并全部前导维一次 _linear。
+            # 之前把倒数第二维当成 batch 逐个调用 _linear（如 (1,16,16,640) 被拆成
+            # 16 次 M=16 的小线性，proj_in/proj_out 共 64 次内核调用），这里直接
+            # 展平成 (prod(lead), K)，仍走同一套零编译 tiling 选型。
+            rows = int(np.prod(a.shape[:-1]))
+            k = int(a.shape[-1])
+            n = int(b.shape[1])
+            if b.shape[0] != k:
+                raise UnsupportedOpError(
+                    f"MatMul K 不匹配：{a.shape} x {b.shape}")
+            bias2 = None
+            if bias_arr is not None:
+                if bias_arr.ndim == 0 or bias_arr.size == 1:
+                    bias2 = bias_arr.reshape(())
+                elif bias_arr.shape == (n,):
+                    bias2 = bias_arr
+                elif bias_arr.size == rows * n:
+                    bias2 = bias_arr.reshape(rows, n)
+                else:
+                    raise UnsupportedOpError(
+                        f"matmul bias 形状不支持：bias={bias_arr.shape}, "
+                        f"out={a.shape[:-1] + (n,)}")
+            acc2 = None
+            if pending_acc is not None:
+                target = a.shape[:-1] + (n,)
+                ar = pending_acc
+                if tuple(ar.shape) != target:
+                    try:
+                        ar = np.broadcast_to(ar, target)
+                    except ValueError as exc:
+                        raise UnsupportedOpError(
+                            f"matmul residual 形状不支持：{ar.shape} vs {target}") from exc
+                acc2 = np.ascontiguousarray(ar).reshape(rows, n)
+                pending_acc = None
+            res = self._linear(a.reshape(rows, k), b, bias2,
+                               acc=acc2).reshape(a.shape[:-1] + (n,))
         else:
             batch_shape = np.broadcast_shapes(a.shape[:-2], b.shape[:-2])
             A = np.broadcast_to(a, batch_shape + a.shape[-2:])
@@ -639,7 +676,7 @@ class ZeroCompileRuntime:
             res = self._binary("add", res, pending_acc)
         return np.asarray(res, dtype=np.float32)
 
-    def _softmax(self, x: np.ndarray, axis: int = -1) -> np.ndarray:
+    def _softmax(self, x: np.ndarray, axis: int = -1, scale=None) -> np.ndarray:
         x = _f32(x)
         if x.ndim < 1:
             raise UnsupportedOpError("softmax 输入至少需要 1 维")
@@ -651,43 +688,73 @@ class ZeroCompileRuntime:
             raise UnsupportedOpError(f"softmax 归约宽度必须 >0，得到 {x.shape}")
         rows = work.reshape(-1, width)
         vec = self.vec
-        if width == vec and rows.shape[0] == 1:
-            # 单行 64 宽常见场景直接走预编译融合 softmax 内核（1 次 kernel 调用）。
-            out = self._call("softmax", x=rows).reshape(1, vec)
-        elif self._by_kind.get(f"softmax_w{width}") is not None:
-            # Z4-13：命中固定列宽融合 softmax 内核（axis=1，每次最多 tile_rows 行）。
-            # 列宽不等于内核列宽时（如 77→80）右侧 padding 置 -100，exp 下溢为 0，
-            # 不改变真实列的概率归一化；切片只回填真实列。
-            rec = self._by_kind[f"softmax_w{width}"][1]
-            shape_in = rec.get("inputs", {}).get("x") or []
-            tile_rows = int(shape_in[0]) if len(shape_in) == 2 else 0
-            pad_w = int(shape_in[1]) if len(shape_in) == 2 else 0
-            if tile_rows > 0 and pad_w >= width:
-                out = np.empty(rows.shape, np.float32)
-                bx = self._scratch_buf(f"softmax_x_{width}", (tile_rows, pad_w))
-                if pad_w > width:
-                    bx[:, width:] = -100.0
-                for r0 in range(0, rows.shape[0], tile_rows):
-                    rr = min(tile_rows, rows.shape[0] - r0)
-                    bx[:rr, :width] = rows[r0:r0 + rr]
-                    if rr < tile_rows:
-                        bx[rr:, :width] = 0.0
-                    y = np.asarray(self._call(f"softmax_w{width}", x=bx), np.float32)
-                    out[r0:r0 + rr] = y[:rr, :width]
+        done = False
+        if scale is not None:
+            sc_arr = np.asarray(scale, np.float32).reshape(1)
+            sc_kind = f"softmax_scale_w{width}"
+            if self._by_kind.get(sc_kind) is not None:
+                # Z4-14：融合 x*s + Softmax 单内核（s 为运行期标量端口），
+                # 注意力分数缩放（1/sqrt(d_head)）不再单独发 mul 命令。
+                rec = self._by_kind[sc_kind][1]
+                shape_in = rec.get("inputs", {}).get("x") or []
+                tile_rows = int(shape_in[0]) if len(shape_in) == 2 else 0
+                pad_w = int(shape_in[1]) if len(shape_in) == 2 else 0
+                if tile_rows > 0 and pad_w >= width:
+                    sf = float(sc_arr[0])
+                    pad_val = -100.0 / sf if abs(sf) > 1e-12 else -100.0
+                    out = np.empty(rows.shape, np.float32)
+                    bx = self._scratch_buf(f"softmax_scale_x_{width}", (tile_rows, pad_w))
+                    if pad_w > width:
+                        bx[:, width:] = pad_val
+                    for r0 in range(0, rows.shape[0], tile_rows):
+                        rr = min(tile_rows, rows.shape[0] - r0)
+                        bx[:rr, :width] = rows[r0:r0 + rr]
+                        if rr < tile_rows:
+                            bx[rr:, :width] = 0.0
+                        y = np.asarray(self._call(sc_kind, x=bx, s=sc_arr), np.float32)
+                        out[r0:r0 + rr] = y[:rr, :width]
+                    done = True
+            if not done:
+                # 未预编译融合内核的任意宽度：先按缩放后的分数走原通用 softmax。
+                rows = self._binary("mul", rows, np.asarray(float(sc_arr[0]), np.float32))
+        if not done:
+            if width == vec and rows.shape[0] == 1:
+                # 单行 64 宽常见场景直接走预编译融合 softmax 内核（1 次 kernel 调用）。
+                out = self._call("softmax", x=rows).reshape(1, vec)
+            elif self._by_kind.get(f"softmax_w{width}") is not None:
+                # Z4-13：命中固定列宽融合 softmax 内核（axis=1，每次最多 tile_rows 行）。
+                # 列宽不等于内核列宽时（如 77→80）右侧 padding 置 -100，exp 下溢为 0，
+                # 不改变真实列的概率归一化；切片只回填真实列。
+                rec = self._by_kind[f"softmax_w{width}"][1]
+                shape_in = rec.get("inputs", {}).get("x") or []
+                tile_rows = int(shape_in[0]) if len(shape_in) == 2 else 0
+                pad_w = int(shape_in[1]) if len(shape_in) == 2 else 0
+                if tile_rows > 0 and pad_w >= width:
+                    out = np.empty(rows.shape, np.float32)
+                    bx = self._scratch_buf(f"softmax_x_{width}", (tile_rows, pad_w))
+                    if pad_w > width:
+                        bx[:, width:] = -100.0
+                    for r0 in range(0, rows.shape[0], tile_rows):
+                        rr = min(tile_rows, rows.shape[0] - r0)
+                        bx[:rr, :width] = rows[r0:r0 + rr]
+                        if rr < tile_rows:
+                            bx[rr:, :width] = 0.0
+                        y = np.asarray(self._call(f"softmax_w{width}", x=bx), np.float32)
+                        out[r0:r0 + rr] = y[:rr, :width]
+                else:
+                    rmax = self._reduce_with_axes(rows, [1], 1, "max")
+                    diff = self._binary("sub", rows, rmax)
+                    exps = self._unary("exp", diff)
+                    den = self._reduce_with_axes(exps, [1], 1, "sum")
+                    out = self._binary("div", exps, den)
             else:
+                # 批量化任意宽度：对全部行一起做 max/sum 分层归约与广播逐元素运算，
+                # 避免逐行逐 64 宽 tile 组合带来的数千次内核命令。
                 rmax = self._reduce_with_axes(rows, [1], 1, "max")
                 diff = self._binary("sub", rows, rmax)
                 exps = self._unary("exp", diff)
                 den = self._reduce_with_axes(exps, [1], 1, "sum")
                 out = self._binary("div", exps, den)
-        else:
-            # 批量化任意宽度：对全部行一起做 max/sum 分层归约与广播逐元素运算，
-            # 避免逐行逐 64 宽 tile 组合带来的数千次内核命令。
-            rmax = self._reduce_with_axes(rows, [1], 1, "max")
-            diff = self._binary("sub", rows, rmax)
-            exps = self._unary("exp", diff)
-            den = self._reduce_with_axes(exps, [1], 1, "sum")
-            out = self._binary("div", exps, den)
         res = out.reshape(shape)
         if axis != x.ndim - 1:
             res = np.moveaxis(res, -1, axis)
@@ -2128,6 +2195,7 @@ class ZeroCompileRuntime:
         matmul_add_plan = {}
         gn_silu_plan = {}
         act_plan = {}
+        softmax_scale_plan = {}
         skip_idx = set()
         if len(ops) >= 2:
             consumers = {}
@@ -2359,8 +2427,60 @@ class ZeroCompileRuntime:
                     plan, skips = matched
                     act_plan[i] = plan
                     skip_idx.update(skips)
+            # 5) Z4-14 注意力缩放融合：MatMul/Gemm -> Mul(标量) -> Softmax，
+            #    命中 softmax_scale_w{width} 内核时合并为一次 (x*s)->Softmax 命令，
+            #    省去单独 mul 广播；标量仍是运行期端口（任意头缩放不重编）。
+            for i in range(len(ops) - 1):
+                if (i in skip_idx or (i + 1) in skip_idx
+                        or i in act_plan or (i + 1) in act_plan):
+                    continue
+                mul_op, sm_op = ops[i], ops[i + 1]
+                if (getattr(mul_op, "type", None) != "Mul"
+                        or len(mul_op.inputs) != 2 or len(mul_op.outputs) != 1):
+                    continue
+                mout = mul_op.outputs[0]
+                if (mout in out_names or consumers_ops.get(mout) != [i + 1]
+                        or getattr(sm_op, "type", None) != "Softmax"
+                        or len(sm_op.inputs) != 1 or len(sm_op.outputs) != 1
+                        or list(sm_op.inputs) != [mout]):
+                    continue
+                prod_name = scale_name = None
+                for cand in mul_op.inputs:
+                    pi = producer_idx.get(cand, -1)
+                    if (pi >= 0 and pi < i and pi not in skip_idx
+                            and getattr(ops[pi], "type", None) in ("MatMul", "Gemm")):
+                        if prod_name is None:
+                            prod_name = cand
+                    elif cand in vals and np.asarray(vals[cand]).size == 1:
+                        scale_name = cand
+                if prod_name is None or scale_name is None:
+                    continue
+                try:
+                    sm_shape = tuple(graph.shape_of(sm_op.outputs[0]))
+                    sm_axis = _norm_axis(
+                        int((getattr(sm_op, "attrs", None) or {}).get("axis", -1)),
+                        len(sm_shape))
+                except Exception:
+                    continue
+                width = int(sm_shape[-1]) if sm_shape else 0
+                if width <= 0 or sm_axis != len(sm_shape) - 1:
+                    continue
+                if self._by_kind.get(f"softmax_scale_w{width}") is None:
+                    continue
+                softmax_scale_plan[i] = (prod_name, scale_name, sm_op.outputs[0])
+                skip_idx.add(i + 1)
         for idx, op in enumerate(ops):
             if idx in skip_idx:
+                continue
+            if idx in softmax_scale_plan:
+                prod_name, scale_name, sm_out = softmax_scale_plan[idx]
+                if prod_name not in vals:
+                    raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {prod_name}")
+                if scale_name not in vals:
+                    raise ZeroRuntimeError(f"算子 {op.name} 缺少缩放张量 {scale_name}")
+                sc = float(np.asarray(vals[scale_name], np.float32).reshape(-1)[0])
+                res = self._softmax(vals[prod_name], axis=-1, scale=sc)
+                vals[sm_out] = res
                 continue
             if idx in act_plan:
                 kind, a_name, b_name, out_name = act_plan[idx]

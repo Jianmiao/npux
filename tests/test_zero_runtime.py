@@ -150,7 +150,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 157
+    assert len(doc["kernels"]) == 159
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -169,6 +169,7 @@ def test_manifest_kernel_library_metadata():
     assert {"bmm_20_k64_n64", "bmm_20_k64_n128", "bmm_20_k128_n64",
             "bmm_10_k64_n256", "bmm_10_k256_n64", "bmm_10_k64_n128", "bmm_10_k128_n64"} <= kinds
     assert {"softmax_w256", "softmax_w77"} <= kinds
+    assert {"softmax_scale_w256", "softmax_scale_w77"} <= kinds
     assert {f"layernorm_w{w}" for w in (32, 64, 128, 256, 512, 640, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)} <= kinds
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
@@ -1657,6 +1658,97 @@ def test_group_norm_per_group_dynamic_range_and_wide_reduce():
         assert _cos(y, ref) > 0.9999
         rel = float(np.linalg.norm(y - ref) / (np.linalg.norm(ref) + 1e-6))
         assert rel < 5e-3, rel
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_fused_scale_softmax_and_nd_linear_zero_compile():
+    """Z4-14：ND 激活 × 2D 权重合并单次 linear；MatMul->Mul(scalar)->Softmax 融合。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261221)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # 1) 4D 激活 × 2D 权重：应展平所有前导维只发 1 次 linear tile 内核
+        x4 = _f32(rng.standard_normal((1, 2, 3, 64)) * 0.25)
+        w2 = _f32(rng.standard_normal((64, 64)) * 0.25)
+        b2 = _f32(rng.standard_normal(64) * 0.25)
+        gb = GraphBuilder("gemm_4d_2d_weight")
+        gb.add_input("x", (1, 2, 3, 64), "float32")
+        gb.add_input("w", (64, 64), "float32")
+        gb.add_input("b", (64,), "float32")
+        gb.set_shape("y", (1, 2, 3, 64), "float32")
+        gb.add_op("Gemm", ["x", "w", "b"], ["y"])
+        gb.add_output("y", (1, 2, 3, 64), "float32")
+        y = rt.execute(gb.build(), {"x": x4, "w": w2, "b": b2})["y"]
+        ref = (x4.reshape(-1, 64) @ w2 + b2).reshape(1, 2,3, 64)
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 5e-3
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["kernel_calls"] == 1
+
+        # 2) (x @ w) * s -> Softmax 融合：s 为运行期标量端口，width=256/77 均命中
+        for tag, a_shape, b_shape, bcast, scale, kind in (
+            ("w256", (2, 5, 256), (256, 256), False, 0.125, "softmax_scale_w256"),
+            ("w77", (10, 256, 64), (10, 64, 77), True, 0.125, "softmax_scale_w77"),
+            ("w77_s03", (10, 256, 64), (10, 64, 77), True, 0.3, "softmax_scale_w77"),
+        ):
+            a = _f32(rng.standard_normal(a_shape))
+            b = _f32(rng.standard_normal(b_shape))
+            s = _f32(np.asarray([scale]))
+            gb = GraphBuilder(f"fused_scale_sm_{tag}")
+            gb.add_input("a", a_shape, "float32")
+            gb.add_input("b", b_shape, "float32")
+            gb.add_input("s", (1,), "float32")
+            out_shape = a_shape[:-1] + (b_shape[-1],)
+            gb.set_shape("mm", out_shape, "float32")
+            gb.add_op("MatMul", ["a", "b"], ["mm"])
+            gb.set_shape("sc", out_shape, "float32")
+            gb.add_op("Mul", ["mm", "s"], ["sc"])
+            gb.set_shape("y", out_shape, "float32")
+            gb.add_op("Softmax", ["sc"], ["y"], axis=-1)
+            gb.add_output("y", out_shape, "float32")
+            before = rt.stats()["per_kind"].copy()
+            y = rt.execute(gb.build(), {"a": a, "b": b, "s": s})["y"]
+            mm = np.matmul(a, b) if not bcast else np.matmul(
+                a[None], b[None]).reshape(out_shape)
+            z = mm * np.float32(scale)
+            z = z - z.max(axis=-1, keepdims=True)
+            e = np.exp(z)
+            ref = e / e.sum(axis=-1, keepdims=True)
+            assert y.shape == out_shape
+            assert _cos(y, ref) > 0.9999, tag
+            assert float(np.abs(y - ref).max()) < 2e-3, tag
+            assert float(np.abs(y.sum(axis=-1) - 1.0).max()) < 2e-3, tag
+            after = rt.stats()["per_kind"]
+            assert after.get(kind, 0) > before.get(kind, 0), tag
+            assert rt.stats()["compile_calls"] == 0
+
+        # 3) 未预编译 width=100：不命中融合内核时正确回退（mul + 通用 Softmax）
+        a = _f32(rng.standard_normal((2, 5, 100)))
+        b = _f32(rng.standard_normal((100, 100)))
+        s = _f32(np.asarray([0.2]))
+        gb = GraphBuilder("scale_sm_fallback_w100")
+        gb.add_input("a", (2, 5, 100), "float32")
+        gb.add_input("b", (100, 100), "float32")
+        gb.add_input("s", (1,), "float32")
+        gb.set_shape("mm", (2, 5, 100), "float32")
+        gb.add_op("MatMul", ["a", "b"], ["mm"])
+        gb.set_shape("sc", (2, 5, 100), "float32")
+        gb.add_op("Mul", ["mm", "s"], ["sc"])
+        gb.set_shape("y", (2, 5, 100), "float32")
+        gb.add_op("Softmax", ["sc"], ["y"], axis=-1)
+        gb.add_output("y", (2, 5, 100), "float32")
+        y = rt.execute(gb.build(), {"a": a, "b": b, "s": s})["y"]
+        z = np.matmul(a, b) * np.float32(0.2)
+        z = z - z.max(axis=-1, keepdims=True)
+        e = np.exp(z)
+        ref = e / e.sum(axis=-1, keepdims=True)
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 2e-3
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
