@@ -28,6 +28,8 @@ def main():
     ap.add_argument("--no-prefetch", action="store_true",
                     help="Z7：f16 流式模式关闭下一块权重转换预取（A/B 基准用）")
     ap.add_argument("--stage", default="Z7-2")
+    ap.add_argument("--attn-chunk-tokens", type=int, default=1024,
+                    help="Z8：SpatialTransformer query 分块阈值（0 关闭）")
     ap.add_argument("--spatial", type=int, default=16)
     ap.add_argument("--height", type=int, default=None, help="标准 latent H（默认=spatial）")
     ap.add_argument("--width", type=int, default=None, help="标准 latent W（默认=spatial）")
@@ -64,7 +66,8 @@ def main():
     t_all = time.perf_counter()
     log(f"构建 ZeroSDXLUNet mode={args.mode} latent={(h,w)} padded={(w, h)}")
     u = ZeroSDXLUNet(args.ckpt, weight_mode=args.mode,
-                     prefetch=not args.no_prefetch, log=log)
+                     prefetch=not args.no_prefetch,
+                     attn_chunk_tokens=int(args.attn_chunk_tokens), log=log)
     log(f"构造完成 init={time.perf_counter() - t_all:.2f}s rss={rss_mb():.0f}MB")
     st0 = u.stats(include_runtime=False)
 
@@ -117,6 +120,7 @@ def main():
             "checkpoint": u.ckpt_path,
             "weight_mode": args.mode,
             "prefetch": not args.no_prefetch,
+            "attn_chunk_tokens": int(args.attn_chunk_tokens),
             "latent_shape": [1, 4, h, w],
             "internal_padded_shape": [1, 4, _pad8(w), _pad8(h)],
             "temb_shape": [1, 1280],

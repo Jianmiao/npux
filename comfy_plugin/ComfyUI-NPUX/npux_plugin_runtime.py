@@ -148,6 +148,16 @@ def load_config(path=None):
         raise ValueError(
             f"zero_unet_weight_mode 只能是 f16 或 f32，得到 {wmode!r}")
     cfg["zero_unet_weight_mode"] = wmode
+    chunk = cfg.get("zero_attn_chunk_tokens", 1024)
+    try:
+        chunk = int(chunk)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"zero_attn_chunk_tokens 必须是 >=0 的整数，得到 {chunk!r}")
+    if chunk < 0:
+        raise ValueError(
+            f"zero_attn_chunk_tokens 必须是 >=0 的整数，得到 {chunk!r}")
+    cfg["zero_attn_chunk_tokens"] = chunk
     return cfg
 
 
@@ -366,10 +376,12 @@ def init_runtime_from_config():
                     ckpt,
                     loras=cfg.get("loras") or None,
                     weight_mode=cfg.get("zero_unet_weight_mode", "f16"),
+                    attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 1024)),
                     log=lambda m: plugin_log(m, cfg),
                 )
                 plugin_log(
                     f"zero UNet 就绪（懒建图） mode={cfg.get('zero_unet_weight_mode', 'f16')} "
+                    f"attn_chunk={cfg.get('zero_attn_chunk_tokens', 1024)} "
                     f"init={time.perf_counter() - t_z0:.2f}s loras={len(zero_unet._loras or [])}",
                     cfg,
                 )
@@ -583,6 +595,7 @@ def _hot_switch_pool(ckpt_path, log):
             ckpt_path,
             loras=cfg.get("loras") or None,
             weight_mode=cfg.get("zero_unet_weight_mode", "f16"),
+            attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 1024)),
             log=log,
         )
         with _STATE_LOCK:

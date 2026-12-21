@@ -356,6 +356,7 @@ def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
     cfg = npr.load_config(str(p))
     assert cfg["npu_unet_backend"] == "legacy"
     assert cfg["zero_unet_weight_mode"] == "f16"
+    assert cfg["zero_attn_chunk_tokens"] == 1024
 
     p2 = tmp_path / "zero.json"
     p2.write_text(json.dumps({
@@ -364,6 +365,16 @@ def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
     cfg2 = npr.load_config(str(p2))
     assert cfg2["npu_unet_backend"] == "zero"
     assert cfg2["zero_unet_weight_mode"] == "f32"
+
+    p5 = tmp_path / "bad_chunk.json"
+    p5.write_text(json.dumps({**base, "zero_attn_chunk_tokens": -1}),
+                  encoding="utf-8")
+    with pytest.raises(ValueError, match="zero_attn_chunk_tokens"):
+        npr.load_config(str(p5))
+    p6 = tmp_path / "ok_chunk.json"
+    p6.write_text(json.dumps({**base, "zero_attn_chunk_tokens": "512"}),
+                  encoding="utf-8")
+    assert npr.load_config(str(p6))["zero_attn_chunk_tokens"] == 512
 
     p3 = tmp_path / "bad.json"
     p3.write_text(json.dumps({**base, "npu_unet_backend": "vcl"}), encoding="utf-8")
@@ -496,3 +507,84 @@ def test_plugin_make_npu_hook_zero_backend_any_latent_and_hybrid_disabled(
     assert torch.allclose(out[0], torch.full_like(x, 1.5), atol=1e-6)
     assert any("backend=zero" in m for m in logs)
     assert len(gpu_calls) == 1  # 负向 GPU 分支仍调用了一次 calc_cond_batch
+
+
+def _attn_chunk_module(channels=128, depth_chunk=1, attn_chunk_tokens=0):
+    import torch
+    from npux.diffusion.zero_sdxl_unet import _ChunkSpec, _make_module
+
+    g = torch.Generator().manual_seed(20261281)
+
+    def rn(*shape, scale=0.08):
+        return torch.randn(*shape, generator=g, dtype=torch.float32) * scale
+
+    inner = channels * 2
+    pairs = []
+    local = {}
+    for j in range(depth_chunk):
+        pre = f"blocks.{j}."
+        for norm in ("norm1", "norm2", "norm3"):
+            local[pre + norm + ".weight"] = 1.0 + rn(channels, scale=0.02)
+            local[pre + norm + ".bias"] = rn(channels, scale=0.02)
+        for attn in ("attn1", "attn2"):
+            for qkv in ("to_q", "to_k", "to_v", "to_out.0"):
+                local[pre + attn + "." + qkv + ".weight"] = rn(channels, channels)
+                local[pre + attn + "." + qkv + ".bias"] = rn(channels)
+        local[pre + "ff.net.0.proj.weight"] = rn(inner * 2, channels)
+        local[pre + "ff.net.0.proj.bias"] = rn(inner * 2)
+        local[pre + "ff.net.2.weight"] = rn(channels, inner)
+        local[pre + "ff.net.2.bias"] = rn(channels)
+    for name in local:
+        pairs.append((name, name))
+    spec = _ChunkSpec(
+        name="attn_chunk_test", kind="layers", pairs=pairs,
+        feeds=("x", "context"),
+        meta={"channels": channels, "layer_start": 0,
+              "depth_chunk": depth_chunk},
+    )
+    return _make_module(spec, local,
+                        attn_chunk_tokens=attn_chunk_tokens).eval()
+
+
+def test_z8_attention_query_chunk_matches_full_torch_and_zero_compile():
+    import torch
+    from npux.frontend.torch_export import TorchExportRunner
+
+    g = torch.Generator().manual_seed(20261282)
+    x = torch.randn(1, 10, 128, generator=g)      # N=10，chunk=4 -> 4+4+2
+    ctx = torch.randn(1, 5, 128, generator=g)     # cross-attn M=5
+    # 余数块 2 + 多块 + 小 N 走单块，三种情况都在同一模块内
+    mod_full = _attn_chunk_module(attn_chunk_tokens=0)
+    mod_chunk = _attn_chunk_module(attn_chunk_tokens=4)
+    mod_big = _attn_chunk_module(attn_chunk_tokens=64)
+    with torch.no_grad():
+        ref = mod_full(x, ctx)
+        got = mod_chunk(x, ctx)
+        got_big = mod_big(x, ctx)
+    assert tuple(got.shape) == (1, 10, 128)
+    assert float((got - ref).abs().max()) < 1e-4
+    assert float((got_big - ref).abs().max()) < 1e-4
+    cos = float((got.reshape(-1) @ ref.reshape(-1)) /
+                (got.reshape(-1).norm() * ref.reshape(-1).norm()))
+    assert cos > 0.999999
+
+    # 静态切片/拼接出的图可零编译执行（含自注意力 N=10、交叉注意力 N=10/M=5）
+    runner = TorchExportRunner.from_module(
+        mod_chunk, (x, ctx), zero_compile=True, strict=False)
+    assert runner.degraded is False
+    assert runner.compile_errors == {}
+    with torch.no_grad():
+        out = runner.run(x, ctx)
+    assert tuple(out.shape) == (1, 10, 128)
+    out_np = out.detach().numpy()
+    ref_np = ref.detach().numpy()
+    assert _cos_np(out_np, ref_np) > 0.9999
+    summary = runner.summary()
+    assert summary["zero_runtime"]["compile_calls"] == 0
+    runner.close()
+
+
+def _cos_np(a, b):
+    a = np.asarray(a, dtype=np.float64).reshape(-1)
+    b = np.asarray(b, dtype=np.float64).reshape(-1)
+    return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))

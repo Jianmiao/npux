@@ -22,13 +22,16 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
 - `loras`：`[[lora_path, scale], ...]`，必须与生成池时一致
 - `transpose`：true（池内 3x3 卷积核已空间转置，GPU 分支自动转置/裁剪）
 - `latent_height` / `latent_width`：240 / 135（对应 1920×1080；legacy 后端下其他尺寸回退 GPU 分支）
-- `npu_unet_backend`：`legacy`（默认，共享池 + VCL 预编译图）/ `zero`（Z6 opt-in、Z7 修复与真实进程验收：UNet NPU 分支走
+- `npu_unet_backend`：`legacy`（默认，共享池 + VCL 预编译图）/ `zero`（Z6 opt-in、Z7 修复与真实进程验收、Z8 attention query 分块与 1080×1920 验收：UNet NPU 分支走
   `ZeroSDXLUNet` 零编译 80 分块，任意 latent 尺寸/context 长度，不加载 VCL；首次采样含建图/预排版约 3–6 分钟
   （16×16 bench 建图约 311 s + 预排版 9.4 s；真实 256×256 ComfyUI f16 载入 44.4 s + 建图 190.2 s + 预排版 13.5 s），
   之后每步复用图与计划缓存（真实 256×256 8 步稳态 13.5–16.1 s/步）。zero 模式下自动关闭 `hybrid_positive`，GPU 负向分支仍走共享池）
 - `zero_unet_weight_mode`：`f16`（默认，常驻约 5.1GB f16 权重、一次性预排版 790 个权重（5117.2MB）后逐块转 f32 流式执行并预取，内存优先；
   16×16 稳态 11.26 s/步，较 Z6 21.2 s 约 1.9×）/ `f32`（常驻约 10.2GB f32，重排缓存跨步保持，吞吐优先；16×16
   稳态 8.31 s/步，与 f16 数值 cos 一致到 1e-9，但建图约 248 s；与 legacy 共享池同开时需充足内存）
+- `zero_attn_chunk_tokens`：`1024`（Z8 默认，>=0 整数；`0` 关闭）。attention query token 数 N 超过阈值时按连续 query 分块
+  计算完整 K/V 的 softmax+加权和再拼接，数学等价、任意形状通用、零编译；1080×1920 实测 f16 单步 753.2 s /
+  cos 0.999999857 / 峰值工作集 8702 MB
 - `keep_heavy`：true（4 个重段/共享拓扑图常驻 NPU，稳态省约 1.9s/步，代价是多占约 5GB NPU 驱动 workspace）
 - `hybrid_positive`：true（并行模式下正向分支改为 NPU 跑 prefix + GPU 接续剩余 output_blocks 的混合流水）
 - `hybrid_stop_after`：`out1`（稳态时 NPU 跑到 output_blocks.1，GPU 跑 out2→out8 与 out；当前最优切分）
@@ -162,5 +165,7 @@ register_torch_submodule("my_filter", MyImageFilter().eval(),
   3×3 卷积核转置、GroupNorm eps 与 GEGLU 精确口径（输出 coherent 出图与 GPU-only 参考语义一致）；
   32GB 机器在 legacy 池 + zero f16 + torch.export 残留同驻时观察到 VAE NPU 初始化 `0x70000002`
   （OUT_OF_MEMORY）并按既有逻辑回退 GPU 完成出图。zero 后端暂不支持 hybrid prefix（`run_prefix`）；
-  1080×1920 大 latent 尚未实测验收（内部 padding 后 240×136、attention 8160 tokens，预计显著慢于
-  legacy，需后续通用空间/attention 分块）。
+  Z8 已对 1080×1920 大 latent（latent 135×240 → 内部 padded 240×136、attention 8160 tokens）做 f16 +
+  attention query 分块（默认阈值 1024）裸 bench 单次前向验收：753.2 s、有限值、cos 0.999999857 /
+  maxabs 0.004457、kernel_calls 106287、峰值工作集 8702 MB、`compile_calls=0`；可执行但耗时仍显著慢于
+  legacy，完整 ComfyUI 进程下的大尺寸采样与多步耗时尚未验收。

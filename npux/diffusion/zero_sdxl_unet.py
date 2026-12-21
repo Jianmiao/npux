@@ -278,8 +278,13 @@ def build_sdxl_topology() -> list[_TopoItem]:
     return items
 
 
-def _make_module(spec: _ChunkSpec, local: dict[str, Any]):
-    """用给定本地权重 dict（local_name -> torch f32 Tensor）构建分块模块。"""
+def _make_module(spec: _ChunkSpec, local: dict[str, Any],
+                 attn_chunk_tokens: int = 1024):
+    """用给定本地权重 dict（local_name -> torch f32 Tensor）构建分块模块。
+
+    ``attn_chunk_tokens``：SpatialTransformer 自注意力/交叉注意力的 query token
+    分块阈值（0 = 关闭；仅在 N > 阈值时按连续 query 切片分块，softmax 仍覆盖完整 K/V）。
+    """
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -419,12 +424,25 @@ def _make_module(spec: _ChunkSpec, local: dict[str, Any]):
                 q = q.reshape(b, n, heads, head_dim).permute(0, 2, 1, 3)
                 k = k.reshape(b, m, heads, head_dim).permute(0, 2, 1, 3)
                 v = v.reshape(b, m, heads, head_dim).permute(0, 2, 1, 3)
-                scores = torch.matmul(q, k.transpose(-1, -2)) * (64.0 ** -0.5)
-                probs = torch.softmax(scores, dim=-1)
-                out = torch.matmul(probs, v)
-                out = out.permute(0, 2, 1, 3).reshape(b, n, channels)
+
+                def _attend(q_part):
+                    qn = int(q_part.shape[2])
+                    scores = torch.matmul(q_part, k.transpose(-1, -2)) * (64.0 ** -0.5)
+                    probs = torch.softmax(scores, dim=-1)
+                    part = torch.matmul(probs, v)
+                    return part.permute(0, 2, 1, 3).reshape(b, qn, channels)
+
+                chunk = int(attn_chunk_tokens)
+                if chunk > 0 and n > chunk:
+                    outs = []
+                    for start in range(0, n, chunk):
+                        end = min(n, start + chunk)
+                        outs.append(_attend(q[:, :, start:end, :]))
+                    out = outs[0] if len(outs) == 1 else torch.cat(outs, dim=1)
+                else:
+                    out = _attend(q)
                 return F.linear(out, self._p(p + ".to_out.0.weight"),
-                                self._p(p + ".to_out.0.bias"))
+                                self._b(p + ".to_out.0.bias"))
 
             def _ff(self, x, p, norm_p):
                 h = self._ln(x, norm_p)
@@ -519,15 +537,19 @@ class ZeroSDXLUNet:
       流式运行，内存优先）或 ``"f32"``（常驻 f32 + 重排缓存约 12GB，吞吐优先）；
     - ``kernel_dir``：零编译预编译内核目录（默认 ``artifacts/zero_kernels``）；
     - ``max_plans``：按形状缓存的图集合上限（LRU，默认 2）；
+    - ``attn_chunk_tokens``：SpatialTransformer query 分块阈值（默认 1024，0 关闭）；
     - ``log``：可选日志回调 ``log(str)``。
     """
 
     def __init__(self, ckpt_path: str | None = None, *, loras=None,
                  weight_mode: str = "f16", kernel_dir: str | None = None,
                  max_plans: int = 2, prefetch: bool = True,
+                 attn_chunk_tokens: int = 1024,
                  log: Callable[[str], None] | None = None):
         if weight_mode not in ("f32", "f16"):
             raise ValueError(f"weight_mode 只能是 f32 或 f16: {weight_mode!r}")
+        if int(attn_chunk_tokens) < 0:
+            raise ValueError(f"attn_chunk_tokens 不能为负: {attn_chunk_tokens}")
         self.log = log or (lambda _m: None)
         self.ckpt_path = ckpt_path or self._pick_ckpt()
         if not os.path.isfile(self.ckpt_path):
@@ -536,6 +558,7 @@ class ZeroSDXLUNet:
         self.weight_mode = weight_mode
         self.max_plans = max(1, int(max_plans))
         self.prefetch = bool(prefetch)
+        self.attn_chunk_tokens = int(attn_chunk_tokens)
         self.loras_spec = list(loras or [])
 
         self._topo = build_sdxl_topology()
@@ -569,6 +592,7 @@ class ZeroSDXLUNet:
             "prelayout_bytes": 0,
             "prelayout_s": 0.0,
             "prelayout_conflicts": [],
+            "attn_chunk_tokens": self.attn_chunk_tokens,
         }
 
         from safetensors import safe_open
@@ -742,7 +766,8 @@ class ZeroSDXLUNet:
 
         spec = item.spec
         local_t = self._local_weights_for_build(spec, f)
-        mod = _make_module(spec, local_t)
+        mod = _make_module(spec, local_t,
+                           attn_chunk_tokens=self.attn_chunk_tokens)
         feed_shapes = [tuple(int(v) for v in arg_shapes[name])
                        for name in spec.feeds]
         dummy = tuple(torch.zeros(s, dtype=torch.float32) for s in feed_shapes)
@@ -1217,7 +1242,9 @@ class ZeroSDXLUNet:
                         assert self._weights_f16 is not None
                         local[local_name] = torch.from_numpy(
                             self._weights_f16[rel]).float()
-                mod = _make_module(step.chunk, local)
+                mod = _make_module(
+                    step.chunk, local,
+                    attn_chunk_tokens=getattr(self, "attn_chunk_tokens", 1024))
                 args = []
                 for src in step.source_names:
                     if src == "skip":

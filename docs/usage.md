@@ -164,13 +164,17 @@ SDXL checkpoint/LoRA 生成 `artifacts/blobs/136x240_dyn/index.json`（及 `pack
 3. 重启 ComfyUI（prestartup 会在 torch.xpu 初始化前建好共享池并走 `SDXLThinRuntime` 薄适配层）。
 4. 工作流：`NPUX SDXL 共享池加载器` → CLIP 文本编码×2 → 空 Latent (1080×1920) →
    `NPUX KSampler`（或 `NPUX 推理模式切换` + 标准 `KSampler`）→ VAE 解码 → 保存图像。
-5. 可选 opt-in 零编译 UNet（Z6/Z7）：在 `npux_config.json` 加
+5. 可选 opt-in 零编译 UNet（Z6/Z7/Z8）：在 `npux_config.json` 加
    `"npu_unet_backend": "zero"`、`"zero_unet_weight_mode": "f16"`（默认内存优先；充足内存可设
-   `"f32"` 换取稳态速度）。zero 模式下 NPU 分支走 `ZeroSDXLUNet` 80 分块懒建图（首次采样含
-   建图/预排版约 3–6 分钟，之后每步复用图与计划缓存；16×16 f16 裸 bench 稳态约 11.3 s/步，
-   真实 256×256 ComfyUI 8 步稳态约 13.5–16.1 s/步），接受任意 latent 尺寸、自动关闭
-   `hybrid_positive`；GPU 负向/纯 GPU/热切换仍走 legacy 共享池。1080×1920 大 latent 尚未实测
-   （attention 二次项预计显著慢，见 `docs/z7_plugin_unet_perf_plan.md` 边界评估）。
+   `"f32"` 换取稳态速度）、`"zero_attn_chunk_tokens": 1024`（Z8 通用 attention query 分块阈值，
+   默认 1024、`0` 关闭；任意 N 超过阈值时按连续 query 分块，数学等价）。zero 模式下 NPU 分支走
+   `ZeroSDXLUNet` 80 分块懒建图（首次采样含建图/预排版约 3–6 分钟，之后每步复用图与计划缓存；
+   16×16 f16 裸 bench 稳态约 11.3 s/步，真实 256×256 ComfyUI 8 步稳态约 13.5–16.1 s/步），
+   接受任意 latent 尺寸、自动关闭 `hybrid_positive`；GPU 负向/纯 GPU/热切换仍走 legacy 共享池。
+   Z8 已实测 1080×1920（latent 135×240 → 内部 padded 240×136、attention 8160 tokens）f16 分块
+   单次前向 753.2 s、有限值、cos 0.999999857 / maxabs 0.004457、峰值工作集 8702 MB，见
+   `docs/z8_large_latent_plan.md` 与 `docs/z8_large1080_f16.json`（耗时仍显著慢于 legacy，
+   属零编译通用路径的可执行性验收）。
 
 插件节点、配置项与 8/10 步实测见 `comfy_plugin/ComfyUI-NPUX/README.md`：
 1080×1920 8 步 NPU+GPU 并行 API wall 134.95s（纯 GPU 基线 159.44s），采样 97.35s；
@@ -254,6 +258,8 @@ Softmax/LogSoftmax、任意轴归约、Shape/Index/Cast/TopK/ArgMax/ScatterND �
 > **2026-12-22 Z6 更新**：新增 `npux.diffusion.zero_sdxl_unet.ZeroSDXLUnet` 通用 SDXL 零编译 UNet 运行时——80 分块按形状懒建 `ZeroCompiledGraph` 并 LRU 缓存，`forward(x,temb,context)` 接受任意 latent `(1,4,H,W)`（内部转置+右下 pad8 后裁回），不加载 `npux.vcl`/`npux.backends.npu`、`compile_calls=0`；权重模式 `f16`（默认，5.12 GB 常驻流式转 f32）或 `f32`（10.24 GB 常驻、重排缓存跨步保持）。ComfyUI 插件新增 opt-in `npu_unet_backend="zero"` 与 `zero_unet_weight_mode`（默认 `legacy`/`f16`，见 §4.1），zero 分支按每步实际 latent 执行并自动关闭 `hybrid_positive`，热切 checkpoint 时重建 zero 实例。（注：Z6 原基准 21.21 s / 8.30 s 等基于修复前错误内核口径，最终口径见下方 Z7 更新。）
 
 > **2026-12-22 Z7 更新**：`ZeroSDXLUNet` 对 790 个 f16 权重（linear_f=739 / conv_ohwi=51，5117.2 MB）做一次性布局预排版（linear F 连续、conv OHWI backing + `as_strided` 逻辑视图，直接替换不保双份），`_f16_weight_f32` 单次连续转换重建 strides 视图，默认单线程 `prefetch` 下一块 f32 权重；修复 Z7-3 真实 ComfyUI 冒烟暴露的 Z6 三处正确性 bug（3×3 卷积核随内部 H/W 转置空间 `permute(0,1,3,2)`、ResBlock eps=1e-5 / SpatialTransformer eps=1e-6、GEGLU 改精确 `F.gelu`）。修复后裸 bench（全部 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`）：16×16 f16 建图 311.19 s + 预排版 9.41 s、三跑 387.03/10.954/**11.2615 s**（较 Z6 21.21 s 约 1.9×）、cos 0.9999991215 / maxabs 0.0061207、7590 calls/run、graphs 31、RSS 5343.8–5345.9 MB；24×24 f16 稳态 **12.5462 s**（cos 0.9999997859，8169 calls/run、graphs 36）；32×32 f16 稳态 **13.8186 s**（cos 0.9999997806，9507 calls/run、graphs 38）；16×16 f32 稳态 **8.3069 s**（cos 0.9999991214，RSS 10294.2 MB），f16/f32 数值一致到 1e-9、稳态差 2.95 s/步。真实 ComfyUI 0.19.3 便携版 zero/f16 256×256 8 步 NPU+GPU `status=success`：懒建图 32×32（f16 载入 44.43 s + 80 块建图 190.2 s + 预排版 13.47 s），step1 wall 266.92 s，step2–8 稳态 13.49–16.11 s，API wall 449.31 s，输出 coherent 屋顶人物场景（`artifacts/z7_comfy_zero_256_8step_fixed.png` 93608 B，与 GPU-only 对照 spatial_cos 0.8583）；VAE NPU 零编译绑定后因 32 GB 内存压力 `zeGraphInitialize 0x70000002` 回退 GPU 完成出图（非 zero UNet 错误）。1080×1920（latent 135×240 → 内部 padded 240×136，attention 8160 tokens）列为未实测边界，后续需通用空间/attention 分块。`tests/test_z6_zero_unet.py` 17 项 + `test_zero_runtime.py` 合计 **61 passed / 22.95 s**；全量 `pytest tests`：**965 passed / 1 skipped / 0 failed / 806.09 s**（exit 0），详见 `docs/z7_plugin_unet_perf_plan.md` 与 `docs/z7_zero_unet_*.json`。
+
+> **2026-12-22 Z8 更新**：`ZeroSDXLUNet` 新增通用 attention query 分块（`attn_chunk_tokens`，默认 1024、`0` 关闭）：当 query token 数 N 超过阈值时在 `Layers._attn` 按连续 query 切片分别计算 `q_chunk @ k^T * scale → softmax → @ v` 后拼接，每块 softmax 覆盖完整 K/V，数学等价，对 self/cross-attn 统一生效；切片为 Python 常量静态子图，零编译运行时无需新内核、不按分辨率枚举。`bench/z6_zero_unet_bench.py` 新增 `--attn-chunk-tokens`，插件配置新增 `zero_attn_chunk_tokens`（默认 1024，负值报错）。实测（全部 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`）：128×128 f16 分块建图 191.1 s + 预排版 10.9 s，两跑 384.41/131.49 s（稳态 **131.4902 s**），cos 0.9999998804 / maxabs 0.002862，kernel_calls 38703/run、graphs 33，峰值 wset 8896.5 / private 19256.8 MB，RSS 6498.8–6502.5 MB；128×128 不分块 A/B（`docs/z8_nachunk128_f16.json`）建图 296.35 s（分块 −35.5%）、纯 forward≈131.7 s（持平）、cos 0.9999998824 / maxabs 0.0027361、35873 calls/run、峰值 wset 8784.7 MB（128 全进程峰值由 f16/导出主导，分块未降低、略高 1.3%，但单张 attention 张量 671→168 MB）；**1080×1920 latent (1,4,135,240)**（内部 padded 240×136）f16 分块建图 271.6 s + 预排版 10.96 s + 首跑 **753.2253 s**，输出 finite=True，参考对拍 cos **0.9999998573** / maxabs 0.0044569（reference 55.63 s），kernel_calls 106287/run、graphs 32，峰值 wset 8702.0 / private 19524.8 MB，RSS 6477.9 MB（`docs/z8_large1080_f16.json`）；单测新增分块 torch/zero 零编译对拍与配置校验，专项 **62 passed / 22.31 s**，全量 `pytest tests` **966 passed / 1 skipped / 0 failed / 827.85 s**（exit 0），详见 `docs/z8_large_latent_plan.md`、`docs/z8_chunk128_f16.json`、`docs/z8_baseline64_f16.json`。
 
 项目入口已接入零编译执行器（Z2-3）：
 

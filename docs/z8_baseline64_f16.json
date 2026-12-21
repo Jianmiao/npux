@@ -1,0 +1,98 @@
+{
+  "stage": "Z8-0",
+  "title": "ZeroSDXLUNet 重复前向（计划缓存 + 权重流式/预排版）基准",
+  "model": "SDXL UNet (80 zero-compiled chunks)",
+  "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
+  "weight_mode": "f16",
+  "prefetch": true,
+  "latent_shape": [
+    1,
+    4,
+    64,
+    64
+  ],
+  "internal_padded_shape": [
+    1,
+    4,
+    64,
+    64
+  ],
+  "temb_shape": [
+    1,
+    1280
+  ],
+  "context_shape": [
+    1,
+    77,
+    2048
+  ],
+  "runs": 2,
+  "run_times_s": [
+    408.0653,
+    29.8222
+  ],
+  "run_rss_mb": [
+    6476.0,
+    6474.9
+  ],
+  "first_run_s": 408.0653,
+  "steady_run_s": 29.8222,
+  "repeat_maxabs": 0.0,
+  "reference_forward_s": 7.44,
+  "reference_cos": 0.9999998525338484,
+  "reference_maxabs": 0.002250194549560547,
+  "plans_built": 1,
+  "plan_cache_hits": 1,
+  "plans": [
+    {
+      "key": [
+        64,
+        64,
+        77
+      ],
+      "chunks": 80,
+      "build_s": 313.8069,
+      "export_s": 39.2156,
+      "bind_s": 8.2927
+    }
+  ],
+  "chunks_built": 80,
+  "build_s": 313.8069,
+  "total_build_s": 313.807,
+  "stored_weight_tensors": 1672,
+  "stored_weight_bytes": 5120335368,
+  "prelayout_linear": 739,
+  "prelayout_conv": 51,
+  "prelayout_bytes": 5117178880,
+  "prelayout_s": 10.3888,
+  "prelayout_conflicts": [],
+  "f16_layouts_count": 790,
+  "compile_calls": 0,
+  "vcl_loaded": false,
+  "compiler_backend_loaded": false,
+  "zero_runtime": {
+    "kernel_calls": 29568,
+    "kernel_calls_per_run": 14784.0,
+    "graphs_loaded": 39,
+    "load_seconds": 0.4466,
+    "compile_calls": 0
+  },
+  "rss_mb_after": 6595.2,
+  "peak_wset_mb": 9082.1,
+  "peak_private_mb": 18924.5,
+  "total_wall_s": 446.955,
+  "log_tail": [
+    "[  64.15s] ZeroSDXLUNet 建图 10/80 (input_blocks.5.1.proj_in) shape=64x64 ctx=77 build=9.9s",
+    "[ 111.40s] ZeroSDXLUNet 建图 20/80 (input_blocks.7.1.layers_8_10) shape=64x64 ctx=77 build=57.1s",
+    "[ 157.20s] ZeroSDXLUNet 建图 30/80 (middle_block.0.res) shape=64x64 ctx=77 build=102.9s",
+    "[ 205.61s] ZeroSDXLUNet 建图 40/80 (output_blocks.0.1.proj_in) shape=64x64 ctx=77 build=151.3s",
+    "[ 270.87s] ZeroSDXLUNet 建图 50/80 (output_blocks.1.1.layers_2_4) shape=64x64 ctx=77 build=216.6s",
+    "[ 337.62s] ZeroSDXLUNet 建图 60/80 (output_blocks.2.1.layers_6_8) shape=64x64 ctx=77 build=283.4s",
+    "[ 357.62s] ZeroSDXLUNet 建图 70/80 (output_blocks.4.1.layers_0_2) shape=64x64 ctx=77 build=303.4s",
+    "[ 367.47s] ZeroSDXLUNet 建图 80/80 (out.norm_silu_conv) shape=64x64 ctx=77 build=313.2s",
+    "[ 378.46s] ZeroSDXLUNet f16 预排版完成: linear_f=739 conv_ohwi=51 5117.2MB in 10.39s (累计 790 个张量)",
+    "[ 409.70s] run 1/2: 408.065s out=(1, 4, 64, 64) finite=True rss=6476MB kernel_calls=14784 plans=1 hits=0 prelayout=739/51 prefetch=True",
+    "[ 439.52s] run 2/2: 29.822s out=(1, 4, 64, 64) finite=True rss=6475MB kernel_calls=29568 plans=1 hits=1 prelayout=739/51 prefetch=True",
+    "[ 446.97s] reference: 7.44s cos=0.999999853 maxabs=0.00225"
+  ]
+}
