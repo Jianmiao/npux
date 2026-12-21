@@ -205,6 +205,26 @@ class ZeroCompileRuntime:
             except Exception:
                 continue
             self._conv_native[(nx, nw, st, pd, nres, ny)] = kind
+        # Z4-28：GN+SiLU+Conv2D[+residual] 融合桶（x/scale/bias/w/cb[/r] 运行期端口）
+        self._gn_silu_conv_native = {}
+        for kind, (_key, rec) in self._by_kind.items():
+            gm = rec.get("gn_conv")
+            if not isinstance(gm, dict):
+                continue
+            try:
+                nx = tuple(int(v) for v in gm["x"])
+                nw = tuple(int(v) for v in gm["w"])
+                ny = tuple(int(v) for v in gm["y"])
+                st = tuple(int(v) for v in gm["strides"])
+                pd = tuple(int(v) for v in gm["pads"])
+                nres = bool(gm.get("residual", False))
+                groups = int(gm.get("groups", 32))
+                eps = float(gm.get("eps", 1e-5))
+                eps_tag = format(eps, ".0e").replace("-", "m")
+            except Exception:
+                continue
+            self._gn_silu_conv_native[
+                (nx, nw, st, pd, nres, groups, eps_tag, ny)] = kind
         # Z3-3：收集多行归约档位（reduce_{sum,max,min,prod}_mrow[_mM]），按行数选最省档位。
         self._mrow_opts = {}
         for kind, (_key, rec) in self._by_kind.items():
@@ -2489,6 +2509,7 @@ class ZeroCompileRuntime:
         conv_add_plan = {}
         matmul_add_plan = {}
         gn_silu_plan = {}
+        gn_silu_conv_plan = {}
         act_plan = {}
         softmax_scale_plan = {}
         softmax_scale_mask_plan = {}
@@ -2558,6 +2579,113 @@ class ZeroCompileRuntime:
                             and list(nxt.inputs) == [add.outputs[0]]):
                         add_relu_plan[i] = nxt.outputs[0]
                         skip_idx.add(i + 1)
+            # 3b0) Z4-28 GroupNorm -> SiLU -> Conv2D [-> residual Add]：命中融合桶时
+            #     单内核执行（x/scale/bias/w/cb[/r] 全运行期端口），任意权重零重编。
+            #     未命中或形状/属性不符则留给下面 3b 的两步路径，不影响任意架构回退。
+            if self._gn_silu_conv_native:
+                for i in range(len(ops) - 3):
+                    if any(j in skip_idx for j in (i, i + 1, i + 2, i + 3)):
+                        continue
+                    gn_op, sig_op = ops[i], ops[i + 1]
+                    mul_op, conv_op = ops[i + 2], ops[i + 3]
+                    if (getattr(gn_op, "type", None) != "GroupNormalization"
+                            or len(gn_op.inputs) < 3 or len(gn_op.outputs) != 1
+                            or getattr(sig_op, "type", None) != "Sigmoid"
+                            or len(sig_op.inputs) != 1 or len(sig_op.outputs) != 1
+                            or getattr(mul_op, "type", None) != "Mul"
+                            or len(mul_op.inputs) != 2 or len(mul_op.outputs) != 1
+                            or getattr(conv_op, "type", None) != "Conv"
+                            or len(conv_op.inputs) != 3 or len(conv_op.outputs) != 1):
+                        continue
+                    g = gn_op.outputs[0]
+                    sig = sig_op.outputs[0]
+                    mout = mul_op.outputs[0]
+                    cout = conv_op.outputs[0]
+                    if (g in out_names or sig in out_names or mout in out_names
+                            or list(sig_op.inputs) != [g]
+                            or consumers_ops.get(g) != [i + 1, i + 2]
+                            or consumers_ops.get(sig) != [i + 2]
+                            or set(mul_op.inputs) != {g, sig} or g == sig
+                            or list(conv_op.inputs)[0] != mout
+                            or consumers_ops.get(mout) != [i + 3]):
+                        continue
+                    ca = getattr(conv_op, "attrs", None) or {}
+                    if str(ca.get("auto_pad", "NOTSET") or "NOTSET") not in ("NOTSET", ""):
+                        continue
+                    if int(ca.get("group", 1) or 1) != 1:
+                        continue
+                    st = _as_int_list(ca.get("strides", [1, 1]))
+                    if len(st) == 1:
+                        st = st * 2
+                    dil = _as_int_list(ca.get("dilations", [1, 1]))
+                    if len(dil) == 1:
+                        dil = dil * 2
+                    pads = _as_int_list(ca.get("pads", [0, 0, 0, 0]))
+                    if len(pads) == 2:
+                        pads = [pads[0], pads[1], pads[0], pads[1]]
+                    if (len(st) != 2 or len(dil) != 2 or len(pads) != 4
+                            or tuple(dil) != (1, 1)):
+                        continue
+                    sname, bname = gn_op.inputs[1], gn_op.inputs[2]
+                    wname, cbname = conv_op.inputs[1], conv_op.inputs[2]
+                    if any(nm not in vals for nm in (sname, bname, wname, cbname)):
+                        continue
+                    try:
+                        xs = tuple(int(v) for v in graph.shape_of(gn_op.inputs[0]))
+                        ys = tuple(int(v) for v in graph.shape_of(cout))
+                    except Exception:
+                        continue
+                    if len(xs) != 4 or len(ys) != 4:
+                        continue
+                    w_arr = np.asarray(vals[wname])
+                    if w_arr.ndim != 4 or w_arr.shape[0] <= 0:
+                        continue
+                    ws = tuple(int(v) for v in w_arr.shape)
+                    if (np.asarray(vals[sname]).size != xs[1]
+                            or np.asarray(vals[bname]).size != xs[1]):
+                        continue
+                    ga = getattr(gn_op, "attrs", None) or {}
+                    groups = int(ga.get("num_groups", ga.get("groups", 1)) or 1)
+                    eps = float(ga.get("epsilon", ga.get("eps", 1e-5)))
+                    eps_tag = format(eps, ".0e").replace("-", "m")
+                    key = (xs, ws, (st[0], st[1]), tuple(pads),
+                           False, groups, eps_tag, ys)
+                    kind = self._gn_silu_conv_native.get(key)
+                    if kind is None:
+                        continue
+                    res_name = None
+                    add_out = None
+                    if (len(ops) > i + 4 and (i + 4) not in skip_idx
+                            and (i + 4) not in add_relu_plan):
+                        add_op = ops[i + 4]
+                        if (getattr(add_op, "type", None) == "Add"
+                                and len(add_op.inputs) == 2
+                                and len(add_op.outputs) == 1
+                                and cout in add_op.inputs
+                                and cout not in out_names
+                                and consumers.get(cout, 0) == 1
+                                and consumers_ops.get(cout) == [i + 4]):
+                            rn = (add_op.inputs[0] if add_op.inputs[1] == cout
+                                  else add_op.inputs[1])
+                            aout = add_op.outputs[0]
+                            try:
+                                rs = tuple(int(v) for v in graph.shape_of(rn))
+                                as_ = tuple(int(v) for v in graph.shape_of(aout))
+                            except Exception:
+                                rs = as_ = None
+                            if (rn != cout and rs == ys and as_ == ys
+                                    and producer_idx.get(rn, -1) < i):
+                                rkind = self._gn_silu_conv_native.get(
+                                    (xs, ws, (st[0], st[1]), tuple(pads),
+                                     True, groups, eps_tag, ys))
+                                if rkind is not None:
+                                    kind = rkind
+                                    res_name = rn
+                                    add_out = aout
+                    gn_silu_conv_plan[i] = (conv_op, cout, add_out, res_name, kind)
+                    skip_idx.update((i + 1, i + 2, i + 3))
+                    if add_out is not None:
+                        skip_idx.add(i + 4)
             # 3b) Z4-9 GroupNorm -> SiLU：命中常见形状桶时走单内核
             #     groupnorm_silu_*；未命中桶仍按 GN 分解 + silu 组合执行。
             for i in range(len(ops) - 2):
@@ -2835,7 +2963,28 @@ class ZeroCompileRuntime:
                     continue
                 softmax_scale_mask_plan[i] = (prod_name, scale_name, mask_name, sm_op.outputs[0])
                 skip_idx.update((i + 1, i + 2))
+        # Z4-29：按最后使用位置释放中间激活，避免大 tile/长链路把整图所有
+        # 中间张量一直留到 execute 结束（只保留 feed/权重/图输出）。
+        _persistent = set(feeds) | set(getattr(graph, "weights", None) or {}) | {
+            t.name for t in graph.outputs}
+        _last_use = {}
+        for _i, _op in enumerate(ops):
+            for _nm in _op.inputs:
+                _last_use[_nm] = _i
+        for _i, _op in enumerate(ops):
+            for _on in _op.outputs:
+                if _on not in _last_use:
+                    _last_use[_on] = _i
+        _expire_by_idx = {}
+        for _nm, _ui in _last_use.items():
+            if _nm in _persistent:
+                continue
+            _expire_by_idx.setdefault(_ui, []).append(_nm)
         for idx, op in enumerate(ops):
+            _exp = _expire_by_idx.get(idx - 1)
+            if _exp:
+                for _nm in _exp:
+                    vals.pop(_nm, None)
             if idx in skip_idx:
                 continue
             if idx in softmax_scale_mask_plan:
@@ -2876,6 +3025,37 @@ class ZeroCompileRuntime:
                 else:
                     res = self._unary(kind, vals[a_name])
                 vals[out_name] = res
+                continue
+            if idx in gn_silu_conv_plan:
+                conv_op, conv_out, add_out, res_name, kind = gn_silu_conv_plan[idx]
+                xname = op.inputs[0]
+                sname, bname = op.inputs[1], op.inputs[2]
+                wname, cbname = conv_op.inputs[1], conv_op.inputs[2]
+                for nm in (xname, sname, bname, wname, cbname):
+                    if nm not in vals:
+                        raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {nm}")
+                x = _f32(vals[xname])
+                scale = _f32(vals[sname]).reshape(-1)
+                bias = _f32(vals[bname]).reshape(-1)
+                w = _f32(vals[wname])
+                cb = _f32(vals[cbname]).reshape(1, w.shape[0], 1, 1)
+                feeds = {
+                    "x": x if x.flags["C_CONTIGUOUS"] else np.ascontiguousarray(x),
+                    "scale": np.ascontiguousarray(scale),
+                    "bias": np.ascontiguousarray(bias),
+                    "w": w if w.flags["C_CONTIGUOUS"] else np.ascontiguousarray(w),
+                    "cb": np.ascontiguousarray(cb),
+                }
+                if res_name is not None:
+                    if res_name not in vals:
+                        raise ZeroRuntimeError(
+                            f"算子 {op.name} 缺少残差张量 {res_name}")
+                    r = _f32(vals[res_name])
+                    feeds["r"] = r if r.flags["C_CONTIGUOUS"] else np.ascontiguousarray(r)
+                res = np.array(self._call(kind, **feeds), dtype=np.float32, copy=True)
+                vals[conv_out] = res
+                if add_out is not None:
+                    vals[add_out] = res
                 continue
             if idx in gn_silu_plan:
                 _silu_op, silu_out = gn_silu_plan[idx]

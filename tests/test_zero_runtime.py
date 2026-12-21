@@ -167,7 +167,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 275
+    assert len(doc["kernels"]) == 315
     assert {
         "conv2d_n1_c4_h32_w32_o4_k1x1_s1x1_p0",
         "conv2d_n1_c128_h256_w256_o128_k3x3_s1x1_p1",
@@ -208,9 +208,20 @@ def test_manifest_kernel_library_metadata():
             "groupnorm_n1_c128_h256_w256_g32_e1em06"} <= kinds
     assert {"bmm_20_k64_n64", "bmm_20_k64_n128", "bmm_20_k128_n64",
             "bmm_10_k64_n256", "bmm_10_k256_n64", "bmm_10_k64_n128", "bmm_10_k128_n64"} <= kinds
-    assert {"softmax_w256", "softmax_w77", "softmax_scale_w64"} <= kinds
+    assert {"softmax_w256", "softmax_w77", "softmax_scale_w64",
+            "softmax_scale_w1024", "softmax_scale_w4096"} <= kinds
     assert {"softmax_scale_w256", "softmax_scale_w77"} <= kinds
     assert {"softmax_scale_w256_r2560", "softmax_scale_w77_r2560"} <= kinds
+    assert {
+        "gn_silu_conv2d_n1_c128_h256_w256_o128_g32_e1em06_k3x3_s1x1_p1",
+        "gn_silu_conv2d_n1_c128_h256_w256_o128_g32_e1em06_k3x3_s1x1_p1_res",
+        "gn_silu_conv2d_n1_c128_h256_w256_o3_g32_e1em06_k3x3_s1x1_p1",
+        "gn_silu_conv2d_n1_c512_h32_w32_o512_g32_e1em06_k3x3_s1x1_p1_res",
+        "gn_silu_conv2d_n1_c512_h32_w32_o8_g32_e1em06_k3x3_s1x1_p1",
+        "gn_silu_conv2d_n1_c256_h512_w512_o128_g32_e1em06_k3x3_s1x1_p1",
+        "gn_silu_conv2d_n1_c128_h512_w512_o128_g32_e1em06_k3x3_s1x1_p1_res",
+        "gn_silu_conv2d_n1_c128_h512_w512_o3_g32_e1em06_k3x3_s1x1_p1",
+    } <= kinds
     assert "layernorm_w640_r256" in kinds
     assert {"linear_mtile_m256_k960_n320", "linear_mtile_m256_k256_n320"} <= kinds
     assert {"linear_mtile_m128_k768_n768", "linear_mtile_m128_k768_n3072",
@@ -2263,6 +2274,177 @@ def test_native_conv2d_kernel_dispatch_weight_swap_zero_compile():
             "conv2d_n1_c128_h128_w128_o256_k1x1_s1x1_p0_res") == 1
     finally:
         rt.close()
+
+
+def test_fused_gn_silu_conv2d_dispatch_weight_swap_zero_compile():
+    """Z4-28：GN+SiLU+Conv[+residual] 融合桶运行期端口换权重零重编。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261231)
+    xs = (1, 512, 32, 32)
+    x = _f32(rng.standard_normal(xs) * 0.3)
+    scale = _f32(rng.uniform(0.5, 1.5, (512,)))
+    bias = _f32(rng.uniform(-0.2, 0.2, (512,)))
+    ws = (8, 512, 3, 3)
+    w1 = _f32(rng.standard_normal(ws) * 0.02)
+    w2 = _f32(rng.standard_normal(ws) * 0.02)
+    cb1 = _f32(rng.standard_normal(8) * 0.02)
+    cb2 = _f32(rng.standard_normal(8) * 0.02)
+
+    gb = GraphBuilder("fused_gn_silu_conv_weight_swap")
+    gb.add_input("x", xs, "float32")
+    gb.add_input("scale", (512,), "float32")
+    gb.add_input("bias", (512,), "float32")
+    gb.add_weight("w", w1)
+    gb.add_weight("cb", cb1)
+    gb.set_shape("g", xs, "float32")
+    gb.add_op("GroupNormalization", ["x", "scale", "bias"], ["g"],
+              num_groups=32, epsilon=1e-6)
+    gb.set_shape("sig", xs, "float32")
+    gb.add_op("Sigmoid", ["g"], ["sig"])
+    gb.set_shape("silu", xs, "float32")
+    gb.add_op("Mul", ["g", "sig"], ["silu"])
+    gb.set_shape("y", (1, 8, 32, 32), "float32")
+    gb.add_op("Conv", ["silu", "w", "cb"], ["y"],
+              strides=[1, 1], pads=[1, 1, 1, 1], dilations=[1, 1],
+              group=1, kernel_shape=[3, 3], auto_pad="NOTSET")
+    gb.add_output("y", (1, 8, 32, 32), "float32")
+    g = gb.build()
+    g.weights.update({"w": w1, "cb": cb1})
+    kind = "gn_silu_conv2d_n1_c512_h32_w32_o8_g32_e1em06_k3x3_s1x1_p1"
+    gn_ref = F.silu(F.group_norm(
+        torch.from_numpy(x), 32, torch.from_numpy(scale), torch.from_numpy(bias), 1e-6
+    )).numpy()
+
+    def ref(w, cb):
+        return F.conv2d(torch.from_numpy(gn_ref), torch.from_numpy(w),
+                        torch.from_numpy(cb), stride=1, padding=1).numpy()
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        y1 = rt.execute(g, {"x": x, "scale": scale, "bias": bias})["y"]
+        assert _cos(y1, ref(w1, cb1)) > 0.9999
+        assert float(np.abs(y1 - ref(w1, cb1)).max()) < 5e-3
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["per_kind"].get(kind) == 1
+        assert st["per_kind"].get("groupnorm_silu_n1_c512_h32_w32_g32_e1em06", 0) == 0
+        assert st["per_kind"].get("conv2d_n1_c512_h32_w32_o8_k3x3_s1x1_p1", 0) == 0
+        g.weights.update({"w": w2, "cb": cb2})
+        y2 = rt.execute(g, {"x": x, "scale": scale, "bias": bias})["y"]
+        assert _cos(y2, ref(w2, cb2)) > 0.9999
+        assert float(np.abs(y2 - y1).max()) > 1e-2
+        assert rt.stats()["compile_calls"] == 0
+        assert rt.stats()["per_kind"].get(kind) == 2
+
+        # residual 变体：GN+SiLU+Conv+Add 单内核完成，不额外发射 add
+        wr = _f32(rng.standard_normal((512, 512, 3, 3)) * 0.02)
+        cr = _f32(rng.standard_normal(512) * 0.02)
+        rr = _f32(rng.standard_normal(xs) * 0.3)
+        gbr = GraphBuilder("fused_gn_silu_conv_residual")
+        gbr.add_input("x", xs, "float32")
+        gbr.add_input("scale", (512,), "float32")
+        gbr.add_input("bias", (512,), "float32")
+        gbr.add_input("r", xs, "float32")
+        gbr.add_weight("w", wr)
+        gbr.add_weight("cb", cr)
+        gbr.set_shape("g", xs, "float32")
+        gbr.add_op("GroupNormalization", ["x", "scale", "bias"], ["g"],
+                   num_groups=32, epsilon=1e-6)
+        gbr.set_shape("sig", xs, "float32")
+        gbr.add_op("Sigmoid", ["g"], ["sig"])
+        gbr.set_shape("silu", xs, "float32")
+        gbr.add_op("Mul", ["g", "sig"], ["silu"])
+        gbr.set_shape("c", xs, "float32")
+        gbr.add_op("Conv", ["silu", "w", "cb"], ["c"],
+                   strides=[1, 1], pads=[1, 1, 1, 1], dilations=[1, 1],
+                   group=1, kernel_shape=[3, 3], auto_pad="NOTSET")
+        gbr.set_shape("y", xs, "float32")
+        gbr.add_op("Add", ["r", "c"], ["y"])
+        gbr.add_output("y", xs, "float32")
+        gr = gbr.build()
+        gr.weights.update({"w": wr, "cb": cr})
+        add_before = rt.stats()["per_kind"].get("add", 0)
+        yr = rt.execute(gr, {"x": x, "scale": scale, "bias": bias, "r": rr})["y"]
+        refr = F.conv2d(torch.from_numpy(gn_ref), torch.from_numpy(wr),
+                        torch.from_numpy(cr), stride=1, padding=1).numpy() + rr
+        assert _cos(yr, refr) > 0.999
+        assert float(np.abs(yr - refr).max()) < 0.05
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["per_kind"].get("add", 0) == add_before
+        assert st["per_kind"].get(
+            "gn_silu_conv2d_n1_c512_h32_w32_o512_g32_e1em06_k3x3_s1x1_p1_res") == 1
+    finally:
+        rt.close()
+
+
+def test_softmax_scale_w1024_kernel_zero_compile():
+    """Z4-28：1024 token×1024 宽度缩放 Softmax 命中 256 行 tile 内核（4 次调用）。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261232)
+    x = _f32(rng.standard_normal((1024, 1024)) * 2.0)
+    sc = 0.04419417
+    xr = x.astype(np.float64) * sc
+    xr -= xr.max(axis=1, keepdims=True)
+    ex = np.exp(xr)
+    ref = _f32(ex / ex.sum(axis=1, keepdims=True))
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        y = rt._softmax(x, axis=-1, scale=sc)
+        assert _cos(y, ref) > 0.99999
+        assert float(np.abs(y - ref).max()) < 1e-4
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["per_kind"].get("softmax_scale_w1024") == 4
+    finally:
+        rt.close()
+
+
+def test_softmax_scale_w4096_kernel_zero_compile():
+    """Z4-29：VAE tile64 mid-attention 宽度 4096 缩放 Softmax 命中专用内核。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261233)
+    x = _f32(rng.standard_normal((256, 4096)) * 2.0)
+    sc = 0.04419417
+    xr = x.astype(np.float64) * sc
+    xr -= xr.max(axis=1, keepdims=True)
+    ex = np.exp(xr)
+    ref = _f32(ex / ex.sum(axis=1, keepdims=True))
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        y = rt._softmax(x, axis=-1, scale=sc)
+        assert _cos(y, ref) > 0.99999
+        assert float(np.abs(y - ref).max()) < 1e-4
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["per_kind"].get("softmax_scale_w4096") == 1
+    finally:
+        rt.close()
+
+
+def test_vae_decoder_adaptive_tile_plan():
+    """Z4-29：自适应 decoder 分块——对齐 64 的尺寸用 512px tile，1080p 用 256px。"""
+    import importlib.util
+    from pathlib import Path
+
+    p = (Path(__file__).resolve().parents[1] / "comfy_plugin"
+         / "ComfyUI-NPUX" / "npux_npu_vae.py")
+    spec = importlib.util.spec_from_file_location("npux_npu_vae_z429", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.choose_decoder_tile(135, 240) == 32   # 1080×1920
+    assert mod.choose_decoder_tile(96, 96) == 32     # 768×768
+    assert mod.choose_decoder_tile(48, 48) == 32     # 太小不选大 tile
+    assert mod.choose_decoder_tile(64, 64) == 64     # 512×512：1 tile vs 9
+    assert mod.choose_decoder_tile(64, 96) == 64     # 512×768：2 tiles vs 12
+    assert mod.NpuVaeRuntime._decode_plan(64, 64) == (False, 64, 16)
+    assert mod.NpuVaeRuntime._decode_plan(20, 20) == (True, 20, 0)
 
 
 def test_linear_transposed_weight_cache_zero_compile():

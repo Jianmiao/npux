@@ -43,6 +43,29 @@ TILE_PIXEL = TILE_LATENT * SCALE
 OVERLAP_PIXEL = OVERLAP_LATENT * SCALE
 GN_EPS = 1e-6
 ATTN_CHUNK = 1024
+# Z4-29：自适应 decoder 分块候选。单 tile 实测耗时（A770 NPU，warm）：
+# 32 latent（256px）=0.90s，64 latent（512px）=3.89s（w4096 Softmax 专用内核后）。
+# 64×64 tile 按像素约慢 8%，但 512×512（latent 64²）可把 9 tile 压成 1 tile，
+# 512×768 从 12 tile 压成 2 tile；1080×1920（latent 135×240）仍是 32 更快，
+# 因此按「候选 tile 数 × 单 tile 实测耗时」选最小值，而不是固定大块。
+DEC_TILE_COST_S = {32: 0.900, 64: 3.890}
+
+
+def choose_decoder_tile(h: int, w: int) -> int:
+    """在支持的 tile 尺寸中按预计总耗时选最优；太小的尺寸不参与大 tile。"""
+    best_tile = TILE_LATENT
+    best_cost = None
+    for tile, cost_s in sorted(DEC_TILE_COST_S.items()):
+        if h < tile or w < tile:
+            continue
+        overlap = max(1, tile // 4)
+        ys = _positions(h, tile, overlap)
+        xs = _positions(w, tile, overlap)
+        est = len(ys) * len(xs) * cost_s
+        if best_cost is None or est < best_cost - 1e-9:
+            best_cost = est
+            best_tile = tile
+    return best_tile
 
 _DEC_PREFIX = "first_stage_model.decoder."
 _PQ_PREFIX = "first_stage_model.post_quant_conv."
@@ -309,12 +332,21 @@ class NpuVaeRuntime:
     def __init__(self, ckpt: str):
         self.ckpt = str(ckpt)
         self._lock = threading.RLock()
+        self.last_decode_plan = None
 
     def _dec_runner(self):
         return _get_runner(self.ckpt, "decoder", TILE_LATENT, TILE_LATENT)
 
     def _enc_runner(self):
         return _get_runner(self.ckpt, "encoder", TILE_PIXEL, TILE_PIXEL)
+
+    @staticmethod
+    def _decode_plan(h: int, w: int):
+        """返回 (direct, tile_latent, overlap_latent)。"""
+        if h <= TILE_LATENT and w <= TILE_LATENT:
+            return True, h, 0
+        tile = choose_decoder_tile(h, w)
+        return False, tile, max(1, tile // 4)
 
     @torch.no_grad()
     def decode(self, z: torch.Tensor) -> torch.Tensor:
@@ -324,36 +356,40 @@ class NpuVaeRuntime:
             z = z[:, :, 0]
         if z.ndim != 4 or z.shape[1] != 4:
             raise ValueError(f"NPU VAE decode 仅支持 4 通道 2D latent，收到 {tuple(z.shape)}")
-        runner = self._dec_runner_for(z.shape[2], z.shape[3])
+        H, W = int(z.shape[2]), int(z.shape[3])
+        direct, tile, overlap = self._decode_plan(H, W)
+        if direct:
+            runner = _get_runner(self.ckpt, "decoder", H, W)
+            self.last_decode_plan = ("direct", H, W)
+        else:
+            runner = _get_runner(self.ckpt, "decoder", tile, tile)
+            self.last_decode_plan = ("tile", tile, overlap)
         outs = []
         for b in range(z.shape[0]):
-            outs.append(self._decode_one(z[b:b + 1], runner))
+            outs.append(self._decode_one(z[b:b + 1], runner, tile, overlap, direct))
         return torch.cat(outs, dim=0)
 
-    def _dec_runner_for(self, h: int, w: int):
-        if h <= TILE_LATENT and w <= TILE_LATENT:
-            return _get_runner(self.ckpt, "decoder", h, w)
-        return self._dec_runner()
-
-    def _decode_one(self, z: torch.Tensor, runner) -> torch.Tensor:
+    def _decode_one(self, z: torch.Tensor, runner, tile: int = TILE_LATENT,
+                    overlap: int = OVERLAP_LATENT, direct: bool = False) -> torch.Tensor:
         _, _, H, W = z.shape
-        if H <= TILE_LATENT and W <= TILE_LATENT:
+        if direct or (H <= TILE_LATENT and W <= TILE_LATENT):
             res = runner.run(z.contiguous())
             return res.detach().to(device="cpu", dtype=torch.float32)
         OH, OW = H * SCALE, W * SCALE
         out = torch.zeros((1, 3, OH, OW), dtype=torch.float32)
         den = torch.zeros((1, 1, OH, OW), dtype=torch.float32)
-        ys = _positions(H, TILE_LATENT, OVERLAP_LATENT)
-        xs = _positions(W, TILE_LATENT, OVERLAP_LATENT)
-        mask = _get_mask(TILE_PIXEL, TILE_PIXEL, OVERLAP_PIXEL)
+        ys = _positions(H, tile, overlap)
+        xs = _positions(W, tile, overlap)
+        tile_px = tile * SCALE
+        mask = _get_mask(tile_px, tile_px, overlap * SCALE)
         for py in ys:
             for px in xs:
-                tile = z[:, :, py:py + TILE_LATENT, px:px + TILE_LATENT]
-                res = runner.run(tile.contiguous())
+                tile_in = z[:, :, py:py + tile, px:px + tile]
+                res = runner.run(tile_in.contiguous())
                 res = res.detach().to(device="cpu", dtype=torch.float32)
                 oy, ox = py * SCALE, px * SCALE
-                out[:, :, oy:oy + TILE_PIXEL, ox:ox + TILE_PIXEL] += res * mask
-                den[:, :, oy:oy + TILE_PIXEL, ox:ox + TILE_PIXEL] += mask
+                out[:, :, oy:oy + tile_px, ox:ox + tile_px] += res * mask
+                den[:, :, oy:oy + tile_px, ox:ox + tile_px] += mask
         return out / den.clamp_min(1e-6)
 
     @torch.no_grad()

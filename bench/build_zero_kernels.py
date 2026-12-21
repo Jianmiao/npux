@@ -461,6 +461,18 @@ KERNELS = {
     # Z4-21：SDXL VAE Encoder/Decoder mid-attention 8×8=64 token、宽度 64 的缩放 Softmax
     "softmax_scale_rows64_f32_w64": ("softmax_scale_w64", _softmax_rows_scale(64, 64),
                                      {"x": [64, 64], "s": [1]}, {"y": [64, 64]}),
+    # Z4-28：SDXL VAE Decoder latent32→256 的 mid-attention 1024 token、宽度 1024 缩放 Softmax
+    # （256 行分块，4 次调用替代原 68 次通用分解运算）
+    "softmax_scale_rows256_f32_w1024": ("softmax_scale_w1024",
+                                        _softmax_rows_scale(256, 1024),
+                                        {"x": [256, 1024], "s": [1]},
+                                        {"y": [256, 1024]}),
+    # Z4-29：VAE decoder tile64（512px）mid-attention 4096 token、宽度 4096 缩放 Softmax
+    # （256 行分块，4 次调用替代 1000+ 次通用分解运算）。
+    "softmax_scale_rows256_f32_w4096": ("softmax_scale_w4096",
+                                        _softmax_rows_scale(256, 4096),
+                                        {"x": [256, 4096], "s": [1]},
+                                        {"y": [256, 4096]}),
     "affine_wide_f32_vec1024": ("affine_wide", _affine_wide,
                                 {"x": [1, EVEC], "scale": [1, EVEC], "bias": [1, EVEC]},
                                 {"y": [1, EVEC]}),
@@ -661,15 +673,28 @@ _CONV2D_SPECS = [
     ((1, 256, 129, 129), (256, 256, 3, 3), (2, 2), (0, 0, 0, 0), (False,)),
     ((1, 256, 256, 256), (128, 256, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
     ((1, 256, 256, 256), (128, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
-    ((1, 256, 256, 256), (256, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 256, 256, 256), (256, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
     ((1, 512, 32, 32), (8, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
     ((1, 512, 32, 32), (512, 512, 1, 1), (1, 1), (0, 0, 0, 0), (False, True)),
     ((1, 512, 32, 32), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 512, 64, 64), (512, 512, 1, 1), (1, 1), (0, 0, 0, 0), (False, True)),
     ((1, 512, 64, 64), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
     ((1, 512, 65, 65), (512, 512, 3, 3), (2, 2), (0, 0, 0, 0), (False,)),
     ((1, 512, 128, 128), (256, 512, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
     ((1, 512, 128, 128), (256, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
-    ((1, 512, 128, 128), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 512, 128, 128), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    # Z4-29：VAE decoder tile64（latent 64→像素 512）桶；与 Z4-26/28 相同的
+    # x/w/b[/r] 运行期端口约定，未命中形状仍回退通用零编译路径。
+    ((1, 4, 64, 64), (4, 4, 1, 1), (1, 1), (0, 0, 0, 0), (False,)),
+    ((1, 4, 64, 64), (512, 4, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 512, 256, 256), (512, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 512, 256, 256), (256, 512, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
+    ((1, 512, 256, 256), (256, 512, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 256, 512, 512), (256, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 256, 512, 512), (128, 256, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
+    ((1, 256, 512, 512), (128, 256, 1, 1), (1, 1), (0, 0, 0, 0), (True,)),
+    ((1, 128, 512, 512), (128, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False, True)),
+    ((1, 128, 512, 512), (3, 128, 3, 3), (1, 1), (1, 1, 1, 1), (False,)),
 ]
 KERNEL_CONV_META = {}
 
@@ -731,6 +756,110 @@ for _xs, _ws, _st, _pads, _flags in _CONV2D_SPECS:
         }
 
 
+# Z4-28：GroupNorm -> SiLU -> Conv2D [-> residual Add] 单内核融合桶。
+# 仅覆盖 SDXL VAE Encoder/Decoder 实际出现的 GN+SiLU→3×3 Conv 形状；
+# x/scale/bias/w/cb[/r] 均为运行期端口，任意权重零重编。未命中的架构
+# 继续按 GN+SiLU + Conv 两步或通用零编译路径执行。
+_GN_SILU_CONV_PAIRS = frozenset({
+    ((1, 128, 128, 128), (256, 128, 3, 3)),
+    ((1, 128, 256, 256), (3, 128, 3, 3)),
+    ((1, 128, 256, 256), (128, 128, 3, 3)),
+    ((1, 128, 512, 512), (3, 128, 3, 3)),
+    ((1, 128, 512, 512), (128, 128, 3, 3)),
+    ((1, 256, 64, 64), (512, 256, 3, 3)),
+    ((1, 256, 128, 128), (256, 256, 3, 3)),
+    ((1, 256, 256, 256), (128, 256, 3, 3)),
+    ((1, 256, 256, 256), (256, 256, 3, 3)),
+    ((1, 256, 512, 512), (128, 256, 3, 3)),
+    ((1, 512, 32, 32), (8, 512, 3, 3)),
+    ((1, 512, 32, 32), (512, 512, 3, 3)),
+    ((1, 512, 64, 64), (512, 512, 3, 3)),
+    ((1, 512, 128, 128), (256, 512, 3, 3)),
+    ((1, 512, 128, 128), (512, 512, 3, 3)),
+    ((1, 512, 256, 256), (256, 512, 3, 3)),
+})
+_GN_SILU_CONV_GROUPS = 32
+_GN_SILU_CONV_EPS = 1e-6
+KERNEL_GN_CONV_META = {}
+
+
+def _gn_silu_conv2d_fixed_kernel(xs, ws, ys, strides, pads, groups, eps,
+                                 residual=False):
+    def build(gb):
+        n, c, h, w = xs
+        o, _, kh, kw = ws
+        gb.add_input("x", tuple(xs), "float32")
+        gb.add_input("scale", (c,), "float32")
+        gb.add_input("bias", (c,), "float32")
+        gb.add_input("w", tuple(ws), "float32")
+        gb.add_input("cb", (1, o, 1, 1), "float32")
+        if residual:
+            gb.add_input("r", tuple(ys), "float32")
+        gb.set_shape("g", tuple(xs), "float32")
+        gb.add_op("GroupNormalization", ["x", "scale", "bias"], ["g"],
+                  num_groups=int(groups), epsilon=float(eps))
+        gb.set_shape("s", tuple(xs), "float32")
+        gb.add_op("Silu", ["g"], ["s"])
+        gb.set_shape("cv", tuple(ys), "float32")
+        gb.add_op(
+            "Conv", ["s", "w"], ["cv"],
+            strides=[int(strides[0]), int(strides[1])],
+            pads=[int(v) for v in pads],
+            dilations=[1, 1], group=1,
+            kernel_shape=[int(kh), int(kw)], auto_pad="NOTSET",
+        )
+        if residual:
+            gb.set_shape("a", tuple(ys), "float32")
+            gb.add_op("Add", ["cv", "cb"], ["a"])
+            gb.set_shape("y", tuple(ys), "float32")
+            gb.add_op("Add", ["a", "r"], ["y"])
+        else:
+            gb.set_shape("y", tuple(ys), "float32")
+            gb.add_op("Add", ["cv", "cb"], ["y"])
+        gb.add_output("y", tuple(ys), "float32")
+    return build
+
+
+for _xs, _ws, _st, _pads, _flags in _CONV2D_SPECS:
+    if (_xs, _ws) not in _GN_SILU_CONV_PAIRS:
+        continue
+    _n, _c, _h, _w = _xs
+    _o, _cg, _kh, _kw = _ws
+    _oh = (_h + _pads[0] + _pads[2] - _kh) // _st[0] + 1
+    _ow = (_w + _pads[1] + _pads[3] - _kw) // _st[1] + 1
+    _ys = [_n, _o, _oh, _ow]
+    for _res in _flags:
+        _kind = (f"gn_silu_conv2d_n{_n}_c{_c}_h{_h}_w{_w}_o{_o}"
+                 f"_g{_GN_SILU_CONV_GROUPS}_e{_gn_eps_tag(_GN_SILU_CONV_EPS)}"
+                 f"_k{_kh}x{_kw}_s{_st[0]}x{_st[1]}"
+                 f"_p{_pads[0] if len(set(_pads)) == 1 else ''.join(str(v) for v in _pads)}")
+        if _res:
+            _kind += "_res"
+        _key = "gn_silu_conv2d_f32_" + _kind[len("gn_silu_conv2d_"):]
+        _ins = {
+            "x": list(_xs), "scale": [_c], "bias": [_c],
+            "w": list(_ws), "cb": [1, _o, 1, 1],
+        }
+        if _res:
+            _ins["r"] = list(_ys)
+        KERNELS[_key] = (
+            _kind,
+            _gn_silu_conv2d_fixed_kernel(
+                _xs, _ws, _ys, _st, _pads,
+                _GN_SILU_CONV_GROUPS, _GN_SILU_CONV_EPS, residual=bool(_res)),
+            _ins, {"y": list(_ys)},
+        )
+        KERNEL_GN_CONV_META[_key] = {
+            "gn_conv": {
+                "x": list(_xs), "w": list(_ws), "y": list(_ys),
+                "strides": list(_st), "pads": list(_pads),
+                "residual": bool(_res),
+                "groups": _GN_SILU_CONV_GROUPS,
+                "eps": _GN_SILU_CONV_EPS,
+            }
+        }
+
+
 def build_kernel(key: str, spec, backend: NpuBackend, dtype: str = "float32"):
     kind, fn, in_shapes, out_shapes = spec
     gb = GraphBuilder(f"npux_kernel_{key}")
@@ -754,6 +883,8 @@ def build_kernel(key: str, spec, backend: NpuBackend, dtype: str = "float32"):
     }
     if key in KERNEL_CONV_META:
         rec.update(KERNEL_CONV_META[key])
+    if key in KERNEL_GN_CONV_META:
+        rec.update(KERNEL_GN_CONV_META[key])
     return rec
 
 
