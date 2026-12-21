@@ -151,7 +151,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 164
+    assert len(doc["kernels"]) == 168
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -173,6 +173,7 @@ def test_manifest_kernel_library_metadata():
     assert {"softmax_scale_w256", "softmax_scale_w77"} <= kinds
     assert {"softmax_scale_w256_r2560", "softmax_scale_w77_r2560"} <= kinds
     assert "layernorm_w640_r256" in kinds
+    assert {"linear_mtile_m256_k960_n320", "linear_mtile_m256_k256_n320"} <= kinds
     assert {f"layernorm_w{w}" for w in (32, 64, 128, 256, 512, 640, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)} <= kinds
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
@@ -1927,5 +1928,55 @@ def test_kernel_output_views_do_not_alias_prior_results():
             assert _cos(out2[name], ref) > 0.9999
             assert float(np.abs(out2[name] - ref).max()) < 2e-3
         assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_exact_n320_conv_linear_tiles_zero_compile():
+    """Z4-18：SDXL 卷积 im2col 的 N=320 输出命中精确 K=960/N=320 与 K=256/N=320 tile。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261225)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        x = _f32(rng.standard_normal((256, 2880)) * 0.1)
+        w = _f32(rng.standard_normal((2880, 320)) * 0.05)
+        b = _f32(rng.standard_normal(320) * 0.1)
+        gb = GraphBuilder("conv_im2col_k2880_n320")
+        gb.add_input("x", (256, 2880), "float32")
+        gb.add_input("w", (2880, 320), "float32")
+        gb.add_input("b", (320,), "float32")
+        gb.set_shape("y", (256, 320), "float32")
+        gb.add_op("Gemm", ["x", "w", "b"], ["y"])
+        gb.add_output("y", (256, 320), "float32")
+        before = rt.stats()["per_kind"].copy()
+        y = rt.execute(gb.build(), {"x": x, "w": w, "b": b})["y"]
+        ref = x @ w + b
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 2e-2
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        assert st["per_kind"].get("linear_mtile_m256_k960_n320", 0) == before.get("linear_mtile_m256_k960_n320", 0) + 3
+        assert st["per_kind"].get("linear_mtile_m256_k1024_n256", 0) == before.get("linear_mtile_m256_k1024_n256", 0)
+
+        # 小输入 1×1 卷积（K=36/N=320）命中 K=256/N=320 单内核
+        x2 = _f32(rng.standard_normal((256, 36)) * 0.1)
+        w2 = _f32(rng.standard_normal((36, 320)) * 0.05)
+        gb2 = GraphBuilder("conv_im2col_k36_n320")
+        gb2.add_input("x", (256, 36), "float32")
+        gb2.add_input("w", (36, 320), "float32")
+        gb2.add_input("b", (320,), "float32")
+        gb2.set_shape("y", (256, 320), "float32")
+        gb2.add_op("Gemm", ["x", "w", "b"], ["y"])
+        gb2.add_output("y", (256, 320), "float32")
+        before2 = rt.stats()["per_kind"].copy()
+        y2 = rt.execute(gb2.build(), {"x": x2, "w": w2, "b": b})["y"]
+        ref2 = x2 @ w2 + b
+        assert _cos(y2, ref2) > 0.9999
+        assert float(np.abs(y2 - ref2).max()) < 2e-2
+        st2 = rt.stats()
+        assert st2["compile_calls"] == 0
+        assert st2["per_kind"].get("linear_mtile_m256_k256_n320", 0) == before2.get("linear_mtile_m256_k256_n320", 0) + 1
     finally:
         rt.close()

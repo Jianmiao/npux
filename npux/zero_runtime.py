@@ -2786,6 +2786,10 @@ for (_kt5, _nt5, _c5) in (
 # Z4-15：M=256 精确 K=N=640 tile（转置权重视图实测单次约 1.91ms）
 _LINEAR_TILE_COST_MS[(256, 640, 640)] = 1.91
 
+# Z4-18：M=256 精确 K=960/N=320 与 K=256/N=320 tile（转置权重视图微基准实测中位 1.60 / 0.90ms）
+_LINEAR_TILE_COST_MS[(256, 960, 320)] = 1.60
+_LINEAR_TILE_COST_MS[(256, 256, 320)] = 0.90
+
 
 def _linear_kernel_cost_ms(m: int, k: int, n: int) -> float:
     c = _LINEAR_TILE_COST_MS.get((int(m), int(k), int(n)))
