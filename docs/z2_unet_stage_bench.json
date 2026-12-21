@@ -1,12 +1,12 @@
 {
-  "stage": "Z4-16",
+  "stage": "Z4-17",
   "title": "真实 SDXL UNet Down/Up/Attn stage 分块懒加载首次零编译实机验收",
   "model": "SDXL UNet down stage input_blocks.0-3 + up stage output_blocks.6-8 + attn stage output_blocks.5 (S=16, 真实权重, 每 stage 独立懒加载并释放)",
   "checkpoint": "H:\\Stablediffusion模型\\checkpoint\\🌟 「星」旗舰系列 Flagship Series_Ⅰ.safetensors",
   "spatial": 16,
   "input_seed": 20261224,
   "kernel_dir": "E:\\NPUX\\artifacts\\zero_kernels",
-  "time": "2026-12-21 12:15:43",
+  "time": "2026-12-21 12:37:58",
   "vcl_loaded": false,
   "compiler_backend_loaded": false,
   "compile_calls": 0,
@@ -14,7 +14,7 @@
   "stage_weight_tensors_total": 120,
   "max_stage_weight_bytes": 140697600,
   "peak_stage_weights_mb": 134.18,
-  "rss_mb_start": 839.1,
+  "rss_mb_start": 838.0,
   "stages": {
     "down_stage_input_blocks_0_3": {
       "stage_name": "down_stage_input_blocks_0_3",
@@ -42,11 +42,11 @@
       ],
       "weight_tensors": 24,
       "weight_bytes": 21775360,
-      "rss_mb_before": 32.4,
-      "torch_cpu_ms": 13.833,
-      "export_build_s": 3.2218,
-      "first_run_s": 0.1545,
-      "second_run_s": 0.0718,
+      "rss_mb_before": 32.3,
+      "torch_cpu_ms": 13.442,
+      "export_build_s": 3.4433,
+      "first_run_s": 0.1544,
+      "second_run_s": 0.0728,
       "third_run_s": 0.0649,
       "repeat_maxabs": 0.0,
       "repeat3_maxabs": 0.0,
@@ -68,7 +68,7 @@
           "add": 12,
           "linear_mtile_m64_k1024_n512": 9
         },
-        "load_seconds": 0.0983676000032574,
+        "load_seconds": 0.0935003999620676,
         "covered_segments": 1,
         "zero_segments": 1,
         "fallback_segments": [],
@@ -101,7 +101,7 @@
       "trace": null,
       "degraded": false,
       "strict": false,
-      "rss_mb_after": 427.5
+      "rss_mb_after": 427.2
     },
     "up_stage_output_blocks_6_8": {
       "stage_name": "up_stage_output_blocks_6_8",
@@ -150,12 +150,12 @@
       ],
       "weight_tensors": 36,
       "weight_bytes": 44687360,
-      "rss_mb_before": 427.5,
-      "torch_cpu_ms": 26.147,
-      "export_build_s": 0.401,
-      "first_run_s": 0.1737,
-      "second_run_s": 0.1364,
-      "third_run_s": 0.1349,
+      "rss_mb_before": 427.2,
+      "torch_cpu_ms": 25.882,
+      "export_build_s": 0.4162,
+      "first_run_s": 0.173,
+      "second_run_s": 0.1346,
+      "third_run_s": 0.1293,
       "repeat_maxabs": 0.0,
       "repeat3_maxabs": 0.0,
       "cos": 0.999999201003497,
@@ -177,7 +177,7 @@
           "groupnorm_silu_n1_c640_h16_w16_g32_e1em06": 6,
           "linear_mtile_m256_k640_n640": 6
         },
-        "load_seconds": 0.012664899986702949,
+        "load_seconds": 0.013337700016563758,
         "covered_segments": 1,
         "zero_segments": 1,
         "fallback_segments": [],
@@ -211,7 +211,7 @@
       "trace": null,
       "degraded": false,
       "strict": false,
-      "rss_mb_after": 531.1
+      "rss_mb_after": 530.7
     },
     "attn_stage_output_blocks_5": {
       "stage_name": "attn_stage_output_blocks_5",
@@ -252,12 +252,12 @@
       ],
       "weight_tensors": 60,
       "weight_bytes": 140697600,
-      "rss_mb_before": 531.1,
-      "torch_cpu_ms": 68.189,
-      "export_build_s": 0.8348,
-      "first_run_s": 0.3671,
-      "second_run_s": 0.272,
-      "third_run_s": 0.2727,
+      "rss_mb_before": 530.7,
+      "torch_cpu_ms": 69.627,
+      "export_build_s": 0.9226,
+      "first_run_s": 0.3452,
+      "second_run_s": 0.2629,
+      "third_run_s": 0.2706,
       "repeat_maxabs": 0.0,
       "repeat3_maxabs": 0.0,
       "cos": 0.9999845941400637,
@@ -287,7 +287,7 @@
           "bmm_10_k128_n64": 6,
           "geglu_tanh": 60
         },
-        "load_seconds": 0.027397099940571934,
+        "load_seconds": 0.025368300004629418,
         "covered_segments": 1,
         "zero_segments": 1,
         "fallback_segments": [],
@@ -329,7 +329,7 @@
       "trace": null,
       "degraded": false,
       "strict": false,
-      "rss_mb_after": 839.1
+      "rss_mb_after": 838.0
     }
   }
 }

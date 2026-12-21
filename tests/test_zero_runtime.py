@@ -1877,3 +1877,55 @@ def test_wide_row_softmax_and_layernorm_zero_compile():
         assert after3["per_kind"].get("layernorm_w640", 0) == before3.get("layernorm_w640", 0)
     finally:
         rt.close()
+
+
+def test_kernel_output_views_do_not_alias_prior_results():
+    """Z4-17：copy=False 输出视图由调用点及时拷贝，同 kind 后续调用不覆盖先前结果。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261224)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        x1 = _f32(rng.standard_normal((1, 64)))
+        x2 = _f32(rng.standard_normal((1, 64)))
+        sc = _f32(np.ones(64, np.float32))
+        bi = _f32(np.zeros(64, np.float32))
+        # 同一图连续两次 64 宽单行 LayerNorm（直返路径）
+        gb = GraphBuilder("ln_no_alias")
+        gb.add_input("x1", (1, 64), "float32")
+        gb.add_input("x2", (1, 64), "float32")
+        gb.add_input("sc", (64,), "float32")
+        gb.add_input("bi", (64,), "float32")
+        gb.set_shape("y1", (1, 64), "float32")
+        gb.add_op("LayerNormalization", ["x1", "sc", "bi"], ["y1"], axis=-1, epsilon=1e-5)
+        gb.set_shape("y2", (1, 64), "float32")
+        gb.add_op("LayerNormalization", ["x2", "sc", "bi"], ["y2"], axis=-1, epsilon=1e-5)
+        gb.add_output("y1", (1, 64), "float32")
+        gb.add_output("y2", (1, 64), "float32")
+        out = rt.execute(gb.build(), {"x1": x1, "x2": x2, "sc": sc, "bi": bi})
+        for name, xx in (("y1", x1), ("y2", x2)):
+            ref = (xx - xx.mean(-1, keepdims=True)) / np.sqrt(xx.var(-1, keepdims=True) + 1e-5)
+            assert _cos(out[name], ref) > 0.9999
+            assert float(np.abs(out[name] - ref).max()) < 0.02
+        # 同一图连续两次单行 64 宽 Softmax（直返路径）
+        a1 = _f32(rng.standard_normal((1, 64)) * 0.5)
+        a2 = _f32(rng.standard_normal((1, 64)) * 0.5)
+        gb2 = GraphBuilder("sm_no_alias")
+        gb2.add_input("a1", (1, 64), "float32")
+        gb2.add_input("a2", (1, 64), "float32")
+        gb2.set_shape("s1", (1, 64), "float32")
+        gb2.add_op("Softmax", ["a1"], ["s1"], axis=-1)
+        gb2.set_shape("s2", (1, 64), "float32")
+        gb2.add_op("Softmax", ["a2"], ["s2"], axis=-1)
+        gb2.add_output("s1", (1, 64), "float32")
+        gb2.add_output("s2", (1, 64), "float32")
+        out2 = rt.execute(gb2.build(), {"a1": a1, "a2": a2})
+        for name, xx in (("s1", a1), ("s2", a2)):
+            e = np.exp(xx - xx.max())
+            ref = e / e.sum()
+            assert _cos(out2[name], ref) > 0.9999
+            assert float(np.abs(out2[name] - ref).max()) < 2e-3
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()

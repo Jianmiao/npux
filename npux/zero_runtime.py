@@ -250,7 +250,10 @@ class ZeroCompileRuntime:
 
     def _call(self, kind: str, **feeds) -> np.ndarray:
         graph, rec = self._kernel_graph(kind)
-        out = graph.run(feeds)
+        # Z4-17：直接返回映射输出视图（copy=False），由各调用点把结果写入自己的
+        # 输出缓冲后再复用该内核；省掉每次内核调用后整块输出拷贝（attn stage 约 16ms/run）。
+        # 仅把结果原样长期保留的少数路径（softmax/layernorm/groupnorm 直返）显式复制。
+        out = graph.run(feeds, copy=False)
         out_port = (rec.get("port_out") or ["y"])[0]
         if out_port not in out:
             out_port = next(iter(out))
@@ -730,7 +733,7 @@ class ZeroCompileRuntime:
         if not done:
             if width == vec and rows.shape[0] == 1:
                 # 单行 64 宽常见场景直接走预编译融合 softmax 内核（1 次 kernel 调用）。
-                out = self._call("softmax", x=rows).reshape(1, vec)
+                out = self._call("softmax", x=rows).reshape(1, vec).copy()
             elif self._by_kind.get(f"softmax_w{width}") is not None:
                 # Z4-13：命中固定列宽融合 softmax 内核（axis=1，每次最多 tile_rows 行）。
                 # 列宽不等于内核列宽时（如 77→80）右侧 padding 置 -100，exp 下溢为 0，
@@ -806,7 +809,7 @@ class ZeroCompileRuntime:
                 "layernorm", x=rows,
                 scale=scale_rows[0].reshape(vec),
                 bias=bias_rows[0].reshape(vec),
-            ).reshape(1, vec)
+            ).reshape(1, vec).copy()
             return out.reshape(x.shape)
         ln_kind = f"layernorm_w{width}"
         # Z4-16：行数为 256 整数倍时可走 256 行整批内核（如 SDXL 640 宽 256 行 LN 由 2 次降为 1 次）
@@ -1840,7 +1843,8 @@ class ZeroCompileRuntime:
                                               scale=s, bias=b), np.float32)
                     if need_silu:
                         y = self._unary("silu", y)
-                    return y.reshape(x.shape)
+                        return y.reshape(x.shape)
+                    return y.reshape(x.shape).copy()
         work = x.reshape(n, groups, inner)
         # NPU 内核按近似 f16 执行：不同 group 的动态范围可能相差几个数量级
         # （SDXL VAE 同一层里既有 max≈700 的 group，也有 std≈0.24 的 group）。
