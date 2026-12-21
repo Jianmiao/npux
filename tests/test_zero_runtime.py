@@ -150,7 +150,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 150
+    assert len(doc["kernels"]) == 151
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -167,7 +167,7 @@ def test_manifest_kernel_library_metadata():
             "groupnorm_n1_c320_h8_w8_g32_e1em06", "groupnorm_n1_c640_h16_w16_g32_e1em06",
             "groupnorm_n1_c960_h16_w16_g32_e1em06"} <= kinds
     assert {"bmm_20_k64_n64", "bmm_20_k64_n128", "bmm_20_k128_n64"} <= kinds
-    assert {f"layernorm_w{w}" for w in (32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)} <= kinds
+    assert {f"layernorm_w{w}" for w in (32, 64, 128, 256, 512, 640, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)} <= kinds
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
         assert len(rec["sha256"]) == 64

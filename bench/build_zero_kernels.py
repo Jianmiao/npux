@@ -187,7 +187,7 @@ def _layernorm(gb):
 
 # Z4-7：宽隐藏维融合 LayerNorm 内核（单次 LayerNormalization 算子处理 128 行）。
 LAYERNORM_ROW_TILE = 128
-LAYERNORM_WIDTHS = (32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)
+LAYERNORM_WIDTHS = (32, 64, 128, 256, 512, 640, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)
 
 
 def _layernorm_rows(width, rows=LAYERNORM_ROW_TILE):

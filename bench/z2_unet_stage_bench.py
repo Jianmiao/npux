@@ -1,4 +1,4 @@
-"""Z4-11 SDXL UNet Down/Up stage 分块懒加载首次零编译验收。
+"""Z4-12 SDXL UNet Down/Up/Attn stage 分块懒加载首次零编译验收。
 
 把真实 SDXL checkpoint 的 UNet 拆成 stage 级子图，每个 stage 只从
 safetensors 按需读取本 stage 的权重张量，跑完即释放 runner/权重并
@@ -8,7 +8,10 @@ safetensors 按需读取本 stage 的权重张量，跑完即释放 runner/权�
     input_blocks.3(Downsample 320 stride2)，输入 ``(1,4,S,S)+temb(1,1280)``；
   - up：output_blocks.6/7/8(320 通道 ResBlock，含 1x1 skip_connection，
     每个 block 先 torch.cat 当前特征与 skip)，输入
-    ``(1,640,S,S)+temb(1,1280)+3×skip(1,320,S,S)``。
+    ``(1,640,S,S)+temb(1,1280)+3×skip(1,320,S,S)``；
+  - attn：output_blocks.5(ResBlock 960→640 + SpatialTransformer 640 含 2 个
+    BasicTransformerBlock 的 self/cross-attn 与 GEGLU FFN + 3x3 Conv 640→640，
+    context ``(1,77,2048)``)，输入 ``(1,640,S,S)+temb+skip(1,320,S,S)``。
 每个 stage 经 ``TorchExportRunner.from_module(..., zero_compile=True)`` 导出，
 首次执行只加载 ``artifacts/zero_kernels`` 预编译内核，不调用 VCL 编译器。
 
@@ -46,6 +49,22 @@ RES_KEYS = (
     "out_layers.3.weight", "out_layers.3.bias",
 )
 SKIP_KEYS = ("skip_connection.weight", "skip_connection.bias")
+TRANSFORMER_OUTER_KEYS = (
+    "norm.weight", "norm.bias",
+    "proj_in.weight", "proj_in.bias",
+    "proj_out.weight", "proj_out.bias",
+)
+TRANSFORMER_BLOCK_KEYS = (
+    "norm1.weight", "norm1.bias",
+    "norm2.weight", "norm2.bias",
+    "norm3.weight", "norm3.bias",
+    "attn1.to_q.weight", "attn1.to_k.weight", "attn1.to_v.weight",
+    "attn1.to_out.0.weight", "attn1.to_out.0.bias",
+    "attn2.to_q.weight", "attn2.to_k.weight", "attn2.to_v.weight",
+    "attn2.to_out.0.weight", "attn2.to_out.0.bias",
+    "ff.net.0.proj.weight", "ff.net.0.proj.bias",
+    "ff.net.2.weight", "ff.net.2.bias",
+)
 
 
 def _cos(a, b):
@@ -203,6 +222,118 @@ def _build_up_stage(ckpt: str, spatial: int):
     return UpStage(w).eval(), w, spatial
 
 
+def _build_attn_stage(ckpt: str, spatial: int):
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    rel_keys = list(_load_output_block_keys(5))
+    rel_keys += ["output_blocks.5.1." + k for k in TRANSFORMER_OUTER_KEYS]
+    for i in range(2):
+        bp = f"output_blocks.5.1.transformer_blocks.{i}."
+        rel_keys += [bp + k for k in TRANSFORMER_BLOCK_KEYS]
+    rel_keys += ["output_blocks.5.2.conv.weight", "output_blocks.5.2.conv.bias"]
+    w = _read_keys(ckpt, rel_keys)
+    GROUPS, EPS = 32, 1e-6
+    C = 640
+    HEADS = 10
+    HEAD_DIM = 64
+
+    class AttnUpStage(nn.Module):
+        def __init__(self, weights):
+            super().__init__()
+            for name, t in weights.items():
+                self.register_parameter(
+                    "w_" + name.replace(".", "__"),
+                    nn.Parameter(t, requires_grad=False),
+                )
+
+        def _p(self, name):
+            return getattr(self, "w_" + name.replace(".", "__"))
+
+        def _resnet(self, x, temb, prefix):
+            h = F.group_norm(x, GROUPS, self._p(prefix + "in_layers.0.weight"),
+                             self._p(prefix + "in_layers.0.bias"), EPS)
+            h = F.silu(h)
+            h = F.conv2d(h, self._p(prefix + "in_layers.2.weight"),
+                         self._p(prefix + "in_layers.2.bias"), padding=1)
+            t = F.silu(temb)
+            t = F.linear(t, self._p(prefix + "emb_layers.1.weight"),
+                         self._p(prefix + "emb_layers.1.bias"))
+            h = h + t[:, :, None, None]
+            h = F.group_norm(h, GROUPS, self._p(prefix + "out_layers.0.weight"),
+                             self._p(prefix + "out_layers.0.bias"), EPS)
+            h = F.silu(h)
+            h = F.conv2d(h, self._p(prefix + "out_layers.3.weight"),
+                         self._p(prefix + "out_layers.3.bias"), padding=1)
+            res = F.conv2d(x, self._p(prefix + "skip_connection.weight"),
+                           self._p(prefix + "skip_connection.bias"), padding=0)
+            return res + h
+
+        def _ln(self, x, p):
+            return F.layer_norm(x, (C,), self._p(p + ".weight"),
+                                self._p(p + ".bias"), 1e-5)
+
+        def _attn(self, x, p, norm_p, context=None):
+            h = self._ln(x, norm_p)
+            q = F.linear(h, self._p(p + ".to_q.weight"))
+            src = h if context is None else context
+            k = F.linear(src, self._p(p + ".to_k.weight"))
+            v = F.linear(src, self._p(p + ".to_v.weight"))
+            b, n, _ = (int(s) for s in q.shape)
+            m = int(k.shape[1])
+            q = q.reshape(b, n, HEADS, HEAD_DIM).permute(0, 2, 1, 3)
+            k = k.reshape(b, m, HEADS, HEAD_DIM).permute(0, 2, 1, 3)
+            v = v.reshape(b, m, HEADS, HEAD_DIM).permute(0, 2, 1, 3)
+            scores = torch.matmul(q, k.transpose(-1, -2)) * (HEAD_DIM ** -0.5)
+            probs = torch.softmax(scores, dim=-1)
+            out = torch.matmul(probs, v)
+            out = out.permute(0, 2, 1, 3).reshape(b, n, C)
+            return F.linear(out, self._p(p + ".to_out.0.weight"),
+                            self._p(p + ".to_out.0.bias"))
+
+        def _ff(self, x, p, norm_p):
+            h = self._ln(x, norm_p)
+            proj = F.linear(h, self._p(p + ".net.0.proj.weight"),
+                            self._p(p + ".net.0.proj.bias"))
+            val, gate = proj.chunk(2, dim=-1)
+            h = val * F.gelu(gate, approximate="tanh")
+            return F.linear(h, self._p(p + ".net.2.weight"),
+                            self._p(p + ".net.2.bias"))
+
+        def _block(self, x, p, context):
+            x = x + self._attn(x, p + ".attn1", p + ".norm1")
+            x = x + self._attn(x, p + ".attn2", p + ".norm2", context)
+            x = x + self._ff(x, p + ".ff", p + ".norm3")
+            return x
+
+        def _transformer(self, x, context, p):
+            res = x
+            h = F.group_norm(x, GROUPS, self._p(p + ".norm.weight"),
+                             self._p(p + ".norm.bias"), EPS)
+            h = h.permute(0, 2, 3, 1)
+            h = F.linear(h, self._p(p + ".proj_in.weight"),
+                         self._p(p + ".proj_in.bias"))
+            b, hh, ww, c = (int(s) for s in h.shape)
+            h = h.reshape(b, hh * ww, c)
+            for i in range(2):
+                h = self._block(h, f"{p}.transformer_blocks.{i}", context)
+            h = h.reshape(b, hh, ww, c)
+            h = F.linear(h, self._p(p + ".proj_out.weight"),
+                         self._p(p + ".proj_out.bias"))
+            h = h.permute(0, 3, 1, 2)
+            return h + res
+
+        def forward(self, h, temb, skip, context):
+            x = self._resnet(torch.cat((h, skip), dim=1), temb,
+                             "output_blocks.5.0.")
+            x = self._transformer(x, context, "output_blocks.5.1")
+            return F.conv2d(x, self._p("output_blocks.5.2.conv.weight"),
+                            self._p("output_blocks.5.2.conv.bias"), padding=1)
+
+    return AttnUpStage(w).eval(), w, spatial
+
+
 def _run_stage(name: str, mod, feeds_np: tuple, feed_names: tuple, weight_tensors: int,
                weight_bytes: int, rss_before: float):
     import torch
@@ -298,6 +429,14 @@ def main():
              rng.standard_normal((1, 320, S, S)).astype(np.float32),
          ),
          ("h", "temb", "skip6", "skip7", "skip8")),
+        ("attn_stage_output_blocks_5", _build_attn_stage,
+         lambda: (
+             rng.standard_normal((1, 640, S, S)).astype(np.float32),
+             (rng.standard_normal((1, 1280)) * 0.5).astype(np.float32),
+             rng.standard_normal((1, 320, S, S)).astype(np.float32),
+             (rng.standard_normal((1, 77, 2048)) * 0.5).astype(np.float32),
+         ),
+         ("h", "temb", "skip", "context")),
     ]
 
     results = {}
@@ -322,10 +461,10 @@ def main():
               f"compile_calls={rec['zero_runtime'].get('compile_calls')}", flush=True)
 
     rep = {
-        "stage": "Z4-11",
-        "title": "真实 SDXL UNet Down/Up stage 分块懒加载首次零编译实机验收",
-        "model": f"SDXL UNet down stage input_blocks.0-3 + up stage output_blocks.6-8 "
-                 f"(S={S}, 真实权重, 每 stage 独立懒加载并释放)",
+        "stage": "Z4-12",
+        "title": "真实 SDXL UNet Down/Up/Attn stage 分块懒加载首次零编译实机验收",
+        "model": f"SDXL UNet down stage input_blocks.0-3 + up stage output_blocks.6-8 + "
+                 f"attn stage output_blocks.5 (S={S}, 真实权重, 每 stage 独立懒加载并释放)",
         "checkpoint": ckpt,
         "spatial": S,
         "input_seed": args.seed,
