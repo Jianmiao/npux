@@ -150,7 +150,11 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 128
+    assert len(doc["kernels"]) == 135
+    assert {"groupnorm_n1_c512_h8_w8_g32_e1em06", "groupnorm_n1_c512_h16_w16_g32_e1em06",
+            "groupnorm_n1_c512_h32_w32_g32_e1em06", "groupnorm_n1_c256_h32_w32_g32_e1em06",
+            "groupnorm_n1_c256_h64_w64_g32_e1em06", "groupnorm_n1_c128_h64_w64_g32_e1em06",
+            "groupnorm_n1_c1280_h8_w8_g32_e1em06"} <= kinds
     assert {"bmm_20_k64_n64", "bmm_20_k64_n128", "bmm_20_k128_n64"} <= kinds
     assert {f"layernorm_w{w}" for w in (32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)} <= kinds
     for key, rec in doc["kernels"].items():
@@ -1399,6 +1403,67 @@ def test_fused_wide_layernorm_zero_compile():
         pk2 = runner2.summary()["zero_runtime"]["per_kind"]
         assert pk2.get("layernorm_w100", 0) == 0
         assert pk2.get("layernorm_w1280", 0) == 0 and sum(pk2.values()) > 0
+    finally:
+        runner2.close()
+
+
+def test_fused_groupnorm_zero_compile():
+    """Z4-8：常见形状 GroupNorm 走单次融合内核，非桶形状回退分解链但仍零编译。"""
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    from npux.frontend.torch_export import TorchExportRunner
+
+    rng = np.random.default_rng(20261223)
+
+    class GNMod(nn.Module):
+        def __init__(self, c, g, eps, shape):
+            super().__init__()
+            self.g = g
+            self.eps = eps
+            self.c = c
+            self.scale = nn.Parameter(torch.from_numpy(_f32(rng.uniform(0.5, 1.5, c))))
+            self.bias = nn.Parameter(torch.from_numpy(_f32(rng.standard_normal(c))))
+
+        def forward(self, x):
+            return F.group_norm(x, self.g, self.scale, self.bias, self.eps)
+
+    # 桶命中 (1,512,8,8) g32 eps1e-6
+    mod = GNMod(512, 32, 1e-6, (1, 512, 8, 8)).eval()
+    xs = torch.from_numpy(_f32(rng.standard_normal((1, 512, 8, 8)) * 3.0))
+    with torch.no_grad():
+        ref = mod(xs).numpy()
+    runner = TorchExportRunner.from_module(
+        mod, (xs,), zero_compile=True, strict=False, bucketing=False)
+    try:
+        out = runner.run(xs).numpy()
+        assert out.shape == ref.shape
+        assert _cos(out, ref) > 0.9999
+        assert float(np.abs(out - ref).max()) < 0.03
+        zr = runner.summary()["zero_runtime"]
+        assert zr["compile_calls"] == 0
+        pk = zr["per_kind"]
+        assert pk.get("groupnorm_n1_c512_h8_w8_g32_e1em06", 0) == 1, pk
+        assert pk.get("reduce_sum", 0) == 0 and pk.get("sqrt", 0) == 0, pk
+    finally:
+        runner.close()
+
+    # 非桶形状 (1,64,4,4) g8：回退分解链，仍零编译
+    mod2 = GNMod(64, 8, 1e-6, (1, 64, 4, 4)).eval()
+    xs2 = torch.from_numpy(_f32(rng.standard_normal((1, 64, 4, 4)) * 2.0))
+    with torch.no_grad():
+        ref2 = mod2(xs2).numpy()
+    runner2 = TorchExportRunner.from_module(
+        mod2, (xs2,), zero_compile=True, strict=False, bucketing=False)
+    try:
+        out2 = runner2.run(xs2).numpy()
+        assert _cos(out2, ref2) > 0.9999
+        assert float(np.abs(out2 - ref2).max()) < 0.03
+        zr2 = runner2.summary()["zero_runtime"]
+        assert zr2["compile_calls"] == 0
+        pk2 = zr2["per_kind"]
+        assert pk2.get("groupnorm_n1_c64_h4_w4_g8_e1em06", 0) == 0
+        assert pk2.get("reduce_sum_mrow", 0) > 0, pk2
     finally:
         runner2.close()
 

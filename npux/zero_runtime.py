@@ -1649,6 +1649,30 @@ class ZeroCompileRuntime:
         inner = (c // groups) * spatial
         if inner <= 0:
             raise UnsupportedOpError(f"GroupNormalization 归一化维度为空：{x.shape}")
+        if x.ndim == 4 and len(args) >= 3 and not instance:
+            # Z4-8：常见 (N,C,H,W)/groups/eps 桶走预编译融合 GroupNormalization
+            # 单内核；未命中桶的任意形状自动回退下方分解链，仍不触发编译。
+            n4, c4, h4, w4 = (int(v) for v in x.shape)
+            eps_tag = format(eps, ".0e").replace("-", "m")
+            gn_kind = f"groupnorm_n{n4}_c{c4}_h{h4}_w{w4}_g{groups}_e{eps_tag}"
+            if gn_kind in self._by_kind:
+                s = _f32(args[1])
+                b = _f32(args[2])
+                if s.size == 1:
+                    s = np.full((c4,), float(s.reshape(-1)[0]), np.float32)
+                elif s.size == c4:
+                    s = np.ascontiguousarray(s.reshape(c4))
+                else:
+                    s = None
+                if b.size == 1:
+                    b = np.full((c4,), float(b.reshape(-1)[0]), np.float32)
+                elif b.size == c4:
+                    b = np.ascontiguousarray(b.reshape(c4))
+                else:
+                    b = None
+                if s is not None and b is not None:
+                    y = self._call(gn_kind, x=np.ascontiguousarray(x), scale=s, bias=b)
+                    return np.asarray(y, np.float32).reshape(x.shape)
         work = x.reshape(n, groups, inner)
         # NPU 内核按近似 f16 执行：不同 group 的动态范围可能相差几个数量级
         # （SDXL VAE 同一层里既有 max≈700 的 group，也有 std≈0.24 的 group）。

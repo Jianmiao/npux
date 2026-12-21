@@ -202,6 +202,39 @@ def _layernorm_rows(width, rows=LAYERNORM_ROW_TILE):
     return build
 
 
+# Z4-8：常见形状的融合 GroupNorm 内核（单次 GroupNormalization 算子）。
+# 精确 shape/group/eps 命中时走融合内核；其他形状自动回退运行时分解链，仍不编译。
+GROUPNORM_SHAPES = (
+    (1, 512, 8, 8, 32, 1e-6),
+    (1, 512, 16, 16, 32, 1e-6),
+    (1, 512, 32, 32, 32, 1e-6),
+    (1, 256, 32, 32, 32, 1e-6),
+    (1, 256, 64, 64, 32, 1e-6),
+    (1, 128, 64, 64, 32, 1e-6),
+    (1, 1280, 8, 8, 32, 1e-6),
+)
+
+
+def _gn_eps_tag(eps):
+    return format(float(eps), ".0e").replace("-", "m")
+
+
+def _groupnorm_kind(n, c, h, w, groups, eps):
+    return f"groupnorm_n{n}_c{c}_h{h}_w{w}_g{groups}_e{_gn_eps_tag(eps)}"
+
+
+def _groupnorm_kernel(n, c, h, w, groups, eps):
+    def build(gb):
+        gb.add_input("x", (n, c, h, w), "float32")
+        gb.add_input("scale", (c,), "float32")
+        gb.add_input("bias", (c,), "float32")
+        gb.set_shape("y", (n, c, h, w), "float32")
+        gb.add_op("GroupNormalization", ["x", "scale", "bias"], ["y"],
+                  num_groups=groups, epsilon=eps)
+        gb.add_output("y", (n, c, h, w), "float32")
+    return build
+
+
 def _reduce_chunk(op):
     def build(gb):
         gb.add_input("x", (1, VEC), "float32")
@@ -381,6 +414,15 @@ for _lw in LAYERNORM_WIDTHS:
     )
 
 
+for _gn in GROUPNORM_SHAPES:
+    _n, _c, _h, _w, _g, _e = _gn
+    KERNELS[f"{_groupnorm_kind(*_gn)}_f32"] = (
+        _groupnorm_kind(*_gn), _groupnorm_kernel(*_gn),
+        {"x": [_n, _c, _h, _w], "scale": [_c], "bias": [_c]},
+        {"y": [_n, _c, _h, _w]},
+    )
+
+
 # Z3-3：多 M/K/N tile 档位（小空间尺寸用小 M 内核、大矩阵用大 K/N 内核）。
 # 全部为无 ReLU 版（线性后接 ReLU 时由运行时在输出上补一次宽向量 relu）；
 # m1024 k256 历史档仍保留其 _relu 融合版。
@@ -427,7 +469,7 @@ _NON_ELEM_KINDS = {"linear", "linear_mtile", "linear_mtile_k256_n128", "linear_m
 for _key, (_kind, _fn, _ins, _outs) in list(KERNELS.items()):
     if (_kind in _NON_ELEM_KINDS or _kind.startswith("linear")
             or _kind.startswith("bmm") or _kind.startswith("layernorm_w")
-            or "_mrow" in _kind):
+            or _kind.startswith("groupnorm_") or "_mrow" in _kind):
         continue
     _new_ins = {n: ([1, EVEC] if s == [1, VEC] else s) for n, s in _ins.items()}
     _new_outs = {n: ([1, EVEC] if s == [1, VEC] else s) for n, s in _outs.items()}
