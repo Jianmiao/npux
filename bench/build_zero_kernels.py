@@ -392,6 +392,11 @@ KERNELS = {
                                     {"x": [256, 256], "s": [1]}, {"y": [256, 256]}),
     "softmax_scale_rows_f32_w77": ("softmax_scale_w77", _softmax_rows_scale(256, 80),
                                    {"x": [256, 80], "s": [1]}, {"y": [256, 80]}),
+    # Z4-16：SDXL 10 头×256 行（2560 行）整批单次 Softmax 融合内核，省去 10 次 head 循环调用
+    "softmax_scale_rows2560_f32_w256": ("softmax_scale_w256_r2560", _softmax_rows_scale(2560, 256),
+                                        {"x": [2560, 256], "s": [1]}, {"y": [2560, 256]}),
+    "softmax_scale_rows2560_f32_w77": ("softmax_scale_w77_r2560", _softmax_rows_scale(2560, 80),
+                                       {"x": [2560, 80], "s": [1]}, {"y": [2560, 80]}),
     "affine_wide_f32_vec1024": ("affine_wide", _affine_wide,
                                 {"x": [1, EVEC], "scale": [1, EVEC], "bias": [1, EVEC]},
                                 {"y": [1, EVEC]}),
@@ -471,6 +476,13 @@ for _lw in LAYERNORM_WIDTHS:
         {"x": [LAYERNORM_ROW_TILE, _lw], "scale": [_lw], "bias": [_lw]},
         {"y": [LAYERNORM_ROW_TILE, _lw]},
     )
+
+# Z4-16：SDXL attn stage 宽 640 的 256 行整批 LayerNorm 单次内核（原 128 行 tile 需 2 次调用）
+KERNELS["layernorm_rows256_w640_f32"] = (
+    "layernorm_w640_r256", _layernorm_rows(640, 256),
+    {"x": [256, 640], "scale": [640], "bias": [640]},
+    {"y": [256, 640]},
+)
 
 
 for _gn in GROUPNORM_SHAPES:

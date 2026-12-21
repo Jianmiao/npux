@@ -693,6 +693,15 @@ class ZeroCompileRuntime:
             sc_arr = np.asarray(scale, np.float32).reshape(1)
             sc_kind = f"softmax_scale_w{width}"
             if self._by_kind.get(sc_kind) is not None:
+                # Z4-16：行数 >= 宽行内核一半时优先用 2560 行整批内核（SDXL 10 头×256 行
+                # 从 10 次调用降为 1 次；小批量仍走 256 行内核，未命中宽度仍回退通用链）。
+                wide_kind = f"{sc_kind}_r2560"
+                wide_rec = self._by_kind.get(wide_kind)
+                if wide_rec is not None:
+                    wshape = wide_rec[1].get("inputs", {}).get("x") or []
+                    wide_rows = int(wshape[0]) if len(wshape) == 2 else 0
+                    if wide_rows > 0 and rows.shape[0] > wide_rows // 2:
+                        sc_kind = wide_kind
                 # Z4-14：融合 x*s + Softmax 单内核（s 为运行期标量端口），
                 # 注意力分数缩放（1/sqrt(d_head)）不再单独发 mul 命令。
                 rec = self._by_kind[sc_kind][1]
@@ -703,7 +712,8 @@ class ZeroCompileRuntime:
                     sf = float(sc_arr[0])
                     pad_val = -100.0 / sf if abs(sf) > 1e-12 else -100.0
                     out = np.empty(rows.shape, np.float32)
-                    bx = self._scratch_buf(f"softmax_scale_x_{width}", (tile_rows, pad_w))
+                    bx = self._scratch_buf(
+                        f"softmax_scale_x_{width}_{tile_rows}", (tile_rows, pad_w))
                     if pad_w > width:
                         bx[:, width:] = pad_val
                     for r0 in range(0, rows.shape[0], tile_rows):
@@ -799,8 +809,13 @@ class ZeroCompileRuntime:
             ).reshape(1, vec)
             return out.reshape(x.shape)
         ln_kind = f"layernorm_w{width}"
+        # Z4-16：行数为 256 整数倍时可走 256 行整批内核（如 SDXL 640 宽 256 行 LN 由 2 次降为 1 次）
+        wide_ln = f"{ln_kind}_r256"
+        if (wide_ln in self._by_kind and rows.shape[0] >= 256
+                and rows.shape[0] % 256 == 0):
+            ln_kind = wide_ln
         if abs(eps - 1e-5) <= 1e-12 and ln_kind in self._by_kind:
-            # Z4-7：宽隐藏维常见桶走预编译融合 LayerNormalization（128 行/次），
+            # Z4-7：宽隐藏维常见桶走预编译融合 LayerNormalization（128/256 行档），
             # 仅行不变 scale/bias（标量或长度=width）适用；每行独立参数或其他宽度回退分解链。
             def _row_const(p):
                 p = _f32(p)
@@ -817,7 +832,7 @@ class ZeroCompileRuntime:
                     and int(shape_in[1]) == width):
                 tile_rows = int(shape_in[0])
                 out = np.empty(rows.shape, np.float32)
-                bx = self._scratch_buf(f"layernorm_x_{width}", (tile_rows, width))
+                bx = self._scratch_buf(f"layernorm_x_{width}_{tile_rows}", (tile_rows, width))
                 for r0 in range(0, rows.shape[0], tile_rows):
                     rr = min(tile_rows, rows.shape[0] - r0)
                     bx[:rr] = rows[r0:r0 + rr]

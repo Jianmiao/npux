@@ -151,7 +151,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 161
+    assert len(doc["kernels"]) == 164
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -171,6 +171,8 @@ def test_manifest_kernel_library_metadata():
             "bmm_10_k64_n256", "bmm_10_k256_n64", "bmm_10_k64_n128", "bmm_10_k128_n64"} <= kinds
     assert {"softmax_w256", "softmax_w77"} <= kinds
     assert {"softmax_scale_w256", "softmax_scale_w77"} <= kinds
+    assert {"softmax_scale_w256_r2560", "softmax_scale_w77_r2560"} <= kinds
+    assert "layernorm_w640_r256" in kinds
     assert {f"layernorm_w{w}" for w in (32, 64, 128, 256, 512, 640, 768, 1024, 1280, 1536, 2048, 2560, 3072, 4096)} <= kinds
     for key, rec in doc["kernels"].items():
         assert rec["file"].endswith(".blob")
@@ -1694,8 +1696,8 @@ def test_fused_scale_softmax_and_nd_linear_zero_compile():
         # 2) (x @ w) * s -> Softmax 融合：s 为运行期标量端口，width=256/77 均命中
         for tag, a_shape, b_shape, bcast, scale, kind in (
             ("w256", (2, 5, 256), (256, 256), False, 0.125, "softmax_scale_w256"),
-            ("w77", (10, 256, 64), (10, 64, 77), True, 0.125, "softmax_scale_w77"),
-            ("w77_s03", (10, 256, 64), (10, 64, 77), True, 0.3, "softmax_scale_w77"),
+            ("w77", (1, 256, 64), (1, 64, 77), False, 0.125, "softmax_scale_w77"),
+            ("w77_s03", (1, 256, 64), (1, 64, 77), False, 0.3, "softmax_scale_w77"),
         ):
             a = _f32(rng.standard_normal(a_shape))
             b = _f32(rng.standard_normal(b_shape))
@@ -1782,5 +1784,96 @@ def test_exact_k640_n640_linear_tile_zero_compile():
         assert st["compile_calls"] == 0
         assert st["kernel_calls"] == 1
         assert st["per_kind"].get("linear_mtile_m256_k640_n640", 0) == before + 1
+    finally:
+        rt.close()
+
+
+def test_wide_row_softmax_and_layernorm_zero_compile():
+    """Z4-16：2560 行整批缩放 Softmax（10 头×256 行）与 256 行 640 宽 LayerNorm 单内核命中。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261223)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # 1) self-attn 形态 (10,256,256) 缩放 Softmax：2560 行内核 1 次调用
+        a = _f32(rng.standard_normal((10, 256, 64)) * 0.2)
+        b = _f32(rng.standard_normal((64, 256)) * 0.2)
+        s = _f32(np.asarray([0.125]))
+        gb = GraphBuilder("wide_scale_sm_w256")
+        gb.add_input("a", (10, 256, 64), "float32")
+        gb.add_input("b", (64, 256), "float32")
+        gb.add_input("s", (1,), "float32")
+        gb.set_shape("mm", (10, 256, 256), "float32")
+        gb.add_op("MatMul", ["a", "b"], ["mm"])
+        gb.set_shape("sc", (10, 256, 256), "float32")
+        gb.add_op("Mul", ["mm", "s"], ["sc"])
+        gb.set_shape("y", (10, 256, 256), "float32")
+        gb.add_op("Softmax", ["sc"], ["y"], axis=-1)
+        gb.add_output("y", (10, 256, 256), "float32")
+        before = rt.stats()["per_kind"].copy()
+        y = rt.execute(gb.build(), {"a": a, "b": b, "s": s})["y"]
+        mm = np.matmul(a, b) * np.float32(0.125)
+        mm = mm - mm.max(axis=-1, keepdims=True)
+        e = np.exp(mm)
+        ref = e / e.sum(axis=-1, keepdims=True)
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 2e-3
+        assert float(np.abs(y.sum(axis=-1) - 1.0).max()) < 2e-3
+        after = rt.stats()
+        assert after["compile_calls"] == 0
+        assert after["per_kind"].get("softmax_scale_w256_r2560", 0) == before.get("softmax_scale_w256_r2560", 0) + 1
+        assert after["per_kind"].get("softmax_scale_w256", 0) == before.get("softmax_scale_w256", 0)
+
+        # 2) cross-attn 形态 (10,256,77) 缩放 Softmax：命中 w77 2560 行 padding 内核
+        a2 = _f32(rng.standard_normal((10, 256, 64)) * 0.2)
+        b2 = _f32(rng.standard_normal((10, 64, 77)) * 0.2)
+        gb2 = GraphBuilder("wide_scale_sm_w77")
+        gb2.add_input("a", (10, 256, 64), "float32")
+        gb2.add_input("b", (10, 64, 77), "float32")
+        gb2.add_input("s", (1,), "float32")
+        gb2.set_shape("mm", (10, 256, 77), "float32")
+        gb2.add_op("MatMul", ["a", "b"], ["mm"])
+        gb2.set_shape("sc", (10, 256, 77), "float32")
+        gb2.add_op("Mul", ["mm", "s"], ["sc"])
+        gb2.set_shape("y", (10, 256, 77), "float32")
+        gb2.add_op("Softmax", ["sc"], ["y"], axis=-1)
+        gb2.add_output("y", (10, 256, 77), "float32")
+        before2 = rt.stats()["per_kind"].copy()
+        y2 = rt.execute(gb2.build(), {"a": a2, "b": b2, "s": s})["y"]
+        mm2 = np.matmul(a2, b2) * np.float32(0.125)
+        mm2 = mm2 - mm2.max(axis=-1, keepdims=True)
+        e2 = np.exp(mm2)
+        ref2 = e2 / e2.sum(axis=-1, keepdims=True)
+        assert _cos(y2, ref2) > 0.9999
+        assert float(np.abs(y2 - ref2).max()) < 2e-3
+        assert float(np.abs(y2.sum(axis=-1) - 1.0).max()) < 2e-3
+        after2 = rt.stats()
+        assert after2["compile_calls"] == 0
+        assert after2["per_kind"].get("softmax_scale_w77_r2560", 0) == before2.get("softmax_scale_w77_r2560", 0) + 1
+        assert after2["per_kind"].get("softmax_scale_w77", 0) == before2.get("softmax_scale_w77", 0)
+
+        # 3) 640 宽 256 行 LayerNorm：走 256 行整批内核 1 次调用
+        x = _f32(rng.standard_normal((256, 640)) * 0.5)
+        sc = _f32(np.ones(640, np.float32) * 1.1 + rng.standard_normal(640) * 0.05)
+        bi = _f32(rng.standard_normal(640) * 0.05)
+        gb3 = GraphBuilder("wide_ln_640")
+        gb3.add_input("x", (256, 640), "float32")
+        gb3.add_input("sc", (640,), "float32")
+        gb3.add_input("bi", (640,), "float32")
+        gb3.set_shape("y", (256, 640), "float32")
+        gb3.add_op("LayerNormalization", ["x", "sc", "bi"], ["y"], axis=-1, epsilon=1e-5)
+        gb3.add_output("y", (256, 640), "float32")
+        before3 = rt.stats()["per_kind"].copy()
+        y3 = rt.execute(gb3.build(), {"x": x, "sc": sc, "bi": bi})["y"]
+        mu = x.mean(axis=-1, keepdims=True)
+        var = ((x - mu) ** 2).mean(axis=-1, keepdims=True)
+        ref3 = (x - mu) / np.sqrt(var + 1e-5) * sc + bi
+        assert _cos(y3, ref3) > 0.9999
+        assert float(np.abs(y3 - ref3).max()) < 0.02
+        after3 = rt.stats()
+        assert after3["compile_calls"] == 0
+        assert after3["per_kind"].get("layernorm_w640_r256", 0) == before3.get("layernorm_w640_r256", 0) + 1
+        assert after3["per_kind"].get("layernorm_w640", 0) == before3.get("layernorm_w640", 0)
     finally:
         rt.close()
