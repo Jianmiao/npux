@@ -142,6 +142,12 @@ def test_manifest_kernel_library_metadata():
             "linear_mtile_m64_k1280_n256", "linear_mtile_m64_k1280_n512",
             "linear_mtile_m64_k2048_n512",
             "linear_mtile_m64_k1024_n256_relu", "linear_mtile_m256_k1024_n256",
+            "linear_mtile_m256_k2304_n512", "linear_mtile_m256_k2304_n512_relu",
+            "linear_mtile_m64_k2304_n512", "linear_mtile_m64_k64_n512",
+            "linear_mtile_m2048_k1152_n128", "linear_mtile_m2048_k1152_n256",
+            "linear_mtile_m2048_k1152_n64",
+            "linear_mtile_k2304_n256", "linear_mtile_k2304_n256_relu",
+            "linear_mtile_k2304_n512", "linear_mtile_k2304_n512_relu",
             "linear_mtile_m256_k640_n640", "linear_mtile_m256_k640_n640_relu",
             "linear_mtile_m2048_k256_n64", "linear_mtile_m2048_k256_n64_relu",
             "reduce_sum_mrow", "reduce_max_mrow", "reduce_min_mrow", "reduce_prod_mrow",
@@ -151,7 +157,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 168
+    assert len(doc["kernels"]) == 184
     assert {"groupnorm_silu_n1_c512_h8_w8_g32_e1em06",
             "groupnorm_silu_n1_c512_h16_w16_g32_e1em06",
             "groupnorm_silu_n1_c256_h32_w32_g32_e1em06",
@@ -1978,5 +1984,46 @@ def test_exact_n320_conv_linear_tiles_zero_compile():
         st2 = rt.stats()
         assert st2["compile_calls"] == 0
         assert st2["per_kind"].get("linear_mtile_m256_k256_n320", 0) == before2.get("linear_mtile_m256_k256_n320", 0) + 1
+    finally:
+        rt.close()
+
+
+def test_vae_decoder_linear_tiles_zero_compile():
+    """Z4-19：SDXL VAE Decoder 高频形状命中新增精确 tile，零编译且数值正确。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261227)
+    cases = [
+        ((256, 4608, 512), "linear_mtile_m256_k2304_n512", 2),
+        ((64, 4608, 512), "linear_mtile_m64_k2304_n512", 2),
+        ((4096, 1152, 128), "linear_mtile_m2048_k1152_n128", 2),
+        ((1024, 2304, 256), "linear_mtile_k2304_n256", 1),
+        ((4096, 2304, 256), "linear_mtile_m2048_k1152_n256", 4),
+        ((1024, 4608, 512), "linear_mtile_k2304_n512", 2),
+        ((4096, 1152, 3), "linear_mtile_m2048_k1152_n64", 2),
+        ((64, 64, 512), "linear_mtile_m64_k64_n512", 1),
+    ]
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        for (m, k, n), expected, calls in cases:
+            x = _f32(rng.standard_normal((m, k)) * 0.05)
+            w = _f32(rng.standard_normal((k, n)) * 0.05)
+            b = _f32(rng.standard_normal(n) * 0.1)
+            gb = GraphBuilder(f"vae_linear_{m}_{k}_{n}")
+            gb.add_input("x", (m, k), "float32")
+            gb.add_input("w", (k, n), "float32")
+            gb.add_input("b", (n,), "float32")
+            gb.set_shape("y", (m, n), "float32")
+            gb.add_op("Gemm", ["x", "w", "b"], ["y"])
+            gb.add_output("y", (m, n), "float32")
+            before = rt.stats()["per_kind"].get(expected, 0)
+            y = rt.execute(gb.build(), {"x": x, "w": w, "b": b})["y"]
+            ref = x @ w + b
+            assert _cos(y, ref) > 0.9999, (m, k, n)
+            assert float(np.abs(y - ref).max()) < 2e-2, (m, k, n)
+            st = rt.stats()
+            assert st["compile_calls"] == 0
+            assert st["per_kind"].get(expected, 0) == before + calls, (m, k, n, expected)
     finally:
         rt.close()
