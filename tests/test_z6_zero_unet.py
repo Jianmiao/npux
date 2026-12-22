@@ -269,6 +269,32 @@ def test_f32_build_fallback_accepts_f16_numpy_weights():
     np.testing.assert_array_equal(out["w"].numpy(), src.astype(np.float32))
 
 
+def test_z9_f16_export_stub_weights_match_shapes_and_skip_conversion():
+    """Z9-5：f16 建图 for_export=True 只构造同形状 f32 占位参数，不做 f16 数值转换。"""
+    import torch
+    from types import SimpleNamespace
+
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj.weight_mode = "f16"
+    obj._weights_f16 = {
+        "w": np.arange(6, dtype=np.float16).reshape(2, 3),
+        "b": np.ones(3, dtype=np.float16),
+    }
+    spec = SimpleNamespace(
+        local_names=("lw", "lb"),
+        pairs=(("lw", "w"), ("lb", "b")),
+    )
+    out = ZeroSDXLUNet._local_weights_for_build(obj, spec, for_export=True)
+    assert set(out) == {"lw", "lb"}
+    assert out["lw"].dtype == torch.float32 and tuple(out["lw"].shape) == (2, 3)
+    assert out["lb"].dtype == torch.float32 and tuple(out["lb"].shape) == (3,)
+    assert not bool(out["lw"].any()) and not bool(out["lb"].any())
+    # 非建图路径仍返回实际数值，供参考/测试使用。
+    real = ZeroSDXLUNet._local_weights_for_build(obj, spec)
+    np.testing.assert_array_equal(real["lw"].numpy(), np.arange(6).reshape(2, 3))
+    np.testing.assert_array_equal(real["lb"].numpy(), np.ones(3))
+
+
 def test_z7_f16_prefetch_serial_and_parallel_produce_same_result_and_clear_each_step():
     from types import SimpleNamespace
 
@@ -581,6 +607,36 @@ def test_z8_attention_query_chunk_matches_full_torch_and_zero_compile():
     assert _cos_np(out_np, ref_np) > 0.9999
     summary = runner.summary()
     assert summary["zero_runtime"]["compile_calls"] == 0
+    runner.close()
+
+
+def test_z9_cross_attention_small_kv_not_query_chunked():
+    """Z9-2：query/KV 都超过阈值才切块；短 context 交叉注意力保持整块。"""
+    import torch
+    from npux.frontend.torch_export import TorchExportRunner
+
+    g = torch.Generator().manual_seed(20261293)
+    x = torch.randn(1, 10, 128, generator=g)
+    ctx = torch.randn(1, 5, 128, generator=g)
+    mod_full = _attn_chunk_module(attn_chunk_tokens=0)
+    mod_chunk5 = _attn_chunk_module(attn_chunk_tokens=5)
+    with torch.no_grad():
+        ref = mod_full(x, ctx)
+        got = mod_chunk5(x, ctx)
+    assert float((got - ref).abs().max()) < 1e-4
+
+    runner = TorchExportRunner.from_module(
+        mod_chunk5, (x, ctx), zero_compile=True, strict=False)
+    assert runner.degraded is False
+    # 自注意力 N=10>5 切为 2 块（2 个 Softmax）；交叉注意力 M=5<=5 不切（1 个 Softmax）
+    n_softmax = sum(
+        1 for seg in runner.plan.npu_segments if seg.graph is not None
+        for op in seg.graph.ops if op.type == "Softmax")
+    assert n_softmax == 3, n_softmax
+    with torch.no_grad():
+        out = runner.run(x, ctx)
+    assert _cos_np(out.detach().numpy(), ref.detach().numpy()) > 0.9999
+    assert runner.summary()["zero_runtime"]["compile_calls"] == 0
     runner.close()
 
 

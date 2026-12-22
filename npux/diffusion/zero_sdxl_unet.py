@@ -283,7 +283,8 @@ def _make_module(spec: _ChunkSpec, local: dict[str, Any],
     """用给定本地权重 dict（local_name -> torch f32 Tensor）构建分块模块。
 
     ``attn_chunk_tokens``：SpatialTransformer 自注意力/交叉注意力的 query token
-    分块阈值（0 = 关闭；仅在 N > 阈值时按连续 query 切片分块，softmax 仍覆盖完整 K/V）。
+    分块阈值（0 = 关闭；仅在 query 与 key/value token 数都大于阈值时按连续 query
+    切片分块，softmax 仍覆盖完整 K/V；短 context 的交叉注意力不拆块以免增加图节点）。
     """
     import torch
     import torch.nn as nn
@@ -433,7 +434,9 @@ def _make_module(spec: _ChunkSpec, local: dict[str, Any],
                     return part.permute(0, 2, 1, 3).reshape(b, qn, channels)
 
                 chunk = int(attn_chunk_tokens)
-                if chunk > 0 and n > chunk:
+                # Z9-2：仅长 query×长 K/V 才切 query；交叉注意力 context 很短
+                # （SDXL 为 77）时整块计算更省图节点与调度，且不影响任意形状/数值。
+                if chunk > 0 and n > chunk and m > chunk:
                     outs = []
                     for start in range(0, n, chunk):
                         end = min(n, start + chunk)
@@ -675,8 +678,14 @@ class ZeroSDXLUNet:
         self.log(f"ZeroSDXLUNet 载入权重 f16 完成: "
                  f"{len(self._weights_f16)} 个张量，{time.perf_counter() - t0:.2f}s")
 
-    def _local_weights_for_build(self, spec: _ChunkSpec, f=None):
-        """给模块构建器提供本块 f32 torch Tensor 字典；f32 首次建图时按需读盘。"""
+    def _local_weights_for_build(self, spec: _ChunkSpec, f=None,
+                                for_export: bool = False):
+        """给模块构建器提供本块 f32 torch Tensor 字典；f32 首次建图时按需读盘。
+
+        ``for_export=True``：torch.export 只读取参数的 shape/dtype，图结构不依赖
+        权重数值（真实权重导出后都会替换为运行期权重/占位符）；f16 模式直接构造
+        同形状 f32 零张量，跳过逐张量 f16->f32 转换/连续化/拷贝（Z9-5）。
+        """
         import torch
         rel_of = {local: rel for local, rel in spec.pairs}
         if self.weight_mode == "f32" and self._weights_f32 is not None:
@@ -700,6 +709,13 @@ class ZeroSDXLUNet:
         # f16 模式：从常驻 f16 视图/原数组转临时 f32（逻辑值正确，建图/参考路径）
         if self._weights_f16 is not None and all(
                 rel in self._weights_f16 for rel in rel_of.values()):
+            if for_export:
+                return {
+                    local: torch.zeros(
+                        tuple(int(v) for v in self._weights_f16[rel_of[local]].shape),
+                        dtype=torch.float32)
+                    for local in spec.local_names
+                }
             return {local: torch.from_numpy(
                         np.ascontiguousarray(self._weights_f16[rel_of[local]])
                     ).float().clone()
@@ -765,7 +781,7 @@ class ZeroSDXLUNet:
         from npux.frontend.torch_export import TorchExportRunner
 
         spec = item.spec
-        local_t = self._local_weights_for_build(spec, f)
+        local_t = self._local_weights_for_build(spec, f, for_export=True)
         mod = _make_module(spec, local_t,
                            attn_chunk_tokens=self.attn_chunk_tokens)
         feed_shapes = [tuple(int(v) for v in arg_shapes[name])

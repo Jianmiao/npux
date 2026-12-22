@@ -394,13 +394,13 @@ def test_arbitrary_width_norm_softmax_zero_compile():
             assert float(np.abs(y - ref).max()) < 8e-3, tag
             assert rt.stats()["compile_calls"] == 0
 
-        # 通用组合：批量化 max/sum 归约（宽向量折叠或 mrow/逐行 reduce 依 shape 自动选）
-        # + exp/div/mul 逐元素广播组合；不再绑定某一种归约内核 key。
+        # Z9-1：任意宽度 Softmax 走 host f32 快速路径，不再产生 NPU softmax 分解
+        # 的 reduce_max/sub_exp/exp 命令；既有固定宽度融合内核仍保持命中。
         per_kind = rt.stats()["per_kind"]
+        assert per_kind.get("softmax_w256", 0) == 1, per_kind
+        assert per_kind.get("softmax_w77", 0) == 1, per_kind
         for kind in ("div", "mul"):
             assert per_kind.get(kind, 0) > 0, kind
-        assert (per_kind.get("sub_exp", 0) + per_kind.get("exp", 0)) > 0
-        assert per_kind.get("max", 0) + per_kind.get("reduce_max", 0) > 0
         assert (per_kind.get("add", 0) + per_kind.get("reduce_sum", 0)
                 + sum(v for k, v in per_kind.items()
                       if k.startswith("reduce_sum_mrow"))) > 0
@@ -668,14 +668,11 @@ def test_batched_attention_zero_compile():
         assert float(np.abs(y - ref).max()) < 8e-3
         st = rt.stats()
         assert st["compile_calls"] == 0
-        # 宽度 2 的 Softmax 走通用组合（批量 max/sub/exp/sum/div；小 shape 下
-        # 归约内核可能选宽向量 max/add 折叠或 reduce_max/reduce_sum）
-        assert (st["per_kind"].get("reduce_max", 0)
-                + st["per_kind"].get("max", 0)) > 0
-        assert (st["per_kind"].get("sub_exp", 0)
-                + st["per_kind"].get("exp", 0)) > 0
-        assert any((k.startswith("linear") or k.startswith("bmm")) and v > 0
-                   for k, v in st["per_kind"].items())
+        # 宽度 2 的 Softmax 未命中固定宽度内核，Z9-1 起走 host f32 快速路径
+        # （零 NPU softmax 命令）；整个图只剩 QKV 投影/上下文 linear 与 bmm 内核。
+        assert st["per_kind"], st
+        assert all((k.startswith("linear") or k.startswith("bmm"))
+                   and v > 0 for k, v in st["per_kind"].items()), st
     finally:
         rt.close()
 
@@ -2445,6 +2442,39 @@ def test_softmax_scale_w4096_kernel_zero_compile():
         rt.close()
 
 
+def test_z9_wide_softmax_host_fast_path_zero_compile():
+    """Z9-1：未命中固定宽度内核的任意宽度走 host f32 原地 softmax，零编译且精确。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261291)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        for shape, axis, sc in (
+            ((2, 3, 130), -1, None),
+            ((4, 100), -1, 0.125),
+            ((2, 3, 130), 1, 0.125),
+            ((2, 2040), -1, 0.125),   # 宽张量（未命中 w2040 精确内核）
+        ):
+            x = _f32(rng.standard_normal(shape) * 2.5)
+            y = rt._softmax(x, axis=axis, scale=sc)
+            xr = x.astype(np.float64)
+            if sc is not None:
+                xr = xr * float(sc)
+            xr -= xr.max(axis=axis, keepdims=True)
+            ex = np.exp(xr)
+            ref = _f32(ex / ex.sum(axis=axis, keepdims=True))
+            assert y.shape == shape
+            assert _cos(y, ref) > 0.999999, (shape, axis, sc)
+            assert float(np.abs(y - ref).max()) < 1e-5, (shape, axis, sc)
+            assert float(np.abs(y.sum(axis=axis) - 1.0).max()) < 1e-5, (shape, axis, sc)
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        # Z9-1 路径不再依赖多趟 NPU softmax 逐元素/归约内核
+        assert st["kernel_calls"] == 0
+    finally:
+        rt.close()
+
+
 def test_vae_decoder_adaptive_tile_plan():
     """Z4-29：自适应 decoder 分块——对齐 64 的尺寸用 512px tile，1080p 用 256px。"""
     import importlib.util
@@ -2607,6 +2637,81 @@ def test_clip_linear_bmm_tiles_zero_compile():
         assert st2["per_kind"].get("bmm_12x96_k80_n64", 0) == before2 + 1
     finally:
         rt.close()
+
+
+def test_z9_bmm_tiled_matmul_matches_ref_zero_compile():
+    """Z9-2：固定 bmm tile 内核按通用 M/N 分块填充复用，覆盖 batch 填充与尾部裁剪。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261292)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        for B, M, K, N in ((10, 300, 64, 700), (3, 300, 64, 700)):
+            q = _f32(rng.standard_normal((B, M, K)) * 0.5)
+            kt = _f32(rng.standard_normal((B, K, N)) * 0.5)
+            y = rt._matmul(q, kt)
+            ref = np.matmul(q.astype(np.float64), kt.astype(np.float64)).astype(np.float32)
+            assert y.shape == (B, M, N)
+            assert _cos(y, ref) > 0.9999, (B, M, N)
+            assert float(np.abs(y - ref).max()) < 5e-2, (B, M, N)
+        st = rt.stats()
+        assert st["compile_calls"] == 0
+        # 两次 (M300,N700) 均命中 bmm tile 分块路径（每个矩阵乘至少 6 个 tile）。
+        bmm_kinds = [k for k in st["per_kind"] if k.startswith("bmm_")]
+        assert bmm_kinds, st
+        assert sum(st["per_kind"][k] for k in bmm_kinds) >= 12, st
+        assert all(k.startswith("bmm_") for k in st["per_kind"]), st
+    finally:
+        rt.close()
+
+
+def test_z9_decomposed_softmax_pattern_fused_zero_compile():
+    """Z9-1b：算后除展开链与前置缩放 Mul 在运行期融合为 host f32 算后除 + PV/div。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileBackend
+
+    rng = np.random.default_rng(20261293)
+    q = _f32(rng.standard_normal((1, 4, 64)) * 0.5)
+    kt = _f32(rng.standard_normal((1, 64, 600)) * 0.5)
+    sc = _f32(np.array([0.125], np.float32))
+    v = _f32(rng.standard_normal((600, 64)) * 0.2)
+    gb = GraphBuilder("z9_decomposed_softmax")
+    gb.add_input("q", (1, 4, 64), "float32")
+    gb.add_input("kt", (1, 64, 600), "float32")
+    gb.add_input("sc", (1,), "float32")
+    gb.add_weight("v", v)
+    gb.set_shape("s", (1, 4, 600), "float32")
+    gb.add_op("MatMul", ["q", "kt"], ["s"])
+    gb.set_shape("s2", (1, 4, 600), "float32")
+    gb.add_op("Mul", ["s", "sc"], ["s2"])
+    gb.set_shape("p", (1, 4, 600), "float32")
+    gb.add_op("Softmax", ["s2"], ["p"], axis=-1)
+    gb.set_shape("y", (1, 4, 64), "float32")
+    gb.add_op("MatMul", ["p", "v"], ["y"])
+    gb.add_output("y", (1, 4, 64), "float32")
+    g = gb.build()
+    g.weights["v"] = v
+    s64 = (q.astype(np.float64) @ kt.astype(np.float64)) * 0.125
+    e = np.exp(s64 - s64.max(-1, keepdims=True))
+    ref = ((e / e.sum(-1, keepdims=True)) @ v.astype(np.float64)).astype(np.float32)
+
+    backend = ZeroCompileBackend(kernel_dir=KDIR)
+    try:
+        cg = backend.compile(g)
+        assert cg.softmax_div["rewritten"] == 1
+        for _ in range(2):
+            out = cg.run({"q": q, "kt": kt, "sc": sc})["y"]
+            assert _cos(out, ref) > 0.99999
+            assert float(np.abs(out - ref).max()) < 5e-3
+        st = backend.stats()
+        assert st["compile_calls"] == 0
+        # 整条 ReduceMax/Sub/Exp/ReduceSum/MatMul/Div + 缩放 Mul 融合后只剩
+        # 两个矩阵乘的 linear/bmm 内核调用，没有 reduce/exp/div/softmax 内核。
+        assert st["per_kind"]
+        assert all(k.startswith("linear_") or k.startswith("bmm_")
+                   for k in st["per_kind"]), st
+    finally:
+        backend.close()
 
 
 def test_quick_gelu_fusion_zero_compile():

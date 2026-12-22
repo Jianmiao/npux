@@ -888,22 +888,42 @@ class ZeroCompileRuntime:
                                    acc=acc2)
                 res = res.reshape(batch_shape + (m, n))
             elif bias_arr is None and batch_elems >= 1 and getattr(self, "_bmm_opts", None):
+                # Z9-2：既有 3D batched bmm 内核（固定 B/M/K/N tile）除了整块
+                # 单次命中，也可按通用 M/N 分块填充复用：K 只需 <= k0（K 维不拆，
+                # 避免跨块累加）；任意 M/N 用尾部补零切成 ceil(M/m0)×ceil(N/n0)
+                # 次调用，按「填充后总算量最小、其次调用次数最少」选档。
                 pick = None
+                pick_key = None
                 for (bk, b0, m0, k0, n0) in self._bmm_opts:
-                    if batch_elems <= b0 and m <= m0 and k <= k0 and n <= n0:
-                        vol = b0 * m0 * k0 * n0
-                        if pick is None or vol < pick[0]:
-                            pick = (vol, bk, b0, m0, k0, n0)
+                    if batch_elems <= b0 and k <= k0:
+                        mt = (m + m0 - 1) // m0
+                        nt = (n + n0 - 1) // n0
+                        padded_vol = b0 * (mt * m0) * k0 * (nt * n0)
+                        key = (padded_vol, mt * nt)
+                        if pick_key is None or key < pick_key:
+                            pick = (bk, b0, m0, k0, n0)
+                            pick_key = key
                 if pick is not None:
-                    _vol, bk, b0, m0, k0, n0 = pick
+                    bk, b0, m0, k0, n0 = pick
                     ax = np.ascontiguousarray(A).reshape(batch_elems, m, k)
+                    bwc = np.ascontiguousarray(B).reshape(batch_elems, k, n)
                     bx = np.zeros((b0, m0, k0), np.float32)
                     bw = np.zeros((b0, k0, n0), np.float32)
-                    bx[:batch_elems, :m, :k] = ax
-                    bw[:batch_elems, :k, :n] = np.ascontiguousarray(B).reshape(
-                        batch_elems, k, n)
-                    y = self._call(bk, x=bx, w=bw).reshape(b0, m0, n0)
-                    res = y[:batch_elems, :m, :n].reshape(batch_shape + (m, n)).copy()
+                    out2 = np.empty((batch_elems, m, n), np.float32)
+                    for mi in range(0, m, m0):
+                        mm = min(m0, m - mi)
+                        bx[:batch_elems, :mm, :k] = ax[:, mi:mi + mm, :]
+                        if mm < m0:
+                            bx[:batch_elems, mm:m0, :k] = 0.0
+                        for ni in range(0, n, n0):
+                            nn = min(n0, n - ni)
+                            bw[:batch_elems, :k, :nn] = bwc[:, :, ni:ni + nn]
+                            if nn < n0:
+                                bw[:batch_elems, :k, nn:n0] = 0.0
+                            y = self._call(bk, x=bx, w=bw).reshape(b0, m0, n0)
+                            out2[:, mi:mi + mm, ni:ni + nn] = y[
+                                :batch_elems, :mm, :nn]
+                    res = out2.reshape(batch_shape + (m, n))
             if res is None:
                 out = np.empty(batch_shape + (m, n), np.float32)
                 simple_bias = bias_arr is None
@@ -934,6 +954,37 @@ class ZeroCompileRuntime:
         if scale_s != 1.0:
             res = res / np.float32(scale_s)
         return np.asarray(res, dtype=np.float32)
+
+    @staticmethod
+    def _host_softmax_rows(rows: np.ndarray, scale: float = 1.0) -> np.ndarray:
+        """Z9-1：host f32 原地 softmax（任意宽度/任意行数的通用快速路径）。
+
+        只申请一份与输入同大的临时缓冲，按行原地完成 max/sub/scale/exp/sum/div；
+        相对多趟 NPU 逐元素+分层归约链减少反复 host↔设备搬运，同时 f32 指数与
+        归一化与 torch f32 参考一致（长序列尾部不会被 f16 下溢/除法 flush）。
+        """
+        arr = np.asarray(rows, dtype=np.float32)
+        if arr.ndim != 2:
+            arr = arr.reshape(1, -1)
+        nrows, width = int(arr.shape[0]), int(arr.shape[1])
+        if nrows == 0 or width == 0:
+            return np.empty((nrows, width), np.float32)
+        sc = float(scale)
+        if sc > 0.0 and np.isfinite(sc):
+            # 正缩放不改变 argmax：先用原始行最大值做减法，再乘 scale，省一趟乘后取 max。
+            rmax = np.max(arr, axis=1, keepdims=True)
+            work = np.subtract(arr, rmax, dtype=np.float32)
+            if sc != 1.0:
+                work *= np.float32(sc)
+        else:
+            work = np.array(arr, dtype=np.float32, order="C", copy=True)
+            if sc != 1.0:
+                work *= np.float32(sc)
+            work -= np.max(work, axis=1, keepdims=True)
+        np.exp(work, out=work)
+        den = np.sum(work, axis=1, keepdims=True, dtype=np.float32)
+        np.divide(work, den, out=work)
+        return work
 
     def _softmax(self, x: np.ndarray, axis: int = -1, scale=None, mask=None) -> np.ndarray:
         x = _f32(x)
@@ -1031,8 +1082,14 @@ class ZeroCompileRuntime:
                         out[r0:r0 + rr] = y[:rr, :width]
                     done = True
             if not done:
-                # 未预编译融合内核的任意宽度：先按缩放后的分数走原通用 softmax。
-                rows = self._binary("mul", rows, np.asarray(float(sc_arr[0]), np.float32))
+                if mask is None:
+                    # Z9-1：未命中固定宽度融合内核的任意宽度，大张量直接走 host f32
+                    # 原地 softmax（单份临时缓冲，省去多趟 NPU 逐元素/归约往返）。
+                    out = self._host_softmax_rows(rows, float(sc_arr[0]))
+                    done = True
+                else:
+                    # 保留带 mask 且无融合内核时的旧路径（先缩放再走通用 softmax）。
+                    rows = self._binary("mul", rows, np.asarray(float(sc_arr[0]), np.float32))
         if not done:
             if width == vec and rows.shape[0] == 1:
                 # 单行 64 宽常见场景直接走预编译融合 softmax 内核（1 次 kernel 调用）。
@@ -1058,25 +1115,12 @@ class ZeroCompileRuntime:
                         y = np.asarray(self._call(f"softmax_w{width}", x=bx), np.float32)
                         out[r0:r0 + rr] = y[:rr, :width]
                 else:
-                    rmax = self._reduce_with_axes(rows, [1], 1, "max")
-                    exps = self._sub_exp(rows, rmax)
-                    den = self._reduce_with_axes(exps, [1], 1, "sum")
-                    # 归一化除法放在 host f32 完成：NPU 的 f16 Div 会把 < ~6e-5 的
-                    # 小概率 flush 为 0，长序列 softmax 尾部质量可观（12769 token
-                    # 时可达 ~14%），导致下游 bmm 系统性偏小。exps/den 都在 host
-                    # 内存，host float32 除法保留完整尾部且开销很小。
-                    out = np.ascontiguousarray(exps / den, dtype=np.float32)
+                    # Z9-1：任意宽度 host f32 原地 softmax，单份缓冲且与参考一致。
+                    out = self._host_softmax_rows(rows, 1.0)
             else:
-                # 批量化任意宽度：对全部行一起做 max/sum 分层归约与广播逐元素运算，
-                # 避免逐行逐 64 宽 tile 组合带来的数千次内核命令。
-                rmax = self._reduce_with_axes(rows, [1], 1, "max")
-                exps = self._sub_exp(rows, rmax)
-                den = self._reduce_with_axes(exps, [1], 1, "sum")
-                # 归一化除法放在 host f32 完成：NPU 的 f16 Div 会把 < ~6e-5 的
-                # 小概率 flush 为 0，长序列 softmax 尾部质量可观（12769 token 时
-                # 可达 ~14%），导致下游 bmm 系统性偏小。exps/den 都在 host 内存，
-                # host float32 除法保留完整尾部且开销仅为一次逐元素拷贝级操作。
-                out = np.ascontiguousarray(exps / den, dtype=np.float32)
+                # 任意宽度同样走 host f32 原地 softmax（对全部行一次处理，
+                # 不再发多趟 NPU max/sub_exp/sum 往返命令）。
+                out = self._host_softmax_rows(rows, 1.0)
         res = out.reshape(shape)
         if axis != x.ndim - 1:
             res = np.moveaxis(res, -1, axis)
@@ -3202,13 +3246,14 @@ class ZeroCompileRuntime:
         act_plan = {}
         softmax_scale_plan = {}
         softmax_scale_mask_plan = {}
+        decomp_softmax_plan = {}
         skip_idx = set()
         plan_hit = self._plan_cache_get(graph, ops, vals) if len(ops) >= 2 else None
         if plan_hit is not None:
             (fuse_plan, conv_fold_plan, add_relu_plan, sub_exp_plan,
              conv_add_plan, matmul_add_plan, gn_silu_plan, gn_silu_conv_plan,
              act_plan, softmax_scale_plan, softmax_scale_mask_plan,
-             skip_idx) = plan_hit
+             decomp_softmax_plan, skip_idx) = plan_hit
         elif len(ops) >= 2:
             consumers = {}
             consumers_ops = {}
@@ -3274,6 +3319,122 @@ class ZeroCompileRuntime:
                             and list(nxt.inputs) == [add.outputs[0]]):
                         add_relu_plan[i] = nxt.outputs[0]
                         skip_idx.add(i + 1)
+            # 3a0) Z9-1b 长 key 算后除 softmax 模式融合：
+            #      rewrite_softmax_matmul 把 Softmax->MatMul 展开为
+            #      ReduceMax/Sub/Exp/ReduceSum/MatMul/Div（前面可能还有
+            #      Mul(scalar) 缩放）。这里在运行期把整条模式识别回来，用
+            #      host f32 softmax + 现有自适应缩放 MatMul 一次算完，跳过
+            #      5~6 次整张量逐元素/归约命令。只匹配单消费者、非图输出且
+            #      softmax 在最后一维的完整链，未命中则原样逐算子执行；
+            #      不改 IR（rewrite 的结构/统计保持不变）。
+            for i in range(len(ops)):
+                rmax = ops[i]
+                if (getattr(rmax, "type", None) != "ReduceMax"
+                        or len(rmax.inputs) != 1 or len(rmax.outputs) != 1):
+                    continue
+                s_name, mx_name = rmax.inputs[0], rmax.outputs[0]
+                if mx_name in out_names:
+                    continue
+                sub_list = consumers_ops.get(mx_name, [])
+                if len(sub_list) != 1:
+                    continue
+                sub_idx = sub_list[0]
+                sub = ops[sub_idx]
+                if (getattr(sub, "type", None) != "Sub"
+                        or len(sub.inputs) != 2 or len(sub.outputs) != 1
+                        or list(sub.inputs) != [s_name, mx_name]):
+                    continue
+                df_name = sub.outputs[0]
+                if df_name in out_names or consumers_ops.get(df_name) != [sub_idx + 1]:
+                    continue
+                exp_idx = sub_idx + 1
+                exp = ops[exp_idx]
+                if (getattr(exp, "type", None) != "Exp"
+                        or len(exp.inputs) != 1 or len(exp.outputs) != 1
+                        or list(exp.inputs) != [df_name]):
+                    continue
+                ex_name = exp.outputs[0]
+                ex_cons = consumers_ops.get(ex_name, [])
+                if ex_name in out_names or len(ex_cons) != 2:
+                    continue
+                sum_idx = mm_idx = None
+                for cj in ex_cons:
+                    if not (0 <= cj < len(ops)):
+                        continue
+                    if getattr(ops[cj], "type", None) == "ReduceSum":
+                        sum_idx = cj
+                    elif getattr(ops[cj], "type", None) == "MatMul":
+                        mm_idx = cj
+                if sum_idx is None or mm_idx is None:
+                    continue
+                smax_op, ssum_op = ops[sum_idx], ops[mm_idx]
+                if (len(smax_op.inputs) != 1 or len(smax_op.outputs) != 1
+                        or list(smax_op.inputs) != [ex_name]
+                        or len(ssum_op.inputs) != 2 or len(ssum_op.outputs) != 1
+                        or ssum_op.inputs[0] != ex_name):
+                    continue
+                try:
+                    rmax_attrs = getattr(rmax, "attrs", None) or {}
+                    sum_attrs = getattr(smax_op, "attrs", None) or {}
+                    rmax_axes = tuple(int(a) for a in (rmax_attrs.get("axes") or ()))
+                    sum_axes = tuple(int(a) for a in (sum_attrs.get("axes") or ()))
+                    s_shape = tuple(graph.shape_of(s_name))
+                except Exception:
+                    continue
+                if (len(s_shape) < 2 or len(rmax_axes) != 1
+                        or rmax_axes != sum_axes
+                        or not rmax_attrs.get("keepdims", 0)
+                        or not sum_attrs.get("keepdims", 0)):
+                    continue
+                try:
+                    axis = _norm_axis(rmax_axes[0], len(s_shape))
+                except Exception:
+                    continue
+                if axis != len(s_shape) - 1:
+                    continue
+                den_name = smax_op.outputs[0]
+                if den_name in out_names:
+                    continue
+                div_list = consumers_ops.get(den_name, [])
+                if len(div_list) != 1:
+                    continue
+                div_idx = div_list[0]
+                div = ops[div_idx]
+                num_name, y_name = ssum_op.outputs[0], div.outputs[0]
+                if (getattr(div, "type", None) != "Div"
+                        or len(div.inputs) != 2 or len(div.outputs) != 1
+                        or num_name in out_names
+                        or consumers_ops.get(num_name) != [div_idx]
+                        or list(div.inputs) != [num_name, den_name]):
+                    continue
+                v_name = ssum_op.inputs[1]
+                fuse_idxs = {i, sub_idx, exp_idx, sum_idx, mm_idx, div_idx}
+                # 前面若紧接 Mul(标量) 缩放，把该 Mul 一并纳入融合。
+                anchor = i
+                score_name, scale_name = s_name, None
+                pi = producer_idx.get(s_name, -1)
+                if (pi >= 0 and pi < i and pi not in skip_idx
+                        and getattr(ops[pi], "type", None) == "Mul"
+                        and len(ops[pi].inputs) == 2
+                        and len(ops[pi].outputs) == 1
+                        and s_name not in out_names
+                        and set(consumers_ops.get(s_name, ())) <= fuse_idxs):
+                    mul_op = ops[pi]
+                    a, b = mul_op.inputs
+                    a_scalar = a in vals and np.asarray(vals[a]).size == 1
+                    b_scalar = b in vals and np.asarray(vals[b]).size == 1
+                    if a_scalar and not b_scalar:
+                        score_name, scale_name, anchor = b, a, pi
+                    elif b_scalar and not a_scalar:
+                        score_name, scale_name, anchor = a, b, pi
+                if any(j in skip_idx for j in fuse_idxs):
+                    continue
+                v_pi = producer_idx.get(v_name, -1)
+                if v_pi >= anchor:
+                    # V 在 softmax 链之后才产出时不能提前在 anchor 处算 PV，保持原图执行。
+                    continue
+                decomp_softmax_plan[anchor] = (score_name, scale_name, v_name, y_name)
+                skip_idx.update(j for j in fuse_idxs if j != anchor)
             # 3a) Sub -> Exp（注意力 softmax 的 logits-max -> exp）：合并为
             #     sub_exp 单内核，少一趟全张量读写；未命中内核则保持原样执行。
             if "sub_exp" in self._by_kind:
@@ -3681,7 +3842,7 @@ class ZeroCompileRuntime:
                 (fuse_plan, conv_fold_plan, add_relu_plan, sub_exp_plan,
                  conv_add_plan, matmul_add_plan, gn_silu_plan,
                  gn_silu_conv_plan, act_plan, softmax_scale_plan,
-                 softmax_scale_mask_plan, skip_idx))
+                 softmax_scale_mask_plan, decomp_softmax_plan, skip_idx))
         # Z4-29：按最后使用位置释放中间激活，避免大 tile/长链路把整图所有
         # 中间张量一直留到 execute 结束（只保留 feed/权重/图输出）。
         _persistent = set(feeds) | set(getattr(graph, "weights", None) or {}) | {
@@ -3716,6 +3877,32 @@ class ZeroCompileRuntime:
                 for _nm in _exp:
                     vals.pop(_nm, None)
             if idx in skip_idx:
+                continue
+            if idx in decomp_softmax_plan:
+                score_name, scale_name, v_name, y_name = decomp_softmax_plan[idx]
+                if score_name not in vals:
+                    raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {score_name}")
+                if v_name not in vals:
+                    raise ZeroRuntimeError(f"算子 {op.name} 缺少矩阵乘张量 {v_name}")
+                sc = 1.0
+                if scale_name is not None:
+                    if scale_name not in vals:
+                        raise ZeroRuntimeError(f"算子 {op.name} 缺少缩放张量 {scale_name}")
+                    sc = float(np.asarray(vals[scale_name], np.float32).reshape(-1)[0])
+                # 保持「算后除」数值口径：先在 host f32 精确算 ex=exp(score*scale-max)
+                # 与分母 den=sum(ex)，再用现有自适应缩放 MatMul 算 ex@V，最后除以 den。
+                # 这样避免 f16 归一化概率下溢（Z8 精度口径），同时仍跳过原 NPU 链上的
+                # ReduceMax/Sub+Exp/ReduceSum/scale Mul/Div 等 5~6 个整张量命令。
+                arr = _f32(vals[score_name])
+                if sc != 1.0:
+                    ex = np.multiply(arr, np.float32(sc), dtype=np.float32)
+                    ex -= ex.max(axis=-1, keepdims=True)
+                else:
+                    ex = arr - arr.max(axis=-1, keepdims=True)
+                np.exp(ex, out=ex)
+                den = ex.sum(axis=-1, keepdims=True, dtype=np.float32)
+                num = self._matmul(ex, vals[v_name])
+                vals[y_name] = (num / den).astype(np.float32, copy=False)
                 continue
             if idx in softmax_scale_mask_plan:
                 prod_name, scale_name, mask_name, sm_out = softmax_scale_mask_plan[idx]
