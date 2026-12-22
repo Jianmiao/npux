@@ -4006,3 +4006,17 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 
 - 结论：Z14 在零新增内核/零分辨率桶下，128×128 稳态从 **39.43 s 降到 38.16 s（−3.22%）**，精度逐项持平；1080×1920 静态跳过提升到 19.59 GB/跑且 cProfile 显示 copy_/linear host 时间显著下降，但本次系统变慢导致绝对前向未体现收益（+2.09%），需后续平稳环境复测。
 - 下一步：① BF16 1080×1920 实测（默认 Hyper-SDXL-8steps-lora@0.8，FP16 存储 + BF16 语义）；② GPU 对比与 ComfyUI zero 插件真实大图采样验证；③ 继续压 host 剩余热点与系统平稳后复测 1080 f16。
+
+## Z15 BF16 1080×1920 / GPU 对比 / ComfyUI zero 插件大图采样（2026-12-22）
+
+> 详细记录见 `docs/z15_bf16_gpu_plugin.md`。默认口径：Hyper-SDXL-8steps-lora@0.8、BF16（FP16 存储 + 逐算子 BF16 RNE）、零编译。
+
+| 项目 | 配置/口径 | 实测结果 |
+|---|---|---|
+| BF16 1080×1920 裸 UNet | `--mode bf16 --height 135 --width 240 --runs 1 --reference --attn-chunk-tokens 1024`，默认 Hyper LoRA 0.8（788 权重命中），`bf16_f32_fallback_tensors=[]` | `run_times_s=[347.681]`；一次性权重载入 146.49 s + 建图 71.4124 s（export 48.2193/bind 8.3649）+ 预排版 7.1627 s → **首跑纯前向≈122.6 s**；cos **0.999996318** / maxabs **0.015737**（reference 55.542 s）；31444 calls、graphs 30、static hits 11558、graph_bytes 929,848,324、evicted 0、`compile_calls=0`；峰值 wset **11413 MB** / RSS 7773 MB |
+| GPU 原生 BF16/FP16 1088×1920 | `bench/bench_gpu_unet_bf16.py`，ComfyUI embedded python torch 2.13.0+xpu，Intel Arc；同 checkpoint + Hyper LoRA 0.8，latent 136×240，warmup1 + timed2 | BF16：warmup 11.597 s，runs 7.1323/7.1590 s，**稳态 7.1323 s**，峰值 XPU alloc 6864.5 MB；FP16：warmup 10.836 s，runs 6.8695/6.8818 s，**稳态 6.8695 s**，峰值 6872.6 MB；GPU BF16 仅比 FP16 慢 3.8%。对比 NPU zero BF16 纯前向≈122.6 s，GPU 快 **~17.2×**（对 f16 94.13 s 为 13.2×） |
+| ComfyUI zero 插件 BF16 1080×1920 1 步 | 临时配置 zero/bf16/attn_chunk1024，仅 Hyper LoRA 0.8，keep_heavy=false/prewarm=false/warmup_gpu=false；`NPUXLoadSDXL→NPUXSetMode(NPU+GPU)→CLIP×2→EmptyLatentImage 1080×1920→KSampler(steps=1,cfg1.8,seed20261214,euler_ancestral/normal)→VAEDecode→SaveImage` | prestartup 280.74 s（冷池 fill 272.48 s）；首次加载因 H/D 同文件路径不同误触发 31.75 s 池重灌；CLIP-G 导出 13.2 s/bind 3.21 s、CLIP-L 4.7 s/0.53 s，coverage 1.0/compile_calls 0；zero 权重载入 75.57 s + 建图 108.0 s + 预排版 9.93 s；step1 `backend=zero NPU 356.34 s GPU 23.24 s wall 356.39 s`（扣一次性≈首步纯前向 162.8 s）；VAE decode 240×135 导出 4.5 s/bind 0.09 s 成功；`execution_start→success` **535.156 s**、API wall 538.17 s、status=success；输出 `artifacts/z15_comfy_zero_1080_bf16_1step.png` 1080×1920/2,140,759 B（mean 115.91/std 45.26，1 步冒烟图） |
+| 插件测试收尾 | 停 ComfyUI、恢复 `npux_config.json` | 8188 无监听；配置 SHA256 恢复 `186EC8FF...63384A`；测试配置备份 `artifacts/_npux_config_before_z15zero.json` |
+
+- 结论：BF16 1080×1920 首次跑通，精度 cos 0.9999963 / maxabs 0.0157、峰值 11.4 GB 合理；软件 BF16 相比 f16 约多 28 s（约 +30%，128 稳态 +16.8%）。GPU 原生 BF16 7.13 s，证明 Arc BF16 计算几乎无额外损失，NPU 侧差距来自 host/NPU 调度 + 软件 BF16 舍入。ComfyUI zero/bf16 后端已能在 1080×1920 真实工作流出图（1 步冒烟）。
+- 发现并记录待办：① 插件 zero 后端仍初始化 legacy 5120 MB 池与图/pack（双份常驻、冷启动 +272 s），需 zero-only prestartup；② 同文件不同路径（H vs D）误触发热切换重灌池，应按 realpath/指纹判定；③ BF16 1080 补 2-run 稳态与系统平稳时 f16 1080 复测；④ 1080 多步采样前先压 host 调度与 BF16 舍入成本。
