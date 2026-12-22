@@ -53,6 +53,7 @@ _STATE = {
     "switch_state": None,
     "zero_unet": None,
     "zero_unet_backend": "legacy",
+    "zero_runtime": None,
 }
 
 _SAFE_DTYPE = {
@@ -225,13 +226,87 @@ def runtime_status_text():
         if os.path.normcase(os.path.abspath(active)) != os.path.normcase(os.path.abspath(startup)):
             hot = f" | startup={os.path.basename(startup)} hot_switches={_STATE.get('switch_count') or 0}"
         return (
-            f"NPUX runtime READY | checkpoint={os.path.basename(active)}{hot} | "
+            f"NPUX runtime READY | backend={cfg.get('npu_unet_backend', 'legacy')} "
+            f"| checkpoint={os.path.basename(active)}{hot} | "
             f"pool={pool_mb:.1f}MB | loras={loras} | transpose={cfg.get('transpose')} | "
             f"keep_heavy={cfg.get('keep_heavy')} | hybrid={cfg.get('hybrid_positive')}:{cfg.get('hybrid_stop_after')} | "
             f"resident={_STATE.get('resident_count')} | prestartup={_STATE.get('init_time_s')}s | "
             f"log={cfg.get('log_file')}"
         )
     return f"NPUX runtime NOT READY | {runtime_error_message()}"
+
+
+def _load_te_le(ckpt):
+    """只读 checkpoint 里 time_embed / label_emb 的小权重，供 NPU hook 构造 timestep 条件。"""
+    import torch
+    from safetensors import safe_open
+    from npux.diffusion.unet import LabelEmb, TimestepEmb
+
+    te, le = TimestepEmb(), LabelEmb()
+    with safe_open(ckpt, framework="pt") as f:
+        g = lambda nm: f.get_tensor("model.diffusion_model." + nm).float()  # noqa: E731
+        te.l0.weight.data, te.l0.bias.data = g("time_embed.0.weight"), g("time_embed.0.bias")
+        te.l2.weight.data, te.l2.bias.data = g("time_embed.2.weight"), g("time_embed.2.bias")
+        le.l0.weight.data, le.l0.bias.data = g("label_emb.0.0.weight"), g("label_emb.0.0.bias")
+        le.l2.weight.data, le.l2.bias.data = g("label_emb.0.2.weight"), g("label_emb.0.2.bias")
+    te.eval()
+    le.eval()
+    for p in list(te.parameters()) + list(le.parameters()):
+        p.requires_grad_(False)
+    return te, le
+
+
+def _load_native_model_bundle(ckpt_path, cfg, log):
+    """zero-only 模式：不建 legacy 共享池，直接用 ComfyUI 原生加载器拿 MODEL/CLIP/VAE。
+
+    NPU 分支由 ZeroSDXLUNet 独立持有 FP16 常驻权重；这里的原生 MODEL 只服务
+    KSampler 骨架与 GPU 负向/纯 GPU 分支（GPU 原生算力，不再走共享池 staging）。
+    """
+    import torch
+    import folder_paths
+    import comfy.sd
+    import comfy.utils
+
+    t0 = time.perf_counter()
+    out = comfy.sd.load_checkpoint_guess_config(
+        ckpt_path,
+        output_vae=True,
+        output_clip=True,
+        output_clipvision=False,
+        embedding_directory=folder_paths.get_folder_paths("embeddings"),
+    )
+    if out is None:
+        raise RuntimeError("原生 MODEL/CLIP/VAE 加载失败：load_checkpoint_guess_config 返回 None")
+    patcher, clip, vae, _clipvision = out[:4]
+    if patcher is None or clip is None or vae is None:
+        raise RuntimeError("原生 MODEL/CLIP/VAE 加载失败：checkpoint 缺少 MODEL/CLIP/VAE 权重")
+    n_lora = 0
+    for p, s in cfg.get("loras") or []:
+        lora = comfy.utils.load_torch_file(p, safe_load=True)
+        # legacy 池只合 UNet；CLIP 侧保持原始权重（strength_clip=0）以对齐口径。
+        patcher, clip = comfy.sd.load_lora_for_models(patcher, clip, lora, float(s), 0.0)
+        n_lora += 1
+    try:
+        clip._npux_ckpt_path = ckpt_path
+        vae._npux_ckpt_path = ckpt_path
+    except Exception:
+        pass
+    try:
+        xpu_mb = round(torch.xpu.memory_allocated() / 1e6, 1)
+    except Exception:
+        xpu_mb = None
+    info = {
+        "backend": "zero-native-gpu",
+        "loras_applied": n_lora,
+        "meta_params_left": 0,
+        "xpu_mem_after_load_mb": xpu_mb,
+        "load_s": round(time.perf_counter() - t0, 2),
+    }
+    log(
+        f"原生 GPU MODEL+CLIP+VAE 就绪 total={info['load_s']:.2f}s "
+        f"loras={n_lora} xpu_mem_after={xpu_mb}MB"
+    )
+    return patcher, clip, vae, info
 
 
 def init_runtime_from_config():
@@ -263,11 +338,12 @@ def init_runtime_from_config():
             project_root = cfg.get("project_root")
             ckpt = cfg.get("checkpoint")
             index = cfg.get("index")
+            zero_backend = cfg.get("npu_unet_backend") == "zero"
             if not project_root or not os.path.isdir(project_root):
                 raise FileNotFoundError(f"project_root 不存在: {project_root}")
             if not ckpt or not os.path.isfile(ckpt):
                 raise FileNotFoundError(f"checkpoint 不存在: {ckpt}")
-            if not index or not os.path.isfile(index):
+            if not zero_backend and (not index or not os.path.isfile(index)):
                 raise FileNotFoundError(f"index 不存在: {index}")
             for p, _s in cfg.get("loras") or []:
                 if not os.path.isfile(p):
@@ -278,6 +354,7 @@ def init_runtime_from_config():
 
             plugin_log(
                 f"prestartup init start pid={os.getpid()} python={sys.version.split()[0]} "
+                f"backend={cfg.get('npu_unet_backend')} "
                 f"checkpoint={os.path.basename(ckpt)} loras={len(cfg.get('loras') or [])} "
                 f"transpose={cfg.get('transpose')}",
                 cfg,
@@ -286,7 +363,67 @@ def init_runtime_from_config():
             # 这里的 torch import 发生在任何 torch.xpu 初始化之前，这是必须的；
             # ComfyUI main.py 之后可能打印 "Torch already imported" 警告，不影响本插件。
             import torch  # noqa: F401
-            from safetensors import safe_open
+            if zero_backend:
+                # zero-only：跳过 legacy DynamicUNetRuntime（5.1GB 池 / VCL 图 / pack /
+                # prewarm），只读 header 构造懒建图的 ZeroSDXLUNet + 小 TE/LE 权重。
+                # 关键：必须在 ComfyUI 触碰 torch.xpu 之前先构造 npux.zero.Runtime()
+                # 加载带 ZE_extension_graph 的 NPU 驱动，否则 GPU 枚举后 NPU 会报
+                # “没有找到带 ZE_extension_graph 的 NPU 驱动”。
+                from npux.diffusion.zero_sdxl_unet import ZeroSDXLUNet
+                from npux.hot_switch import HotSwitchState, RuntimeBundleCache
+                from npux.zero import Runtime as ZeroRuntime
+
+                t_drv = time.perf_counter()
+                zero_runtime = ZeroRuntime()
+                driver_s = time.perf_counter() - t_drv
+                t_z0 = time.perf_counter()
+                zero_unet = ZeroSDXLUNet(
+                    ckpt,
+                    loras=cfg.get("loras") or None,
+                    weight_mode=cfg.get("zero_unet_weight_mode", "f16"),
+                    attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 1024)),
+                    runtime=zero_runtime,
+                    log=lambda m: plugin_log(m, cfg),
+                )
+                te, le = _load_te_le(ckpt)
+                switch_state = HotSwitchState(active_path=ckpt)
+                bundle_cache = RuntimeBundleCache(max_size=None, release=_release_bundle_cached)
+                _STATE.update(
+                    ready=True,
+                    error=None,
+                    rt=None,
+                    thin=None,
+                    pack=None,
+                    te=te,
+                    le=le,
+                    active_ckpt=os.path.abspath(ckpt),
+                    pool_generation=1,
+                    bundle_cache=bundle_cache,
+                    switch_state=switch_state,
+                    zero_unet=zero_unet,
+                    zero_unet_backend="zero",
+                    zero_runtime=zero_runtime,
+                    init_time_s=round(time.perf_counter() - t_all, 2),
+                    pool_fill_s=0.0,
+                    graph_load_s=0.0,
+                    resident_count=0,
+                    pool_bytes=0,
+                )
+                plugin_log(
+                    f"zero UNet 就绪（zero-only 懒建图，无 legacy 池） "
+                    f"mode={cfg.get('zero_unet_weight_mode', 'f16')} "
+                    f"attn_chunk={cfg.get('zero_attn_chunk_tokens', 1024)} "
+                    f"driver={driver_s:.2f}s init={time.perf_counter() - t_z0:.2f}s "
+                    f"loras={len(zero_unet._loras or [])}",
+                    cfg,
+                )
+                plugin_log(
+                    f"prestartup READY zero-only total={_STATE['init_time_s']:.2f}s "
+                    f"pool=0.0MB resident=0 lazy=0 backend=zero",
+                    cfg,
+                )
+                return _STATE
+
             from npux.diffusion.dyn_runtime import DynamicUNetRuntime
             from npux.diffusion.unet import LabelEmb, TimestepEmb
 
@@ -342,17 +479,7 @@ def init_runtime_from_config():
                     g_._exec_list()
                     n_pre += 1
 
-            te, le = TimestepEmb(), LabelEmb()
-            with safe_open(ckpt, framework="pt") as f:
-                g = lambda nm: f.get_tensor("model.diffusion_model." + nm).float()  # noqa: E731
-                te.l0.weight.data, te.l0.bias.data = g("time_embed.0.weight"), g("time_embed.0.bias")
-                te.l2.weight.data, te.l2.bias.data = g("time_embed.2.weight"), g("time_embed.2.bias")
-                le.l0.weight.data, le.l0.bias.data = g("label_emb.0.0.weight"), g("label_emb.0.0.bias")
-                le.l2.weight.data, le.l2.bias.data = g("label_emb.0.2.weight"), g("label_emb.0.2.bias")
-            te.eval()
-            le.eval()
-            for p in list(te.parameters()) + list(le.parameters()):
-                p.requires_grad_(False)
+            te, le = _load_te_le(ckpt)
 
             from npux.hot_switch import HotSwitchState, RuntimeBundleCache
             switch_state = HotSwitchState(active_path=ckpt)
@@ -547,6 +674,65 @@ def _evict_bundles(keep=None):
     return evicted
 
 
+def _hot_switch_zero_only(ckpt_path, log):
+    """zero-only 模式的 checkpoint 切换：重建 ZeroSDXLUNet + 刷新 TE/LE，无共享池。"""
+    from npux.diffusion.zero_sdxl_unet import ZeroSDXLUNet
+
+    cfg = _STATE.get("config") or {}
+    state = _STATE.get("switch_state")
+    driver = _STATE.get("zero_runtime")
+    if driver is None:
+        from npux.zero import Runtime as ZeroRuntime
+
+        driver = ZeroRuntime()
+        with _STATE_LOCK:
+            _STATE["zero_runtime"] = driver
+    t0 = time.perf_counter()
+    new_zero = ZeroSDXLUNet(
+        ckpt_path,
+        loras=cfg.get("loras") or None,
+        weight_mode=cfg.get("zero_unet_weight_mode", "f16"),
+        attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 1024)),
+        runtime=driver,
+        log=log,
+    )
+    try:
+        _refresh_te_le(ckpt_path)
+    except Exception:
+        try:
+            new_zero.close()
+        except Exception:
+            pass
+        raise
+    with _STATE_LOCK:
+        old_zero = _STATE.get("zero_unet")
+        _STATE["zero_unet"] = new_zero
+        _STATE["active_ckpt"] = os.path.abspath(ckpt_path)
+        if state is not None:
+            snap = state.commit(
+                ckpt_path,
+                elapsed_s=time.perf_counter() - t0,
+                info={"backend": "zero-only", "loras": len(cfg.get("loras") or [])},
+            )
+            _STATE["pool_generation"] = snap["generation"]
+            _STATE["switch_count"] = snap["switch_count"]
+            _STATE["last_switch_s"] = snap["last_switch_s"]
+        else:
+            _STATE["pool_generation"] = int(_STATE.get("pool_generation") or 0) + 1
+            _STATE["switch_count"] = int(_STATE.get("switch_count") or 0) + 1
+            _STATE["last_switch_s"] = round(time.perf_counter() - t0, 2)
+        _STATE["pool_fill_s"] = 0.0
+    if old_zero is not None:
+        try:
+            old_zero.close()
+        except Exception:
+            pass
+    log(
+        f"hot-switch: zero-only 已切到 {os.path.basename(ckpt_path)} "
+        f"({time.perf_counter() - t0:.2f}s，无 legacy 池，懒重建图)"
+    )
+
+
 def _hot_switch_pool(ckpt_path, log):
     """把共享池权重原地换成新 checkpoint（同拓扑、零编译、不重建 NPU 图）。
 
@@ -558,6 +744,8 @@ def _hot_switch_pool(ckpt_path, log):
     cfg = _STATE.get("config") or {}
     rt = _STATE.get("rt")
     if rt is None:
+        if cfg.get("npu_unet_backend") == "zero":
+            return _hot_switch_zero_only(ckpt_path, log)
         raise RuntimeError("NPUX 共享池运行时未就绪")
     log(
         f"hot-switch: 开始切权重 {os.path.basename(ckpt_path)} "
@@ -613,6 +801,18 @@ def _hot_switch_pool(ckpt_path, log):
     )
 
 
+def _same_ckpt_path(path_a, path_b):
+    """判断两个 checkpoint 路径是否指向同一文件（同文件不同盘符/短路径不误触发重灌）。"""
+    if not path_a or not path_b:
+        return False
+    try:
+        if os.path.exists(path_a) and os.path.exists(path_b):
+            return os.path.samefile(path_a, path_b)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.abspath(path_a)) == os.path.normcase(os.path.abspath(path_b))
+
+
 def load_model_bundle(ckpt_path, log=None):
     """取共享池 + 构建/缓存 ComfyUI MODEL(meta 池加载器) + CLIP + VAE。
 
@@ -629,9 +829,8 @@ def load_model_bundle(ckpt_path, log=None):
         key = os.path.normcase(actual)
         state = _STATE.get("switch_state")
         active = state.active_path if state is not None else _STATE.get("active_ckpt")
-        active_key = (state.active_key if state is not None
-                      else (os.path.normcase(os.path.abspath(active)) if active else None))
-        if active_key != key:
+        same_active = bool(active) and _same_ckpt_path(actual, active)
+        if not same_active:
             try:
                 _hot_switch_pool(actual, log)
             except Exception as e:
@@ -654,21 +853,31 @@ def load_model_bundle(ckpt_path, log=None):
             )
             return bundle
 
-        from npux.dynamic.comfy_loader import load_sdxl_unet_from_pool
-
         t0 = time.perf_counter()
-        patcher, unet, info = load_sdxl_unet_from_pool(
-            _STATE["rt"], actual, log=log
-        )
-        log(
-            f"池加载器完成 {time.perf_counter() - t0:.2f}s "
-            f"(meta_left={info.get('meta_params_left')} extra_params={info.get('extra_params_replaced')} "
-            f"extra={info.get('extra_bytes_loaded', 0) / 1e6:.1f}MB "
-            f"xpu_mem_after={info.get('xpu_mem_after_load_mb')}MB)"
-        )
-        if cfg.get("warmup_gpu", False):
-            _start_gpu_warmup(patcher, unet, cfg, log)
-        clip, vae = _load_clip_vae_without_unet(actual, log=log)
+        if _STATE.get("rt") is None:
+            patcher, clip, vae, info = _load_native_model_bundle(actual, cfg, log)
+            log(
+                f"zero-only 原生模型加载完成 {time.perf_counter() - t0:.2f}s "
+                f"(backend={info.get('backend')} loras={info.get('loras_applied')} "
+                f"xpu_mem_after={info.get('xpu_mem_after_load_mb')}MB)"
+            )
+            if cfg.get("warmup_gpu", False):
+                log("zero-only 原生 MODEL：由 ComfyUI/XPU 首次采样自行加载权重，跳过 legacy 池 warmup_gpu")
+        else:
+            from npux.dynamic.comfy_loader import load_sdxl_unet_from_pool
+
+            patcher, unet, info = load_sdxl_unet_from_pool(
+                _STATE["rt"], actual, log=log
+            )
+            log(
+                f"池加载器完成 {time.perf_counter() - t0:.2f}s "
+                f"(meta_left={info.get('meta_params_left')} extra_params={info.get('extra_params_replaced')} "
+                f"extra={info.get('extra_bytes_loaded', 0) / 1e6:.1f}MB "
+                f"xpu_mem_after={info.get('xpu_mem_after_load_mb')}MB)"
+            )
+            if cfg.get("warmup_gpu", False):
+                _start_gpu_warmup(patcher, unet, cfg, log)
+            clip, vae = _load_clip_vae_without_unet(actual, log=log)
         bundle = (patcher, clip, vae, info)
         evicted = cache.put(key, bundle)
         for vk in evicted:
@@ -927,7 +1136,7 @@ def make_npu_hook(parallel=True, log=None):
         if not _STATE.get("ready"):
             raise RuntimeError(runtime_error_message())
         cfg = dict(_STATE.get("config") or {})
-        rt = _STATE["rt"]
+        rt = _STATE.get("rt")
         thin = _STATE.get("thin")
         te = _STATE["te"]
         le = _STATE["le"]
@@ -935,6 +1144,8 @@ def make_npu_hook(parallel=True, log=None):
         zero_enabled = str(cfg.get("npu_unet_backend", "legacy")) == "zero"
         if zero_enabled and _STATE.get("zero_unet") is None:
             raise RuntimeError("npu_unet_backend=zero 但 zero_unet 未初始化")
+        if not zero_enabled and rt is None:
+            raise RuntimeError("legacy 后端需要共享池运行时，但 rt 未初始化")
 
     log = log or (lambda m: plugin_log(m, cfg))
     lat_h = int(cfg.get("latent_height", 240))

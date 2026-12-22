@@ -17,18 +17,23 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
 （`npux_config.json` 是本机配置，不随仓库提交）：
 
 - `project_root`：NPUX 工程根（含 `npux` 包）
-- `checkpoint`：启动时预建共享池所用的默认 SDXL checkpoint（同架构其他 checkpoint 可在节点里直接热切，见「限制」）
-- `index`：`artifacts/blobs/136x240_dyn/index.json`
-- `loras`：`[[lora_path, scale], ...]`，必须与生成池时一致
+- `checkpoint`：默认 SDXL checkpoint（legacy 启动时预建共享池；zero-only 启动只读 header/TE-LE，首次前向再装载权重。同架构其他 checkpoint 可在节点里直接热切，见「限制」）
+- `index`：`artifacts/blobs/136x240_dyn/index.json`（legacy 后端必填；`npu_unet_backend=zero` 的 zero-only 路径不需要）
+- `loras`：`[[lora_path, scale], ...]`，必须与生成池时一致（zero-only 的 zero UNet 与原生 GPU MODEL 都会按此合并）
 - `transpose`：true（池内 3x3 卷积核已空间转置，GPU 分支自动转置/裁剪）
 - `latent_height` / `latent_width`：240 / 135（对应 1920×1080；legacy 后端下其他尺寸回退 GPU 分支）
-- `npu_unet_backend`：`legacy`（默认，共享池 + VCL 预编译图）/ `zero`（Z6 opt-in、Z7 修复与真实进程验收、Z8 attention query 分块与 1080×1920 验收：UNet NPU 分支走
-  `ZeroSDXLUNet` 零编译 80 分块，任意 latent 尺寸/context 长度，不加载 VCL；首次采样含建图/预排版约 3–6 分钟
-  （16×16 bench 建图约 311 s + 预排版 9.4 s；真实 256×256 ComfyUI f16 载入 44.4 s + 建图 190.2 s + 预排版 13.5 s），
-  之后每步复用图与计划缓存（真实 256×256 8 步稳态 13.5–16.1 s/步）。zero 模式下自动关闭 `hybrid_positive`，GPU 负向分支仍走共享池）
+- `npu_unet_backend`：`legacy`（默认，共享池 + VCL 预编译图）/ `zero`（Z6/Z7/Z8/Z15 零编译 UNet：UNet NPU 分支走
+  `ZeroSDXLUNet` 零编译 80 分块，任意 latent 尺寸/context 长度，不加载 VCL；Z16 起为 **zero-only prestartup**：
+  不再构造 legacy 5.1GB 共享池/图/pack/prewarm，启动时先初始化 `npux.zero.Runtime()` 加载带 ZE_extension_graph 的
+  NPU 驱动（必须早于 torch.xpu 初始化），`NPUXLoadSDXL` 改用 ComfyUI 原生加载器拿 MODEL/CLIP/VAE；NPU 正向/纯 NPU
+  走 `ZeroSDXLUNet`，GPU 负向/纯 GPU 走原生 XPU 模型。首次采样含 ZeroSDXLUNet 权重载入/建图/预排版约 2–3 分钟，
+  之后每步复用图与计划缓存。zero 模式下自动关闭 `hybrid_positive`）
 - `zero_unet_weight_mode`：`f16`（默认，常驻约 5.1GB f16 权重、一次性预排版 790 个权重（5117.2MB）后逐块转 f32 流式执行并预取，内存优先；
   16×16 稳态 11.26 s/步，较 Z6 21.2 s 约 1.9×）/ `f32`（常驻约 10.2GB f32，重排缓存跨步保持，吞吐优先；16×16
-  稳态 8.31 s/步，与 f16 数值 cos 一致到 1e-9，但建图约 248 s；与 legacy 共享池同开时需充足内存）
+  稳态 8.31 s/步，与 f16 数值 cos 一致到 1e-9，但建图约 248 s；与 legacy 共享池同开时需充足内存）/ `bf16`
+  （软件模拟 BF16：权重按 BF16 RNE 舍入后 FP16 常驻，逐算子激活 BF16 舍入；默认测试口径。1080×1920 裸 UNet
+  首跑纯前向约 122.6 s，较 f16 94.1 s 多约 30%，精度 cos 0.9999963 / maxabs 0.0157；完整 1080×1920
+  ComfyUI BF16 1 步冒烟已通过）
 - `zero_attn_chunk_tokens`：`1024`（Z8 默认，>=0 整数；`0` 关闭）。attention query token 数 N 超过阈值时按连续 query 分块
   计算完整 K/V 的 softmax+加权和再拼接，数学等价、任意形状通用、零编译；1080×1920 实测 f16 单步 753.2 s /
   cos 0.999999857 / 峰值工作集 8702 MB
@@ -159,13 +164,12 @@ register_torch_submodule("my_filter", MyImageFilter().eval(),
 - NPU CLIP 只接受 batch=1、单条、seq=77 的 SDXL 文本条件（CLIPTextEncode 的常规路径）；
   其他形状回退原 transformer（`NPU only` 下回退会先抛错）。
 - `NPU+GPU` 为保持三档一致，CLIP/VAE 走 NPU（不走 GPU 并行）；只有 UNet 采样做 NPU+GPU 并行。
-- Z6/Z7 `npu_unet_backend=zero` 是 opt-in 路径：legacy 共享池仍会初始化以支持 GPU 负向/纯 GPU
-  与热切换，因此同进程内存 = 共享池约 5.1GB + ZeroSDXLUNet（f16 模式约 5.1GB，f32 模式约 10.2GB+）。
-  Z7 已在真实 ComfyUI 0.19.3 便携版完成 256×256 8 步 NPU+GPU（zero/f16）端到端冒烟并修正 Z6 的
-  3×3 卷积核转置、GroupNorm eps 与 GEGLU 精确口径（输出 coherent 出图与 GPU-only 参考语义一致）；
-  32GB 机器在 legacy 池 + zero f16 + torch.export 残留同驻时观察到 VAE NPU 初始化 `0x70000002`
-  （OUT_OF_MEMORY）并按既有逻辑回退 GPU 完成出图。zero 后端暂不支持 hybrid prefix（`run_prefix`）；
-  Z8 已对 1080×1920 大 latent（latent 135×240 → 内部 padded 240×136、attention 8160 tokens）做 f16 +
-  attention query 分块（默认阈值 1024）裸 bench 单次前向验收：753.2 s、有限值、cos 0.999999857 /
-  maxabs 0.004457、kernel_calls 106287、峰值工作集 8702 MB、`compile_calls=0`；可执行但耗时仍显著慢于
-  legacy，完整 ComfyUI 进程下的大尺寸采样与多步耗时尚未验收。
+- Z16 起 `npu_unet_backend=zero` 走 zero-only prestartup：跳过 legacy 共享池（5.1GB）、legacy 图/pack/prewarm，
+  启动只构造 `ZeroSDXLUNet` 与小 TE/LE（实测 prestartup 6.2 s，原含 legacy 池为 280.7 s），并在 ComfyUI 触碰
+  torch.xpu 前先构造 `npux.zero.Runtime()` 加载 NPU 驱动。`NPUXLoadSDXL` 在 zero-only 下返回 ComfyUI 原生加载的
+  MODEL/CLIP/VAE（LoRA 只合 UNet，CLIP strength=0），GPU 负向/纯 GPU 走原生 XPU，NPU 正向仍走 ZeroSDXLUNet。
+  完整 1080×1920 BF16 + Hyper LoRA@0.8 ComfyUI 1 步冒烟：prestartup 6.2 s、原生模型加载 11.6 s、CLIP/VAE NPU
+  全部 coverage=1.0 / `compile_calls=0`、step 1 NPU 336.06 s / GPU 16.85 s、端到端 success（API wall 500.3 s），
+  输出 1080×1920 非退化图（与 Z15 旧路径图 mean abs diff 4.45/255）。剩余限制：zero 后端不支持 hybrid prefix
+  （`run_prefix`）；1080 多步采样成本仍高（BF16 单步稳态约 2.5–2.8 分钟量级，8 步约 20+ 分钟）；同文件跨盘符
+  副本（H: vs D:）的 checkpoint 别名同一性仍只能按 samefile/路径判断，会触发 0.46 s 的 zero 懒重建（无池重灌）。

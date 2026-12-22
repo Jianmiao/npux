@@ -42,6 +42,35 @@ def test_topology_has_80_unique_chunks_and_balanced_skips():
         assert len({rel for _local, rel in t.spec.pairs}) == len(t.spec.pairs)
 
 
+def test_zero_unet_accepts_shared_prestartup_runtime(tmp_path, monkeypatch):
+    import torch
+    from safetensors.torch import save_file
+    import npux.zero_runtime as zr
+
+    p = tmp_path / "tiny.safetensors"
+    save_file({"model.diffusion_model.out.0.weight": torch.zeros(1)}, str(p))
+    seen = {}
+
+    class FakeBackend:
+        def __init__(self, kernel_dir=None, runtime=None, verify_hashes=True):
+            seen["runtime"] = runtime
+            self.runtime = None
+            self._err = ""
+
+        def available(self):
+            return True
+
+        def get_runtime(self):
+            self.runtime = object()
+            return self.runtime
+
+    monkeypatch.setattr(zr, "ZeroCompileBackend", FakeBackend)
+    drv = object()
+    u = ZeroSDXLUNet(str(p), runtime=drv)
+    assert seen["runtime"] is drv
+    assert u._zr is u._backend.runtime
+
+
 def _simulate(hp, wp, ctx_len=77):
     class Dummy:
         _ctx_shape = (1, ctx_len, 2048)
@@ -437,6 +466,194 @@ def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
                                "zero_unet_weight_mode": "fp8"}), encoding="utf-8")
     with pytest.raises(ValueError, match="zero_unet_weight_mode"):
         npr.load_config(str(p4b))
+
+
+def test_plugin_same_ckpt_path_detects_same_file_aliases(tmp_path):
+    npr = _load_plugin_runtime()
+    p = tmp_path / "model.safetensors"
+    p.write_text("x", encoding="utf-8")
+    q = tmp_path / "other.safetensors"
+    q.write_text("x", encoding="utf-8")
+    # 同一文件经相对/盘符/大小写或 . 片段改写不应误触发共享池重灌
+    alias = str(tmp_path / "." / "model.safetensors")
+    assert npr._same_ckpt_path(str(p), alias)
+    assert npr._same_ckpt_path(str(p), str(p))
+    assert not npr._same_ckpt_path(str(p), str(q))
+    assert not npr._same_ckpt_path(str(p), "")
+    assert not npr._same_ckpt_path(str(p), str(tmp_path / "missing.safetensors"))
+
+
+def test_plugin_zero_only_prestartup_skips_legacy_pool(tmp_path, monkeypatch):
+    import types
+
+    npr = _load_plugin_runtime()
+    ckpt = tmp_path / "model.safetensors"
+    ckpt.write_bytes(b"x")
+    cfg_path = tmp_path / "zero.json"
+    cfg_path.write_text(json.dumps({
+        "enabled": True,
+        "project_root": str(tmp_path),
+        "checkpoint": str(ckpt),
+        # zero-only 不应要求 legacy index 文件存在
+        "index": str(tmp_path / "missing_index.json"),
+        "loras": [],
+        "npu_unet_backend": "zero",
+        "zero_unet_weight_mode": "bf16",
+        "zero_attn_chunk_tokens": 512,
+        "log_file": str(tmp_path / "plugin.log"),
+    }), encoding="utf-8")
+    monkeypatch.setenv("NPUX_PLUGIN_CONFIG", str(cfg_path))
+    monkeypatch.setattr(npr, "_load_te_le", lambda p: ("fake-te", "fake-le"))
+    created = {}
+
+    class FakeZero:
+        def __init__(self, ckpt_path, loras=None, weight_mode="f16",
+                     attn_chunk_tokens=1024, runtime=None, log=None):
+            created.update(ckpt=ckpt_path, loras=loras, weight_mode=weight_mode,
+                           attn_chunk_tokens=attn_chunk_tokens, runtime=runtime)
+            self._loras = {"w": 1}
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class FakeRuntime:
+        pass
+
+    fake_mod = types.ModuleType("npux.diffusion.zero_sdxl_unet")
+    fake_mod.ZeroSDXLUNet = FakeZero
+    fake_zero_mod = types.ModuleType("npux.zero")
+    fake_zero_mod.Runtime = FakeRuntime
+    monkeypatch.setitem(sys.modules, "npux.diffusion.zero_sdxl_unet", fake_mod)
+    monkeypatch.setitem(sys.modules, "npux.zero", fake_zero_mod)
+
+    st = npr.init_runtime_from_config()
+    assert st["ready"] is True and st["error"] is None
+    assert st["rt"] is None and st["thin"] is None and st["pack"] is None
+    assert st["pool_bytes"] == 0 and st["resident_count"] == 0
+    assert st["zero_unet_backend"] == "zero"
+    assert isinstance(st["zero_unet"], FakeZero)
+    assert isinstance(st["zero_runtime"], FakeRuntime)
+    assert st["te"] == "fake-te" and st["le"] == "fake-le"
+    assert created["ckpt"] == str(ckpt)
+    assert created["loras"] is None and created["weight_mode"] == "bf16"
+    assert created["attn_chunk_tokens"] == 512
+    assert created["runtime"] is st["zero_runtime"]
+
+
+def test_plugin_zero_only_hot_switch_rebuilds_zero_without_pool(
+        tmp_path, monkeypatch):
+    import types
+    from npux.hot_switch import HotSwitchState
+
+    npr = _load_plugin_runtime()
+    old_zero = types.SimpleNamespace(closed=False, close=lambda: setattr(
+        old_zero, "closed", True))
+    fake_driver = object()
+    built = []
+
+    class FakeZero:
+        def __init__(self, ckpt_path, **kwargs):
+            built.append((ckpt_path, kwargs))
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    fake_mod = types.ModuleType("npux.diffusion.zero_sdxl_unet")
+    fake_mod.ZeroSDXLUNet = FakeZero
+    monkeypatch.setitem(sys.modules, "npux.diffusion.zero_sdxl_unet", fake_mod)
+    refreshed = []
+    monkeypatch.setattr(npr, "_refresh_te_le", lambda p: refreshed.append(p))
+    old_path = tmp_path / "old.safetensors"
+    new_path = tmp_path / "new.safetensors"
+    old_path.write_bytes(b"old")
+    new_path.write_bytes(b"new")
+    npr._STATE.update({
+        "config": {
+            "npu_unet_backend": "zero", "zero_unet_weight_mode": "bf16",
+            "zero_attn_chunk_tokens": 512, "loras": [],
+        },
+        "rt": None,
+        "zero_unet": old_zero,
+        "zero_runtime": fake_driver,
+        "active_ckpt": str(old_path),
+        "pool_generation": 1,
+        "switch_count": 0,
+        "pool_fill_s": None,
+        "switch_state": HotSwitchState(active_path=str(old_path)),
+    })
+    logs = []
+    npr._hot_switch_pool(str(new_path), logs.append)
+
+    assert built and built[0][0] == str(new_path)
+    assert built[0][1]["weight_mode"] == "bf16"
+    assert built[0][1]["attn_chunk_tokens"] == 512
+    assert built[0][1]["runtime"] is fake_driver
+    assert refreshed == [str(new_path)]
+    assert isinstance(npr._STATE["zero_unet"], FakeZero)
+    assert old_zero.closed is True
+    assert npr._STATE["active_ckpt"] == str(new_path)
+    assert npr._STATE["pool_generation"] == 2
+    assert npr._STATE["switch_count"] == 1
+    assert npr._STATE["switch_state"].active_path == str(new_path)
+    assert any("zero-only" in m for m in logs)
+
+
+def test_plugin_zero_only_native_loader_applies_unet_lora_only(
+        tmp_path, monkeypatch):
+    import types
+    npr = _load_plugin_runtime()
+    calls = {}
+
+    class FakeClip:
+        _npux_ckpt_path = None
+
+    class FakeVae:
+        _npux_ckpt_path = None
+
+    fake_sd = types.ModuleType("comfy.sd")
+
+    def fake_load_ckpt(path, **kwargs):
+        calls["ckpt"] = (path, kwargs)
+        return object(), FakeClip(), FakeVae(), None
+
+    def fake_load_lora(model, clip, lora, sm, sc):
+        calls["lora"] = (model, clip, lora, sm, sc)
+        return "patched-model", clip
+
+    fake_sd.load_checkpoint_guess_config = fake_load_ckpt
+    fake_sd.load_lora_for_models = fake_load_lora
+    fake_utils = types.ModuleType("comfy.utils")
+    fake_utils.load_torch_file = lambda p, safe_load=True: "fake-lora"
+    fake_comfy = types.ModuleType("comfy")
+    fake_comfy.sd = fake_sd
+    fake_comfy.utils = fake_utils
+    fake_fp = types.ModuleType("folder_paths")
+    fake_fp.get_folder_paths = lambda kind: [str(tmp_path)]
+    for name, mod in {
+        "comfy": fake_comfy, "comfy.sd": fake_sd, "comfy.utils": fake_utils,
+        "folder_paths": fake_fp,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    ckpt = tmp_path / "model.safetensors"
+    lora = tmp_path / "x.safetensors"
+    logs = []
+    patcher, clip, vae, info = npr._load_native_model_bundle(
+        str(ckpt), {"loras": [(str(lora), 0.8)]}, logs.append)
+
+    assert patcher == "patched-model"
+    assert calls["lora"] == (calls["lora"][0], calls["lora"][1],
+                             "fake-lora", 0.8, 0.0)
+    assert calls["ckpt"][0] == str(ckpt)
+    assert calls["ckpt"][1]["output_vae"] is True
+    assert calls["ckpt"][1]["output_clip"] is True
+    assert clip._npux_ckpt_path == str(ckpt)
+    assert vae._npux_ckpt_path == str(ckpt)
+    assert info["backend"] == "zero-native-gpu"
+    assert info["loras_applied"] == 1
+    assert any("原生 GPU MODEL+CLIP+VAE" in m for m in logs)
 
 
 def test_plugin_zero_eps_helper_any_shape_and_shape_check():

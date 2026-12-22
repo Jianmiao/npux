@@ -543,6 +543,8 @@ class ZeroSDXLUNet:
     - ``kernel_dir``：零编译预编译内核目录（默认 ``artifacts/zero_kernels``）；
     - ``max_plans``：按形状缓存的图集合上限（LRU，默认 2）；
     - ``attn_chunk_tokens``：SpatialTransformer query 分块阈值（默认 1024，0 关闭）；
+    - ``runtime``：可选已初始化的 ``npux.zero.Runtime``（插件 prestartup 在触碰
+      torch.xpu 之前先行创建并共享，确保 NPU 驱动先于 GPU 枚举加载）；
     - ``log``：可选日志回调 ``log(str)``。
     """
 
@@ -551,6 +553,7 @@ class ZeroSDXLUNet:
                  max_plans: int = 2, prefetch: bool = True,
                  attn_chunk_tokens: int = 1024,
                  bf16_activation_rounding: bool | None = None,
+                 runtime=None,
                  log: Callable[[str], None] | None = None):
         if weight_mode not in ("f32", "f16", "bf16"):
             raise ValueError(f"weight_mode 只能是 f32、f16 或 bf16: {weight_mode!r}")
@@ -626,7 +629,7 @@ class ZeroSDXLUNet:
         else:
             self._weights_f16 = {}
 
-        self._backend = ZeroCompileBackend(kernel_dir=self.kernel_dir)
+        self._backend = ZeroCompileBackend(kernel_dir=self.kernel_dir, runtime=runtime)
         if not self._backend.available():
             err = getattr(self._backend, "_err", "unavailable")
             raise RuntimeError(f"零编译内核库不可用: {err}")
