@@ -1018,15 +1018,14 @@ def test_plugin_native_clip_lazy_reload_rebuilds_on_next_encode(monkeypatch):
     )
     calls = []
 
-    def load_clip(**kwargs):
-        calls.append(kwargs)
-        return types.SimpleNamespace(cond_stage_model="new_cond", patcher="new_patcher")
+    def load_clip(path, **kwargs):
+        calls.append((path, kwargs))
+        return (None, types.SimpleNamespace(cond_stage_model="new_cond", patcher="new_patcher"), None, None)
 
     comfy = types.ModuleType("comfy")
     comfy.__path__ = []
     sd = types.ModuleType("comfy.sd")
-    sd.load_clip = load_clip
-    sd.CLIPType = types.SimpleNamespace(STABLE_DIFFUSION=7)
+    sd.load_checkpoint_guess_config = load_clip
     comfy.sd = sd
     fp = types.ModuleType("folder_paths")
     fp.get_folder_paths = lambda name: []
@@ -1041,8 +1040,10 @@ def test_plugin_native_clip_lazy_reload_rebuilds_on_next_encode(monkeypatch):
     assert clip.patcher == "new_patcher"
     assert clip._npux_released is False
     assert len(calls) == 1
-    assert calls[0]["ckpt_paths"] == ["dummy.safetensors"]
-    assert calls[0]["clip_type"] == 7
+    assert calls[0][0] == "dummy.safetensors"
+    assert calls[0][1]["output_model"] is False
+    assert calls[0][1]["output_vae"] is False
+    assert calls[0][1]["output_clip"] is True
     # 已重建后不重复加载
     assert clip.encode_from_tokens_scheduled("y") == ("sched", "y")
     assert len(calls) == 1
@@ -1082,15 +1083,14 @@ def test_plugin_native_clip_lazy_reload_rebinds_shallow_clone(monkeypatch):
     clip = DummyClip()
     calls = []
 
-    def load_clip(**kwargs):
-        calls.append(kwargs)
-        return types.SimpleNamespace(cond_stage_model="new_cond", patcher="new_patcher")
+    def load_clip(path, **kwargs):
+        calls.append((path, kwargs))
+        return (None, types.SimpleNamespace(cond_stage_model="new_cond", patcher="new_patcher"), None, None)
 
     comfy = types.ModuleType("comfy")
     comfy.__path__ = []
     sd = types.ModuleType("comfy.sd")
-    sd.load_clip = load_clip
-    sd.CLIPType = types.SimpleNamespace(STABLE_DIFFUSION=7)
+    sd.load_checkpoint_guess_config = load_clip
     comfy.sd = sd
     fp = types.ModuleType("folder_paths")
     fp.get_folder_paths = lambda name: []
@@ -1114,3 +1114,105 @@ def test_plugin_native_clip_lazy_reload_rebinds_shallow_clone(monkeypatch):
     assert clip._npux_lazy_state["released"] is False
     assert clip.encode_from_tokens_scheduled("y")[1][1] == "new_cond"
     assert len(calls) == 1
+
+
+def test_plugin_native_clip_lazy_reload_reattaches_npu_adapter(monkeypatch):
+    """Z19：lazy reload 后按记录的设备模式重挂 NPU adapter；GPU only 不重挂。"""
+    import types
+
+    npr = _load_plugin_runtime()
+    clip = types.SimpleNamespace(
+        _npux_ckpt_path="dummy.safetensors",
+        cond_stage_model=None,
+        patcher=None,
+        _npux_released=True,
+        _npux_device_mode="NPU+GPU",
+        encode_from_tokens_scheduled=lambda tokens, *a, **k: ("sched", tokens),
+        encode_from_tokens=lambda tokens, *a, **k: ("tok", tokens),
+    )
+    loads = []
+
+    def load_clip(path, **kwargs):
+        loads.append((path, kwargs))
+        return (None, types.SimpleNamespace(cond_stage_model="new_cond", patcher="new_patcher"), None, None)
+
+    comfy = types.ModuleType("comfy")
+    comfy.__path__ = []
+    sd = types.ModuleType("comfy.sd")
+    sd.load_checkpoint_guess_config = load_clip
+    comfy.sd = sd
+    fp = types.ModuleType("folder_paths")
+    fp.get_folder_paths = lambda name: []
+    monkeypatch.setitem(sys.modules, "comfy", comfy)
+    monkeypatch.setitem(sys.modules, "comfy.sd", sd)
+    monkeypatch.setitem(sys.modules, "folder_paths", fp)
+
+    attach_calls = []
+    npux_clip = types.ModuleType("npux_npu_clip")
+    npux_clip.attach_npu_clip_adapters = (
+        lambda target, mode: attach_calls.append((target, mode)) or 2
+    )
+    monkeypatch.setitem(sys.modules, "npux_npu_clip", npux_clip)
+
+    logs = []
+    npr._install_native_clip_lazy_reload(clip, logs.append)
+    assert clip.encode_from_tokens_scheduled("x") == ("sched", "x")
+    assert len(loads) == 1
+    assert len(attach_calls) == 1
+    assert attach_calls[0][0] is clip and attach_calls[0][1] == "NPU+GPU"
+    assert any("重挂 NPU adapter 2 个" in s for s in logs)
+
+    # 再次释放并切 GPU only：重载但绝不重挂 NPU adapter
+    clip._npux_lazy_state["released"] = True
+    clip._npux_device_mode = "GPU only"
+    attach_calls.clear()
+    assert clip.encode_from_tokens_scheduled("y") == ("sched", "y")
+    assert len(loads) == 2
+    assert attach_calls == []
+    assert clip._npux_device_mode == "GPU only"
+    assert clip._npux_lazy_state["device_mode"] == "GPU only"
+
+
+def test_plugin_enable_npu_clip_reloads_before_attaching(monkeypatch):
+    """Z19：NPUXDeviceSwitch 再次调用 enable_npu_clip 时先重载再挂 adapter。"""
+    import copy
+    import importlib.util
+    import types
+
+    pdir = os.path.join(ROOT, "comfy_plugin", "ComfyUI-NPUX")
+    path = os.path.join(pdir, "npux_npu_clip.py")
+    spec = importlib.util.spec_from_file_location("npux_npu_clip_z19test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    events = []
+
+    class DummyClip:
+        def __init__(self):
+            self.cond_stage_model = None
+            self._npux_lazy_state = {"released": True}
+            self._npux_lazy_reload_installed = True
+            self._npux_device_mode = "NPU+GPU"
+
+        def _ensure(self, mode=None, attach=True):
+            events.append(("ensure", mode, attach))
+            self.cond_stage_model = "reloaded_cond"
+            self._npux_lazy_state["released"] = False
+
+    clip = DummyClip()
+    clip._npux_lazy_ensure_loaded = clip._ensure
+    monkeypatch.setattr(
+        mod, "attach_npu_clip_adapters",
+        lambda c, mode: events.append(("attach", mode, c.cond_stage_model)) or 2,
+    )
+
+    out = mod.enable_npu_clip(clip, ckpt_path="x.safetensors", mode="NPU only")
+    assert events == [
+        ("ensure", "NPU only", False),
+        ("attach", "NPU only", "reloaded_cond"),
+    ]
+    assert out is not clip
+    assert out._npux_device_mode == "NPU only"
+    assert out._npux_ckpt_path == "x.safetensors"
+    assert clip._npux_lazy_state["device_mode"] == "NPU only"
+    assert copy.copy(out)._npux_device_mode == "NPU only"

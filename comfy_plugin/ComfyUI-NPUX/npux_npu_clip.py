@@ -360,16 +360,17 @@ def _patch_clip_options(model):
     model._npux_options_patched = True
 
 
-def enable_npu_clip(clip, ckpt_path: str | None = None, mode: str = "NPU+GPU"):
-    """返回一个浅拷贝的 CLIP，其文本编码走 NPU；原对象及 GPU 权重保持不动。"""
-    if clip is None:
-        return clip
+def attach_npu_clip_adapters(clip, mode: str = "NPU+GPU") -> int:
+    """给 clip 当前的文本编码器挂上（或更新）NPU adapter，返回接管模型数。
+
+    Z19：lazy reload 重建 cond_stage_model 后需要重新调用本函数，否则新模型
+    没有 adapter，下一 prompt 会静默退回 CPU。已挂 adapter 的模型只更新
+    strict 并重新启用，重复调用幂等。
+    """
     cond = getattr(clip, "cond_stage_model", None)
     models = _iter_text_models(cond)
     if not models:
-        _log(f"CLIP: 未找到可接管的文本编码器（{type(cond)}），保持原样")
-        return clip
-
+        return 0
     strict = (mode == "NPU only")
     for m in models:
         tr = m.transformer
@@ -383,9 +384,35 @@ def enable_npu_clip(clip, ckpt_path: str | None = None, mode: str = "NPU+GPU"):
         adapter._npu_enabled = True
         _ADAPTERS.add(adapter)
         _patch_clip_options(m)
+    return len(models)
+
+
+def enable_npu_clip(clip, ckpt_path: str | None = None, mode: str = "NPU+GPU"):
+    """返回一个浅拷贝的 CLIP，其文本编码走 NPU；原对象及 GPU 权重保持不动。"""
+    if clip is None:
+        return clip
+    # Z19：上一个 prompt 采样前释放过原生 CLIP，这里先按需重载，随后对新
+    # cond_stage_model 重新挂 adapter；否则第二个 prompt 会静默退回 CPU。
+    ensure = getattr(clip, "_npux_lazy_ensure_loaded", None)
+    state = getattr(clip, "_npux_lazy_state", None)
+    if callable(ensure) and (
+        getattr(clip, "cond_stage_model", None) is None
+        or (isinstance(state, dict) and state.get("released"))
+    ):
+        try:
+            ensure(mode=mode, attach=False)
+        except Exception as e:  # noqa: BLE001
+            _log(f"CLIP: lazy reload 按需重载失败: {e!r}")
+    n_models = attach_npu_clip_adapters(clip, mode)
+    if not n_models:
+        cond = getattr(clip, "cond_stage_model", None)
+        _log(f"CLIP: 未找到可接管的文本编码器（{type(cond)}），保持原样")
+        return clip
 
     clone = copy.copy(clip)
     clone._npux_device_mode = mode
+    if isinstance(state, dict):
+        state["device_mode"] = mode
     if ckpt_path:
         clone._npux_ckpt_path = ckpt_path
 

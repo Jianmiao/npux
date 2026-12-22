@@ -1098,7 +1098,7 @@ def _install_native_clip_lazy_reload(clip, log=None):
             }
             clip._npux_lazy_state = state
 
-        def _ensure_loaded(target):
+        def _ensure_loaded(target, mode=None, attach=True):
             if not state.get("released", False):
                 return
             import time as _time
@@ -1107,11 +1107,17 @@ def _install_native_clip_lazy_reload(clip, log=None):
 
             t0 = _time.perf_counter()
             target_ckpt = getattr(target, "_npux_ckpt_path", None) or ckpt_path
-            new_clip = comfy.sd.load_clip(
-                ckpt_paths=[target_ckpt],
+            new_out = comfy.sd.load_checkpoint_guess_config(
+                target_ckpt,
+                output_vae=False,
+                output_clip=True,
+                output_clipvision=False,
                 embedding_directory=folder_paths.get_folder_paths("embeddings"),
-                clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+                output_model=False,
             )
+            new_clip = new_out[1] if new_out is not None else None
+            if new_clip is None:
+                raise RuntimeError("CLIP lazy reload 失败：checkpoint 中没有 CLIP 权重")
             target.cond_stage_model = new_clip.cond_stage_model
             target.patcher = new_clip.patcher
             target._npux_released = False
@@ -1121,8 +1127,29 @@ def _install_native_clip_lazy_reload(clip, log=None):
                 owner.patcher = new_clip.patcher
                 owner._npux_released = False
             state["released"] = False
+            want_mode = (
+                mode or getattr(target, "_npux_device_mode", None)
+                or state.get("device_mode")
+            )
+            if want_mode:
+                state["device_mode"] = want_mode
+            n_att = 0
+            # Z19：NPU 模式下重载出的新 cond_stage_model 没有 adapter；按
+            # target/state 记录的模式重新挂上，避免下一 prompt 静默退回 CPU。
+            # enable_npu_clip 自己会重挂，传 attach=False 防止重复调用。
+            if attach and want_mode in ("NPU only", "NPU+GPU"):
+                try:
+                    from npux_npu_clip import attach_npu_clip_adapters
+                    n_att = attach_npu_clip_adapters(target, want_mode)
+                except Exception as e:  # noqa: BLE001
+                    if log:
+                        log(f"native CLIP 重载后重挂 NPU adapter 失败: {e!r}")
             if log:
-                log(f"native CLIP 按需重载完成 {_time.perf_counter() - t0:.2f}s")
+                extra = f"，重挂 NPU adapter {n_att} 个" if n_att else ""
+                log(
+                    f"native CLIP 按需重载完成 {_time.perf_counter() - t0:.2f}s"
+                    f"（mode={want_mode or 'n/a'}{extra}）"
+                )
 
         orig_sched = clip.encode_from_tokens_scheduled
         orig_tok = clip.encode_from_tokens
@@ -1155,8 +1182,12 @@ def _install_native_clip_lazy_reload(clip, log=None):
                 _ensure_loaded(target)
                 return _tok(tokens, *args, **kwargs)
 
+            def _lazy_ensure(mode=None, attach=True):
+                return _ensure_loaded(target, mode=mode, attach=attach)
+
             target.encode_from_tokens_scheduled = _wrapped_sched
             target.encode_from_tokens = _wrapped_tok
+            target._npux_lazy_ensure_loaded = _lazy_ensure
             target._npux_lazy_reload_installed = True
             target._npux_lazy_state = state
 
