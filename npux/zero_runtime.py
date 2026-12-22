@@ -153,6 +153,9 @@ class ZeroCompileRuntime:
                 self._by_kind[kind] = (key, rec)
         self._runtime = runtime
         self._graphs = {}
+        # Z14-1：多 kernel 图槽位与每次 execute 内静态 feed 缓存的会话标记。
+        self._loaded_kinds = set()
+        self._feed_session = None
         # BF16 语义软件模拟（默认关闭；ZeroSDXLUNet bf16 模式按次传参开启）。
         self.bf16_activation_rounding = False
         # Z4-34：按估算 I/O 字节数做 LRU 驱逐，防止 768/1024/1080p 大张量常驻
@@ -167,6 +170,10 @@ class ZeroCompileRuntime:
         self._graph_bytes_total = 0
         self._graph_bytes = {}
         self._graph_lru = {}
+        # Z14-6：多 K tile 图链的外部绑定依赖。槽位 ki>0 的 b 输入直接绑定到
+        # ki-1 输出 USM 指针，省掉部分和 host 往返拷贝；被依赖图禁止驱逐。
+        self._graph_dep = {}
+        self._graph_pinned = {}
         # Z3-3：从 manifest 收集所有多行 linear tile 档位（M/K/N 与单次耗时估计）。
         # 运行期按 ceil(M/mt)*ceil(K/kt)*ceil(N/nt)*cost 选预计总耗时最低的档位。
         self._linear_opts = []
@@ -333,8 +340,17 @@ class ZeroCompileRuntime:
         return int(total)
 
     def _evict_graph(self, kind: str):
+        if kind in self._graph_pinned:
+            return
         hit = self._graphs.pop(kind, None)
         self._graph_lru.pop(kind, None)
+        dep = self._graph_dep.pop(kind, None)
+        if dep is not None:
+            cnt = self._graph_pinned.get(dep, 0)
+            if cnt <= 1:
+                self._graph_pinned.pop(dep, None)
+            else:
+                self._graph_pinned[dep] = cnt - 1
         self._graph_bytes_total -= self._graph_bytes.pop(kind, 0)
         if hit is not None:
             try:
@@ -343,19 +359,36 @@ class ZeroCompileRuntime:
                 pass
             self._stats["graphs_evicted"] = self._stats.get("graphs_evicted", 0) + 1
 
-    def _kernel_graph(self, kind: str):
-        hit = self._graphs.get(kind)
+    def _kernel_graph(self, kind: str, slot: int = 0, bind_prev=None):
+        # Z14-2：同一内核可开多个图槽位（各自独立 USM 输入/输出端口），
+        # 用于线性层固定 (n_tile, k_tile) 跨 M 行块复用权重端口，跳过重复 feed。
+        # Z14-6：bind_prev 指定依赖图 key，将本图 b 输入绑定到其输出 USM 指针，
+        # 多 K tile 部分和直接片上接力，省掉 host→USM 往返。
+        gkey = kind if not slot else (kind, int(slot))
+        hit = self._graphs.get(gkey)
         if hit is not None:
-            self._graph_lru[kind] = self._graph_lru.get(kind, 0.0) + 1.0
+            self._graph_lru[gkey] = self._graph_lru.get(gkey, 0.0) + 1.0
             return hit
         rec_pair = self._by_kind.get(kind)
         if rec_pair is None:
             raise UnsupportedOpError(f"内核库没有 kind={kind!r} 的预编译内核")
         key, rec = rec_pair
         need = self._rec_io_bytes(rec)
-        # 加载前先腾出预算，避免大内核图堆积撑爆 USM。
+        bindings = None
+        if bind_prev is not None:
+            prev = self._graphs.get(bind_prev)
+            if prev is None:
+                raise UnsupportedOpError(f"多 K 图链缺少前驱图 {bind_prev!r}")
+            ptr = prev[0].output_pointer()
+            if not ptr:
+                raise UnsupportedOpError("多 K 图链前驱图没有输出 USM 指针")
+            bindings = {"b": ptr}
+        # 加载前先腾出预算，避免大内核图堆积撑爆 USM；被链式绑定的图不可驱逐。
         while (self._graph_lru and self._graph_bytes_total + need > self.graph_cache_bytes):
-            oldest = min(self._graph_lru, key=lambda k: self._graph_lru[k])
+            cand = [k for k in self._graph_lru if k not in self._graph_pinned]
+            if not cand:
+                break
+            oldest = min(cand, key=lambda k: self._graph_lru[k])
             self._evict_graph(oldest)
         path = self.kernel_dir / rec["file"]
         if not path.is_file():
@@ -368,22 +401,38 @@ class ZeroCompileRuntime:
                 raise KernelLibraryError(
                     f"内核 {key} 校验失败：manifest {want[:12]} != 实际 {got[:12]}")
         t0 = time.perf_counter()
-        graph = self._ensure_runtime().load(blob)
+        graph = self._ensure_runtime().load(blob, bindings=bindings)
         self._stats["load_seconds"] += time.perf_counter() - t0
-        self._stats["graphs_loaded"] += 1
-        self._graphs[kind] = (graph, rec)
-        self._graph_bytes[kind] = need
+        if kind not in self._loaded_kinds:
+            self._loaded_kinds.add(kind)
+            self._stats["graphs_loaded"] += 1
+        self._graphs[gkey] = (graph, rec)
+        self._graph_bytes[gkey] = need
         self._graph_bytes_total += need
-        self._graph_lru[kind] = self._graph_lru.get(kind, 0.0) + 1.0
+        self._graph_lru[gkey] = self._graph_lru.get(gkey, 0.0) + 1.0
+        if bind_prev is not None:
+            self._graph_dep[gkey] = bind_prev
+            self._graph_pinned[bind_prev] = self._graph_pinned.get(bind_prev, 0) + 1
         return graph, rec
 
-    def _call(self, kind: str, **feeds) -> np.ndarray:
-        graph, rec = self._kernel_graph(kind)
-        self._graph_lru[kind] = self._graph_lru.get(kind, 0.0) + 1.0
+    def _call(self, kind: str, *, _static=None, _slot: int = 0,
+              _no_b: bool = False, _b_prev=None, **feeds) -> np.ndarray:
+        graph, rec = self._kernel_graph(kind, _slot, bind_prev=_b_prev)
+        gkey = kind if not _slot else (kind, int(_slot))
+        self._graph_lru[gkey] = self._graph_lru.get(gkey, 0.0) + 1.0
         # Z4-17：直接返回映射输出视图（copy=False），由各调用点把结果写入自己的
         # 输出缓冲后再复用该内核；省掉每次内核调用后整块输出拷贝（attn stage 约 16ms/run）。
         # 仅把结果原样长期保留的少数路径（softmax/layernorm/groupnorm 直返）显式复制。
-        out = graph.run(feeds, copy=False)
+        # Z14-1：_static 声明本次输入端口中语义不可变的源名（权重/偏置/零缓冲），
+        # execute 会话内同源指针/shape/strides 重复 feed 跳过 host→USM 拷贝。
+        if _no_b:
+            feeds.pop("b", None)
+        session = self.__dict__.get("_feed_session")
+        if _static is not None and session is not None:
+            out = graph.run(feeds, copy=False, static_feeds=_static,
+                            feed_session=session)
+        else:
+            out = graph.run(feeds, copy=False)
         out_port = (rec.get("port_out") or ["y"])[0]
         if out_port not in out:
             out_port = next(iter(out))
@@ -411,6 +460,8 @@ class ZeroCompileRuntime:
             except Exception:  # noqa: BLE001
                 pass
         self._graphs.clear()
+        self._graph_dep.clear()
+        self._graph_pinned.clear()
 
     # ------------------------------------------------------------ 分块执行原语
     def _scratch_buf(self, key, shape) -> np.ndarray:
@@ -654,7 +705,8 @@ class ZeroCompileRuntime:
         else:
             bb = _f32(bias)
             if bb.ndim == 0:
-                bias_rows = np.full((m_rows, n), float(bb), np.float32)
+                # 标量 bias 用零拷贝广播视图，避免每 tile 分配并填充整块 m_rows×n。
+                bias_rows = np.broadcast_to(bb.reshape(1, 1), (m_rows, n))
             elif bb.shape == (n,):
                 bias_rows = np.broadcast_to(bb, (m_rows, n))
             elif bb.size == m_rows * n:
@@ -713,19 +765,111 @@ class ZeroCompileRuntime:
             mt = max(1, mt)
             kt = max(1, kt)
             nt = max(1, nt)
-            xt = wt = None
-            for r0 in range(0, m_rows, mt):
-                rows = min(mt, m_rows - r0)
+            if k_eff <= kt:
+                # Z14-2：K 只有一个 tile 时把 n0 提到外层、r0 放到内层：
+                # 同一列块的权重视图只构造/拷贝一次，连续 r0 调用复用同一 w/b
+                # 源（由 Graph.run 静态 feed 缓存跳过重复 host→USM 拷贝）。
+                kk_cur = min(kt, k)
                 for n0 in range(0, n, nt):
                     nw = min(nt, n - n0)
+                    if kk_cur == kt and nw == nt:
+                        wv = w[0:kt, n0:n0 + nt]
+                        w_static = True
+                    else:
+                        w_static = False
+                        wt = self._scratch_buf(("lin_wt", kt, nt), (kt, nt))
+                        if kk_cur > 0 and nw > 0:
+                            _fast_copy(wt[:kk_cur, :nw],
+                                       w[0:kk_cur, n0:n0 + nw])
+                        if kk_cur < kt:
+                            if (kt - kk_cur) * nw >= 65536:
+                                _fast_zero(wt[kk_cur:kt, :nw])
+                            else:
+                                wt[kk_cur:kt, :nw] = 0.0
+                        wv = wt
+                    cur_kernel = (relu_kernel if (relu and relu_kernel)
+                                  else use_kernel)
+                    for r0 in range(0, m_rows, mt):
+                        rows = min(mt, m_rows - r0)
+                        full_mn = rows == mt and nw == nt
+                        b_static = False
+                        if full_mn and bias_rows is not None and acc_rows is None:
+                            acc = bias_rows[r0:r0 + mt, n0:n0 + nt]
+                            b_static = True
+                        elif bias_rows is None and acc_rows is None:
+                            acc = self._scratch_buf(("lin_zero", mt, nt), (mt, nt))
+                            b_static = True
+                        else:
+                            acc = self._scratch_buf(("lin_acc", mt, nt), (mt, nt))
+                            act = acc[:rows, :nw]
+                            if bias_rows is not None and acc_rows is not None:
+                                _fast_add2(act, bias_rows[r0:r0 + rows, n0:n0 + nw],
+                                           acc_rows[r0:r0 + rows, n0:n0 + nw])
+                            elif bias_rows is not None:
+                                _fast_copy(act, bias_rows[r0:r0 + rows, n0:n0 + nw])
+                            else:
+                                _fast_copy(act, acc_rows[r0:r0 + rows, n0:n0 + nw])
+                        if rows == mt and kk_cur == kt:
+                            xv = x2[r0:r0 + mt, 0:kt]
+                        else:
+                            xt = self._scratch_buf(("lin_xt", mt, kt), (mt, kt))
+                            if kk_cur > 0:
+                                _fast_copy(xt[:rows, :kk_cur],
+                                           x2[r0:r0 + rows, 0:kk_cur])
+                            if kk_cur < kt:
+                                if rows * (kt - kk_cur) >= 65536:
+                                    _fast_zero(xt[:rows, kk_cur:kt])
+                                else:
+                                    xt[:rows, kk_cur:kt] = 0.0
+                            xv = xt
+                        static_names = (("w",) if w_static else ()) + (
+                            ("b",) if b_static else ())
+                        acc = self._call(cur_kernel,
+                                         _static=(static_names or None),
+                                         x=xv, w=wv, b=acc)
+                        if rows * nw >= 65536:
+                            _fast_copy(out[r0:r0 + rows, n0:n0 + nw],
+                                       acc[:rows, :nw])
+                        else:
+                            out[r0:r0 + rows, n0:n0 + nw] = acc[:rows, :nw]
+                res = out.reshape(lead + (n,))
+                if relu and relu_kernel is None:
+                    res = self._unary("relu", res)
+                return res
+            xt = wt = None
+            # Z14-2/7：多 K-tile 按 K tile 开图槽位（槽位数=K tile 数），按字节收益
+            # 在两种遍历序间二选一：
+            #  - 权重复用：n0 外层 r0 内层，整列块权重源地址不变，静态 feed 跳过重复拷贝；
+            #  - 激活复用：r0 外层 n0 内层，整行块 x 源地址不变，跳过重复激活拷贝。
+            # 只有整块直切视图才可静态；边缘/尾 K 走 scratch，永不标记静态。
+            nr_tiles = (m_rows + mt - 1) // mt
+            nn_tiles = (n + nt - 1) // nt
+            nk_full = max(0, k // kt)
+            nn_full = max(0, n // nt)
+            full_r = max(0, m_rows // mt)
+            w_gain = max(0, nr_tiles - 1) * nn_full * nk_full * nt
+            x_gain = full_r * max(0, nn_tiles - 1) * nk_full * mt
+            reuse_x = x_gain > w_gain and full_r > 0 and nn_tiles > 1
+            if reuse_x:
+                pairs = [(r0, n0) for r0 in range(0, m_rows, mt)
+                         for n0 in range(0, n, nt)]
+            else:
+                pairs = [(r0, n0) for n0 in range(0, n, nt)
+                         for r0 in range(0, m_rows, mt)]
+            for r0, n0 in pairs:
+                    nw = min(nt, n - n0)
+                    rows = min(mt, m_rows - r0)
                     full_mn = rows == mt and nw == nt
                     # 整块 tile 直接切 x/w 视图喂给内核，省掉每块先拷进
                     # xt/wt 临时数组的二次拷贝与分配；只有边缘补齐才用零缓冲。
+                    first_b_static = False
                     if full_mn and bias_rows is not None and acc_rows is None:
                         acc = bias_rows[r0:r0 + mt, n0:n0 + nt]
+                        first_b_static = True
                     elif bias_rows is None and acc_rows is None:
                         # 无 bias/无残差：恒定零缓冲可直接复用，内核只读 b，无需每 tile 清零。
                         acc = self._scratch_buf(("lin_zero", mt, nt), (mt, nt))
+                        first_b_static = True
                     else:
                         acc = self._scratch_buf(("lin_acc", mt, nt), (mt, nt))
                         act = acc[:rows, :nw]
@@ -736,9 +880,10 @@ class ZeroCompileRuntime:
                             _fast_copy(act, bias_rows[r0:r0 + rows, n0:n0 + nw])
                         else:
                             _fast_copy(act, acc_rows[r0:r0 + rows, n0:n0 + nw])
-                    for k0 in range(0, k_eff, kt):
+                    for ki, k0 in enumerate(range(0, k_eff, kt)):
                         kk_cur = min(kt, max(k - k0, 0))
-                        if rows == mt and kk_cur == kt:
+                        x_direct = (rows == mt and kk_cur == kt)
+                        if x_direct:
                             xv = x2[r0:r0 + mt, k0:k0 + kt]
                         else:
                             xt = self._scratch_buf(("lin_xt", mt, kt), (mt, kt))
@@ -753,6 +898,7 @@ class ZeroCompileRuntime:
                             xv = xt
                         if kk_cur == kt and nw == nt:
                             wv = w[k0:k0 + kt, n0:n0 + nt]
+                            w_static = not reuse_x
                         else:
                             wt = self._scratch_buf(("lin_wt", kt, nt), (kt, nt))
                             if kk_cur > 0 and nw > 0:
@@ -764,10 +910,24 @@ class ZeroCompileRuntime:
                                 else:
                                     wt[kk_cur:kt, :nw] = 0.0
                             wv = wt
+                            w_static = False
+                        x_static = reuse_x and x_direct
                         # ReLU 只在最后一个 K tile（完整部分和）上融合，避免跨 K 分块被提前截断。
                         cur_kernel = (relu_kernel if (relu and relu_kernel and k0 + kt >= k_eff)
                                       else use_kernel)
-                        acc = self._call(cur_kernel, x=xv, w=wv, b=acc)
+                        static_names = (("w",) if w_static else ()) + (
+                            ("x",) if x_static else ()) + (
+                            ("b",) if first_b_static else ())
+                        # Z14-6：ki>0 的 b 已外部绑定到上一 K 槽位输出 USM，
+                        # 直接读片上部分和，不再从 host feed 拷贝。
+                        prev_key = (use_kernel if ki == 1
+                                    else (use_kernel, ki - 1)) if ki > 0 else None
+                        acc = self._call(
+                            cur_kernel, _slot=ki,
+                            _static=(static_names or None),
+                            _no_b=ki > 0, _b_prev=prev_key,
+                            x=xv, w=wv, b=acc)
+                        first_b_static = False
                     if rows * nw >= 65536:
                         _fast_copy(out[r0:r0 + rows, n0:n0 + nw], acc[:rows, :nw])
                     else:
@@ -1022,15 +1182,15 @@ class ZeroCompileRuntime:
                         except (ValueError, TypeError):
                             ax = _fast_ascontiguous(A).reshape(batch_elems, m, k)
                     bwc = self._contig_matmul_b(B).reshape(batch_elems, k, n)
-                    bx = np.zeros((b0, m0, k0), np.float32)
-                    bw = np.zeros((b0, k0, n0), np.float32)
+                    bx = self._scratch_buf(("bmm_bx", b0, m0, k0), (b0, m0, k0))
+                    bw = self._scratch_buf(("bmm_bw", b0, k0, n0), (b0, k0, n0))
                     # Z12-1：输出整块优先用 torch.empty（CPU 缓存分配器复用已触页
                     # 内存，334 MB 拼装冷页 42–46 ms → 复用后约 17 ms）；numpy 视图
                     # 零拷贝返回且由张量保活。torch 不可用/异常回退 np.empty。
                     out2_t = None
                     try:
-                        import torch
-                        out2_t = torch.empty((batch_elems, m, n), dtype=torch.float32)
+                        tm = _torch_mod()
+                        out2_t = tm.empty((batch_elems, m, n), dtype=tm.float32)
                         out2 = out2_t.numpy()
                     except Exception:  # noqa: BLE001
                         out2_t = None
@@ -1040,19 +1200,25 @@ class ZeroCompileRuntime:
                         _fast_copy(bx[:batch_elems, :mm, :k], ax[:, mi:mi + mm, :])
                         if mm < m0:
                             bx[:batch_elems, mm:m0, :k] = 0.0
+                        if k < k0:
+                            bx[:batch_elems, :mm, k:k0] = 0.0
                         for ni in range(0, n, n0):
                             nn = min(n0, n - ni)
                             _fast_copy(bw[:batch_elems, :k, :nn],
                                        bwc[:, :, ni:ni + nn])
                             if nn < n0:
                                 bw[:batch_elems, :k, nn:n0] = 0.0
+                            if k < k0:
+                                bw[:batch_elems, k:k0, :nn] = 0.0
                             y = self._call(bk, x=bx, w=bw).reshape(b0, m0, n0)
                             y_t = None
                             if out2_t is not None:
                                 try:
-                                    with warnings.catch_warnings():
-                                        warnings.simplefilter("ignore")
-                                        y_t = torch.from_numpy(y)
+                                    tm = _torch_mod()
+                                    yr = y if y.flags.writeable else y.view()
+                                    if not y.flags.writeable:
+                                        yr.setflags(write=True)
+                                    y_t = tm.from_numpy(yr)
                                 except Exception:  # noqa: BLE001
                                     y_t = None
                             if y_t is not None:
@@ -3510,6 +3676,7 @@ class ZeroCompileRuntime:
             vals[name] = _f32(x)
         self._b_contig_cache = {}
         self._b_contig_bytes = 0
+        self._feed_session = object()
         ops = list(graph.topo())
         # 静态窥孔融合（单消费者、非图输出）：
         #   1) Conv -> BatchNormalization -> (Relu)：BN 折叠进 Conv 权重/偏置，
@@ -4834,6 +5001,38 @@ def _bf16_round_f32(arr: np.ndarray) -> np.ndarray:
     return out_u.view(np.float32).reshape(a.shape)
 
 
+_TORCH_MOD = None
+
+
+def _torch_mod():
+    """Z14：懒加载并缓存 torch 模块，避免 host 热路径反复 import 查找。"""
+    global _TORCH_MOD
+    if _TORCH_MOD is None:
+        import torch
+        _TORCH_MOD = torch
+    return _TORCH_MOD
+
+
+def _np_to_torch(a: np.ndarray):
+    """零告警 numpy→torch 视图；只读数组优先在共享可写 base 时用浅视图解除只读。
+
+    对 sliding_window_view / transpose 等底层只读视图（无法安全解除 WRITEABLE），
+    回退到带告警抑制的 from_numpy：仅此类少量调用进入 warnings 上下文，避免像
+    Z14 初版那样把整块 Conv im2col contiguous 降级回 numpy 慢路径。
+    """
+    t = _torch_mod()
+    if not a.flags.writeable:
+        try:
+            av = a.view()
+            av.setflags(write=True)
+            a = av
+        except Exception:  # noqa: BLE001
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return t.from_numpy(a)
+    return t.from_numpy(a)
+
+
 def _fast_ascontiguous(a: np.ndarray) -> np.ndarray:
     """大块非连续数组走 torch 并行 contiguous，小数组/异常回退 numpy。
 
@@ -4845,10 +5044,9 @@ def _fast_ascontiguous(a: np.ndarray) -> np.ndarray:
         return a
     if a.nbytes >= 1048576:
         try:
-            import torch
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                return torch.from_numpy(a).contiguous().numpy()
+            at = _np_to_torch(a)
+            if at is not None:
+                return at.contiguous().numpy()
         except Exception:  # noqa: BLE001
             pass
     return np.ascontiguousarray(a)
@@ -4858,11 +5056,10 @@ def _fast_reduce_scalar(a: np.ndarray, kind: str) -> float:
     """大数组全局 max/min 走 torch 并行归约，小数组/异常回退 numpy。"""
     if a.nbytes >= 4194304:
         try:
-            import torch
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                t = torch.from_numpy(a)
-            return float(torch.amax(t) if kind == "max" else torch.amin(t))
+            t = _np_to_torch(a)
+            if t is not None:
+                tm = _torch_mod()
+                return float(tm.amax(t) if kind == "max" else tm.amin(t))
         except Exception:  # noqa: BLE001
             pass
     return float(np.max(a) if kind == "max" else np.min(a))
@@ -4895,15 +5092,15 @@ def _fast_copy(dst: np.ndarray, src: np.ndarray) -> None:
     """大块/跨步切片复制走 torch 并行 copy，小拷贝回退 numpy（省固定开销）。
 
     Z13-5：支持只读广播视图源（如 linear bias 的 np.broadcast_to 切片）；
-    torch.from_numpy 接受只读源并仅读取，告警在此静默，异常回退 numpy。
+    Z14：缓存 torch 模块并避免每次进入 warnings 上下文；512KB 以上走 torch。
     """
     if src.nbytes >= 1048576:
         try:
-            import torch
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                torch.from_numpy(dst).copy_(torch.from_numpy(src))
-            return
+            t = _torch_mod()
+            st = _np_to_torch(src)
+            if st is not None:
+                t.from_numpy(dst).copy_(st)
+                return
         except Exception:  # noqa: BLE001
             pass
     dst[...] = src
@@ -4913,12 +5110,12 @@ def _fast_add2(dst: np.ndarray, a: np.ndarray, b: np.ndarray) -> None:
     """dst = a + b（同 shape 视图，可含只读广播源）：大块走 torch 并行 add。"""
     if dst.nbytes >= 1048576:
         try:
-            import torch
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                torch.add(torch.from_numpy(a), torch.from_numpy(b),
-                          out=torch.from_numpy(dst))
-            return
+            t = _torch_mod()
+            at = _np_to_torch(a)
+            bt = _np_to_torch(b)
+            if at is not None and bt is not None:
+                t.add(at, bt, out=t.from_numpy(dst))
+                return
         except Exception:  # noqa: BLE001
             pass
     np.add(a, b, out=dst)
@@ -4928,8 +5125,7 @@ def _fast_zero(arr: np.ndarray) -> None:
     """大缓冲清零走 torch zero_，回退 numpy fill。"""
     if arr.size >= 65536:
         try:
-            import torch
-            torch.from_numpy(arr).zero_()
+            _torch_mod().from_numpy(arr).zero_()
             return
         except Exception:
             pass
@@ -4939,8 +5135,11 @@ def _fast_zero(arr: np.ndarray) -> None:
 def _fast_add(dst: np.ndarray, src: np.ndarray) -> None:
     """原地加法：大块/跨步切片走 torch add_，回退 numpy。"""
     try:
-        import torch
-        torch.from_numpy(dst).add_(torch.from_numpy(src))
+        t = _torch_mod()
+        st = _np_to_torch(src)
+        if st is None:
+            raise TypeError("readonly")
+        t.from_numpy(dst).add_(st)
     except Exception:
         dst += src
 
@@ -4948,24 +5147,26 @@ def _fast_add(dst: np.ndarray, src: np.ndarray) -> None:
 def _fast_nchw_to_nhwc(x: np.ndarray) -> np.ndarray:
     """Host 侧 NCHW→NHWC 连续化：优先借 torch 的并行 copy/transpose，回退 numpy。"""
     try:
-        import torch
-        xin = x if x.flags.writeable else np.array(x, copy=True)
-        return torch.from_numpy(xin).permute(0, 2, 3, 1).contiguous().numpy()
-    except Exception:
-        return np.ascontiguousarray(x.transpose(0, 2, 3, 1))
+        xt = _np_to_torch(x)
+        if xt is not None:
+            return xt.permute(0, 2, 3, 1).contiguous().numpy()
+    except Exception:  # noqa: BLE001
+        pass
+    return np.ascontiguousarray(x.transpose(0, 2, 3, 1))
 
 
 def _fast_nhwc_to_nchw(res: np.ndarray, n: int, out_h: int, out_w: int,
                        cout: int) -> np.ndarray:
     """Host 侧 GEMM 输出 (N*OH*OW, C) 转回 NCHW 连续块。"""
     try:
-        import torch
-        rin = res if res.flags.writeable else np.array(res, copy=True)
-        return torch.from_numpy(rin).reshape(n, out_h, out_w, cout).permute(
-            0, 3, 1, 2).contiguous().numpy()
-    except Exception:
-        return np.ascontiguousarray(
-            res.reshape(n, out_h, out_w, cout).transpose(0, 3, 1, 2))
+        rt = _np_to_torch(res)
+        if rt is not None:
+            return rt.reshape(n, out_h, out_w, cout).permute(
+                0, 3, 1, 2).contiguous().numpy()
+    except Exception:  # noqa: BLE001
+        pass
+    return np.ascontiguousarray(
+        res.reshape(n, out_h, out_w, cout).transpose(0, 3, 1, 2))
 
 
 def _bcast_chunk_plan(src: np.ndarray, shape: tuple) -> tuple:

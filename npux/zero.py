@@ -325,6 +325,12 @@ class Graph:
                      None if self._tensors.get(a.index) is None
                      else self._tensors[a.index].array)
             for a in self._input_args}
+        # Z14-1：执行期内声明为静态的输入源（权重/偏置/零缓冲）在目标端口
+        # 已是同一源视图时跳过一次重复 host→USM 拷贝；按会话身份隔离，
+        # 非静态输入与跨 execute 会话永远照常重拷，语义不变。
+        self._static_feed_cache = {}
+        self._static_feed_hits = 0
+        self._static_feed_bytes = 0
 
     @property
     def inputs(self) -> list[ArgInfo]:
@@ -333,6 +339,19 @@ class Graph:
     @property
     def outputs(self) -> list[ArgInfo]:
         return list(self._output_args)
+
+    def output_pointer(self, name: str | None = None) -> int:
+        """返回输出张量 USM 基址（供同队列后续图作为外部绑定输入，零拷贝接力）。"""
+        if name is None:
+            a = self._output_args[0] if self._output_args else None
+        else:
+            a = next((x for x in self._output_args if x.name == name), None)
+        if a is None:
+            raise KeyError(f"graph 没有输出端口 {name!r}")
+        t = self._tensors.get(a.index)
+        if t is None or not t.ptr:
+            return 0
+        return int(t.ptr.value)
 
     def initialize(self):
         if self.init_stage == 2:
@@ -404,7 +423,8 @@ class Graph:
         return cl
 
     def run(self, feeds: dict[str, np.ndarray], timeout_ns: int = 10_000_000_000,
-            copy: bool = True) -> dict[str, np.ndarray]:
+            copy: bool = True, *, static_feeds=None,
+            feed_session=None) -> dict[str, np.ndarray]:
         self._ensure_pipeline()
         prof = self._prof is not None
         t = time.perf_counter() if prof else 0.0
@@ -422,6 +442,22 @@ class Graph:
             src = data if isinstance(data, np.ndarray) else np.asarray(data)
             if src.shape != tt.shape:
                 src = np.reshape(src, tt.shape)
+            skey = None
+            if (static_feeds is not None and feed_session is not None
+                    and name in static_feeds):
+                skey = (int(src.__array_interface__["data"][0]),
+                        tuple(src.shape), tuple(src.strides),
+                        src.dtype.str, int(src.nbytes))
+                rec = self._static_feed_cache.get(name)
+                if (rec is not None and rec[0] is feed_session
+                        and rec[1] == skey):
+                    self._static_feed_hits += 1
+                    self._static_feed_bytes += src.nbytes
+                    continue
+            else:
+                # Z14-1 修正：本端口即将被非静态源覆盖，必须作废旧缓存的
+                # “端口仍等于旧源”假设，避免后续静态调用误跳过拷贝读到脏数据。
+                self._static_feed_cache.pop(name, None)
             # Z12-3 / Z13-1：大块同 dtype 源直接复用缓存的 USM 目标 torch 视图；
             # 线性层 bias/残差常是 np.broadcast_to 生成的只读视图，临时解除该
             # 视图的只读标志（不写源数据，仅让 torch.from_numpy 接受）后同样走
@@ -445,10 +481,15 @@ class Graph:
                             pt_dst = torch.from_numpy(dst)
                             tt._pt_view = pt_dst
                         pt_dst.copy_(torch.from_numpy(src_use))
+                        if skey is not None:
+                            # 保留源数组引用，防止临时视图释放后数据地址被复用造成误命中。
+                            self._static_feed_cache[name] = (feed_session, skey, src)
                         continue
                 except Exception:  # noqa: BLE001
                     pass
             dst[...] = src
+            if skey is not None:
+                self._static_feed_cache[name] = (feed_session, skey, src)
         if prof:
             t = self._lap("feed", t)
 

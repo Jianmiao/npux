@@ -131,6 +131,16 @@ def main():
         )
         st_end = u.stats(include_runtime=True)
         zr = st_end.get("zero_runtime") or {}
+        _zr_raw = getattr(u, "_zr", None)
+        _zg = getattr(_zr_raw, "_graphs", {}) if _zr_raw is not None else {}
+        zr_extra = {
+            "graphs_evicted": int(zr.get("graphs_evicted", 0) or 0),
+            "graph_bytes_total": int(getattr(_zr_raw, "_graph_bytes_total", 0)),
+            "static_feed_hits": int(sum(
+                getattr(g, "_static_feed_hits", 0) for g, _ in _zg.values())),
+            "static_feed_bytes": int(sum(
+                getattr(g, "_static_feed_bytes", 0) for g, _ in _zg.values())),
+        }
         ref_cos = None
         ref_maxabs = None
         ref_s = None
@@ -199,6 +209,7 @@ def main():
                 "graphs_loaded": int(zr.get("graphs_loaded", 0)),
                 "load_seconds": round(float(zr.get("load_seconds", 0.0)), 4),
                 "compile_calls": int(zr.get("compile_calls", 0) or 0),
+                **zr_extra,
             },
             "rss_mb_after": round(rss_mb(), 1),
             "peak_wset_mb": peak_wset_mb,

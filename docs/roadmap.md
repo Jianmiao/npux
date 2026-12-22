@@ -3989,3 +3989,20 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 | 回归 | 新增 `test_bf16_activation_rounding_fastpath_and_numpy_fallback`、`test_bf16_dynamic_range_fallback_keeps_f32_outside_f16_range`；专项 `test_z6_zero_unet.py + test_zero_runtime.py` **82 passed / 1 warning / 22.88 s**（`artifacts/_pytest_bf16_special.log`）；全量 `pytest tests` **986 passed, 1 skipped, 199 warnings / 795.71 s（exit 0）**（`artifacts/_pytest_all_bf16.log`） |
 
 - 结论：FP16 常驻 + 逐算子 BF16 语义在 CPU 上约 11 GB/s 转换，128×128 UNet 稳态额外约 6.6 s（+16.8%），可接受；常规性能基线仍走 f16 零额外开销路径，BF16 口径用于画质 / NPU vs GPU 对比。
+
+## Z14 Graph feed 静态跳过与线性层 / Conv host 再压缩（2026-12-22）
+
+> 详细计划与结果见 `docs/z14_perf_plan.md`。严格围绕「任意、通用、0 编译」：不新增预编译内核（manifest 保持 496）、无分辨率/固定宽度枚举桶，全部 `compile_calls=0`、`vcl_loaded=false`，所有快路径保留 numpy 通用回退。
+
+| 改动 | 内容 | 实测 |
+|---|---|---|
+| Z14-1 Graph feed 静态跳过与失效修复 | `Graph.run(static_feeds, feed_session)` 按源签名 `(ptr,shape,strides,dtype,nbytes)` 会话内跳过重复 host→USM 拷贝并保源引用；非静态 feed 写入同端口立即清缓存（修复静态端口被尾块/残差覆盖后误跳过导致的 64 诊断 cos 0.935 bug）；跨 execute 会话必重拷 | 修复后 64 调试 cos 0.999999886 / maxabs 0.00243、静态开/关输出逐元素差 0.0；128 每跑静态跳过从 4.55 GB 提升到 13.86 GB |
+| Z14-2 多 K-tile 图槽与自适应 x/w 复用 | `_kernel_graph(kind, slot)` 按 K-tile 开图槽；单 K n0 外层 r0 内层复用 w+b；多 K 按 `w_gain=(nr-1)*nn_full*nk_full*nt` vs `x_gain=full_r*(nn-1)*nk_full*mt` 自动选权重复用或激活复用遍历序；仅整块直切视图可静态，scratch 永不静态；图槽总字节 128/1080 为 920.8/929.8 MiB，`graphs_evicted=0` | 128 两跑静态 hits 13538 / 27.723 GB（Z14-5 7058 / 9.100 GB）；1080 静态 hits 11558 / 19.587 GB（Z14-1 旧单 K 4.57 GB） |
+| Z14-6 多 K 部分和 USM 外部绑定接力 | `Graph.output_pointer()` + `Runtime.load(blob, bindings={"b": prev_out_ptr})` 将槽位 ki>0 的 b 输入绑定上一槽输出 USM，部分和不再 host feed；`_graph_dep/_graph_pinned` 钉住前驱防 LRU 驱逐悬空；尾 K 融合 ReLU 绑定前一 use_kernel 槽 | 128 cProfile `torch.copy_` 32573→28936 calls（8.446→6.031 s），`_linear` cum 22.984→20.336 s，profile exec 45.260→41.317 s；多 K bias/ReLU 重调用与尾块回归通过 |
+| Z14-4/5 host helper 收口与修复 | `_TORCH_MOD` 缓存、`_np_to_torch` 零告警浅视图；修复 sliding_window 只读视图 setflags 失败导致 conv im2col 全退 numpy 的回归（180 calls/1.442 s → torch contiguous，8.86 MB 视图 0.27 ms vs numpy 2.0 ms）；bmm `bx/bw` scratch 复用清尾；`_fast_*` 阈值经微基准保持 1 MiB（512–768 KB torch 更慢）；`_conv2d` 合并 NHWC 对高通道小空间更慢已还原 HEAD 原路径 | 128 专项 83 passed / 1 warning / 26.10 s（`artifacts/_z14_pytest_special4.log`）；单测扩展多 K 链绑定、x 端口静态缓存断言与非静态覆盖回归 |
+| Z14-8 最终基准 128×128 f16 | `artifacts/_z14h_bench128.json`（stage `Z14-8`，`--no-lora` 同 Z13 口径，2 runs + reference），`--attn-chunk-tokens 1024` | `run_times_s=[107.9987, 38.1635]`，build 62.1411 / prelayout 5.6488；首跑纯前向 40.2088 s、稳态 **38.1635 s** vs Z13 39.4337 s（**−1.2702 s / −3.22%**）；repeat_maxabs=0、cos **0.9999998934** / maxabs **0.0027103**（与 Z13 一致）；16409 calls/run、峰值 wset 9231 MB、ref 25.679 s、`compile_calls=0` |
+| Z14-8 最终基准 1080×1920 f16 | `artifacts/_z14i_bench1080.json`（stage `Z14-8`，`--no-lora` 同 Z13 口径，1 run + reference），latent 135×240→padded 240×136 | `run_times_s=[183.2251]`，build 83.2818 / prelayout 5.8172，纯前向 **94.1261 s** vs Z13 92.1972 s（+1.929 s / +2.09%）；同次 build 较前跑 64–65 s 明显偏慢、reference 57.415 s 较 Z13 55.432 s 慢 3.58%，属系统状态波动；cos **0.9999998976** / maxabs **0.0030298** 一致；31444 calls/run、峰值 wset 9230 MB、`compile_calls=0` |
+| Z14 全量回归 | `pytest tests -o addopts="" -q` | **987 passed, 1 skipped, 199 warnings / 823.44 s（exit 0）**（`artifacts/_pytest_all_z14.log`） |
+
+- 结论：Z14 在零新增内核/零分辨率桶下，128×128 稳态从 **39.43 s 降到 38.16 s（−3.22%）**，精度逐项持平；1080×1920 静态跳过提升到 19.59 GB/跑且 cProfile 显示 copy_/linear host 时间显著下降，但本次系统变慢导致绝对前向未体现收益（+2.09%），需后续平稳环境复测。
+- 下一步：① BF16 1080×1920 实测（默认 Hyper-SDXL-8steps-lora@0.8，FP16 存储 + BF16 语义）；② GPU 对比与 ComfyUI zero 插件真实大图采样验证；③ 继续压 host 剩余热点与系统平稳后复测 1080 f16。

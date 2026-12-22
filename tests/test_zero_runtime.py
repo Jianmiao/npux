@@ -3838,3 +3838,72 @@ def test_bf16_activation_rounding_fastpath_and_numpy_fallback(monkeypatch):
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
+
+def test_z14_static_feed_skip_and_single_k_linear_reorder():
+    """Z14：单 K-tile 线性层 n0 外层重用 w/b，静态 feed 缓存跳过重复拷贝且跨会话失效。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(1414)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        x = _f32(rng.standard_normal((4096, 256)))
+        w = _f32(rng.standard_normal((256, 64)) * 0.1)
+        b = _f32(rng.standard_normal(64) * 0.05)
+        rt._feed_session = object()
+        y = rt._linear(x, w, b)
+        ref = x @ w + b
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 5e-3
+        hits = sum(g._static_feed_hits for g, _ in rt._graphs.values())
+        skipped = sum(g._static_feed_bytes for g, _ in rt._graphs.values())
+        assert hits > 0 and skipped > 0
+        # 标量 bias 走零拷贝广播视图，同样应得到正确结果（而非全零/脏数据）。
+        rt._feed_session = object()
+        ys = rt._linear(x, w, np.float32(0.125))
+        assert _cos(ys, x @ w + np.float32(0.125)) > 0.9999
+        # 新 execute 会话必须重新送权重，不能沿用上一会话的静态缓存。
+        w2 = _f32(rng.standard_normal((256, 64)) * 0.1)
+        rt._feed_session = object()
+        y2 = rt._linear(x, w2, b)
+        assert _cos(y2, x @ w2 + b) > 0.9999
+        assert float(np.abs(y2 - (x @ w2 + b)).max()) < 5e-3
+        # Z14-2：多 K-tile 线性层按 (n_tile, k_tile) 开图槽位，跨 M 行块复用权重端口。
+        xm = _f32(rng.standard_normal((2048, 1280)))
+        wm = _f32(rng.standard_normal((1280, 128)) * 0.05)
+        bm = _f32(rng.standard_normal(128) * 0.05)
+        rt._feed_session = object()
+        ym = rt._linear(xm, wm, bm)
+        assert _cos(ym, xm @ wm + bm) > 0.9999
+        assert float(np.abs(ym - (xm @ wm + bm)).max()) < 5e-2
+        assert any(isinstance(k, tuple) for k in rt._graphs)
+        hits2 = sum(g._static_feed_hits for g, _ in rt._graphs.values())
+        skipped2 = sum(g._static_feed_bytes for g, _ in rt._graphs.values())
+        assert hits2 > hits and skipped2 > skipped
+        # Z14-6：多 K 槽位通过外部绑定把上一槽输出 USM 直接接到下一槽 b 输入，
+        # 前驱图被钉住不可驱逐；再次调用（不同 bias + 尾块 ReLU）仍读到新部分和。
+        assert rt._graph_pinned and rt._graph_dep
+        bm2 = _f32(-0.7 * bm + 0.01)
+        ym2 = rt._linear(xm, wm, bm2, relu=True)
+        ref2 = np.maximum(xm @ wm + bm2, 0.0)
+        assert _cos(ym2, ref2) > 0.9999
+        assert float(np.abs(ym2 - ref2).max()) < 5e-2
+        # Z14 回归：同会话内静态 w 后若同图槽被非静态源（如 N 尾块 scratch）
+        # 覆盖，缓存必须失效；随后再用原静态 w 不能误跳过拷贝读到脏数据。
+        xf = _f32(rng.standard_normal((2048, 1280)))
+        wf = _f32(rng.standard_normal((1280, 1280)) * 0.03)
+        bf = _f32(rng.standard_normal(1280) * 0.03)
+        wt = _f32(rng.standard_normal((1280, 1200)) * 0.03)
+        btail = _f32(rng.standard_normal(1200) * 0.03)
+        rt._feed_session = object()
+        yf1 = rt._linear(xf, wf, bf)
+        ytail = rt._linear(xf, wt, btail)
+        yf2 = rt._linear(xf, wf, bf)
+        assert _cos(yf1, yf2) > 0.999999
+        assert float(np.abs(yf1 - yf2).max()) == 0.0
+        # (2048,1280)×(1280,1280) 是 r0 外层 n0 内层的激活复用分支：多 N 块
+        # 共享同一 x 源，静态缓存应记录在 x 端口而不是 w 端口。
+        assert any("x" in g._static_feed_cache for g, _ in rt._graphs.values())
+        assert _cos(ytail, xf @ wt + btail) > 0.9999
+        assert _cos(yf2, xf @ wf + bf) > 0.9999
+    finally:
+        rt.close()
