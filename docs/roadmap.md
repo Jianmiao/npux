@@ -3938,3 +3938,21 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 
 - 结论：Z11 在不新增编译内核、不引入分辨率/宽度桶、保持 `compile_calls=0` 下，将 1080×1920 f16 纯前向从 **169.3 s 压到 124.45 s（−26.5%）**（含建图单次 241.29→195.61 s，−18.9%），128×128 稳态 **64.12→49.46 s（−22.9%）**，精度与 Z10 逐项持平，kernel_calls/峰值工作集持平。
 - 下一步：① 对 Z11 后 124 s 纯前向再做一次轻量剖析，定位剩余 host 调度与 NPU sync（55.7 s）周边热点；② 评估 attention K/V 布局贯穿（免转置 contig）与 PV 3D/K 累加 bmm；③ 评估 f16 预排版冷页读盘/转置管线化；④ 继续推进零编译 UNet 与 ComfyUI 插件真实大图采样验证。
+
+## Z12 零编译 SDXL UNet host 拷贝 / Graph feed / host softmax 二次压缩（2026-12-22）
+
+> 详细计划与结果见 `docs/z12_perf_plan.md`。全部基准 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`；不新增编译内核（manifest 保持 496）、无分辨率桶/固定宽度桶，大数组快路径全部保留 numpy 通用回退。
+
+| 改动 | 内容 | 实测 |
+|---|---|---|
+| Z12-0 轻量剖析与计划 | 1080×1920 f16 单进程两跑（`NPUX_PROFILE` Graph 阶段 + cProfile）与微基准，产物 `artifacts/_z12_profile.*`、`_z12_prof1080_stats.txt`、`_z12_callers.txt`、`_z12_micro*.py` | clean exec 125.232 s；Graph **feed 12.903 / list 0.353 / submit 2.809 / sync 50.410 / output 0.177 s**；cProfile torch copy_ 17.759 s/60372（`_feed_copy` 8.046、`_fast_copy` 9.713）、`numpy.ascontiguousarray` 9.620 s/3328（`_fast_ascontiguous` 回退 6.352 s/610 次，`_conv2d` im2col 2.986 s/57 次）；bmm out2 334 MB 冷页 42–46 ms vs 热页 ~17 ms；softmax 分块 256 行 43–50→33.8 ms 且逐位一致 |
+| Z12-1 `_matmul` bmm 拷贝与只读 contig | `_fast_ascontiguous` 对 ≥1 MiB 非连续大数组（允许只读）走 torch `.contiguous()`；`_matmul` `A/B` 仅 shape 不等时 `broadcast_to`；`out2` 优先 `torch.empty((batch,m,n),f32)`+`.numpy()`（CPU 缓存分配器复用热页，无显式缓冲池），tile 拼装 `out2_t[...].copy_(y_t[...])`，异常回退 `np.empty`+`_fast_copy` | 只读/广播 bmm 与 numpy 回退逐位一致；新增 `test_z12_readonly_contig_broadcast_bmm_zero_compile` |
+| Z12-2 Conv im2col 与 LayerNorm 拷贝 | `_conv2d` NHWC/NCHW 3×3 im2col 与 residual 转置大块走 `_fast_ascontiguous`（1×1 保持零拷贝）；`_layernorm` 宽隐藏维 tile 输入/输出改 `_fast_copy`/`_fast_zero` | 新增 `test_z12_conv_im2col_and_layernorm_fastpaths`（conv cos>0.995、LN cos>0.999、compile_calls=0） |
+| Z12-3 Graph feed 热路径 | `Tensor._pt_view` 懒缓存 USM 目标 torch 视图（`free` 清理）；`Graph._discover` 缓存 `_input_fast`；`Graph.run` 同 dtype 大块直接 `pt_dst.copy_(torch.from_numpy(src))`、其余 numpy 赋值；`Graph.close` 清 `_input_fast`；`perf_counter` 仅在 `NPUX_PROFILE` 时调用；保留 `_feed_copy` | feed 12.9 s → 热路径免重复 `from_numpy(dst)`（原 121,197 次/0.796 s）与 Python 包装开销；专项回归通过 |
+| Z12-4 host softmax 原地分块 | `inplace=True` 且 `numel>4194304` 按约 2M 元素/块（行块 2 的幂，上限 1024 行）原地 `mul_/amax/sub_/exp_/sum`，`den` cat 回前导形状，`mutated` 保护异常直接 raise，numpy 回退整块 | 新增 `test_z12_softmax_chunked_inplace_bitwise`（6.144M 元素、scale 0.125/1.0，ex/den 与整块逐位一致，numpy 回退 allclose） |
+| Z12-5 最终基准 1080×1920 f16 | `docs/z12_large1080_f16.json`（latent 135×240→padded 240×136），单次 + torch f32 参考对拍 | `run_times_s` **178.0089 s**（Z11 195.6078，**−9.0%**）；扣 build 67.0963 / prelayout 5.6102 后纯前向 **105.3024 s**（Z11 124.4525，**−15.4%**，达成 ≤110 s）；cos **0.9999998807** / maxabs **0.0028467** 一致；31444 calls/run、峰值 wset **9230.3 MB**、RSS 6691.3 MB、ref 56.957 s；`compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false` |
+| Z12-5 最终基准 128×128 f16 | `docs/z12_chunk128_f16.json`，两跑 + 参考对拍 | `run_times_s=[112.6611, 43.2694]`（Z11 [120.4551,49.4637]，首跑累计 −6.5%）；扣 build 61.6914 / prelayout 6.0114 后首跑纯前向 44.9583 s、稳态 **43.2694 s**（Z11 49.4637，**−12.5%**）；cos **0.9999998907** / maxabs **0.0033483** 一致；16409 calls/run、峰值 wset **9231.6 MB**、RSS 6437.4 MB、repeat_maxabs=0 |
+| Z12 回归与收口 | 专项 + 全量 pytest、文档同步、提交推送 `main` | Z12 新增专项 5 passed / 4.17 s（`artifacts/_pytest_z12_new.log`）；零编译专项 **75 passed / 1 warning / 23.64 s**（`artifacts/_pytest_z12_special.log`）；全量 `pytest tests`：**979 passed, 1 skipped, 199 warnings / 820.81 s（exit 0）**（`artifacts/_pytest_all_z12.log` / `.exit`） |
+
+- 结论：Z12 在不新增编译内核、不引入分辨率/宽度桶、保持 `compile_calls=0` 下，将 1080×1920 f16 纯前向从 **124.45 s 压到 105.30 s（−15.4%，达成 ≤110 s 目标）**，128×128 稳态 **49.46→43.27 s（−12.5%）**，精度与 kernel_calls/峰值工作集逐项持平。
+- 下一步：① 对 Z12 后 105 s 纯前向做一轮剖析，聚焦剩余 feed/同步外围与 host softmax/线性 tile 拼装；② 评估 attention K/V 布局贯穿与 PV 3D/K 累加 bmm；③ 评估 f16 预排版冷页读盘/转置管线化；④ 继续推进零编译 UNet 与 ComfyUI 插件真实大图采样验证。

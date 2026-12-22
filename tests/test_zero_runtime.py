@@ -3386,3 +3386,115 @@ def test_z11_autoscale_shortcircuit_and_inplace_softmax(monkeypatch):
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
+
+
+def test_z12_readonly_contig_broadcast_bmm_zero_compile(monkeypatch):
+    """Z12-1：只读/广播/转置大数组走 torch contig；bmm 输出与 numpy 回退一致。"""
+    import npux.zero_runtime as zrt
+    from npux.zero_runtime import ZeroCompileRuntime, _fast_ascontiguous
+
+    rng = np.random.default_rng(20261271)
+    # 只读跨步视图（broadcast_to + transpose），>1MiB。
+    base = _f32(rng.standard_normal((10, 64, 512)))
+    ro = np.broadcast_to(base.transpose(0, 2, 1)[:, :64, :64], (10, 64, 64))
+    # 用更大视图确保 >1MiB 触发 torch 路径
+    big_ro = np.broadcast_to(_f32(rng.standard_normal((1, 512, 512))), (2, 512, 512))
+    assert not big_ro.flags.writeable and not big_ro.flags["C_CONTIGUOUS"]
+    boom = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("should use torch contiguous for large readonly view"))
+    monkeypatch.setattr(zrt.np, "ascontiguousarray", boom)
+    got = _fast_ascontiguous(big_ro)
+    monkeypatch.undo()
+    assert got.flags["C_CONTIGUOUS"] and np.array_equal(got, np.ascontiguousarray(big_ro))
+    # 小/只读 / torch 缺失回退 numpy
+    got_np = _fast_ascontiguous(ro)
+    assert got_np.flags["C_CONTIGUOUS"] and np.array_equal(got_np, np.ascontiguousarray(ro))
+    monkeypatch.setitem(sys.modules, "torch", None)
+    got_fb = _fast_ascontiguous(big_ro)
+    monkeypatch.undo()
+    assert got_fb.flags["C_CONTIGUOUS"] and np.array_equal(got_fb, got)
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # bmm 路径：a batch=1 广播到 10（只读 broadcast 视图 >1MiB），b 为转置视图。
+        a = _f32(rng.standard_normal((1, 1024, 64)) * 0.5)
+        b = _f32(rng.standard_normal((10, 512, 64)) * 0.5).transpose(0, 2, 1)
+        ref = a @ b
+        monkeypatch.setattr(zrt.np, "ascontiguousarray", boom)
+        y = rt._matmul(a, b, _auto_scale=False)
+        monkeypatch.undo()
+        assert y.shape == ref.shape and np.isfinite(y).all()
+        assert _cos(y, ref) > 0.9995
+        assert float(np.abs(y - ref).max()) < 2e-2
+        monkeypatch.setitem(sys.modules, "torch", None)
+        y_np = rt._matmul(a, b, _auto_scale=False)
+        monkeypatch.undo()
+        assert np.array_equal(y_np, y)
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_z12_conv_im2col_and_layernorm_fastpaths():
+    """Z12-2：大块 3×3 Conv im2col 与 LayerNorm tile 拷贝在零编译 NPU 路径数值正确。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261272)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # C=64,H=W=32 的 3×3 same conv im2col view >1MiB，触发 torch contiguous。
+        x = _f32(rng.standard_normal((1, 64, 32, 32)) * 0.5)
+        w = _f32(rng.standard_normal((64, 64, 3, 3)) * 0.1)
+        bias = _f32(rng.standard_normal((64,)) * 0.1)
+        y = rt._conv2d([x, w, bias], {"strides": [1, 1], "pads": [1, 1, 1, 1]})
+        ref = F.conv2d(torch.from_numpy(x), torch.from_numpy(w),
+                       torch.from_numpy(bias), padding=1).numpy()
+        assert y.shape == ref.shape and np.isfinite(y).all()
+        assert _cos(y, ref) > 0.995
+        assert float(np.abs(y - ref).max()) < 0.08
+
+        # 宽 1280、512 行触发 r256 tile + _fast_copy 输入输出。
+        xn = _f32(rng.standard_normal((512, 1280)) * 0.5)
+        sc = _f32(rng.standard_normal((1280,)) * 0.5 + 1.0)
+        bi = _f32(rng.standard_normal((1280,)) * 0.1)
+        yn = rt._layernorm(xn, sc, bi, axis=-1, epsilon=1e-5)
+        mean = xn.mean(axis=-1, keepdims=True)
+        var = ((xn - mean) ** 2).mean(axis=-1, keepdims=True)
+        refn = ((xn - mean) / np.sqrt(var + 1e-5) * sc + bi).astype(np.float32)
+        assert yn.shape == refn.shape and np.isfinite(yn).all()
+        assert _cos(yn, refn) > 0.999
+        assert float(np.abs(yn - refn).max()) < 0.05
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_z12_softmax_chunked_inplace_bitwise(monkeypatch):
+    """Z12-4：原地 host softmax 分块与整块逐位一致，numpy 回退保持通用。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261273)
+    shape = (8, 256, 3000)  # 6.144M 元素 > 4M，触发原地分块
+    x = _f32(rng.standard_normal(shape) * 2.0)
+    for scale in (0.125, 1.0):
+        x_in = x.copy()
+        ex, den = ZeroCompileRuntime._host_postdiv_softmax(
+            x_in, scale, inplace=True)
+        ex_ref, den_ref = ZeroCompileRuntime._host_postdiv_softmax(
+            x.copy(), scale, inplace=False)
+        assert np.array_equal(ex, ex_ref)
+        assert np.array_equal(den, den_ref)
+        assert np.shares_memory(ex, x_in) and np.array_equal(ex, x_in)  # 原地视图
+        assert ex.shape == shape and den.shape == shape[:-1] + (1,)
+        assert np.isfinite(ex).all() and np.isfinite(den).all()
+    # numpy 回退（torch 缺失）与 torch 结果在数值容差内一致
+    monkeypatch.setitem(sys.modules, "torch", None)
+    ex_np, den_np = ZeroCompileRuntime._host_postdiv_softmax(
+        x.copy(), 0.125, inplace=False)
+    monkeypatch.undo()
+    ex_t, den_t = ZeroCompileRuntime._host_postdiv_softmax(
+        x.copy(), 0.125, inplace=False)
+    assert np.allclose(ex_np, ex_t, atol=1e-5, rtol=1e-5)
+    assert np.allclose(den_np, den_t, atol=1e-4, rtol=1e-5)

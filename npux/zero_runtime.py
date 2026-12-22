@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import time
+import warnings
 import weakref
 from pathlib import Path
 
@@ -871,8 +872,12 @@ class ZeroCompileRuntime:
                                acc=acc2).reshape(a.shape[:-1] + (n,))
         else:
             batch_shape = np.broadcast_shapes(a.shape[:-2], b.shape[:-2])
-            A = np.broadcast_to(a, batch_shape + a.shape[-2:])
-            B = np.broadcast_to(b, batch_shape + b.shape[-2:])
+            # Z12-1：形状已匹配时保留原可写视图；np.broadcast_to 即使 shape 不变
+            # 也返回只读视图，会让后续 _fast_ascontiguous 失去 torch 快速路径。
+            a_target = batch_shape + a.shape[-2:]
+            b_target = batch_shape + b.shape[-2:]
+            A = a if tuple(a.shape) == tuple(a_target) else np.broadcast_to(a, a_target)
+            B = b if tuple(b.shape) == tuple(b_target) else np.broadcast_to(b, b_target)
             m, n = a.shape[-2], b.shape[-1]
             k = a.shape[-1]
             if b.shape[-2] != k:
@@ -935,7 +940,17 @@ class ZeroCompileRuntime:
                     bwc = _fast_ascontiguous(B).reshape(batch_elems, k, n)
                     bx = np.zeros((b0, m0, k0), np.float32)
                     bw = np.zeros((b0, k0, n0), np.float32)
-                    out2 = np.empty((batch_elems, m, n), np.float32)
+                    # Z12-1：输出整块优先用 torch.empty（CPU 缓存分配器复用已触页
+                    # 内存，334 MB 拼装冷页 42–46 ms → 复用后约 17 ms）；numpy 视图
+                    # 零拷贝返回且由张量保活。torch 不可用/异常回退 np.empty。
+                    out2_t = None
+                    try:
+                        import torch
+                        out2_t = torch.empty((batch_elems, m, n), dtype=torch.float32)
+                        out2 = out2_t.numpy()
+                    except Exception:  # noqa: BLE001
+                        out2_t = None
+                        out2 = np.empty((batch_elems, m, n), np.float32)
                     for mi in range(0, m, m0):
                         mm = min(m0, m - mi)
                         _fast_copy(bx[:batch_elems, :mm, :k], ax[:, mi:mi + mm, :])
@@ -948,8 +963,20 @@ class ZeroCompileRuntime:
                             if nn < n0:
                                 bw[:batch_elems, :k, nn:n0] = 0.0
                             y = self._call(bk, x=bx, w=bw).reshape(b0, m0, n0)
-                            _fast_copy(out2[:, mi:mi + mm, ni:ni + nn],
-                                       y[:batch_elems, :mm, :nn])
+                            y_t = None
+                            if out2_t is not None:
+                                try:
+                                    with warnings.catch_warnings():
+                                        warnings.simplefilter("ignore")
+                                        y_t = torch.from_numpy(y)
+                                except Exception:  # noqa: BLE001
+                                    y_t = None
+                            if y_t is not None:
+                                out2_t[:batch_elems, mi:mi + mm, ni:ni + nn].copy_(
+                                    y_t[:batch_elems, :mm, :nn])
+                            else:
+                                _fast_copy(out2[:, mi:mi + mm, ni:ni + nn],
+                                           y[:batch_elems, :mm, :nn])
                     res = out2.reshape(batch_shape + (m, n))
             if res is None:
                 out = np.empty(batch_shape + (m, n), np.float32)
@@ -1002,15 +1029,37 @@ class ZeroCompileRuntime:
         try:
             import torch
             t = torch.from_numpy(arr)
-            if sc == 1.0:
-                ex = t if can_inplace else t.clone()
-            elif can_inplace:
-                ex = t.mul_(sc)
-                mutated = True
-            else:
-                ex = t.mul(sc)
+            if can_inplace:
+                # Z12-4：原地路径按行分块（约 2M 元素/8 MB，留在 CPU LLC 内），
+                # 减少 5 趟整张量 DRAM 往返；块大小向下取 2 的幂（最多 1024 行，
+                # 任意宽度/行数通用）。逐行 amax/sub/exp/sum 与整块路径逐位一致。
+                mutated = True  # 进入原地路径后输入随时可能已被改写
+                width = int(t.shape[-1]) if t.ndim >= 1 else 0
+                if width > 0 and t.numel() > 4194304:
+                    flat = t.view(-1, width)
+                    rows_total = flat.shape[0]
+                    rows_per = max(1, 2097152 // width)
+                    rows_per = 1 << (rows_per.bit_length() - 1)
+                    if rows_per > 1024:
+                        rows_per = 1024
+                    if rows_per >= 1 and rows_total > rows_per:
+                        den_parts = []
+                        for i in range(0, rows_total, rows_per):
+                            c = flat[i:i + rows_per]
+                            if sc != 1.0:
+                                c.mul_(sc)
+                            c.sub_(c.amax(dim=-1, keepdim=True))
+                            torch.exp_(c)
+                            den_parts.append(c.sum(dim=-1, keepdim=True))
+                        den = torch.cat(den_parts, 0).reshape(t.shape[:-1] + (1,))
+                        return t.numpy(), den.numpy()
+                ex = t if sc == 1.0 else t.mul_(sc)
+                ex.sub_(ex.amax(dim=-1, keepdim=True))
+                torch.exp_(ex)
+                den = ex.sum(dim=-1, keepdim=True)
+                return ex.numpy(), den.numpy()
+            ex = t.clone() if sc == 1.0 else t.mul(sc)
             ex.sub_(ex.amax(dim=-1, keepdim=True))
-            mutated = mutated or can_inplace
             torch.exp_(ex)
             den = ex.sum(dim=-1, keepdim=True)
             return ex.numpy(), den.numpy()
@@ -1266,11 +1315,11 @@ class ZeroCompileRuntime:
                 bx = self._scratch_buf(f"layernorm_x_{width}_{tile_rows}", (tile_rows, width))
                 for r0 in range(0, rows.shape[0], tile_rows):
                     rr = min(tile_rows, rows.shape[0] - r0)
-                    bx[:rr] = rows[r0:r0 + rr]
+                    _fast_copy(bx[:rr], rows[r0:r0 + rr])
                     if rr < tile_rows:
-                        bx[rr:] = 0.0
+                        _fast_zero(bx[rr:])
                     y = self._call(ln_kind, x=bx, scale=svec, bias=bvec)
-                    out[r0:r0 + rr] = np.asarray(y, np.float32)[:rr]
+                    _fast_copy(out[r0:r0 + rr], np.asarray(y, np.float32)[:rr])
                 return out.reshape(x.shape)
         scale_rows, bias_rows = self._norm_params(scale, bias, x, rows.shape[0], width)
         # 任意宽度/任意 epsilon：整批行一起走分层多行归约 + 广播逐元素/仿射内核。
@@ -1949,7 +1998,9 @@ class ZeroCompileRuntime:
                     swv = np.lib.stride_tricks.sliding_window_view(
                         xh, (eff_h, eff_w), axis=(1, 2))
                     sel = swv[:, 0:out_h * sh:sh, 0:out_w * sw:sw, :, ::dh, ::dw]
-                    patches = np.ascontiguousarray(
+                    # Z12-2：sliding_window 的转置视图只读且跨步，torch contiguous
+                    # 比 numpy.ascontiguousarray 快约 6–10×（任意 shape/核大小通用）。
+                    patches = _fast_ascontiguous(
                         sel.transpose(0, 1, 2, 4, 5, 3)
                     ).reshape(N * out_h * out_w, cin_g * kH * kW)
                 wg = wg_nhwc
@@ -1958,7 +2009,7 @@ class ZeroCompileRuntime:
                 swv = np.lib.stride_tricks.sliding_window_view(
                     xg, (eff_h, eff_w), axis=(2, 3))
                 sel = swv[:, :, 0:out_h * sh:sh, 0:out_w * sw:sw, ::dh, ::dw]
-                patches = np.ascontiguousarray(
+                patches = _fast_ascontiguous(
                     sel.transpose(0, 2, 3, 1, 4, 5)
                 ).reshape(N * out_h * out_w, cin_g * kH * kW)
                 if group == 1 and pretransposed is not None:
@@ -1973,7 +2024,7 @@ class ZeroCompileRuntime:
             bg = None if bias is None else bias[g * cout_g:(g + 1) * cout_g]
             acc_g = None
             if residual is not None:
-                acc_g = np.ascontiguousarray(
+                acc_g = _fast_ascontiguous(
                     residual[:, g * cout_g:(g + 1) * cout_g].transpose(0, 2, 3, 1)
                 ).reshape(N * out_h * out_w, cout_g)
             res = self._linear(patches, wg, bg, relu=relu, acc=acc_g)
@@ -4487,13 +4538,20 @@ def _mrow_kernel_cost_ms(m: int) -> float:
 
 
 def _fast_ascontiguous(a: np.ndarray) -> np.ndarray:
-    """大块非连续数组走 torch 并行 contiguous，小数组/只读/异常回退 numpy。"""
+    """大块非连续数组走 torch 并行 contiguous，小数组/异常回退 numpy。
+
+    Z12-1：同时支持只读非连续视图（如 sliding_window_view 转置 / broadcast_to）：
+    `.contiguous()` 只读源并返回新可写张量，不修改原数组；torch 对只读 from_numpy
+    的告警在此静默。已 C 连续数组（含只读）直接原样返回。
+    """
     if a.flags["C_CONTIGUOUS"]:
         return a
-    if a.nbytes >= 1048576 and a.flags.writeable:
+    if a.nbytes >= 1048576:
         try:
             import torch
-            return torch.from_numpy(a).contiguous().numpy()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return torch.from_numpy(a).contiguous().numpy()
         except Exception:  # noqa: BLE001
             pass
     return np.ascontiguousarray(a)

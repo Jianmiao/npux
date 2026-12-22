@@ -236,8 +236,11 @@ class Tensor:
         self.ptr = p
         self._raw = (c_uint8 * self.nbytes).from_address(p.value)
         self.array = np.frombuffer(self._raw, dtype=self.dtype).reshape(self.shape)
+        # Z12-3：Graph.run feed 热路径惰性缓存的 torch 目标视图（释放前清空）。
+        self._pt_view = None
 
     def free(self, runtime: "Runtime"):
+        self._pt_view = None
         if self.ptr:
             runtime.zeMemFree(runtime.context, self.ptr)
             self.ptr = None
@@ -314,6 +317,13 @@ class Graph:
         self._input_args = [a for a in self.args if a.is_input]
         self._output_args = [a for a in self.args if not a.is_input]
         self._input_by_name = {a.name: a for a in self._input_args}
+        # Z12-3：按输入名缓存 (arg, Tensor, array) 元组，feed 循环免去每次
+        # _tensors.get/dict 查找；外部绑定指针的输入 Tensor=None。
+        self._input_fast = {
+            a.name: (a, self._tensors.get(a.index),
+                     None if self._tensors.get(a.index) is None
+                     else self._tensors[a.index].array)
+            for a in self._input_args}
 
     @property
     def inputs(self) -> list[ArgInfo]:
@@ -391,27 +401,43 @@ class Graph:
     def run(self, feeds: dict[str, np.ndarray], timeout_ns: int = 10_000_000_000,
             copy: bool = True) -> dict[str, np.ndarray]:
         self._ensure_pipeline()
-        t = time.perf_counter()
+        prof = self._prof is not None
+        t = time.perf_counter() if prof else 0.0
 
-        by_name = self._input_by_name
+        ifast = self._input_fast
         for name, data in feeds.items():
-            a = by_name.get(name)
-            if a is None:
-                raise KeyError(f"unknown input '{name}', expected one of {list(by_name)}")
-            t = self._lap("feed", t)
-            tt = self._tensors.get(a.index)
+            entry = ifast.get(name)
+            if entry is None:
+                raise KeyError(f"unknown input '{name}', expected one of {list(self._input_by_name)}")
+            _a, tt, dst = entry
+            if prof:
+                t = self._lap("feed", t)
             if tt is None:
                 raise ValueError(f"input '{name}' is bound to an external pointer and cannot be fed")
             src = data if isinstance(data, np.ndarray) else np.asarray(data)
             if src.shape != tt.shape:
                 src = np.reshape(src, tt.shape)
-            # 大块同 dtype 走 torch 并行拷贝（USM host 缓冲零拷贝视图），
-            # 小数组/跨 dtype 由 numpy 直接赋值完成转换，省 f32 临时数组。
-            _feed_copy(tt.array, src)
-        t = self._lap("feed", t)
+            # Z12-3：大块同 dtype 可写源直接复用缓存的 USM 目标 torch 视图，
+            # 省掉每次 torch.from_numpy(dst)；小数组/只读/跨 dtype/异常回退 numpy。
+            if (src.nbytes >= 1048576 and src.dtype == dst.dtype
+                    and src.flags.writeable and dst.flags.writeable):
+                try:
+                    import torch
+                    pt_dst = tt._pt_view
+                    if pt_dst is None:
+                        pt_dst = torch.from_numpy(dst)
+                        tt._pt_view = pt_dst
+                    pt_dst.copy_(torch.from_numpy(src))
+                    continue
+                except Exception:  # noqa: BLE001
+                    pass
+            dst[...] = src
+        if prof:
+            t = self._lap("feed", t)
 
         cl = self._exec_list()
-        t = self._lap("list", t)
+        if prof:
+            t = self._lap("list", t)
         if cl is None:
             ldesc = _CommandListDesc(stype=STYPE_CMD_LIST_DESC, pNext=None,
                                      commandQueueGroupOrdinal=0, flags=0)
@@ -424,11 +450,13 @@ class Graph:
                 if st != 0:
                     raise ZeroError("zeCommandListAppendGraphExecute", st)
                 self.rt.zeCommandListClose(cl)
-                t = self._lap("list", t)
+                if prof:
+                    t = self._lap("list", t)
                 st = self.rt.zeCommandQueueExecuteCommandLists(self._queue, 1, byref(cl), None)
                 if st != 0:
                     raise ZeroError("zeCommandQueueExecuteCommandLists", st)
-                t = self._lap("submit", t)
+                if prof:
+                    t = self._lap("submit", t)
                 st = self.rt.zeCommandQueueSynchronize(self._queue, timeout_ns)
                 if st != 0:
                     raise ZeroError("zeCommandQueueSynchronize", st)
@@ -438,21 +466,25 @@ class Graph:
             st = self.rt.zeCommandQueueExecuteCommandLists(self._queue, 1, byref(cl), None)
             if st != 0:
                 raise ZeroError("zeCommandQueueExecuteCommandLists", st)
-            t = self._lap("submit", t)
+            if prof:
+                t = self._lap("submit", t)
             st = self.rt.zeCommandQueueSynchronize(self._queue, timeout_ns)
             if st != 0:
                 raise ZeroError("zeCommandQueueSynchronize", st)
-        t = self._lap("sync", t)
+        if prof:
+            t = self._lap("sync", t)
 
         out = {a.name: (self._tensors[a.index].array.copy() if copy
                         else self._tensors[a.index].array) for a in self._output_args}
-        self._lap("output", t)
+        if prof:
+            self._lap("output", t)
         return out
 
     def close(self):
         for t in self._tensors.values():
             t.free(self.rt)
         self._tensors.clear()
+        self._input_fast = {}
         if self._exec_cl:
             self.rt.zeCommandListDestroy(self._exec_cl)
             self._exec_cl = None
