@@ -528,14 +528,29 @@ class ZeroCompileRuntime:
         n = fv.size
         kind_g, vec = self._elem_kernel(kind_g, n)
         out = np.empty(n, np.float32)
-        bv = self._scratch_buf("geglu_val", (1, vec))
-        bg = self._scratch_buf("geglu_gate", (1, vec))
+        bv = bg = None
         for i in range(0, n, vec):
             m = min(vec, n - i)
-            bv[0, :m] = fv[i:i + m]
-            bg[0, :m] = fg[i:i + m]
-            y = self._call(kind_g, val=bv, gate=bg)
-            out[i:i + m] = y.reshape(-1)[:m]
+            if m == vec:
+                # 满宽块直接切连续 fv/fg 视图喂 Graph.run，免去 scratch 二次拷贝。
+                sv = fv[i:i + vec].reshape(1, vec)
+                sg = fg[i:i + vec].reshape(1, vec)
+            else:
+                if bv is None:
+                    bv = self._scratch_buf("geglu_val", (1, vec))
+                    bg = self._scratch_buf("geglu_gate", (1, vec))
+                bv[0, :m] = fv[i:i + m]
+                bg[0, :m] = fg[i:i + m]
+                if m < vec:
+                    bv[0, m:] = 0.0
+                    bg[0, m:] = 0.0
+                sv, sg = bv, bg
+            y = self._call(kind_g, val=sv, gate=sg)
+            ys = y.reshape(-1)[:m]
+            if m >= 65536:
+                _fast_copy(out[i:i + m], ys)
+            else:
+                out[i:i + m] = ys
         return out.reshape(shape)
 
     def _geglu_tanh(self, val: np.ndarray, gate: np.ndarray) -> np.ndarray:
@@ -778,7 +793,8 @@ class ZeroCompileRuntime:
             res = self._unary("relu", res)
         return res
 
-    def _matmul(self, a: np.ndarray, b: np.ndarray, bias=None, acc=None) -> np.ndarray:
+    def _matmul(self, a: np.ndarray, b: np.ndarray, bias=None, acc=None,
+                _auto_scale: bool = True) -> np.ndarray:
         """通用 MatMul/Gemm：2D 权重走线性 tiling，batched 激活×激活按 batch 广播拆行。"""
         # 只统一 dtype，不强求连续：2D 权重常是 swapaxes 后的转置视图，
         # 整块 ascontiguousarray 会在每轮重复拷贝数 MB 权重（UNet 单块约 0.23s）。
@@ -797,19 +813,21 @@ class ZeroCompileRuntime:
         # softmax 概率或未归一化注意力权重），避免 NPU f16 把 <6e-5 尾部落入
         # 次正规区被 flush。放大 A（同步放大 bias/acc）并在输出端除回，完全等价。
         scale_s = 1.0
-        if a.size:
+        if _auto_scale and a.size:
             amax = float(np.max(a))
-            amin = float(np.min(a))
-            amax = max(abs(amax), abs(amin))
-            if np.isfinite(amax) and 0.0 < amax < 0.25:
-                _e = int(np.floor(np.log2(16.0 / amax)))
-                if _e > 0:
-                    scale_s = float(min(1024.0, 2.0 ** _e))
-                    a = a * np.float32(scale_s)
-                    if bias_arr is not None:
-                        bias_arr = bias_arr * np.float32(scale_s)
-                    if acc_arr is not None:
-                        acc_arr = acc_arr * np.float32(scale_s)
+            # max>=0.25 时 |amax| 已足够大，不必再扫一遍 amin（长 softmax 的 ex 恒为 1）。
+            if amax < 0.25:
+                amin = float(np.min(a))
+                amax = max(abs(amax), abs(amin))
+                if np.isfinite(amax) and 0.0 < amax < 0.25:
+                    _e = int(np.floor(np.log2(16.0 / amax)))
+                    if _e > 0:
+                        scale_s = float(min(1024.0, 2.0 ** _e))
+                        a = a * np.float32(scale_s)
+                        if bias_arr is not None:
+                            bias_arr = bias_arr * np.float32(scale_s)
+                        if acc_arr is not None:
+                            acc_arr = acc_arr * np.float32(scale_s)
         pending_acc = acc_arr
         if a.ndim == 2 and b.ndim == 2:
             res = self._linear(a, b, bias_arr, acc=pending_acc)
@@ -913,24 +931,25 @@ class ZeroCompileRuntime:
                             pick_key = key
                 if pick is not None:
                     bk, b0, m0, k0, n0 = pick
-                    ax = np.ascontiguousarray(A).reshape(batch_elems, m, k)
-                    bwc = np.ascontiguousarray(B).reshape(batch_elems, k, n)
+                    ax = _fast_ascontiguous(A).reshape(batch_elems, m, k)
+                    bwc = _fast_ascontiguous(B).reshape(batch_elems, k, n)
                     bx = np.zeros((b0, m0, k0), np.float32)
                     bw = np.zeros((b0, k0, n0), np.float32)
                     out2 = np.empty((batch_elems, m, n), np.float32)
                     for mi in range(0, m, m0):
                         mm = min(m0, m - mi)
-                        bx[:batch_elems, :mm, :k] = ax[:, mi:mi + mm, :]
+                        _fast_copy(bx[:batch_elems, :mm, :k], ax[:, mi:mi + mm, :])
                         if mm < m0:
                             bx[:batch_elems, mm:m0, :k] = 0.0
                         for ni in range(0, n, n0):
                             nn = min(n0, n - ni)
-                            bw[:batch_elems, :k, :nn] = bwc[:, :, ni:ni + nn]
+                            _fast_copy(bw[:batch_elems, :k, :nn],
+                                       bwc[:, :, ni:ni + nn])
                             if nn < n0:
                                 bw[:batch_elems, :k, nn:n0] = 0.0
                             y = self._call(bk, x=bx, w=bw).reshape(b0, m0, n0)
-                            out2[:, mi:mi + mm, ni:ni + nn] = y[
-                                :batch_elems, :mm, :nn]
+                            _fast_copy(out2[:, mi:mi + mm, ni:ni + nn],
+                                       y[:batch_elems, :mm, :nn])
                     res = out2.reshape(batch_shape + (m, n))
             if res is None:
                 out = np.empty(batch_shape + (m, n), np.float32)
@@ -964,32 +983,49 @@ class ZeroCompileRuntime:
         return np.asarray(res, dtype=np.float32)
 
     @staticmethod
-    def _host_postdiv_softmax(rows: np.ndarray, scale: float = 1.0):
+    def _host_postdiv_softmax(rows: np.ndarray, scale: float = 1.0,
+                              inplace: bool = False):
         """Z10-1：host f32 算后除 softmax（任意形状/宽度，torch CPU 多线程）。
 
         返回 (ex, den)，满足 ex=exp(x*scale - max)，den=sum(ex, last_dim)；
         保持 Z9 的「先指数、后除分母」数值口径，调用方再算 ex@V / den。
         torch 可用时零拷贝 from_numpy 走并行 mul/sub_/exp_/sum（1080p 长 key
         约比 numpy 快 5×）；torch 不可用或异常时回退 numpy 通用实现。
+        `inplace=True` 时在调用方确认独占的可写连续数组上原地缩放/指数，省一份整张量复制。
         """
         arr = _f32(rows)
         if not arr.flags["C_CONTIGUOUS"]:
             arr = np.ascontiguousarray(arr)
         sc = float(scale)
+        can_inplace = bool(inplace and arr.flags["C_CONTIGUOUS"] and arr.flags.writeable)
+        mutated = False
         try:
             import torch
             t = torch.from_numpy(arr)
-            ex = t.clone() if sc == 1.0 else t.mul(sc)
+            if sc == 1.0:
+                ex = t if can_inplace else t.clone()
+            elif can_inplace:
+                ex = t.mul_(sc)
+                mutated = True
+            else:
+                ex = t.mul(sc)
             ex.sub_(ex.amax(dim=-1, keepdim=True))
+            mutated = mutated or can_inplace
             torch.exp_(ex)
             den = ex.sum(dim=-1, keepdim=True)
             return ex.numpy(), den.numpy()
         except Exception:  # noqa: BLE001 - torch 缺省/异常时保持 numpy 口径
-            if sc != 1.0:
+            if mutated:
+                raise  # 原地路径已改写输入，不能再用同一 arr 回退重算
+            if can_inplace:
+                ex = arr
+                if sc != 1.0:
+                    ex *= np.float32(sc)
+            elif sc != 1.0:
                 ex = np.multiply(arr, np.float32(sc), dtype=np.float32)
-                ex -= ex.max(axis=-1, keepdims=True)
             else:
-                ex = arr - arr.max(axis=-1, keepdims=True)
+                ex = arr.copy()
+            ex -= ex.max(axis=-1, keepdims=True)
             np.exp(ex, out=ex)
             den = ex.sum(axis=-1, keepdims=True, dtype=np.float32)
             return ex, den
@@ -1843,15 +1879,15 @@ class ZeroCompileRuntime:
                     if tuple(residual.shape) != (N, O, oh, ow):
                         raise UnsupportedOpError(
                             f"Conv residual 形状不匹配：{residual.shape} vs {(N, O, oh, ow)}")
-                xf = x if x.flags["C_CONTIGUOUS"] else np.ascontiguousarray(x)
-                wf = w if w.flags["C_CONTIGUOUS"] else np.ascontiguousarray(w)
+                xf = _fast_ascontiguous(x)
+                wf = _fast_ascontiguous(w)
                 if bias is None:
                     b4 = np.zeros((1, O, 1, 1), np.float32)
                 else:
                     b4 = np.ascontiguousarray(bias.reshape(1, O, 1, 1))
                 feeds = {"x": xf, "w": wf, "b": b4}
                 if residual is not None:
-                    rf = residual if residual.flags["C_CONTIGUOUS"] else np.ascontiguousarray(residual)
+                    rf = _fast_ascontiguous(residual)
                     feeds["r"] = rf
                 arr = self._call(nk, **feeds)
                 return np.array(arr, dtype=np.float32, copy=True)
@@ -1986,7 +2022,7 @@ class ZeroCompileRuntime:
             return None
         use_res, _cost, _ntiles, S, kind, T = chosen
         out = np.empty((1, O, H, W), np.float32)
-        wf = w if w.flags["C_CONTIGUOUS"] else np.ascontiguousarray(w)
+        wf = _fast_ascontiguous(w)
         if bias is None:
             b4 = np.zeros((1, O, 1, 1), np.float32)
         else:
@@ -1995,7 +2031,7 @@ class ZeroCompileRuntime:
         rcanvas = np.zeros((1, O, S, S), np.float32) if use_res else None
         rf = None
         if residual is not None:
-            rf = residual if residual.flags["C_CONTIGUOUS"] else np.ascontiguousarray(residual)
+            rf = _fast_ascontiguous(residual)
         for oy in range(0, H, T):
             th = min(T, H - oy)
             sy0 = max(0, oy - pad)
@@ -3981,9 +4017,20 @@ class ZeroCompileRuntime:
                 # 与分母 den=sum(ex)，再用现有自适应缩放 MatMul 算 ex@V，最后除以 den。
                 # 这样避免 f16 归一化概率下溢（Z8 精度口径），同时仍跳过原 NPU 链上的
                 # ReduceMax/Sub+Exp/ReduceSum/scale Mul/Div 等 5~6 个整张量命令。
-                ex, den = self._host_postdiv_softmax(vals[score_name], sc)
-                num = self._matmul(ex, vals[v_name])
-                vals[y_name] = (num / den).astype(np.float32, copy=False)
+                score_arr = vals[score_name]
+                sm_inplace = (score_name not in _persistent
+                              and _last_use.get(score_name, idx) <= idx
+                              and isinstance(score_arr, np.ndarray)
+                              and score_arr.flags["C_CONTIGUOUS"]
+                              and score_arr.flags.writeable)
+                ex, den = self._host_postdiv_softmax(score_arr, sc, inplace=sm_inplace)
+                num = self._matmul(ex, vals[v_name], _auto_scale=False)
+                if (isinstance(num, np.ndarray) and num.flags.writeable
+                        and num.flags["C_CONTIGUOUS"] and num.dtype == np.float32):
+                    np.divide(num, den, out=num, casting="unsafe")
+                    vals[y_name] = num
+                else:
+                    vals[y_name] = (num / den).astype(np.float32, copy=False)
                 continue
             if idx in softmax_scale_mask_plan:
                 prod_name, scale_name, mask_name, sm_out = softmax_scale_mask_plan[idx]
@@ -4042,10 +4089,10 @@ class ZeroCompileRuntime:
                 w = _f32(vals[wname])
                 cb = _f32(vals[cbname]).reshape(1, w.shape[0], 1, 1)
                 feeds = {
-                    "x": x if x.flags["C_CONTIGUOUS"] else np.ascontiguousarray(x),
+                    "x": _fast_ascontiguous(x),
                     "scale": np.ascontiguousarray(scale),
                     "bias": np.ascontiguousarray(bias),
-                    "w": w if w.flags["C_CONTIGUOUS"] else np.ascontiguousarray(w),
+                    "w": _fast_ascontiguous(w),
                     "cb": np.ascontiguousarray(cb),
                 }
                 if res_name is not None:
@@ -4053,7 +4100,7 @@ class ZeroCompileRuntime:
                         raise ZeroRuntimeError(
                             f"算子 {op.name} 缺少残差张量 {res_name}")
                     r = _f32(vals[res_name])
-                    feeds["r"] = r if r.flags["C_CONTIGUOUS"] else np.ascontiguousarray(r)
+                    feeds["r"] = _fast_ascontiguous(r)
                 _end_use = _last_use.get(conv_out, idx)
                 if add_out is not None:
                     _end_use = max(_end_use, _last_use.get(add_out, idx))
@@ -4439,13 +4486,29 @@ def _mrow_kernel_cost_ms(m: int) -> float:
         int(m), 0.6 + 0.00006 * int(m))
 
 
+def _fast_ascontiguous(a: np.ndarray) -> np.ndarray:
+    """大块非连续数组走 torch 并行 contiguous，小数组/只读/异常回退 numpy。"""
+    if a.flags["C_CONTIGUOUS"]:
+        return a
+    if a.nbytes >= 1048576 and a.flags.writeable:
+        try:
+            import torch
+            return torch.from_numpy(a).contiguous().numpy()
+        except Exception:  # noqa: BLE001
+            pass
+    return np.ascontiguousarray(a)
+
+
 def _fast_copy(dst: np.ndarray, src: np.ndarray) -> None:
-    """大块/跨步切片复制走 torch 并行 copy，回退 numpy 赋值。"""
-    try:
-        import torch
-        torch.from_numpy(dst).copy_(torch.from_numpy(src))
-    except Exception:
-        dst[...] = src
+    """大块/跨步切片复制走 torch 并行 copy，小拷贝回退 numpy（省固定开销）。"""
+    if src.nbytes >= 1048576:
+        try:
+            import torch
+            torch.from_numpy(dst).copy_(torch.from_numpy(src))
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    dst[...] = src
 
 
 def _fast_zero(arr: np.ndarray) -> None:
@@ -4605,7 +4668,9 @@ def _fill_bcast_chunk(dst: np.ndarray, plan: tuple, start: int, count: int):
 def _f32(x) -> np.ndarray:
     arr = np.asarray(x, dtype=np.float32)
     # np.ascontiguousarray 会把 0-D 标量抬成 shape=(1,)，归约标量必须保留 0-D
-    return arr if arr.ndim == 0 else np.ascontiguousarray(arr)
+    if arr.ndim == 0 or arr.flags["C_CONTIGUOUS"]:
+        return arr
+    return _fast_ascontiguous(arr)
 
 
 def _norm_axis(axis, ndim: int) -> int:

@@ -3320,3 +3320,69 @@ def test_z10_large_bmm_and_linear_tiles_zero_compile():
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
+
+
+def test_z11_feed_copy_and_ascontiguous_fastpaths(monkeypatch):
+    """Z11-1/Z11-2：大块 USM feed / 非连续 contig 快路径与 numpy 回退数值一致。"""
+    from npux.zero import _feed_copy
+    from npux.zero_runtime import _fast_ascontiguous
+
+    rng = np.random.default_rng(20261263)
+    # 同 dtype 大数组：torch.from_numpy 快路径 + strided 源 + numpy 回退。
+    for src in [
+        _f32(rng.standard_normal((512, 512))),
+        _f32(rng.standard_normal((512, 1024)))[:, ::2],
+    ]:
+        dst = np.zeros(src.shape, np.float32)
+        _feed_copy(dst, src)
+        assert np.array_equal(dst, src)
+        dst2 = np.zeros(src.shape, np.float32)
+        monkeypatch.setitem(sys.modules, "torch", None)
+        _feed_copy(dst2, src)
+        monkeypatch.undo()
+        assert np.array_equal(dst2, src)
+
+    view = _f32(rng.standard_normal((256, 512))).T  # >1MB 非连续
+    got = _fast_ascontiguous(view)
+    assert got.flags["C_CONTIGUOUS"]
+    assert np.array_equal(got, np.ascontiguousarray(view))
+    monkeypatch.setitem(sys.modules, "torch", None)
+    got_np = _fast_ascontiguous(view)
+    monkeypatch.undo()
+    assert np.array_equal(got_np, got)
+
+
+def test_z11_autoscale_shortcircuit_and_inplace_softmax(monkeypatch):
+    """Z11-2：amax>=0.25 不再扫描 amin；decomp softmax 原地缩放/除法保持精度。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261264)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        x = _f32(rng.standard_normal((2, 4, 65)) * 2.0)
+        x_in = x.copy()
+        ex, den = rt._host_postdiv_softmax(x_in, 0.125, inplace=True)
+        ref_x = x.copy()
+        ex_ref, den_ref = rt._host_postdiv_softmax(ref_x, 0.125, inplace=False)
+        assert np.array_equal(ex, ex_ref) and np.array_equal(den, den_ref)
+
+        # amax>=0.25 时 _matmul 不应再调用 np.min 扫一遍 amin。
+        a = _f32(rng.standard_normal((10, 128, 64)))
+        b = _f32(rng.standard_normal((10, 64, 128)))
+        ref = a @ b
+        boom = lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("np.min should be skipped when amax>=0.25"))
+        monkeypatch.setattr(np, "min", boom)
+        y = rt._matmul(a, b)
+        monkeypatch.undo()
+        assert y.shape == ref.shape
+        assert _cos(y, ref) > 0.9995
+        assert float(np.abs(y - ref).max()) < 2e-2
+
+        # 显式关闭自动缩放（decomp softmax 的 ex 路径）与参考一致。
+        y_no = rt._matmul(a, b, _auto_scale=False)
+        assert _cos(y_no, ref) > 0.9995
+        assert float(np.abs(y_no - ref).max()) < 2e-2
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()

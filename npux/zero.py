@@ -37,6 +37,19 @@ def result_name(code: int) -> str:
     return ZE_RESULT.get(code & 0xFFFFFFFF, hex(code & 0xFFFFFFFF))
 
 
+def _feed_copy(dst: np.ndarray, src: np.ndarray) -> None:
+    """Graph feed 拷贝：大块同 dtype 走 torch 并行 copy_ 写入 USM，小/异常回退 numpy。"""
+    if (src.nbytes >= 1048576 and src.dtype == dst.dtype
+            and src.flags.writeable and dst.flags.writeable):
+        try:
+            import torch
+            torch.from_numpy(dst).copy_(torch.from_numpy(src))
+            return
+        except Exception:  # noqa: BLE001 - torch 缺省/不可转视图时回退 numpy
+            pass
+    dst[...] = src
+
+
 class ZeroError(RuntimeError):
     def __init__(self, where: str, code: int):
         super().__init__(f"{where} failed: {result_name(code)}")
@@ -298,14 +311,17 @@ class Graph:
             if st != 0:
                 raise ZeroError(f"zeGraphSetArgumentValue(arg {a.index})", st)
             self._tensors[a.index] = t
+        self._input_args = [a for a in self.args if a.is_input]
+        self._output_args = [a for a in self.args if not a.is_input]
+        self._input_by_name = {a.name: a for a in self._input_args}
 
     @property
     def inputs(self) -> list[ArgInfo]:
-        return [a for a in self.args if a.is_input]
+        return list(self._input_args)
 
     @property
     def outputs(self) -> list[ArgInfo]:
-        return [a for a in self.args if not a.is_input]
+        return list(self._output_args)
 
     def initialize(self):
         if self.init_stage == 2:
@@ -377,7 +393,7 @@ class Graph:
         self._ensure_pipeline()
         t = time.perf_counter()
 
-        by_name = {a.name: a for a in self.inputs}
+        by_name = self._input_by_name
         for name, data in feeds.items():
             a = by_name.get(name)
             if a is None:
@@ -389,9 +405,9 @@ class Graph:
             src = data if isinstance(data, np.ndarray) else np.asarray(data)
             if src.shape != tt.shape:
                 src = np.reshape(src, tt.shape)
-            # 直接赋值：numpy 在拷贝过程中完成 dtype 转换，省掉一次
-            # f32 临时数组（小模型上这一趟能占到单轮 2-3%）
-            tt.array[...] = src
+            # 大块同 dtype 走 torch 并行拷贝（USM host 缓冲零拷贝视图），
+            # 小数组/跨 dtype 由 numpy 直接赋值完成转换，省 f32 临时数组。
+            _feed_copy(tt.array, src)
         t = self._lap("feed", t)
 
         cl = self._exec_list()
@@ -429,7 +445,7 @@ class Graph:
         t = self._lap("sync", t)
 
         out = {a.name: (self._tensors[a.index].array.copy() if copy
-                        else self._tensors[a.index].array) for a in self.outputs}
+                        else self._tensors[a.index].array) for a in self._output_args}
         self._lap("output", t)
         return out
 
