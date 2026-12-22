@@ -75,6 +75,62 @@ def _cos(a: np.ndarray, b: np.ndarray) -> float:
     return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))
 
 
+class _F32ArenaSlot:
+    """Z18：f16 常驻权重 -> 临时 f32 的双缓冲复用区。
+
+    每个前向步会把全部 5GB 级权重按分块转成 f32 喂给 NPU；旧实现每块
+    ``astype(copy=True)`` 重新分配并释放几十到几百 MB，插件进程内 Windows
+    内存页不断返还/重新缺页，既拖慢后台预取又抢占主线程内存带宽。这里把
+    两个槽位持久化（对应预取的双缓冲），用预分配 torch copy_ 就地转换，
+    稳态零大块分配、零重复缺页。
+    """
+
+    __slots__ = ("raw", "buf", "cap", "offset")
+
+    def __init__(self):
+        self.raw: np.ndarray | None = None
+        self.buf: np.ndarray | None = None
+        self.cap = 0
+        self.offset = 0
+
+    def begin(self, need: int) -> None:
+        need = max(int(need), 1)
+        if self.buf is None or self.cap < need:
+            # 一次性按需求容量分配并切出 64B 绝对地址对齐视图（numpy 原始
+            # 分配不保证 64B 对齐）；后续稳态复用已驻留页。
+            raw = np.empty(need + 16, dtype=np.float32)
+            skip = ((-int(raw.ctypes.data)) & 63) // 4
+            self.raw = raw
+            self.buf = raw[skip:skip + need]
+            self.cap = need
+        self.offset = 0
+
+    def alloc(self, shape, order: str = "C") -> np.ndarray:
+        if self.buf is None:
+            raise RuntimeError("arena.begin 未调用")
+        n = 1
+        for v in shape:
+            n *= int(v)
+        # 64 字节对齐（16 个 f32），torch copy_ 向量化读写更稳。
+        off = (self.offset + 15) & ~15
+        self.offset = off + int(n)
+        if self.offset > self.cap:
+            raise BufferError(f"arena 空间不足: need={self.offset} cap={self.cap}")
+        return np.ndarray(tuple(int(v) for v in shape), dtype=np.float32,
+                          buffer=self.buf, offset=off * 4, order=order)
+
+
+def _copy_to_f32_prealloc(dst: np.ndarray, src: np.ndarray) -> None:
+    """把 f16/bf16/其他数值源就地转成 dst f32（预分配目标）。"""
+    try:
+        import torch
+        st = torch.from_numpy(src)
+        torch.from_numpy(dst).copy_(st)
+        return
+    except Exception:  # noqa: BLE001
+        np.copyto(dst, src, casting="unsafe")
+
+
 @dataclass
 class _ChunkSpec:
     name: str
@@ -589,6 +645,8 @@ class ZeroSDXLUNet:
         self._bf16_f32_fallback: set[str] = set()
         self._loras = None
         self._placeholder = np.zeros(0, dtype=np.float32)
+        # Z18：流式 f16→f32 双缓冲复用区（懒分配，close 释放）。
+        self._f32_arena_slots = (_F32ArenaSlot(), _F32ArenaSlot())
         self._lock = threading.RLock()
         self._plans: "OrderedDict[tuple[int, int, int], _ShapePlan]" = OrderedDict()
 
@@ -650,6 +708,42 @@ class ZeroSDXLUNet:
             self._lock = lock
         return lock
 
+    @staticmethod
+    def _bf16_round_f16_torch(merged):
+        """对 f32 torch 张量原地按 BF16 RNE 语义舍入，再决定 f16 / f32 承载。
+
+        原地位运算（``merged`` 被改写为 BF16 舍入后的 f32 值）避免旧实现
+        为每个权重分配 bf16/abs/mask/非零子数组等多份整张量临时内存；
+        数值语义与 ``f32→bf16→f32`` 后做范围检查完全一致。
+        """
+        import torch
+        if not merged.is_contiguous():
+            merged = merged.contiguous()
+        u = merged.view(torch.int32)
+        n = int(u.numel())
+        if n:
+            mag = u & 0x7FFFFFFF
+            max_mag = int(mag.max().item())
+            if max_mag >= 0x7F800000:
+                del mag
+                return merged, True
+            mag.masked_fill_(mag == 0, 0x7FFFFFFF)
+            min_mag = int(mag.min().item())
+            del mag
+        else:
+            max_mag = 0
+            min_mag = 0x7FFFFFFF
+        lsb = (u >> 16) & 1
+        u.add_(0x7FFF).add_(lsb).bitwise_and_(0xFFFF0000)
+        del lsb
+        max_abs = float(np.array([max_mag], dtype=np.uint32).view(np.float32)[0])
+        min_nz = (float(np.array([min_mag], dtype=np.uint32).view(np.float32)[0])
+                  if min_mag != 0x7FFFFFFF else 0.0)
+        fallback = max_abs > 65504.0 or (0.0 < min_nz < 2.0 ** -24)
+        if fallback:
+            return merged, True
+        return merged.to(torch.float16), False
+
     def _weight_f16(self, rel_key: str, f) -> np.ndarray:
         """读 checkpoint 一个键（f16 ndarray），按 legacy 口径合并 LoRA 并转置 3×3 卷积核。
 
@@ -668,23 +762,22 @@ class ZeroSDXLUNet:
             merged = base.float()
             if (self._loras is not None and rel_key.endswith(".weight")
                     and self._loras.has(rel_key[:-len(".weight")])):
-                merged = merged + self._loras.delta(
+                delta = self._loras.delta(
                     rel_key[:-len(".weight")], tuple(int(v) for v in base.shape),
                     mode="comfy")
-            a = merged.to(torch.bfloat16)
-            af = a.float()
-            finite = bool(torch.isfinite(af).all().item())
-            abs_a = af.abs()
-            max_abs = float(abs_a.max().item()) if abs_a.numel() else 0.0
-            nz = abs_a[abs_a > 0]
-            min_nz = float(nz.min().item()) if nz.numel() else 0.0
-            if (not finite) or max_abs > 65504.0 or (0.0 < min_nz < 2.0 ** -24):
+                if delta is not None:
+                    # 原地累加，避免再分配一份整张量 f32。
+                    merged.add_(delta)
+            arr, fallback = self._bf16_round_f16_torch(merged)
+            if fallback:
                 fb = getattr(self, "_bf16_f32_fallback", None)
                 if fb is not None:
                     fb.add(rel_key)
-                arr = af
-            else:
-                arr = a.to(torch.float16)
+            if arr.ndim == 4 and tuple(int(v) for v in arr.shape[2:]) == (3, 3):
+                arr = arr.permute(0, 1, 3, 2).contiguous()
+            elif not arr.is_contiguous():
+                arr = arr.contiguous()
+            return arr.numpy()
         elif (self._loras is not None and rel_key.endswith(".weight")
                 and self._loras.has(rel_key[:-len(".weight")])):
             delta = self._loras.delta(
@@ -715,6 +808,9 @@ class ZeroSDXLUNet:
                     if rel not in seen:
                         self._weights_f16[rel] = self._weight_f16(rel, f)
                         seen.add(rel)
+        # LoRA 已全部合并进常驻权重；释放 mmap 句柄，避免 LoRA 文件映射在
+        # 稳态阶段继续占系统文件缓存/地址空间。
+        self._loras = None
         self.log(f"ZeroSDXLUNet 载入权重 f16 完成: "
                  f"{len(self._weights_f16)} 个张量，{time.perf_counter() - t0:.2f}s")
 
@@ -1095,14 +1191,18 @@ class ZeroSDXLUNet:
                 f"(累计 {len(self._f16_layouts)} 个张量)"
             )
 
-    def _f16_weight_f32(self, rel: str) -> np.ndarray:
+    def _f16_weight_f32(self, rel: str, arena: _F32ArenaSlot | None = None) -> np.ndarray:
         """把预排版后的 f16 权重转成本块临时 f32（保持目标布局，单次转换拷贝）。"""
         assert self._weights_f16 is not None
         meta = self._f16_view_meta.get(rel)
         if meta is not None:
             backing, shape, strides = meta
-            # 只做一次连续 f16→f32 转换（无转置/重排），再按原 strides 还原逻辑视图
-            b32 = backing.astype(np.float32, order="C", copy=True)
+            if arena is not None:
+                b32 = arena.alloc(backing.shape, order="C")
+                _copy_to_f32_prealloc(b32, backing)
+            else:
+                # 只做一次连续 f16→f32 转换（无转置/重排），再按原 strides 还原逻辑视图
+                b32 = backing.astype(np.float32, order="C", copy=True)
             ratio = int(b32.itemsize) // max(1, int(backing.itemsize))
             return np.lib.stride_tricks.as_strided(
                 b32, shape=shape, strides=tuple(int(s) * ratio for s in strides),
@@ -1110,6 +1210,12 @@ class ZeroSDXLUNet:
         arr = self._weights_f16[rel]
         if arr.dtype == np.float32:
             return arr
+        if arena is not None:
+            order = "F" if (arr.flags["F_CONTIGUOUS"]
+                            and not arr.flags["C_CONTIGUOUS"]) else "C"
+            dst = arena.alloc(arr.shape, order=order)
+            _copy_to_f32_prealloc(dst, arr)
+            return dst
         # order="K"：C 连续保持 C、F 连续保持 F（linear transB 依赖 F 序）
         return arr.astype(np.float32, order="K", copy=True)
 
@@ -1153,6 +1259,11 @@ class ZeroSDXLUNet:
         skips: list[Any] = []
         use_stream = zero and self.weight_mode in ("f16", "bf16")
         do_prefetch = use_stream and bool(getattr(self, "prefetch", True))
+        arena_slots = (getattr(self, "_f32_arena_slots", None)
+                       if use_stream else None)
+        if arena_slots is None and use_stream:
+            arena_slots = (_F32ArenaSlot(), _F32ArenaSlot())
+            self._f32_arena_slots = arena_slots
         zr = self._zr
         pool = None
         if do_prefetch and plan.steps:
@@ -1161,7 +1272,9 @@ class ZeroSDXLUNet:
         next_fut = None
         try:
             if pool is not None:
-                next_fut = pool.submit(self._f16_locals_for_step, plan.steps[0])
+                next_fut = pool.submit(
+                    self._f16_locals_for_step, plan.steps[0],
+                    arena_slots[0] if arena_slots is not None else None)
             for step_idx, step in enumerate(plan.steps):
                 if step.save_residual:
                     state["residual"] = state["x"]
@@ -1190,10 +1303,15 @@ class ZeroSDXLUNet:
                             # 当前块计算期间后台预取下一块 f32（最多多驻留一个块，
                             # 最大块约 278MB），隐藏 f16→f32 转换。
                             if step_idx + 1 < len(plan.steps):
+                                nxt_slot = (arena_slots[(step_idx + 1) % 2]
+                                            if arena_slots is not None else None)
                                 next_fut = pool.submit(
-                                    self._f16_locals_for_step, plan.steps[step_idx + 1])
+                                    self._f16_locals_for_step,
+                                    plan.steps[step_idx + 1], nxt_slot)
                         else:
-                            locals_arr = self._f16_locals_for_step(step)
+                            locals_arr = self._f16_locals_for_step(
+                                step,
+                                arena_slots[0] if arena_slots is not None else None)
                         for exp, local in step.exported_to_local:
                             step.cg.graph.weights[exp] = locals_arr[local]
                     try:
@@ -1226,14 +1344,44 @@ class ZeroSDXLUNet:
             raise RuntimeError(f"执行结束 skip 栈未清空: {len(skips)}")
         return state["x"]
 
-    def _f16_locals_for_step(self, step) -> dict[str, np.ndarray]:
+    def _f16_step_arena_elems(self, step) -> int:
+        """估算一个分块在复用 arena 中所需的 f32 元素数（含 64B 对齐余量）。"""
+        assert self._weights_f16 is not None
+        rel_of = dict(step.local_to_rel)
+        need = 0
+        seen = set()
+        for local in step.chunk.local_names:
+            rel = rel_of[local]
+            if rel in seen:
+                continue
+            seen.add(rel)
+            meta = self._f16_view_meta.get(rel)
+            if meta is not None:
+                n = int(meta[0].size)
+            else:
+                arr = self._weights_f16.get(rel)
+                if arr is None or arr.dtype == np.float32:
+                    continue
+                n = int(arr.size)
+            need += (n + 15) & ~15
+        return need
+
+    def _f16_locals_for_step(self, step, arena: _F32ArenaSlot | None = None) -> dict[str, np.ndarray]:
         """把一个分块的预排版 f16 权重转成临时 f32（可在线程中执行，只读权重）。"""
         assert self._weights_f16 is not None
         rel_of = dict(step.local_to_rel)
-        return {
-            local: self._f16_weight_f32(rel_of[local])
-            for local in step.chunk.local_names
-        }
+        if arena is not None:
+            arena.begin(self._f16_step_arena_elems(step))
+        cache: dict[str, np.ndarray] = {}
+        out: dict[str, np.ndarray] = {}
+        for local in step.chunk.local_names:
+            rel = rel_of[local]
+            arr = cache.get(rel)
+            if arr is None:
+                arr = self._f16_weight_f32(rel, arena=arena)
+                cache[rel] = arr
+            out[local] = arr
+        return out
 
     def forward_padded(self, xp: np.ndarray, temb: np.ndarray,
                        context: np.ndarray) -> np.ndarray:
@@ -1391,6 +1539,7 @@ class ZeroSDXLUNet:
             self._weights_f16 = {} if self.weight_mode in ("f16", "bf16") else self._weights_f16
             self._f16_layouts.clear()
             self._f16_view_meta.clear()
+            self._f32_arena_slots = None
             if hasattr(self, "_f16_detached_small"):
                 self._f16_detached_small.clear()
             try:

@@ -3017,6 +3017,23 @@ def test_graph_weight_f32_cache_f16_zero_compile():
         rt.close()
 
 
+def test_graph_weight_f32_cache_evicts_when_weight_released():
+    """Z18：f16 权重 f32 缓存随原数组释放立即失效，不靠 4096 上限滞留。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        w = np.ones((64, 64), dtype=np.float16)
+        arr = rt._weight_f32_cached(w)
+        cache = rt._weight_f32_cache
+        assert len(cache) == 1 and next(iter(cache.values()))[1] is arr
+        del arr
+        del w
+        assert len(cache) == 0
+    finally:
+        rt.close()
+
+
 def test_softmax_div_auto_rewrite_on_zero_compile_paths():
     """Z4-36b：长 key Softmax→MatMul 在零编译通用图/TorchExportRunner 自动算后除改写。"""
     import torch
@@ -3843,6 +3860,39 @@ def test_bf16_activation_rounding_fastpath_and_numpy_fallback(monkeypatch):
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
+
+def test_bf16_inplace_round_guard_and_protected_vals():
+    """Z18：独占新输出可原地 BF16 舍入；输入/权重/视图保护走拷贝，不污染原值。"""
+    from npux.zero_runtime import _ProtectedVals, _bf16_round_f32
+
+    base = _f32(np.arange(64, dtype=np.float32).reshape(8, 8) * 0.37)
+    vals = _ProtectedVals()
+    vals["a"] = base
+
+    fresh = np.empty((8, 8), dtype=np.float32)
+    fresh[:] = base + 0.125
+    assert vals.allows_inplace(fresh)
+    assert not vals.allows_inplace(base)
+    # 连续别名视图/只读数组/非连续/非 f32 一律不允许原地舍入。
+    alias = base.reshape(64).reshape(8, 8)
+    assert not vals.allows_inplace(alias)
+    ro = fresh.copy()
+    ro.setflags(write=False)
+    assert not vals.allows_inplace(ro)
+    assert not vals.allows_inplace(fresh[:, ::2])
+    assert not vals.allows_inplace(fresh.astype(np.float16))
+    # 相邻但不重叠的区间允许；vals.update 的数组也会被保护。
+    vals.update({"b": base + 1.0, "fresh": fresh})
+    assert not vals.allows_inplace(fresh)
+    adjacent = np.empty_like(fresh)
+    assert vals.allows_inplace(adjacent)
+
+    # 原地舍入结果与拷贝路径逐位一致，且返回同一个对象。
+    ref = _bf16_round_f32(adjacent.copy())
+    out = _bf16_round_f32(adjacent, inplace=True)
+    assert out is adjacent
+    assert np.array_equal(out, ref)
+
 
 def test_z14_static_feed_skip_and_single_k_linear_reorder():
     """Z14：单 K-tile 线性层 n0 外层重用 w/b，静态 feed 缓存跳过重复拷贝且跨会话失效。"""

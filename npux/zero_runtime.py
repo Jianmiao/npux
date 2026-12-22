@@ -31,9 +31,11 @@
 from __future__ import annotations
 
 import hashlib
+import bisect
 import json
 import math
 import os
+import threading
 import time
 import warnings
 import weakref
@@ -121,6 +123,91 @@ def default_kernel_dir() -> Path:
         return cand
     # 打包布局：与 npux 包同级的 npux/zero_kernels
     return here / "zero_kernels"
+
+
+def _array_span(a: np.ndarray):
+    """返回 ndarray 元素占用的保守字节地址区间 [lo, hi)。"""
+    if a.size == 0:
+        return None
+    base = int(a.ctypes.data)
+    if a.flags["C_CONTIGUOUS"]:
+        return base, base + int(a.nbytes)
+    lo = hi = base
+    for dim, stride in zip(a.shape, a.strides):
+        if dim <= 1:
+            continue
+        off = (int(dim) - 1) * int(stride)
+        if stride > 0:
+            hi += off
+        else:
+            lo += off
+    return lo, hi + int(a.itemsize)
+
+
+class _ProtectedVals(dict):
+    """Z18：执行期 vals + 活跃数组地址区间表，判断算子输出能否安全原地舍入。
+
+    新产生的独占输出（与所有已存在输入/权重/中间值内存区间不重叠）可直接
+    f32→bf16→f32 原地往返，避免插件进程内分配新页 + 首写缺页的热点开销；
+    视图/复用输入缓冲仍走拷贝路径，保持原语义。
+    """
+
+    __slots__ = ("starts", "ends")
+
+    def __init__(self):
+        super().__init__()
+        self.starts: list[int] = []
+        self.ends: list[int] = []
+
+    def _protect(self, value):
+        if isinstance(value, np.ndarray):
+            span = _array_span(value)
+            if span is not None:
+                self._add_span(span[0], span[1])
+        elif isinstance(value, (tuple, list)):
+            for v in value:
+                self._protect(v)
+
+    def _add_span(self, lo: int, hi: int):
+        starts = self.starts
+        ends = self.ends
+        i = bisect.bisect_left(starts, lo)
+        if i > 0 and ends[i - 1] >= lo:
+            i -= 1
+            lo = min(lo, starts.pop(i))
+            hi = max(hi, ends.pop(i))
+        while i < len(starts) and starts[i] <= hi:
+            hi = max(hi, ends.pop(i))
+            starts.pop(i)
+        starts.insert(i, lo)
+        ends.insert(i, hi)
+
+    def __setitem__(self, key, value):
+        dict.__setitem__(self, key, value)
+        self._protect(value)
+
+    def update(self, *args, **kwargs):
+        other = dict(*args, **kwargs)
+        dict.update(self, other)
+        self._protect(list(other.values()))
+
+    def allows_inplace(self, a) -> bool:
+        if (not isinstance(a, np.ndarray) or a.dtype != np.float32
+                or a.size == 0 or not a.flags["C_CONTIGUOUS"]
+                or not a.flags["WRITEABLE"]):
+            return False
+        span = _array_span(a)
+        if span is None:
+            return False
+        lo, hi = span
+        starts = self.starts
+        i = bisect.bisect_right(starts, lo) - 1
+        if i >= 0 and self.ends[i] > lo:
+            return False
+        j = i + 1
+        if j < len(starts) and starts[j] < hi:
+            return False
+        return True
 
 
 class ZeroCompileRuntime:
@@ -3479,8 +3566,13 @@ class ZeroCompileRuntime:
         if hit is not None and hit[0]() is w:
             return hit[1]
         arr = _f32(w)
+        # Z18：缓存项必须随原数组释放立即失效。图建好后 TorchExportRunner 会把
+        # 占位 f32 权重替换成 _placeholder，若只靠 4096 条上限淘汰，旧 f32 副本
+        # 会一直滞留（SDXL 80 块累计约 +13GB Private，插件进程内存压力显著）。
+        def _evict(_ref, _key=key, _cache=cache):
+            _cache.pop(_key, None)
         try:
-            ref = weakref.ref(w)
+            ref = weakref.ref(w, _evict)
         except TypeError:
             return arr
         if len(cache) >= 4096:
@@ -3651,12 +3743,13 @@ class ZeroCompileRuntime:
         except Exception:
             pass
 
-    def _bf16_round_value(self, v):
+    def _bf16_round_value(self, v, protect=None):
         """对算子输出递归应用 BF16 语义舍入（仅 f32 ndarray；其余原样）。"""
         if isinstance(v, np.ndarray) and v.dtype == np.float32 and v.size:
-            return _bf16_round_f32(v)
+            inplace = bool(protect is not None and protect.allows_inplace(v))
+            return _bf16_round_f32(v, inplace=inplace)
         if isinstance(v, (tuple, list)):
-            return type(v)(self._bf16_round_value(x) for x in v)
+            return type(v)(self._bf16_round_value(x, protect) for x in v)
         return v
 
     def execute(self, graph, feeds: dict, copy: bool = True, *,
@@ -3669,7 +3762,7 @@ class ZeroCompileRuntime:
         """
         _bf16_round = bool(self.bf16_activation_rounding
                            if bf16_round is None else bf16_round)
-        vals = {}
+        vals = _ProtectedVals()
         for name, w in (getattr(graph, "weights", None) or {}).items():
             vals[name] = self._weight_f32_cached(w)
         for name, x in feeds.items():
@@ -4563,7 +4656,7 @@ class ZeroCompileRuntime:
                 res = self._group_norm(gn_args, getattr(op, "attrs", None) or {},
                                        activate_silu=True)
                 if _bf16_round:
-                    res = self._bf16_round_value(res)
+                    res = self._bf16_round_value(res, vals)
                 vals[op.outputs[0]] = res
                 vals[silu_out] = res
                 continue
@@ -4578,7 +4671,7 @@ class ZeroCompileRuntime:
                     raise ZeroRuntimeError(f"算子 {op.name} 缺少残差张量 {rn}")
                 res = self._run_op(op, args, residual=vals[rn])
                 if _bf16_round:
-                    res = self._bf16_round_value(res)
+                    res = self._bf16_round_value(res, vals)
                 vals[op.outputs[0]] = res
                 vals[add_out] = res
                 continue
@@ -4594,7 +4687,7 @@ class ZeroCompileRuntime:
                 res = self._conv2d(conv_args, getattr(op, "attrs", None) or {},
                                    residual=vals[rn])
                 if _bf16_round:
-                    res = self._bf16_round_value(res)
+                    res = self._bf16_round_value(res, vals)
                 vals[op.outputs[0]] = res
                 vals[add_out] = res
                 continue
@@ -4615,7 +4708,7 @@ class ZeroCompileRuntime:
                     bn_args, getattr(bn_op, "attrs", None) or {},
                     relu=relu_op is not None)
                 if _bf16_round:
-                    res = self._bf16_round_value(res)
+                    res = self._bf16_round_value(res, vals)
                 vals[op.outputs[0]] = res
                 vals[bn_op.outputs[0]] = res
                 if relu_op is not None:
@@ -4629,7 +4722,7 @@ class ZeroCompileRuntime:
             if idx in sub_exp_plan:
                 res = self._sub_exp(args[0], args[1])
                 if _bf16_round:
-                    res = self._bf16_round_value(res)
+                    res = self._bf16_round_value(res, vals)
                 vals[op.outputs[0]] = res
                 vals[sub_exp_plan[idx]] = res
                 continue
@@ -4644,7 +4737,7 @@ class ZeroCompileRuntime:
             else:
                 res = self._run_op(op, args)
             if _bf16_round:
-                res = self._bf16_round_value(res)
+                res = self._bf16_round_value(res, vals)
             if idx in fuse_plan:
                 vals[op.outputs[0]] = res
                 vals[fuse_plan[idx]] = res
@@ -4971,20 +5064,48 @@ def _mrow_kernel_cost_ms(m: int) -> float:
         int(m), 0.6 + 0.00006 * int(m))
 
 
-def _bf16_round_f32(arr: np.ndarray) -> np.ndarray:
+_BF16_SCRATCH = threading.local()
+
+
+def _bf16_cast_scratch(torch, n: int):
+    """每线程复用的 bf16 转换暂存区，避免逐个算子输出走 torch CPU 分配器。
+
+    Z18：插件进程内 torch 分配/释放大 CPU 张量可慢 3–5 倍（预分配 copy_ 同速），
+    热路径上 ``.to(bfloat16).to(float32)`` 每次都会申请两块临时张量；这里改为
+    复用一块 bf16 scratch，输出 f32 用 numpy 分配后由预分配 copy_ 写回。
+    """
+    buf = getattr(_BF16_SCRATCH, "buf", None)
+    if buf is None or int(buf.numel()) < n:
+        cap = max(n, 1 << 20)
+        buf = torch.empty(cap, dtype=torch.bfloat16)
+        _BF16_SCRATCH.buf = buf
+    return buf[:n]
+
+
+def _bf16_round_f32(arr: np.ndarray, inplace: bool = False) -> np.ndarray:
     """返回按 BF16 语义（RNE，保留 8 位指数）舍入后的 f32 数组。
 
     FP16 存储 + BF16 语义软件模拟：激活仍以 f32 承载，不增加常驻显存；
     大块走 torch 并行转换（实测约 8–11 GB/s），缺 torch/异常走 numpy 位运算，
     两者对有限值逐位一致（NaN payload 允许不同）。
+
+    Z18：``inplace=True`` 且确认独占的 C 连续可写数组时，直接借每线程复用的
+    bf16 暂存区做 f32→bf16→f32 原地往返，零张量分配（插件进程内新页首写缺页
+    是热点）；其余布局保持拷贝路径。
     """
     a = np.asarray(arr, dtype=np.float32)
     if a.size == 0:
         return a
     try:
-        import torch
-        # Z17：torch 支持正步长跨步/只读视图，直接交给并行 cast，
-        # 避免像旧实现那样先 numpy.ascontiguousarray 拷一遍大激活。
+        torch = _torch_mod()
+        if (inplace and a.flags["C_CONTIGUOUS"] and a.flags["WRITEABLE"]):
+            src_t = torch.from_numpy(a)
+            n = int(a.size)
+            bf = _bf16_cast_scratch(torch, n).view(a.shape)
+            bf.copy_(src_t)
+            src_t.copy_(bf)
+            return a
+        # 正步长跨步/只读视图可直接交给 copy_，不需要先 numpy.ascontiguousarray。
         src = a
         if not src.flags["WRITEABLE"]:
             try:
@@ -4993,12 +5114,17 @@ def _bf16_round_f32(arr: np.ndarray) -> np.ndarray:
             except Exception:  # noqa: BLE001
                 src = None
         if src is not None:
-            return torch.from_numpy(src).to(torch.bfloat16).to(
-                torch.float32).numpy()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            return torch.from_numpy(a).to(torch.bfloat16).to(
-                torch.float32).numpy()
+            src_t = torch.from_numpy(src)
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                src_t = torch.from_numpy(a)
+        n = int(a.size)
+        bf = _bf16_cast_scratch(torch, n).view(a.shape)
+        bf.copy_(src_t)
+        out = np.empty(a.shape, dtype=np.float32)
+        torch.from_numpy(out).copy_(bf)
+        return out
     except Exception:  # noqa: BLE001
         pass
     # numpy 回退只支持 C 连续可写视图；负步长等 torch 不支持的布局在此归一。

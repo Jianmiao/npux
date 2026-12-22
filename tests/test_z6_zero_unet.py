@@ -251,6 +251,47 @@ def test_z7_runtime_keeps_prelaid_f32_views_zero_copy():
     ).reshape(3 * 3 * 4, 6))
 
 
+def test_z18_f32_arena_dual_buffer_reuses_and_matches_copy_path():
+    """Z18：f16→f32 双缓冲 arena 复用、64B 对齐、双槽互不重叠且数值一致。"""
+    from types import SimpleNamespace
+    from npux.diffusion.zero_sdxl_unet import _F32ArenaSlot
+
+    obj = _dummy_prelayout_obj()
+    ZeroSDXLUNet._apply_f16_prelayout(obj, [_fake_prelayout_step()])
+    step = SimpleNamespace(
+        chunk=SimpleNamespace(local_names=["l_lin", "l_conv"]),
+        local_to_rel=[("l_lin", "lin"), ("l_conv", "conv")],
+    )
+    ref = {
+        local: ZeroSDXLUNet._f16_weight_f32(obj, rel).copy()
+        for local, rel in step.local_to_rel
+    }
+    need = ZeroSDXLUNet._f16_step_arena_elems(obj, step)
+    assert need > 0
+    slots = (_F32ArenaSlot(), _F32ArenaSlot())
+    out0 = ZeroSDXLUNet._f16_locals_for_step(obj, step, slots[0])
+    out1 = ZeroSDXLUNet._f16_locals_for_step(obj, step, slots[1])
+    for local in ("l_lin", "l_conv"):
+        a0, a1 = out0[local], out1[local]
+        assert np.array_equal(a0, ref[local])
+        assert np.array_equal(a1, ref[local])
+        assert np.shares_memory(a0, slots[0].buf)
+        assert np.shares_memory(a1, slots[1].buf)
+        assert int(a0.ctypes.data) % 64 == 0
+        assert int(a1.ctypes.data) % 64 == 0
+        assert not np.shares_memory(a0, a1)
+    # 再次 begin 复用同一底层缓冲区（稳态不再分配新 np.empty）。
+    buf0 = slots[0].buf
+    obj._weights_f16["lin"][:] = 1.5
+    again = ZeroSDXLUNet._f16_locals_for_step(obj, step, slots[0])
+    assert slots[0].buf is buf0
+    assert np.array_equal(again["l_lin"], ref["l_lin"]) is False  # 已按新权重重算
+    assert np.all(again["l_lin"] == 1.5)
+    # 无 arena 路径保持原行为。
+    plain = ZeroSDXLUNet._f16_locals_for_step(obj, step)
+    assert np.all(plain["l_lin"] == 1.5)
+
+
 def test_bf16_software_simulated_weights_round_to_bf16_then_f16():
     import torch
 
@@ -919,3 +960,157 @@ def test_bf16_dynamic_range_fallback_keeps_f32_outside_f16_range():
     assert float(tiny[0, 0]) == 2.0 ** -30 and float(tiny[0, 1]) == 0.0
     # 正常范围张量仍走 f16 存储
     assert normal.dtype == np.float16
+
+
+def test_plugin_bake_lora_patches_merges_into_weights_without_backup(monkeypatch):
+    """Z18：zero-only 加载阶段原地合并 LoRA patches，避免 ComfyUI 5GB CPU 备份。"""
+    import types
+    import torch
+
+    npr = _load_plugin_runtime()
+    model = {"w": torch.tensor([1.0, 2.0], dtype=torch.float32)}
+
+    class FakePatcher:
+        def __init__(self):
+            self.model = model
+            self.patches = {"w": [(0.5,)]}
+            self.backup = {}
+            self.load_device = "cpu"
+
+        def patch_weight_to_device(self, k, device_to=None, return_weight=False):
+            return model[k] * 2.0
+
+    p = FakePatcher()
+    comfy = types.ModuleType("comfy")
+    comfy.__path__ = []
+    mp = types.ModuleType("comfy.model_patcher")
+    mp.get_key_weight = lambda m, k: (m[k], None, None)
+    utils = types.ModuleType("comfy.utils")
+
+    def set_attr_param(m, k, v):
+        m[k] = v
+
+    utils.set_attr_param = set_attr_param
+    monkeypatch.setitem(sys.modules, "comfy", comfy)
+    monkeypatch.setitem(sys.modules, "comfy.model_patcher", mp)
+    monkeypatch.setitem(sys.modules, "comfy.utils", utils)
+
+    logs = []
+    n = npr._bake_lora_patches_into_model(p, logs.append)
+    assert n == 1
+    assert p.patches == {} and p.backup == {}
+    assert torch.equal(model["w"], torch.tensor([2.0, 4.0]))
+    assert any("已合并" in s for s in logs)
+
+
+def test_plugin_native_clip_lazy_reload_rebuilds_on_next_encode(monkeypatch):
+    """Z18：采样期释放原生 CLIP 后，下次文本编码按需重建 CLIP。"""
+    import types
+
+    npr = _load_plugin_runtime()
+    clip = types.SimpleNamespace(
+        _npux_ckpt_path="dummy.safetensors",
+        cond_stage_model="old_cond",
+        patcher="old_patcher",
+        _npux_released=True,
+        encode_from_tokens_scheduled=lambda tokens, *a, **k: ("sched", tokens),
+        encode_from_tokens=lambda tokens, *a, **k: ("tok", tokens),
+    )
+    calls = []
+
+    def load_clip(**kwargs):
+        calls.append(kwargs)
+        return types.SimpleNamespace(cond_stage_model="new_cond", patcher="new_patcher")
+
+    comfy = types.ModuleType("comfy")
+    comfy.__path__ = []
+    sd = types.ModuleType("comfy.sd")
+    sd.load_clip = load_clip
+    sd.CLIPType = types.SimpleNamespace(STABLE_DIFFUSION=7)
+    comfy.sd = sd
+    fp = types.ModuleType("folder_paths")
+    fp.get_folder_paths = lambda name: []
+    monkeypatch.setitem(sys.modules, "comfy", comfy)
+    monkeypatch.setitem(sys.modules, "comfy.sd", sd)
+    monkeypatch.setitem(sys.modules, "folder_paths", fp)
+
+    logs = []
+    npr._install_native_clip_lazy_reload(clip, logs.append)
+    assert clip.encode_from_tokens_scheduled("x") == ("sched", "x")
+    assert clip.cond_stage_model == "new_cond"
+    assert clip.patcher == "new_patcher"
+    assert clip._npux_released is False
+    assert len(calls) == 1
+    assert calls[0]["ckpt_paths"] == ["dummy.safetensors"]
+    assert calls[0]["clip_type"] == 7
+    # 已重建后不重复加载
+    assert clip.encode_from_tokens_scheduled("y") == ("sched", "y")
+    assert len(calls) == 1
+
+
+def test_plugin_native_clip_lazy_reload_rebinds_shallow_clone(monkeypatch):
+    """Z18 回归：enable_npu_clip 的浅拷贝必须把 lazy reload wrapper 重绑到 clone。
+
+    ComfyUI 真实 CLIP 的 encode_from_tokens_scheduled 会调用 self.encode_from_tokens
+    再走 self.load_model()；clone 把 load_model 覆盖成 noop 防止权重搬回 XPU。
+    如果 wrapper 闭包仍绑定原 CLIP，clone 编码时会绕过 noop 把权重搬上 XPU，
+    导致后续 NPU CLIP 导出 segs=[]。
+    """
+    import copy
+    import types
+
+    npr = _load_plugin_runtime()
+
+    class DummyClip:
+        def __init__(self):
+            self._npux_ckpt_path = "dummy.safetensors"
+            self.cond_stage_model = "old_cond"
+            self.patcher = "old_patcher"
+            self._npux_released = True
+            self.load_model_calls = 0
+
+        def load_model(self, tokens={}):
+            self.load_model_calls += 1
+
+        def encode_from_tokens(self, tokens, *a, **k):
+            self.load_model(tokens)
+            return ("tok", self.cond_stage_model, tokens)
+
+        def encode_from_tokens_scheduled(self, tokens, *a, **k):
+            return ("sched", self.encode_from_tokens(tokens, *a, **k))
+
+    clip = DummyClip()
+    calls = []
+
+    def load_clip(**kwargs):
+        calls.append(kwargs)
+        return types.SimpleNamespace(cond_stage_model="new_cond", patcher="new_patcher")
+
+    comfy = types.ModuleType("comfy")
+    comfy.__path__ = []
+    sd = types.ModuleType("comfy.sd")
+    sd.load_clip = load_clip
+    sd.CLIPType = types.SimpleNamespace(STABLE_DIFFUSION=7)
+    comfy.sd = sd
+    fp = types.ModuleType("folder_paths")
+    fp.get_folder_paths = lambda name: []
+    monkeypatch.setitem(sys.modules, "comfy", comfy)
+    monkeypatch.setitem(sys.modules, "comfy.sd", sd)
+    monkeypatch.setitem(sys.modules, "folder_paths", fp)
+
+    npr._install_native_clip_lazy_reload(clip, lambda m: None)
+    clone = copy.copy(clip)
+    clone.load_model = types.MethodType(lambda self, tokens={}: None, clone)
+    clip._npux_lazy_rebind(clone)
+
+    out = clone.encode_from_tokens_scheduled("x")
+    assert out[0] == "sched"
+    assert out[1][1] == "new_cond"
+    assert clone.cond_stage_model == "new_cond"
+    assert clone._npux_released is False
+    assert clip.load_model_calls == 0
+    assert len(calls) == 1
+    # 共享 state：原 CLIP 看到已重载，不重复加载
+    assert clip._npux_lazy_state["released"] is False
+    assert clip.encode_from_tokens_scheduled("y")[1][1] == "new_cond"
+    assert len(calls) == 1

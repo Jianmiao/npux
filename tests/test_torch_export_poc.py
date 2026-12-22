@@ -36,6 +36,24 @@ def _export_tiny():
     return model, x, ep
 
 
+def test_from_module_cleans_dynamo_export_globals():
+    """Z18：torch.export 注入的 __compiled_fn_* 全局不能滞留（否则持有整份权重）。"""
+    import torch._dynamo.functional_export as fe
+
+    model = TinyNet().eval()
+    x = torch.randn(2, 8)
+    before = set(vars(fe))
+    runner = TorchExportRunner.from_module(
+        model, (x,), backend=_DummyBackend(), fallback_device="cpu")
+    try:
+        leaked = [k for k in vars(fe)
+                  if k not in before and k.startswith("__compiled_fn_")]
+        assert leaked == []
+        assert runner.plan.segments
+    finally:
+        runner.close()
+
+
 def test_partition_torch_export_plan_keeps_weights_in_memory():
     _, _, ep = _export_tiny()
     plan = partition_exported(ep, backend=_DummyBackend())

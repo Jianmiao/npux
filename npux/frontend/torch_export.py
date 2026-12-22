@@ -1489,6 +1489,27 @@ def _move_tensors(value, device, import_torch=True):
 # 重新加载出独立可执行对象，避免多个 runner close() 互相影响。
 _COMPILE_CACHE: "OrderedDict[str, tuple[bytes, dict, list, list]]" = OrderedDict()
 _COMPILE_CACHE_LIMIT = 32
+# Z18：torch.export 会经 torch._dynamo.functional_export 注入全局
+# ``__compiled_fn_<n>_<uuid>``，其闭包持有带完整参数的 GraphModule；删除
+# ExportedProgram 后这些全局仍存在，SDXL 80 块逐块导出会永久滞留约 13GB
+# 权重副本。这里在导出结束后按前后快照差异清掉本次新增的编译函数。
+_EXPORT_GLOBAL_CLEANUP_LOCK = threading.Lock()
+
+
+def _cleanup_dynamo_export_globals(before_keys):
+    try:
+        import torch._dynamo.functional_export as _fe
+    except Exception:
+        return
+    try:
+        for k in list(vars(_fe)):
+            if k not in before_keys and k.startswith("__compiled_fn_"):
+                try:
+                    delattr(_fe, k)
+                except Exception:
+                    pass
+    except Exception:
+        pass
 
 _EXT_WEIGHT_ALIGN = 64
 
@@ -2192,15 +2213,25 @@ class TorchExportRunner:
         strict = bool(kwargs.get("strict", False))
         ep = None
         export_err = None
-        with _force_no_vmap_masks(), _adaptive_gated_delta_chunk(module):
-            for export_strict in (True, False):
-                try:
-                    ep = torch.export.export(module, example_inputs, strict=export_strict)
-                    break
-                except Exception as exc:
-                    export_err = exc
-                    if strict:
-                        break
+        with _EXPORT_GLOBAL_CLEANUP_LOCK:
+            try:
+                import torch._dynamo.functional_export as _fe
+                _before_globals = set(vars(_fe))
+            except Exception:
+                _before_globals = None
+            try:
+                with _force_no_vmap_masks(), _adaptive_gated_delta_chunk(module):
+                    for export_strict in (True, False):
+                        try:
+                            ep = torch.export.export(module, example_inputs, strict=export_strict)
+                            break
+                        except Exception as exc:
+                            export_err = exc
+                            if strict:
+                                break
+            finally:
+                if _before_globals is not None:
+                    _cleanup_dynamo_export_globals(_before_globals)
         if ep is None:
             msg = f"torch.export 失败: {type(export_err).__name__}: {export_err}"
             if strict:

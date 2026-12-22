@@ -18,6 +18,7 @@ import os
 import threading
 import time
 import types
+import weakref
 
 import torch
 import torch.nn as nn
@@ -35,6 +36,9 @@ def _log(msg: str):
         LOGGER.info(msg)
 
 _ACT_NONE = "none"
+# 当前进程里已启用的 CLIP NPU 适配器（弱引用，不延长生命周期）；
+# 采样开始后由插件释放 runner/host 权重池，避免与 UNet 采样长期争抢主机内存。
+_ADAPTERS = weakref.WeakSet()
 
 
 def _detect_activation(mlp) -> str:
@@ -159,9 +163,10 @@ class ClipNpuTransformerAdapter(nn.Module):
     def num_layers(self):
         return int(self._orig.num_layers)
 
-    def close(self):
-        """释放本适配器缓存的 NPU 图与 host 权重池（热切权重淘汰旧 CLIP 时调用）。"""
+    def release_runners(self):
+        """释放 NPU 图与 host 权重池，保留 CPU 原权重以支持下次按需重建。"""
         with self._lock:
+            n = len(self._runners)
             for r in self._runners.values():
                 try:
                     r.close()
@@ -169,6 +174,12 @@ class ClipNpuTransformerAdapter(nn.Module):
                     pass
             self._runners.clear()
             self._graphs.clear()
+            return n
+
+    def close(self):
+        """释放本适配器缓存的 NPU 图与 host 权重池（热切权重淘汰旧 CLIP 时调用）。"""
+        with self._lock:
+            self.release_runners()
             self._npu_enabled = False
 
     def get_input_embeddings(self):
@@ -370,6 +381,7 @@ def enable_npu_clip(clip, ckpt_path: str | None = None, mode: str = "NPU+GPU"):
             m.transformer = adapter
         adapter._ensure_cpu_f16()
         adapter._npu_enabled = True
+        _ADAPTERS.add(adapter)
         _patch_clip_options(m)
 
     clone = copy.copy(clip)
@@ -382,6 +394,13 @@ def enable_npu_clip(clip, ckpt_path: str | None = None, mode: str = "NPU+GPU"):
         return None
 
     clone.load_model = types.MethodType(_noop_load_model, clone)
+    # 原生 CLIP 若装了 lazy reload 包装，浅拷贝后必须重绑到 clone：否则 wrapper
+    # 闭包仍指向原 CLIP 的 bound method，会绕过 clone.load_model=noop 把 cond
+    # 权重重新搬上 XPU，NPU 图导出随之失败。
+    if getattr(clip, "_npux_lazy_reload_installed", False):
+        rebind = getattr(clip, "_npux_lazy_rebind", None)
+        if callable(rebind):
+            rebind(clone)
     return clone
 
 
@@ -401,3 +420,19 @@ def release_npu_clip(clip):
         tr = getattr(m, "transformer", None)
         if isinstance(tr, ClipNpuTransformerAdapter):
             tr.close()
+
+
+def release_npu_clip_runners() -> int:
+    """释放所有已启用适配器的 CLIP NPU runner 缓存，返回释放的 runner 数。
+
+    文本编码完成后、采样开始前调用：CLIP runner 的图/host 池（SDXL bigG+CLIP-L
+    约 6.5GB）在采样阶段不再需要；保留 CPU 原权重，下次文本编码按需重建。
+    """
+    n = 0
+    for tr in list(_ADAPTERS):
+        try:
+            if tr._runners:
+                n += tr.release_runners()
+        except Exception:
+            pass
+    return n

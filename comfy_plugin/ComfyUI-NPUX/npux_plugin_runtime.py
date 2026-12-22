@@ -72,6 +72,28 @@ _SAFE_DTYPE = {
 }
 
 
+def _boost_current_thread_priority():
+    """Windows 采样线程提权：避免被 NPU 驱动忙等线程按时间片均分拖慢。
+
+    ComfyUI 的 NPU 分支运行在临时 worker 线程里，默认 Normal 优先级；Level Zero
+    运行时在执行期间有十余个忙等线程，隐藏窗口的 ComfyUI 进程没有前台调度加成时，
+    计算线程会被分掉约 20-30% 的 CPU（实测单步 45s → 60s+）。把该 worker 线程
+    提到 THREAD_PRIORITY_HIGHEST（2）即可恢复到与主线程/独立基准一致。
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentThread.restype = ctypes.c_void_p
+        k32.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        k32.SetThreadPriority.restype = ctypes.c_int
+        prev = k32.SetThreadPriority(k32.GetCurrentThread(), 2)
+        return prev if prev else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _torch_dtype(s, torch):
     name = _SAFE_DTYPE.get(s)
     if name is None:
@@ -256,6 +278,65 @@ def _load_te_le(ckpt):
     return te, le
 
 
+def _bake_lora_patches_into_model(patcher, log):
+    """把 LoRA patches 原地合并进原生 MODEL 权重并清空 patches。
+
+    ComfyUI 默认在 load_models_gpu 时才应用 patches：先对每个带 patch 的权重做
+    CPU 备份（SDXL 约 5.1GB），再把合并后的权重放回 XPU。zero-only 模式下
+    GPU MODEL 只做负向/尾段，常驻 CPU 备份会与 ZeroSDXLUNet 的 FP16 权重争抢
+    主机内存并触发页文件抖动。这里在加载阶段用与 load_models_gpu 相同的
+    calculate_weight + stochastic_rounding 语义合并，随后清空 patches，避免备份。
+    """
+    try:
+        patches = getattr(patcher, "patches", None)
+        if not patches:
+            return 0
+        if getattr(patcher, "backup", None):
+            return 0
+        import torch
+        import comfy.model_patcher as _cmp
+        import comfy.utils as _cu
+        targets = []
+        for k in list(patches.keys()):
+            w, set_func, _convert_func = _cmp.get_key_weight(patcher.model, k)
+            if w is None or set_func is not None:
+                log(f"zero-only LoRA 合并跳过（{k} 不支持原地合并）")
+                return 0
+            targets.append(k)
+        try:
+            dev = patcher.load_device
+        except Exception:
+            dev = None
+        t0 = time.perf_counter()
+        baked = []
+        try:
+            with torch.no_grad():
+                for k in targets:
+                    if dev is None:
+                        w, _s, _c = _cmp.get_key_weight(patcher.model, k)
+                        dev = w.device
+                    outw = patcher.patch_weight_to_device(k, device_to=dev, return_weight=True)
+                    _cu.set_attr_param(patcher.model, k, outw)
+                    baked.append(k)
+        except Exception:
+            for k in baked:
+                patches.pop(k, None)
+            raise
+        patches.clear()
+        try:
+            patcher.backup.clear()
+        except Exception:
+            pass
+        log(
+            f"zero-only LoRA 已合并进原生权重: {len(baked)} 个张量 in "
+            f"{time.perf_counter() - t0:.2f}s（避免 ComfyUI 5GB CPU 备份）"
+        )
+        return len(baked)
+    except Exception as e:
+        log(f"zero-only LoRA 合并失败，保留 ComfyUI 延迟 patch: {e!r}")
+        return 0
+
+
 def _load_native_model_bundle(ckpt_path, cfg, log):
     """zero-only 模式：不建 legacy 共享池，直接用 ComfyUI 原生加载器拿 MODEL/CLIP/VAE。
 
@@ -286,6 +367,12 @@ def _load_native_model_bundle(ckpt_path, cfg, log):
         # legacy 池只合 UNet；CLIP 侧保持原始权重（strength_clip=0）以对齐口径。
         patcher, clip = comfy.sd.load_lora_for_models(patcher, clip, lora, float(s), 0.0)
         n_lora += 1
+    if n_lora:
+        _bake_lora_patches_into_model(patcher, log)
+        try:
+            del lora
+        except NameError:
+            pass
     try:
         clip._npux_ckpt_path = ckpt_path
         vae._npux_ckpt_path = ckpt_path
@@ -364,6 +451,11 @@ def init_runtime_from_config():
             # ComfyUI main.py 之后可能打印 "Torch already imported" 警告，不影响本插件。
             import torch  # noqa: F401
             if zero_backend:
+                plugin_log(
+                    f"prestartup torch cpu threads={torch.get_num_threads()} "
+                    f"interop={torch.get_num_interop_threads()}",
+                    cfg,
+                )
                 # zero-only：跳过 legacy DynamicUNetRuntime（5.1GB 池 / VCL 图 / pack /
                 # prewarm），只读 header 构造懒建图的 ZeroSDXLUNet + 小 TE/LE 权重。
                 # 关键：必须在 ComfyUI 触碰 torch.xpu 之前先构造 npux.zero.Runtime()
@@ -878,6 +970,8 @@ def load_model_bundle(ckpt_path, log=None):
             if cfg.get("warmup_gpu", False):
                 _start_gpu_warmup(patcher, unet, cfg, log)
             clip, vae = _load_clip_vae_without_unet(actual, log=log)
+        _STATE["native_clip"] = clip
+        _install_native_clip_lazy_reload(clip, log)
         bundle = (patcher, clip, vae, info)
         evicted = cache.put(key, bundle)
         for vk in evicted:
@@ -978,6 +1072,157 @@ def _wait_gpu_warmup(log=None):
     if dt > 0.05 and log:
         log(f"GPU warmup join waited {dt:.2f}s (ok={rec.get('ok')} err={rec.get('err')})")
     return dt
+
+
+def _install_native_clip_lazy_reload(clip, log=None):
+    """给原生 CLIP 装上采样期彻底释放 + 下次编码按需重载的薄包装。
+
+    XPU 共享显存与主机物理内存是同一块 RAM，仅 detach 到 CPU 并不会释放物理内存；
+    这里在采样前把 CLIP 权重整个丢弃（保留 tokenizer 和 clip 对象身份），下次
+    CLIPTextEncode 调用 encode_from_tokens* 时从 checkpoint 重新构建 CLIP。
+    """
+    if clip is None or getattr(clip, "_npux_lazy_reload_installed", False):
+        return
+    try:
+        import functools
+        import types
+
+        ckpt_path = getattr(clip, "_npux_ckpt_path", None)
+        if not ckpt_path:
+            return
+        state = getattr(clip, "_npux_lazy_state", None)
+        if not isinstance(state, dict):
+            state = {
+                "released": bool(getattr(clip, "_npux_released", False)),
+                "owner": clip,
+            }
+            clip._npux_lazy_state = state
+
+        def _ensure_loaded(target):
+            if not state.get("released", False):
+                return
+            import time as _time
+            import folder_paths
+            import comfy.sd
+
+            t0 = _time.perf_counter()
+            target_ckpt = getattr(target, "_npux_ckpt_path", None) or ckpt_path
+            new_clip = comfy.sd.load_clip(
+                ckpt_paths=[target_ckpt],
+                embedding_directory=folder_paths.get_folder_paths("embeddings"),
+                clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION,
+            )
+            target.cond_stage_model = new_clip.cond_stage_model
+            target.patcher = new_clip.patcher
+            target._npux_released = False
+            owner = state.get("owner")
+            if owner is not None and owner is not target:
+                owner.cond_stage_model = new_clip.cond_stage_model
+                owner.patcher = new_clip.patcher
+                owner._npux_released = False
+            state["released"] = False
+            if log:
+                log(f"native CLIP 按需重载完成 {_time.perf_counter() - t0:.2f}s")
+
+        orig_sched = clip.encode_from_tokens_scheduled
+        orig_tok = clip.encode_from_tokens
+        cls = type(clip)
+        sched_cls = getattr(cls, "encode_from_tokens_scheduled", None)
+        tok_cls = getattr(cls, "encode_from_tokens", None)
+
+        def _rebind(target):
+            """把 wrapper 绑定到指定 CLIP 对象；浅拷贝 clone 必须重绑到 clone 自身。
+
+            否则 wrapper 闭包里的原始 bound method 会让 clone 走回原 CLIP 的
+            load_model（把已搬到 CPU f16 的权重重新搬上 XPU），NPU adapter 导出
+            时就会因模块在 XPU 上而失败。
+            """
+            if sched_cls is not None and tok_cls is not None:
+                def _sched(tokens, *args, **kwargs):
+                    return sched_cls(target, tokens, *args, **kwargs)
+
+                def _tok(tokens, *args, **kwargs):
+                    return tok_cls(target, tokens, *args, **kwargs)
+            else:
+                _sched = orig_sched
+                _tok = orig_tok
+
+            def _wrapped_sched(tokens, *args, **kwargs):
+                _ensure_loaded(target)
+                return _sched(tokens, *args, **kwargs)
+
+            def _wrapped_tok(tokens, *args, **kwargs):
+                _ensure_loaded(target)
+                return _tok(tokens, *args, **kwargs)
+
+            target.encode_from_tokens_scheduled = _wrapped_sched
+            target.encode_from_tokens = _wrapped_tok
+            target._npux_lazy_reload_installed = True
+            target._npux_lazy_state = state
+
+        _rebind(clip)
+        clip._npux_lazy_rebind = _rebind
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log(f"native CLIP lazy reload 安装失败（保留原行为）: {e!r}")
+
+
+def _offload_native_clip_for_sampling(log=None):
+    """采样前彻底释放原生 CLIP 权重（~1.6GB  XPU 共享内存 + 主机副本）。
+
+    文本编码完成后 CLIP 在采样阶段不再使用；调用前已安装 lazy reload 包装，
+    下一次文本编码会从 checkpoint 按需重建 CLIP。失败时退回 detach→CPU。
+    """
+    clip = _STATE.get("native_clip")
+    if clip is None:
+        return 0.0
+    try:
+        import gc
+        import torch
+        patcher = getattr(clip, "patcher", None)
+        cond = getattr(clip, "cond_stage_model", None)
+        if patcher is None or cond is None:
+            return 0.0
+        p = next(iter(cond.parameters()), None)
+        if p is None or str(p.device).split(":")[0] == "cpu":
+            return 0.0
+        t0 = time.perf_counter()
+        if getattr(clip, "_npux_lazy_reload_installed", False):
+            try:
+                patcher.detach(unpatch_all=True)
+                clip.cond_stage_model = None
+                clip.patcher = None
+                clip._npux_released = True
+                state = getattr(clip, "_npux_lazy_state", None)
+                if isinstance(state, dict):
+                    state["released"] = True
+                gc.collect()
+                try:
+                    torch.xpu.empty_cache()
+                except Exception:
+                    pass
+                from npux.diffusion.zero_sdxl_unet import _trim_working_set
+                _trim_working_set()
+                dt = time.perf_counter() - t0
+                if log:
+                    log(f"native CLIP release-all + xpu.empty_cache + trim {dt:.2f}s")
+                return dt
+            except Exception as e:  # noqa: BLE001
+                if log:
+                    log(f"native CLIP release-all 失败，回退 detach: {e!r}")
+        patcher.detach(unpatch_all=True)
+        try:
+            torch.xpu.empty_cache()
+        except Exception:
+            pass
+        dt = time.perf_counter() - t0
+        if log:
+            log(f"native CLIP offload→CPU + xpu.empty_cache {dt:.2f}s")
+        return dt
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log(f"native CLIP offload skipped: {e!r}")
+        return 0.0
 
 
 def _extract_cond_arrays(cond_list):
@@ -1175,6 +1420,33 @@ def make_npu_hook(parallel=True, log=None):
         # 确保加载阶段后台发起的 GPU 预热已结束，避免与首步 GPU 负向争用/并发
         _wait_gpu_warmup(log)
 
+        # 采样阶段原生 CLIP 不再使用：默认释放其 XPU/主机权重（原生 CPU 权重可
+        # 由 lazy reload 在下次文本编码时按需重建），给 ZeroSDXLUNet 让出内存。
+        if (zero_enabled and step == 0
+                and bool(cfg.get("offload_native_clip_for_sampling", True))):
+            if _offload_native_clip_for_sampling(log) > 0.0:
+                zu = _STATE.get("zero_unet")
+                if zu is not None and not getattr(zu, "_weights_f16", None):
+                    try:
+                        from npux.diffusion.zero_sdxl_unet import _trim_working_set
+                        _trim_working_set()
+                    except Exception:
+                        pass
+
+        # 采样阶段不再需要 CLIP 的 NPU runner 图/host 权重池：文本编码已完成，
+        # 在首个采样步（也是 ZeroSDXLUNet 懒建图）前释放，避免与采样争抢主机内存。
+        # 保留 CPU 原权重，后续新 prompt 的文本编码会按需重建 runner。
+        try:
+            from npux_npu_clip import release_npu_clip_runners
+            n_clip_rel = release_npu_clip_runners()
+            if n_clip_rel:
+                log(
+                    f"step {step + 1}: 释放 CLIP NPU runner 缓存 {n_clip_rel} 个"
+                    "（采样期不再占用 host 权重池）"
+                )
+        except Exception:
+            pass
+
         def fallback(reason):
             log(f"step {step + 1}: NPU 分支回退 GPU（{reason}）")
             return comfy.samplers.calc_cond_batch(model_i, conds, x, sigma, mo)
@@ -1253,6 +1525,7 @@ def make_npu_hook(parallel=True, log=None):
 
                 def worker():
                     res["t0"] = time.perf_counter()
+                    _boost_current_thread_priority()
                     try:
                         if use_hybrid:
                             with torch.no_grad():
