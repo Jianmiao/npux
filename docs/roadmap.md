@@ -3956,3 +3956,21 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 
 - 结论：Z12 在不新增编译内核、不引入分辨率/宽度桶、保持 `compile_calls=0` 下，将 1080×1920 f16 纯前向从 **124.45 s 压到 105.30 s（−15.4%，达成 ≤110 s 目标）**，128×128 稳态 **49.46→43.27 s（−12.5%）**，精度与 kernel_calls/峰值工作集逐项持平。
 - 下一步：① 对 Z12 后 105 s 纯前向做一轮剖析，聚焦剩余 feed/同步外围与 host softmax/线性 tile 拼装；② 评估 attention K/V 布局贯穿与 PV 3D/K 累加 bmm；③ 评估 f16 预排版冷页读盘/转置管线化；④ 继续推进零编译 UNet 与 ComfyUI 插件真实大图采样验证。
+
+## Z13 零编译 SDXL UNet 线性层 / 执行期拷贝 / Graph feed / host softmax 再压缩（2026-12-22）
+
+> 详细计划与结果见 `docs/z13_perf_plan.md`。全部基准 `compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false`；不新增编译内核（manifest 保持 496）、无分辨率桶/固定宽度桶，全部快路径保留 numpy 通用回退。
+
+| 改动 | 内容 | 实测 |
+|---|---|---|
+| Z13-0/13-1 线性层与批量 matmul host 拷贝 | `_linear(..., out=)` 直写输出切片；中间 scratch 初始化按 bias/acc 分支收口（满 tile 零额外 fill，无 bias/acc 用只读零 scratch）；batched MatMul 回退逐 batch 直写 `out[idx]` 去掉临时输出再拷贝；Graph feed 只读大源浅视图 `setflags(write=True)` 走 `torch.copy_` 快路径；`Graph._exec_list` 缓存 `NPUX_NO_REUSE_CL` | 1080 纯前向 Z12 105.30 → Z13 初版 101.68 s；专项回归通过 |
+| Z13-2 执行期零拷贝与拷贝收口 | `_layernorm` 满 tile 直接喂 `rows` 切片（尾 tile 才补零）；注意力 2 的幂缩放预乘到 QK 较小操作数、decomp softmax 跳过 host 整张量 `mul_`；`gn_silu_conv_plan` 输出与 conv 返回改 `_alloc_f32 + _fast_copy`；`_fast_reduce_scalar` 改 torch 全局 reduce；`_group_norm` max/min 微基准确认约 0.08 s 非热点（修正计划文档旧描述） | 1080 逐版 101.79→102.12→100.54 s |
+| Z13-4 激活分配与批量 B 连续化缓存 | 新增 `_alloc_f32`（≥1 MiB 优先 `torch.empty(...).numpy()` 复用 CPU 缓存热页）；新增 `_contig_matmul_b` 按 `(data_ptr,shape,strides,dtype)` 缓存非连续 batched B 的 `_fast_ascontiguous` 结果（单次 execute 128 MiB 预算，保源视图防地址复用），batched 回退循环前统一转换一次 | 128 稳态 Z13 初版 42.55 → Z13c 41.09 s；1080 101.79 s |
+| Z13-5 归一化 host softmax ×2^k 与 bmm 零拷贝输入 | 新增 `_host_norm_softmax_scaled`：torch 行级 `torch.softmax` + 原地乘 `S=2^k (≤4096)`，decomp softmax 输出 MatMul 后统一除 S，跳过旧路径 `mul_/amax/sub/exp/sum` 全张量扫描；旧 `_host_postdiv_softmax` 保留 fallback；bmm A 跨步视图零拷贝直拷 `bx`；`_fast_copy` 支持只读广播源；`_linear` 内 bias/acc 初始化、尾 K/tile 拷贝与零填充改 `_fast_add2`/`_fast_copy`/`_fast_zero` | 1080 100.54→**93.88 s**（−6.66 s） |
+| Z13-6 execute 输出免复制 | 执行新分配的自有连续 f32 输出数组直接返回（不别名 feeds/weights、非重复输出）；其余 f32 连续走 `_alloc_f32 + _fast_copy`；非 f32（如 Cast int32）/非连续/scalar 保持原 dtype 与 `np.array(copy=True)` 语义（修复 Cast 回归后 79 passed） | 1080 93.88→**92.20 s**；128 稳态 41.09→**39.43 s** |
+| Z13-3 最终基准 1080×1920 f16 | `artifacts/_z13g_bench1080.json`（stage `Z13-7`，`--no-lora` 同 Z12 口径），latent 135×240→padded 240×136，单次 + torch f32 参考对拍 | `run_times_s=[163.9479]`，build 65.6289 / prelayout 6.1218，纯前向 **92.1972 s**（Z12 105.3024，**−13.104 s / −12.4%**，达成 ≤98 s 目标；Z13f 93.8785 再 −1.68 s）；cos **0.9999998976** / maxabs **0.0030298**，31444 calls/run，峰值 wset **9230.1 MB**，ref 55.432 s，`compile_calls=0`、`vcl_loaded=false`、`compiler_backend_loaded=false` |
+| Z13-3 最终基准 128×128 f16 | `artifacts/_z13g_bench128.json`（stage `Z13-7`），两跑 + 参考对拍 | `run_times_s=[107.7035, 39.4337]`，build 61.9225 / prelayout 5.6662，首跑纯前向 40.1148 s、稳态 **39.4337 s**（Z12 43.2694，**−8.9%**）；repeat_maxabs=0，cos **0.9999998934** / maxabs **0.0027103**，16409 calls/run，峰值 wset **9231.6 MB**，ref 24.622 s |
+| Z13 回归与收口 | 新增 Z13-5/6 单测；专项 + 全量 pytest、文档同步、提交推送 `main` | 专项 `test_z6_zero_unet.py` + `test_zero_runtime.py` **80 passed / 1 warning / 22.67 s**（`artifacts/_pytest_z13_special.log`）；全量 `pytest tests` **984 passed, 1 skipped, 199 warnings / 816.76 s（exit 0）**（`artifacts/_pytest_all_z13.log`） |
+
+- 结论：Z13 在不新增编译内核、不引入分辨率/宽度桶、保持 `compile_calls=0` 与 31444/16409 calls 不变下，将 1080×1920 f16 纯前向从 **105.30 s 压到 92.20 s（−12.4%，达成 ≤98 s 目标）**，128×128 稳态 **43.27→39.43 s（−8.9%）**；精度与 Z12/Z13 前版同量级（cos 0.9999998976 / maxabs 0.00303）。
+- 下一步：① BF16 测试口径收口（FP16 存储 + BF16 权重舍入已接入，补全 BF16 动态范围兜底与严格激活舍入开关并实测开销）；② 继续评估 Graph feed 同源去重/零 bias 跳过、Kt==1 `_linear` 循环复用、conv im2col 拷贝融合等剩余 host 开销；③ 继续推进零编译 UNet 与 ComfyUI 插件真实大图采样验证。

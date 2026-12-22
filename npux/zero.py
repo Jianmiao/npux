@@ -263,6 +263,7 @@ class Graph:
         self._cmdlist = None
         self._queue = None
         self._exec_cl = None
+        self._no_reuse_cl = None
         self._prof = {} if os.environ.get("NPUX_PROFILE") else None
 
         # 用 addressof 而不是 ctypes.cast(..., c_void_p)：cast 会在 _blob_buf 上挂
@@ -380,7 +381,11 @@ class Graph:
         Level Zero 允许重复提交 closed list；驱动侧省掉每次 run 的
         create/append/close 开销。若遇到驱动异常，NPUX_NO_REUSE_CL=1 回退。
         """
-        if os.environ.get("NPUX_NO_REUSE_CL"):
+        # Z13-2：环境开关首次解析后缓存在实例上，避免每次 Graph.run 重复查
+        # os.environ（31k 次/前向）；新建 Graph 仍可独立切换开关。
+        if self._no_reuse_cl is None:
+            self._no_reuse_cl = bool(os.environ.get("NPUX_NO_REUSE_CL"))
+        if self._no_reuse_cl:
             return None
         if self._exec_cl is not None:
             return self._exec_cl
@@ -417,18 +422,30 @@ class Graph:
             src = data if isinstance(data, np.ndarray) else np.asarray(data)
             if src.shape != tt.shape:
                 src = np.reshape(src, tt.shape)
-            # Z12-3：大块同 dtype 可写源直接复用缓存的 USM 目标 torch 视图，
-            # 省掉每次 torch.from_numpy(dst)；小数组/只读/跨 dtype/异常回退 numpy。
+            # Z12-3 / Z13-1：大块同 dtype 源直接复用缓存的 USM 目标 torch 视图；
+            # 线性层 bias/残差常是 np.broadcast_to 生成的只读视图，临时解除该
+            # 视图的只读标志（不写源数据，仅让 torch.from_numpy 接受）后同样走
+            # torch 并行 copy_；真正无法解除的只读源/小数组/跨 dtype 回退 numpy。
             if (src.nbytes >= 1048576 and src.dtype == dst.dtype
-                    and src.flags.writeable and dst.flags.writeable):
+                    and dst.flags.writeable):
                 try:
                     import torch
-                    pt_dst = tt._pt_view
-                    if pt_dst is None:
-                        pt_dst = torch.from_numpy(dst)
-                        tt._pt_view = pt_dst
-                    pt_dst.copy_(torch.from_numpy(src))
-                    continue
+                    src_use = src
+                    if not src.flags.writeable:
+                        try:
+                            # 在浅视图上解除只读（不改调用方数组标志）；广播视图
+                            # 共享可写 base 时允许，真只读源异常后走 numpy 回退。
+                            src_use = src.view()
+                            src_use.setflags(write=True)
+                        except Exception:  # noqa: BLE001
+                            src_use = None
+                    if src_use is not None:
+                        pt_dst = tt._pt_view
+                        if pt_dst is None:
+                            pt_dst = torch.from_numpy(dst)
+                            tt._pt_view = pt_dst
+                        pt_dst.copy_(torch.from_numpy(src_use))
+                        continue
                 except Exception:  # noqa: BLE001
                     pass
             dst[...] = src

@@ -537,7 +537,9 @@ class ZeroSDXLUNet:
     - ``ckpt_path``：SDXL safetensors checkpoint；
     - ``loras``：可选 ``[(path, strength), ...]``，合并口径与 legacy 共享池一致；
     - ``weight_mode``：``"f16"``（默认，常驻 checkpoint f16 约 5.1GB，逐块转 f32
-      流式运行，内存优先）或 ``"f32"``（常驻 f32 + 重排缓存约 12GB，吞吐优先）；
+      流式运行，内存优先）、``"f32"``（常驻 f32 + 重排缓存约 12GB，吞吐优先）
+      或 ``"bf16"``（软件模拟 BF16：权重先按 bf16 语义舍入再以 f16 常驻/执行，
+      NPU 仍走 f16 通道；f16 尾数更宽，只有低于 f16 规格化下界的小权重变非规格化）；
     - ``kernel_dir``：零编译预编译内核目录（默认 ``artifacts/zero_kernels``）；
     - ``max_plans``：按形状缓存的图集合上限（LRU，默认 2）；
     - ``attn_chunk_tokens``：SpatialTransformer query 分块阈值（默认 1024，0 关闭）；
@@ -549,8 +551,8 @@ class ZeroSDXLUNet:
                  max_plans: int = 2, prefetch: bool = True,
                  attn_chunk_tokens: int = 1024,
                  log: Callable[[str], None] | None = None):
-        if weight_mode not in ("f32", "f16"):
-            raise ValueError(f"weight_mode 只能是 f32 或 f16: {weight_mode!r}")
+        if weight_mode not in ("f32", "f16", "bf16"):
+            raise ValueError(f"weight_mode 只能是 f32、f16 或 bf16: {weight_mode!r}")
         if int(attn_chunk_tokens) < 0:
             raise ValueError(f"attn_chunk_tokens 不能为负: {attn_chunk_tokens}")
         self.log = log or (lambda _m: None)
@@ -645,7 +647,18 @@ class ZeroSDXLUNet:
         import torch
         full = PREFIX + rel_key
         base = f.get_tensor(full)
-        if (self._loras is not None and rel_key.endswith(".weight")
+        mode = getattr(self, "weight_mode", "f16")
+        if mode == "bf16":
+            # 软件模拟 BF16：先得到合并后的权值，再舍入到 bf16 语义（尾数 7 位），
+            # 随后的 f16 存储不丢尾数（仅极少数 <2^-14 的小值进入 f16 非规格化区）。
+            merged = base.float()
+            if (self._loras is not None and rel_key.endswith(".weight")
+                    and self._loras.has(rel_key[:-len(".weight")])):
+                merged = merged + self._loras.delta(
+                    rel_key[:-len(".weight")], tuple(int(v) for v in base.shape),
+                    mode="comfy")
+            arr = merged.to(torch.bfloat16).to(torch.float16)
+        elif (self._loras is not None and rel_key.endswith(".weight")
                 and self._loras.has(rel_key[:-len(".weight")])):
             delta = self._loras.delta(
                 rel_key[:-len(".weight")], tuple(int(v) for v in base.shape),
@@ -886,7 +899,7 @@ class ZeroSDXLUNet:
 
     def _build_plan(self, key: tuple[int, int, int]) -> _ShapePlan:
         hp, wp, ctx_len = key
-        if self.weight_mode == "f16" and self._weights_f16 is not None \
+        if self.weight_mode in ("f16", "bf16") and self._weights_f16 is not None \
                 and not self._weights_f16:
             self._load_f16_all()
 
@@ -934,7 +947,7 @@ class ZeroSDXLUNet:
         if tuple(cur_shape) != (1, 4, int(hp), int(wp)):
             raise RuntimeError(f"建图输出形状异常: {cur_shape} != {(1, 4, hp, wp)}")
         build_s = time.perf_counter() - t0
-        if self.weight_mode == "f16" and self._weights_f16 is not None:
+        if self.weight_mode in ("f16", "bf16") and self._weights_f16 is not None:
             self._apply_f16_prelayout(steps)
         self._stats["plans_built"] += 1
         self._stats["chunks_built"] += len(steps)
@@ -1101,7 +1114,7 @@ class ZeroSDXLUNet:
         state = {"x": xp, "tokens": None, "residual": None,
                  "temb": temb, "context": context}
         skips: list[Any] = []
-        use_stream = zero and self.weight_mode == "f16"
+        use_stream = zero and self.weight_mode in ("f16", "bf16")
         do_prefetch = use_stream and bool(getattr(self, "prefetch", True))
         zr = self._zr
         pool = None
@@ -1331,7 +1344,7 @@ class ZeroSDXLUNet:
         with self._ensure_lock():
             self._plans.clear()
             self._weights_f32 = {} if self.weight_mode == "f32" else self._weights_f32
-            self._weights_f16 = {} if self.weight_mode == "f16" else self._weights_f16
+            self._weights_f16 = {} if self.weight_mode in ("f16", "bf16") else self._weights_f16
             self._f16_layouts.clear()
             self._f16_view_meta.clear()
             if hasattr(self, "_f16_detached_small"):

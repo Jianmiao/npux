@@ -21,12 +21,31 @@ if ROOT not in sys.path:
 
 from npux.diffusion.zero_sdxl_unet import ZeroSDXLUNet, _cos, _pad8  # noqa: E402
 
+HYPER_LORA = (r"D:\ComfyUI_windows_portable_intel\ComfyUI\models\loras"
+              r"\Hyper-SDXL-8steps-lora.safetensors")
+
+
+def _parse_loras(specs):
+    out = []
+    for raw in specs or []:
+        for part in str(raw).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            path, strength = part.rsplit("@", 1)
+            out.append((path.strip(), float(strength)))
+    return out
+
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=("f16", "f32"), default="f16")
+    ap.add_argument("--mode", choices=("f16", "f32", "bf16"), default="f16",
+                    help="f16/f32 为原生权重存储；bf16 为软件模拟 BF16（权重按 bf16 舍入后走 f16/NPU）")
     ap.add_argument("--no-prefetch", action="store_true",
                     help="Z7：f16 流式模式关闭下一块权重转换预取（A/B 基准用）")
+    ap.add_argument("--lora", action="append", default=None,
+                    help="LoRA path@strength，可逗号分隔或重复；默认 Hyper-SDXL-8steps-lora@0.8")
+    ap.add_argument("--no-lora", action="store_true", help="不加载默认 Turbo/Hyper LoRA")
     ap.add_argument("--stage", default="Z7-2")
     ap.add_argument("--attn-chunk-tokens", type=int, default=1024,
                     help="Z8：SpatialTransformer query 分块阈值（0 关闭）")
@@ -64,8 +83,13 @@ def main():
     ctx = (rng.standard_normal((1,77,2048)) * 0.5).astype(np.float32)
 
     t_all = time.perf_counter()
+    loras = [] if args.no_lora else _parse_loras(args.lora)
+    if not args.no_lora and not loras:
+        loras = [(HYPER_LORA, 0.8)]
+    if loras:
+        log(f"LoRA: {[(os.path.basename(p), s) for p, s in loras]}")
     log(f"构建 ZeroSDXLUNet mode={args.mode} latent={(h,w)} padded={(w, h)}")
-    u = ZeroSDXLUNet(args.ckpt, weight_mode=args.mode,
+    u = ZeroSDXLUNet(args.ckpt, loras=loras, weight_mode=args.mode,
                      prefetch=not args.no_prefetch,
                      attn_chunk_tokens=int(args.attn_chunk_tokens), log=log)
     log(f"构造完成 init={time.perf_counter() - t_all:.2f}s rss={rss_mb():.0f}MB")
@@ -119,6 +143,9 @@ def main():
             "model": "SDXL UNet (80 zero-compiled chunks)",
             "checkpoint": u.ckpt_path,
             "weight_mode": args.mode,
+            "weight_storage": "float16" if args.mode in ("f16", "bf16") else "float32",
+            "bf16_software_simulated": bool(args.mode == "bf16"),
+            "loras": [[os.path.basename(p), float(s)] for p, s in loras],
             "prefetch": not args.no_prefetch,
             "attn_chunk_tokens": int(args.attn_chunk_tokens),
             "latent_shape": [1, 4, h, w],

@@ -3498,3 +3498,290 @@ def test_z12_softmax_chunked_inplace_bitwise(monkeypatch):
         x.copy(), 0.125, inplace=False)
     assert np.allclose(ex_np, ex_t, atol=1e-5, rtol=1e-5)
     assert np.allclose(den_np, den_t, atol=1e-4, rtol=1e-5)
+
+
+def test_z13_linear_out_buffer_scratch_and_batched_fallback(monkeypatch):
+    """Z13-1：linear out/零/残差 scratch 分支与批量 MatMul 回退直写输出切片。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261281)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        x = _f32(rng.standard_normal((64, 64)) * 0.5)
+        w = _f32(rng.standard_normal((64, 512)) * 0.2)
+        bias = _f32(rng.standard_normal((512,)) * 0.5)
+        acc = _f32(rng.standard_normal((64, 512)) * 0.5)
+        ref0 = (x.astype(np.float64) @ w.astype(np.float64)).astype(np.float32)
+        refb = (ref0 + bias).astype(np.float32)
+        refa = (ref0 + acc).astype(np.float32)
+        refba = (ref0 + bias + acc).astype(np.float32)
+
+        yb = rt._linear(x, w, bias)
+        assert yb.shape == (64, 512) and np.isfinite(yb).all()
+        assert _cos(yb, refb) > 0.999
+        assert float(np.abs(yb - refb).max()) < 5e-2
+        # bias 调用后紧接着无 bias/无残差，确认复用 scratch 不会残留旧 bias。
+        y0 = rt._linear(x, w)
+        assert _cos(y0, ref0) > 0.999
+        assert float(np.abs(y0 - ref0).max()) < 5e-2
+        ya = rt._linear(x, w, None, acc=acc)
+        assert _cos(ya, refa) > 0.999
+        assert float(np.abs(ya - refa).max()) < 5e-2
+        yba = rt._linear(x, w, bias, acc=acc)
+        assert _cos(yba, refba) > 0.999
+        assert float(np.abs(yba - refba).max()) < 5e-2
+
+        # out= 直接写入调用方预分配缓冲，返回共享内存视图。
+        buf = np.empty((2, 64, 512), np.float32)
+        yout = rt._linear(x, w, bias, out=buf[1])
+        assert np.shares_memory(yout, buf[1])
+        assert np.array_equal(yout, yb)
+        with pytest.raises(Exception):
+            rt._linear(x, w, out=np.empty((64, 511), np.float32))
+        with pytest.raises(Exception):
+            rt._linear(x, w, out=buf[1].T)
+
+        # K=512 > bmm 固定 tile 的 K 上限，触发通用批量回退；spy 确认 out= 传入。
+        a = _f32(rng.standard_normal((2, 8, 512)) * 0.2)
+        b = _f32(rng.standard_normal((2, 512, 4)) * 0.2)
+        ref2 = np.matmul(a.astype(np.float64), b.astype(np.float64)).astype(np.float32)
+        seen = []
+        orig = rt._linear
+
+        def spy(xx, ww, bias=None, relu=False, acc=None, out=None):
+            seen.append(out is not None)
+            return orig(xx, ww, bias, relu, acc, out)
+
+        monkeypatch.setattr(rt, "_linear", spy)
+        y2 = rt._matmul(a, b, _auto_scale=False)
+        monkeypatch.undo()
+        assert y2.shape == (2, 8, 4) and len(seen) == 2 and all(seen)
+        assert _cos(y2, ref2) > 0.999
+        assert float(np.abs(y2 - ref2).max()) < 5e-2
+
+        # 每 batch 独立的 bias 与 residual 分支（simple_bias=False，最终 add 残差）。
+        b3 = _f32(rng.standard_normal((2, 8, 4)) * 0.2)
+        res = _f32(rng.standard_normal((2, 8, 4)) * 0.3)
+        y3 = rt._matmul(a, b, bias=b3, acc=res, _auto_scale=False)
+        ref3 = (ref2 + b3 + res).astype(np.float32)
+        assert y3.shape == ref3.shape and np.isfinite(y3).all()
+        assert _cos(y3, ref3) > 0.999
+        assert float(np.abs(y3 - ref3).max()) < 5e-2
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_z13_layernorm_tail_and_graph_readonly_feed(monkeypatch):
+    """Z13-2：LayerNorm 满 tile 直喂 + 尾 tile，Graph feed 只读广播源 torch/numpy 一致。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261282)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # 600 行 = 4×128 满 tile + 88 行尾 tile，覆盖直喂与零补齐两条路径。
+        xn = _f32(rng.standard_normal((600, 640)) * 0.5)
+        sc = _f32(rng.standard_normal((640,)) * 0.3 + 1.0)
+        bi = _f32(rng.standard_normal((640,)) * 0.1)
+        yn = rt._layernorm(xn, sc, bi, axis=-1, epsilon=1e-5)
+        mean = xn.mean(axis=-1, keepdims=True)
+        var = ((xn - mean) ** 2).mean(axis=-1, keepdims=True)
+        refn = ((xn - mean) / np.sqrt(var + 1e-5) * sc + bi).astype(np.float32)
+        assert yn.shape == refn.shape and np.isfinite(yn).all()
+        assert _cos(yn, refn) > 0.999
+        assert float(np.abs(yn - refn).max()) < 5e-2
+
+        # 大块只读广播源：走 torch copy_ 快路径且不修改调用方只读标志。
+        x = _f32(rng.standard_normal((1024, 640)) * 0.2)
+        w = _f32(rng.standard_normal((640, 640)) * 0.2)
+        bias_vec = _f32(rng.standard_normal((640,)) * 0.5)
+        b_ro = np.broadcast_to(bias_vec, (1024, 640))
+        assert not b_ro.flags.writeable and b_ro.nbytes >= 1048576
+        y1 = np.array(rt._call("linear_mtile_k640_n640", x=x, w=w, b=b_ro),
+                      dtype=np.float32, copy=True)
+        assert not b_ro.flags.writeable
+        ref = (x.astype(np.float64) @ w.astype(np.float64)
+               + bias_vec.astype(np.float64)).astype(np.float32)
+        assert y1.shape == (1024, 640) and np.isfinite(y1).all()
+        assert _cos(y1, ref) > 0.999
+        assert float(np.abs(y1 - ref).max()) < 0.15
+
+        # torch 缺失走 numpy 回退，结果与 torch feed 快路径逐值一致。
+        monkeypatch.setitem(sys.modules, "torch", None)
+        y2 = np.array(rt._call("linear_mtile_k640_n640", x=x, w=w, b=b_ro),
+                      dtype=np.float32, copy=True)
+        monkeypatch.undo()
+        assert np.array_equal(y2, y1)
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_z13_attention_pow2_prescale_and_exec_env_cache(monkeypatch):
+    """Z13-2：注意力 2 的幂缩放预乘到 QK 操作数；NPUX_NO_REUSE_CL 环境只查一次。"""
+    import npux.zero as zmod
+    from types import SimpleNamespace
+    from npux.ir import GraphBuilder
+    from npux.ir.softmax_div import rewrite_softmax_matmul
+    from npux.zero_runtime import (
+        ZeroCompileRuntime, _is_pow2_scale, _fast_reduce_scalar)
+
+    rng = np.random.default_rng(20261283)
+    q = _f32(rng.standard_normal((1, 4, 64)) * 0.5)
+    kt = _f32(rng.standard_normal((1, 64, 600)) * 0.5)
+    v = _f32(rng.standard_normal((600, 64)) * 0.2)
+
+    def _build(scale_val):
+        gb = GraphBuilder(f"z13_prescale_{scale_val}")
+        gb.add_input("q", (1, 4, 64), "float32")
+        gb.add_input("kt", (1, 64, 600), "float32")
+        gb.add_input("sc", (1,), "float32")
+        gb.add_weight("v", v)
+        gb.set_shape("s", (1, 4, 600), "float32")
+        gb.add_op("MatMul", ["q", "kt"], ["s"])
+        gb.set_shape("s2", (1, 4, 600), "float32")
+        gb.add_op("Mul", ["s", "sc"], ["s2"])
+        gb.set_shape("p", (1, 4, 600), "float32")
+        gb.add_op("Softmax", ["s2"], ["p"], axis=-1)
+        gb.set_shape("y", (1, 4, 64), "float32")
+        gb.add_op("MatMul", ["p", "v"], ["y"])
+        gb.add_output("y", (1, 4, 64), "float32")
+        g = gb.build()
+        g.weights["v"] = v
+        g2, st = rewrite_softmax_matmul(g, min_key_len=512)
+        assert st["rewritten"] == 1
+        return g2
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        for scale_val, want_fused in ((0.125, True), (0.13, False)):
+            s64 = (q.astype(np.float64) @ kt.astype(np.float64)) * scale_val
+            e = np.exp(s64 - s64.max(-1, keepdims=True))
+            ref = ((e / e.sum(-1, keepdims=True)) @ v.astype(np.float64)).astype(np.float32)
+            seen = []
+            orig = rt._matmul
+
+            def spy(*args, **kwargs):
+                seen.append(float(kwargs.get("_pre_scale", 1.0)))
+                return orig(*args, **kwargs)
+
+            monkeypatch.setattr(rt, "_matmul", spy)
+            sc = _f32(np.array([scale_val], np.float32))
+            out = rt.execute(_build(scale_val), {"q": q, "kt": kt, "sc": sc})["y"]
+            monkeypatch.undo()
+            assert out.shape == (1, 4, 64) and np.isfinite(out).all()
+            assert _cos(out, ref) > 0.9999
+            assert float(np.abs(out - ref).max()) < 5e-3
+            if want_fused:
+                assert any(abs(s - 0.125) < 1e-7 for s in seen), seen
+            else:
+                assert all(abs(s - 1.0) < 1e-7 for s in seen), seen
+        assert _is_pow2_scale(0.125) and _is_pow2_scale(2.0)
+        assert not _is_pow2_scale(0.13) and not _is_pow2_scale(0.0)
+        assert not _is_pow2_scale(float("nan")) and not _is_pow2_scale(float("inf"))
+
+        # 大数组全局 max/min：torch 与 numpy 回退结果一致（>4MiB 阈值）。
+        big = _f32(rng.standard_normal((1024, 1024)) * 2.0)
+        assert abs(_fast_reduce_scalar(big, "max") - float(big.max())) < 1e-5
+        assert abs(_fast_reduce_scalar(big, "min") - float(big.min())) < 1e-5
+        monkeypatch.setitem(sys.modules, "torch", None)
+        assert _fast_reduce_scalar(big, "max") == float(big.max())
+        assert _fast_reduce_scalar(big, "min") == float(big.min())
+        monkeypatch.undo()
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+    fake = SimpleNamespace(_no_reuse_cl=None)
+    calls = []
+    monkeypatch.setattr(zmod.os.environ, "get",
+                        lambda k, default=None: calls.append(k) or "1")
+    assert zmod.Graph._exec_list(fake) is None
+    assert zmod.Graph._exec_list(fake) is None
+    assert fake._no_reuse_cl is True and len(calls) == 1
+
+
+def test_z13_norm_softmax_fast_copy_and_bmm_strided(monkeypatch):
+    """Z13-5/6：归一化 softmax×2^k、快速拷贝/加法、跨步 A bmm 与逐 batch B 缓存。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import (
+        ZeroCompileRuntime, _fast_add2, _fast_copy)
+
+    rng = np.random.default_rng(20261286)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # 1) 归一化 softmax 快路径：p_scaled/S == torch/numpy softmax。
+        x = _f32(rng.standard_normal((4, 700)) * 0.8)
+        x_in = x.copy()
+        got = rt._host_norm_softmax_scaled(x_in, 1.0, inplace=True)
+        assert got is not None
+        p_scaled, s_attn = got
+        assert s_attn in (512.0, 1024.0, 2048.0, 4096.0)
+        assert np.array_equal(x_in, p_scaled)  # inplace 直接复用 score 缓冲
+        p = p_scaled / np.float32(s_attn)
+        e = np.exp(x.astype(np.float64) - x.astype(np.float64).max(-1, keepdims=True))
+        ref = (e / e.sum(-1, keepdims=True)).astype(np.float32)
+        assert _cos(p, ref) > 0.999999
+        assert float(np.abs(p - ref).max()) < 2e-6
+        got_ro = rt._host_norm_softmax_scaled(x, 1.0, inplace=False)
+        assert got_ro is not None and np.allclose(got_ro[0], p_scaled, atol=1e-6)
+        # torch 缺失返回 None，调用方回退 _host_postdiv_softmax。
+        monkeypatch.setitem(sys.modules, "torch", None)
+        assert rt._host_norm_softmax_scaled(x, 1.0, inplace=False) is None
+        monkeypatch.undo()
+
+        # 2) 只读广播源 _fast_copy 与 _fast_add2 大块 torch 路径。
+        big = _f32(rng.standard_normal((512, 700)) * 0.5)
+        ro = np.broadcast_to(big[0], (512, 700))
+        dst = np.empty((512, 700), np.float32)
+        _fast_copy(dst, ro)
+        assert not ro.flags.writeable and np.array_equal(dst, ro)
+        dst2 = np.empty_like(big)
+        _fast_add2(dst2, ro, big)
+        assert np.allclose(dst2, ro + big, atol=1e-6)
+
+        # 3) 跨步 A 的 bmm（A[0] 零拷贝视图直接拷入 bx），与 numpy 参考一致。
+        abase = np.ascontiguousarray(
+            rng.standard_normal((1, 64, 4)) * 0.3, dtype=np.float32)
+        A = abase.transpose(0, 2, 1)  # shape (1,4,64), 非连续
+        assert A.shape == (1, 4, 64) and not A.flags["C_CONTIGUOUS"]
+        B = _f32(rng.standard_normal((1, 64, 64)) * 0.2)
+        y = rt._matmul(A, B, _auto_scale=False)
+        refy = (A[0].astype(np.float64) @ B[0].astype(np.float64)).astype(np.float32)
+        assert y.shape == (1, 4, 64) and _cos(y, refy) > 0.999
+
+        # 4) 逐 batch 回退前 B 统一转连续并命中 _contig_matmul_b 缓存。
+        a2 = _f32(rng.standard_normal((2, 8, 512)) * 0.2)
+        bbase = np.ascontiguousarray(
+            rng.standard_normal((2, 4, 512)) * 0.2, dtype=np.float32)
+        b2 = bbase.transpose(0, 2, 1)  # (2,512,4) 非连续
+        calls = []
+        orig = rt._contig_matmul_b
+
+        def spy(arr):
+            calls.append(tuple(arr.shape))
+            return orig(arr)
+
+        monkeypatch.setattr(rt, "_contig_matmul_b", spy)
+        y2 = rt._matmul(a2, b2, _auto_scale=False)
+        monkeypatch.undo()
+        ref2 = np.matmul(a2.astype(np.float64), b2.astype(np.float64)).astype(np.float32)
+        assert calls == [(2, 512, 4)], calls
+        assert y2.shape == (2, 8, 4) and _cos(y2, ref2) > 0.999
+
+        # 5) execute(copy=True)：透传输入视图必须复制隔离；自有新数组正确返回。
+        gb = GraphBuilder("z13_exec_copy_isolation")
+        gb.add_input("x", (2, 3), "float32")
+        gb.add_op("Relu", ["x"], ["y"])
+        gb.add_output("y", (2, 3), "float32")
+        g = gb.build()
+        xin = _f32(np.array([[-1.0, 2.0, 3.0], [4.0, -5.0, 6.0]], np.float32))
+        out = rt.execute(g, {"x": xin}, copy=True)["y"]
+        assert np.array_equal(out, np.maximum(xin, 0.0))
+        assert out.dtype == np.float32 and out.shape == (2, 3)
+        assert xin[0, 1] == 2.0
+        out[0, 1] = 99.0
+        assert xin[0, 1] == 2.0 and not np.shares_memory(out, xin)
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import time
 import warnings
@@ -468,7 +469,7 @@ class ZeroCompileRuntime:
         flat = x.reshape(-1)
         n = flat.size
         kind, vec = self._elem_kernel(kind, n)
-        out = np.empty_like(flat)
+        out = _alloc_f32(flat.shape)
         for i in range(0, n, vec):
             m = min(vec, n - i)
             feed = self._chunk_feed("unary", flat, i, m, vec)
@@ -490,7 +491,7 @@ class ZeroCompileRuntime:
         kind, vec = self._elem_kernel("sub_exp", n)
         pa = _bcast_chunk_plan(a0, shape)
         pb = _bcast_chunk_plan(b0, shape)
-        out = np.empty(n, np.float32)
+        out = _alloc_f32(n)
         for i in range(0, n, vec):
             m = min(vec, n - i)
             fa = self._bcast_chunk_feed(pa, i, m, vec, "subexp_a")
@@ -510,7 +511,7 @@ class ZeroCompileRuntime:
         flat = x.reshape(-1)
         n = flat.size
         kind_q, vec = self._elem_kernel("quick_gelu", n)
-        out = np.empty(n, np.float32)
+        out = _alloc_f32(n)
         buf = self._scratch_buf("qgelu", (1, vec))
         sbuf = np.full((1, vec), float(scale), np.float32)
         for i in range(0, n, vec):
@@ -528,7 +529,7 @@ class ZeroCompileRuntime:
         fg = np.ascontiguousarray(gate).reshape(-1)
         n = fv.size
         kind_g, vec = self._elem_kernel(kind_g, n)
-        out = np.empty(n, np.float32)
+        out = _alloc_f32(n)
         bv = bg = None
         for i in range(0, n, vec):
             m = min(vec, n - i)
@@ -569,7 +570,7 @@ class ZeroCompileRuntime:
         kind_b, vec = self._elem_kernel(kind, n)
         pa = _bcast_chunk_plan(a0, shape)
         pb = _bcast_chunk_plan(b0, shape)
-        out = np.empty(n, np.float32)
+        out = _alloc_f32(n)
         for i in range(0, n, vec):
             m = min(vec, n - i)
             fa = self._bcast_chunk_feed(pa, i, m, vec, "binary_a")
@@ -602,7 +603,7 @@ class ZeroCompileRuntime:
                 else ("affine_relu" if use_relu else "affine_wide"))
         n = fx.size
         kind_a, vec = self._elem_kernel(kind, n)
-        out = np.empty(n, np.float32)
+        out = _alloc_f32(n)
         for i in range(0, n, vec):
             m = min(vec, n - i)
             fx_feed = self._chunk_feed("aff_x", fx, i, m, vec)
@@ -622,7 +623,7 @@ class ZeroCompileRuntime:
         return res
 
     def _linear(self, x: np.ndarray, w: np.ndarray, bias=None, relu: bool = False,
-                acc=None) -> np.ndarray:
+                acc=None, out=None) -> np.ndarray:
         # 权重/激活保持原布局（可含转置视图）：tile 切片本身无需连续，
         # Graph.run 喂数据时直接按步长拷入 NPU host 输入缓冲，避免每次整权重转连续。
         x = np.asarray(x, dtype=np.float32)
@@ -670,7 +671,23 @@ class ZeroCompileRuntime:
                     raise UnsupportedOpError(
                         f"linear residual 形状不支持：{ar.shape} vs {target}") from exc
             acc_rows = np.ascontiguousarray(ar).reshape(m_rows, n)
-        out = np.empty((m_rows, n), np.float32)
+        # Z13-1：批量 MatMul 回退可传入目标输出切片，tile 结果直接写入最终
+        # out，省掉每 batch 先分配临时数组再整块赋值的一遍拷贝。
+        if out is not None:
+            ob = np.asarray(out)
+            target = lead + (n,)
+            if ob.shape != target:
+                raise UnsupportedOpError(
+                    f"linear out 形状不支持：out {ob.shape} vs {target}")
+            if ob.dtype != np.float32 or not ob.flags.writeable:
+                raise UnsupportedOpError(
+                    f"linear out 必须是可写 float32，得到 dtype={ob.dtype} "
+                    f"writeable={ob.flags.writeable}")
+            if not ob.flags["C_CONTIGUOUS"]:
+                raise UnsupportedOpError("linear out 必须是 C 连续数组")
+            out = ob.reshape(m_rows, n)
+        else:
+            out = _alloc_f32((m_rows, n))
         kt, nt = self.kt, self.nt
         # 选择预计总耗时（tile 调用数 × 单次耗时）最低的档位；
         # m_rows 很小时也允许走小 M 档位（如 m64 k1024 n256），避免 1024 行空算。
@@ -704,14 +721,19 @@ class ZeroCompileRuntime:
                     # xt/wt 临时数组的二次拷贝与分配；只有边缘补齐才用零缓冲。
                     if full_mn and bias_rows is not None and acc_rows is None:
                         acc = bias_rows[r0:r0 + mt, n0:n0 + nt]
+                    elif bias_rows is None and acc_rows is None:
+                        # 无 bias/无残差：恒定零缓冲可直接复用，内核只读 b，无需每 tile 清零。
+                        acc = self._scratch_buf(("lin_zero", mt, nt), (mt, nt))
                     else:
                         acc = self._scratch_buf(("lin_acc", mt, nt), (mt, nt))
                         act = acc[:rows, :nw]
-                        act.fill(0.0)
-                        if bias_rows is not None:
-                            act[...] = bias_rows[r0:r0 + rows, n0:n0 + nw]
-                        if acc_rows is not None:
-                            act += acc_rows[r0:r0 + rows, n0:n0 + nw]
+                        if bias_rows is not None and acc_rows is not None:
+                            _fast_add2(act, bias_rows[r0:r0 + rows, n0:n0 + nw],
+                                       acc_rows[r0:r0 + rows, n0:n0 + nw])
+                        elif bias_rows is not None:
+                            _fast_copy(act, bias_rows[r0:r0 + rows, n0:n0 + nw])
+                        else:
+                            _fast_copy(act, acc_rows[r0:r0 + rows, n0:n0 + nw])
                     for k0 in range(0, k_eff, kt):
                         kk_cur = min(kt, max(k - k0, 0))
                         if rows == mt and kk_cur == kt:
@@ -719,18 +741,26 @@ class ZeroCompileRuntime:
                         else:
                             xt = self._scratch_buf(("lin_xt", mt, kt), (mt, kt))
                             if kk_cur > 0:
-                                xt[:rows, :kk_cur] = x2[r0:r0 + rows, k0:k0 + kk_cur]
+                                _fast_copy(xt[:rows, :kk_cur],
+                                           x2[r0:r0 + rows, k0:k0 + kk_cur])
                             if kk_cur < kt:
-                                xt[:rows, kk_cur:kt] = 0.0
+                                if rows * (kt - kk_cur) >= 65536:
+                                    _fast_zero(xt[:rows, kk_cur:kt])
+                                else:
+                                    xt[:rows, kk_cur:kt] = 0.0
                             xv = xt
                         if kk_cur == kt and nw == nt:
                             wv = w[k0:k0 + kt, n0:n0 + nt]
                         else:
                             wt = self._scratch_buf(("lin_wt", kt, nt), (kt, nt))
                             if kk_cur > 0 and nw > 0:
-                                wt[:kk_cur, :nw] = w[k0:k0 + kk_cur, n0:n0 + nw]
+                                _fast_copy(wt[:kk_cur, :nw],
+                                           w[k0:k0 + kk_cur, n0:n0 + nw])
                             if kk_cur < kt:
-                                wt[kk_cur:kt, :nw] = 0.0
+                                if (kt - kk_cur) * nw >= 65536:
+                                    _fast_zero(wt[kk_cur:kt, :nw])
+                                else:
+                                    wt[kk_cur:kt, :nw] = 0.0
                             wv = wt
                         # ReLU 只在最后一个 K tile（完整部分和）上融合，避免跨 K 分块被提前截断。
                         cur_kernel = (relu_kernel if (relu and relu_kernel and k0 + kt >= k_eff)
@@ -794,8 +824,37 @@ class ZeroCompileRuntime:
             res = self._unary("relu", res)
         return res
 
+    def _contig_matmul_b(self, arr: np.ndarray) -> np.ndarray:
+        """Z13-4：同一 execute 内复用的非连续 batched MatMul B 只转连续一次。
+
+        典型为注意力 K^T/V 转置视图被各 query chunk 重复作为 B 使用；缓存按
+        数据地址+形状+步长命中，并在每次 execute 开头清空（语义保持函数式
+        不可变，块内复用不跨图；总预算 128 MiB 防任意大图堆积）。
+        """
+        if arr.flags["C_CONTIGUOUS"]:
+            return arr
+        cache = self.__dict__.get("_b_contig_cache")
+        if cache is None:
+            return _fast_ascontiguous(arr)
+        key = (arr.__array_interface__["data"][0], tuple(arr.shape),
+               tuple(arr.strides), arr.dtype.str)
+        hit = cache.get(key)
+        if hit is not None and (hit[0] is arr or np.shares_memory(hit[0], arr)):
+            return hit[1]
+        c = _fast_ascontiguous(arr)
+        nb = int(c.nbytes)
+        if nb <= 64 * 1024 * 1024:
+            used = self.__dict__.get("_b_contig_bytes", 0)
+            if used + nb > 128 * 1024 * 1024:
+                cache.clear()
+                used = 0
+            # 保存源视图引用，保证缓存生命周期内源内存地址不被复用。
+            cache[key] = (arr, c)
+            self._b_contig_bytes = used + nb
+        return c
+
     def _matmul(self, a: np.ndarray, b: np.ndarray, bias=None, acc=None,
-                _auto_scale: bool = True) -> np.ndarray:
+                _auto_scale: bool = True, _pre_scale: float = 1.0) -> np.ndarray:
         """通用 MatMul/Gemm：2D 权重走线性 tiling，batched 激活×激活按 batch 广播拆行。"""
         # 只统一 dtype，不强求连续：2D 权重常是 swapaxes 后的转置视图，
         # 整块 ascontiguousarray 会在每轮重复拷贝数 MB 权重（UNet 单块约 0.23s）。
@@ -808,6 +867,14 @@ class ZeroCompileRuntime:
             a = a.reshape(1, -1)
         if b_was_1d:
             b = b.reshape(-1, 1)
+        if _pre_scale != 1.0 and np.isfinite(_pre_scale):
+            # Z13-2：把注意力 1/sqrt(d)（2 的幂）预乘到较小的矩阵乘操作数上，
+            # 省掉后续 host softmax 对整张 score 的 mul_ 读写趟；只读原输入，
+            # 新数组保持原广播/批量语义。
+            if a.nbytes <= b.nbytes:
+                a = a * np.float32(_pre_scale)
+            else:
+                b = b * np.float32(_pre_scale)
         bias_arr = _f32(bias) if bias is not None else None
         acc_arr = _f32(acc) if acc is not None else None
         # Z4-36b：所有 MatMul 路径统一做小幅度激活 2 的幂自适应放大（典型为
@@ -815,10 +882,12 @@ class ZeroCompileRuntime:
         # 次正规区被 flush。放大 A（同步放大 bias/acc）并在输出端除回，完全等价。
         scale_s = 1.0
         if _auto_scale and a.size:
-            amax = float(np.max(a))
+            # Z13-2：大激活 max/min 扫描走 torch 并行 reduce（20–334 MB 约 3–4×），
+            # 小数组保留 numpy（固定开销更低）；数值口径与 np.max/np.min 一致。
+            amax = _fast_reduce_scalar(a, "max")
             # max>=0.25 时 |amax| 已足够大，不必再扫一遍 amin（长 softmax 的 ex 恒为 1）。
             if amax < 0.25:
-                amin = float(np.min(a))
+                amin = _fast_reduce_scalar(a, "min")
                 amax = max(abs(amax), abs(amin))
                 if np.isfinite(amax) and 0.0 < amax < 0.25:
                     _e = int(np.floor(np.log2(16.0 / amax)))
@@ -936,8 +1005,21 @@ class ZeroCompileRuntime:
                             pick_key = key
                 if pick is not None:
                     bk, b0, m0, k0, n0 = pick
-                    ax = _fast_ascontiguous(A).reshape(batch_elems, m, k)
-                    bwc = _fast_ascontiguous(B).reshape(batch_elems, k, n)
+                    # Z13-5：A 非连续时不再先整块 contiguous 再拷进 bx（两次搬运）；
+                    # 优先零拷贝视图拿到 (batch,M,K)，_fast_copy 直接把跨步源拷入
+                    # 持久 bx 缓冲（torch copy_ 原生支持跨步源）。仅当无法视图时回退。
+                    ax = None
+                    bshape = tuple(A.shape[:-2])
+                    if bshape == (batch_elems,):
+                        ax = A
+                    elif len(bshape) >= 1 and all(d == 1 for d in bshape[:-1]):
+                        ax = A[(0,) * (len(bshape) - 1)]
+                    if ax is None:
+                        try:
+                            ax = np.reshape(A, (batch_elems, m, k), copy=False)
+                        except (ValueError, TypeError):
+                            ax = _fast_ascontiguous(A).reshape(batch_elems, m, k)
+                    bwc = self._contig_matmul_b(B).reshape(batch_elems, k, n)
                     bx = np.zeros((b0, m0, k0), np.float32)
                     bw = np.zeros((b0, k0, n0), np.float32)
                     # Z12-1：输出整块优先用 torch.empty（CPU 缓存分配器复用已触页
@@ -979,7 +1061,7 @@ class ZeroCompileRuntime:
                                            y[:batch_elems, :mm, :nn])
                     res = out2.reshape(batch_shape + (m, n))
             if res is None:
-                out = np.empty(batch_shape + (m, n), np.float32)
+                out = _alloc_f32(batch_shape + (m, n))
                 simple_bias = bias_arr is None
                 if bias_arr is not None:
                     if bias_arr.ndim == 0 or bias_arr.shape == (n,):
@@ -987,14 +1069,21 @@ class ZeroCompileRuntime:
                     elif bias_arr.shape not in (batch_shape + (n,), batch_shape + (m, n)):
                         raise UnsupportedOpError(
                             f"batched MatMul bias 形状不支持：bias={bias_arr.shape}, out={batch_shape + (m, n)}")
+                if batch_elems > 1 and not B.flags["C_CONTIGUOUS"]:
+                    # Z13-5：逐 batch 回退（典型为注意力逐 head AV）先把跨步 B
+                    # 统一转连续一次并走 _contig_matmul_b 缓存，避免每个 head 在
+                    # _linear 内重复走 _linear_weight_c 拷贝/缓存查找。
+                    B = self._contig_matmul_b(B)
                 for idx in np.ndindex(batch_shape):
                     bslice = bias_arr
                     if bias_arr is not None and not simple_bias:
                         bslice = bias_arr[idx]
-                    out[idx] = self._linear(
+                    # Z13-1：直接写最终输出切片，省掉每 batch 分配 + 整块赋值拷贝。
+                    self._linear(
                         A[idx],
                         B[idx],
                         bslice,
+                        out=out[idx],
                     )
                 res = out
         if a_was_1d:
@@ -1080,6 +1169,45 @@ class ZeroCompileRuntime:
             return ex, den
 
     @staticmethod
+    def _host_norm_softmax_scaled(rows: np.ndarray, scale: float = 1.0,
+                                  inplace: bool = False):
+        """Z13-5：host 归一化 softmax × 2 的幂缩放（torch 行级融合内核）。
+
+        返回 (p_scaled, S)，其中 p=softmax(rows*scale)，S 为不超过 4096 的
+        2 的幂，p_scaled=p*S 用于喂给 NPU MatMul 保住小概率尾部的动态范围，
+        调用方最后把 MatMul 输出除以 S 即与原「算后除」口径数学等价。
+        torch.softmax(out=...) 单次行级融合读写，比逐趟 chunk 原地 amax/sub/
+        exp/sum 少多次整张量 DRAM 往返。非可写/异常返回 None 走旧路径。
+        """
+        arr = _f32(rows)
+        if not arr.flags["C_CONTIGUOUS"]:
+            arr = _fast_ascontiguous(arr)
+        if arr.ndim < 1 or arr.shape[-1] <= 0:
+            return None
+        sc = float(scale)
+        width = int(arr.shape[-1])
+        # 取约等于宽度的 2 的幂并封顶 4096：p*S 的均值/典型值与未归一化
+        # ex 同量级（宽 8160 时 S=4096），且 one-hot 最大 p*S<=4096 不溢出。
+        s_attn = 1 << min(12, max(0, (width - 1).bit_length()))
+        try:
+            import torch
+            t = torch.from_numpy(arr)
+            if sc != 1.0:
+                src_t = t.mul(sc)
+            else:
+                src_t = t
+            if (src_t is t and inplace and arr.flags["C_CONTIGUOUS"]
+                    and arr.flags.writeable):
+                torch.softmax(t, dim=-1, out=t)
+                p = t
+            else:
+                p = torch.softmax(src_t, dim=-1)
+            p.mul_(float(s_attn))
+            return p.numpy(), float(s_attn)
+        except Exception:  # noqa: BLE001
+            return None
+
+    @staticmethod
     def _host_softmax_rows(rows: np.ndarray, scale: float = 1.0) -> np.ndarray:
         """Z9-1：host f32 原地 softmax（任意宽度/任意行数的通用快速路径）。
 
@@ -1155,7 +1283,7 @@ class ZeroCompileRuntime:
                     mrows = m_arr.reshape(-1, width)
                     sf = float(sc_arr[0])
                     pad_val = -100.0 / sf if abs(sf) > 1e-12 else -100.0
-                    out = np.empty(rows.shape, np.float32)
+                    out = _alloc_f32(rows.shape)
                     bx = self._scratch_buf(
                         f"softmax_sm_x_{width}_{tile_rows}", (tile_rows, pad_w))
                     bm = self._scratch_buf(
@@ -1192,7 +1320,7 @@ class ZeroCompileRuntime:
                 if tile_rows > 0 and pad_w >= width:
                     sf = float(sc_arr[0])
                     pad_val = -100.0 / sf if abs(sf) > 1e-12 else -100.0
-                    out = np.empty(rows.shape, np.float32)
+                    out = _alloc_f32(rows.shape)
                     bx = self._scratch_buf(
                         f"softmax_scale_x_{width}_{tile_rows}", (tile_rows, pad_w))
                     if pad_w > width:
@@ -1227,7 +1355,7 @@ class ZeroCompileRuntime:
                 tile_rows = int(shape_in[0]) if len(shape_in) == 2 else 0
                 pad_w = int(shape_in[1]) if len(shape_in) == 2 else 0
                 if tile_rows > 0 and pad_w >= width:
-                    out = np.empty(rows.shape, np.float32)
+                    out = _alloc_f32(rows.shape)
                     bx = self._scratch_buf(f"softmax_x_{width}", (tile_rows, pad_w))
                     if pad_w > width:
                         bx[:, width:] = -100.0
@@ -1311,14 +1439,20 @@ class ZeroCompileRuntime:
             if (svec is not None and bvec is not None and len(shape_in) == 2
                     and int(shape_in[1]) == width):
                 tile_rows = int(shape_in[0])
-                out = np.empty(rows.shape, np.float32)
+                out = _alloc_f32(rows.shape)
                 bx = self._scratch_buf(f"layernorm_x_{width}_{tile_rows}", (tile_rows, width))
                 for r0 in range(0, rows.shape[0], tile_rows):
                     rr = min(tile_rows, rows.shape[0] - r0)
-                    _fast_copy(bx[:rr], rows[r0:r0 + rr])
-                    if rr < tile_rows:
+                    # Z13-2：满 tile 直接把连续行切片喂给内核，省掉先拷进
+                    # bx scratch 再经 Graph feed 拷入 USM 的输入双拷贝；尾 tile
+                    # 仍用 zero 补齐缓冲，任意行数保持通用。
+                    if rr == tile_rows:
+                        xin = rows[r0:r0 + rr]
+                    else:
+                        _fast_copy(bx[:rr], rows[r0:r0 + rr])
                         _fast_zero(bx[rr:])
-                    y = self._call(ln_kind, x=bx, scale=svec, bias=bvec)
+                        xin = bx
+                    y = self._call(ln_kind, x=xin, scale=svec, bias=bvec)
                     _fast_copy(out[r0:r0 + rr], np.asarray(y, np.float32)[:rr])
                 return out.reshape(x.shape)
         scale_rows, bias_rows = self._norm_params(scale, bias, x, rows.shape[0], width)
@@ -1939,7 +2073,9 @@ class ZeroCompileRuntime:
                     rf = _fast_ascontiguous(residual)
                     feeds["r"] = rf
                 arr = self._call(nk, **feeds)
-                return np.array(arr, dtype=np.float32, copy=True)
+                dst = _alloc_f32(arr.shape)
+                _fast_copy(dst, arr)
+                return dst
         # Z4-34：任意 H/W 的空间 tiled 原生卷积。要求 stride=1/dilation=1、
         # 四边同 padding、输出尺寸与输入相同（VAE/UNet 的 same-padding 卷积）；
         # 其它形状继续走下面的 im2col + linear 通用路径。
@@ -1976,7 +2112,7 @@ class ZeroCompileRuntime:
             if tuple(residual.shape) != (N, O, out_h, out_w):
                 raise UnsupportedOpError(
                     f"Conv residual 形状不匹配：{residual.shape} vs {(N, O, out_h, out_w)}")
-        out = np.empty((N, O, out_h, out_w), np.float32)
+        out = _alloc_f32((N, O, out_h, out_w))
         # 普通 group=1 Conv 走 NHWC 顺序 im2col：先 NCHW→NHWC（连续拷贝），
         # 再按 kh,kw,C 展开 patches（读源为连续 C 块）；搭配缓存重排后的权重。
         # 相比旧 NCHW 直接滑动窗口 gather，真实 3×3 层 im2col 提速约 1.6–2×。
@@ -2072,7 +2208,7 @@ class ZeroCompileRuntime:
         if chosen is None:
             return None
         use_res, _cost, _ntiles, S, kind, T = chosen
-        out = np.empty((1, O, H, W), np.float32)
+        out = _alloc_f32((1, O, H, W))
         wf = _fast_ascontiguous(w)
         if bias is None:
             b4 = np.zeros((1, O, 1, 1), np.float32)
@@ -3017,7 +3153,7 @@ class ZeroCompileRuntime:
         raise UnsupportedOpError(f"Cast to={to} 暂不支持")
 
     # ------------------------------------------------------------ 图解释
-    def _run_op(self, op, args, residual=None):
+    def _run_op(self, op, args, residual=None, _pre_scale: float = 1.0):
         t = op.type
         attrs = getattr(op, "attrs", None) or {}
         if t == "Identity":
@@ -3039,7 +3175,7 @@ class ZeroCompileRuntime:
             if int(attrs.get("transB", 0) or 0) and w.ndim >= 2:
                 w = np.swapaxes(w, -2, -1)
             bias = args[2] if len(args) >= 3 else None
-            return self._matmul(x, w, bias, acc=residual)
+            return self._matmul(x, w, bias, acc=residual, _pre_scale=_pre_scale)
         if t == "Mod":
             return self._mod(args, attrs)
         if t in _BINARY_KINDS:
@@ -3354,6 +3490,8 @@ class ZeroCompileRuntime:
             vals[name] = self._weight_f32_cached(w)
         for name, x in feeds.items():
             vals[name] = _f32(x)
+        self._b_contig_cache = {}
+        self._b_contig_bytes = 0
         ops = list(graph.topo())
         # 静态窥孔融合（单消费者、非图输出）：
         #   1) Conv -> BatchNormalization -> (Relu)：BN 折叠进 Conv 权重/偏置，
@@ -4046,6 +4184,45 @@ class ZeroCompileRuntime:
             if _prev_fi is not None:
                 _fused_next[_prev_fi] = _i
             _last_fused[_k] = _i
+        # Z13-2：注意力主机 softmax 若带 2 的幂标量缩放，把缩放提前到 score
+        # 产出的 MatMul 上（只乘较小的操作数），host softmax 就能跳过整张 score
+        # 的 mul_ 读写趟。仅当该 MatMul 无 bias/残差且 score 仅被 softmax 的
+        # Mul 消费时启用；非 2 的幂/其他结构保持原路径。
+        pre_scale_matmul = {}
+        if decomp_softmax_plan:
+            _pidx = {}
+            _cons = {}
+            for _i, _op in enumerate(ops):
+                for _on in getattr(_op, "outputs", ()) or ():
+                    _pidx[_on] = _i
+                for _in in getattr(_op, "inputs", ()) or ():
+                    _cons.setdefault(_in, []).append(_i)
+            for _anchor, _dp in decomp_softmax_plan.items():
+                _score_name, _scale_name, _v_name, _y_name = _dp
+                if _scale_name is None:
+                    continue
+                _pi = _pidx.get(_score_name, -1)
+                if (_pi < 0 or _pi >= _anchor or _pi in skip_idx
+                        or _pi in pre_scale_matmul
+                        or _pi in matmul_add_plan
+                        or _score_name in _persistent):
+                    continue
+                _pop = ops[_pi]
+                _ptype = getattr(_pop, "type", None)
+                if (_ptype not in ("MatMul", "Gemm")
+                        or len(_pop.inputs) != 2 or len(_pop.outputs) != 1
+                        or _pop.outputs[0] != _score_name
+                        or _cons.get(_score_name) != [_anchor]
+                        or _scale_name not in vals):
+                    continue
+                try:
+                    _sval = float(np.asarray(
+                        vals[_scale_name], np.float32).reshape(-1)[0])
+                except Exception:  # noqa: BLE001
+                    continue
+                if _sval != 1.0 and _is_pow2_scale(_sval):
+                    pre_scale_matmul[_pi] = (_score_name, _sval)
+        pre_scaled_applied = set()
         for idx, op in enumerate(ops):
             _exp = _expire_by_idx.get(idx - 1)
             if _exp:
@@ -4064,6 +4241,9 @@ class ZeroCompileRuntime:
                     if scale_name not in vals:
                         raise ZeroRuntimeError(f"算子 {op.name} 缺少缩放张量 {scale_name}")
                     sc = float(np.asarray(vals[scale_name], np.float32).reshape(-1)[0])
+                    if score_name in pre_scaled_applied:
+                        # 2 的幂缩放已在 QK MatMul 操作数上施加，这里不再重复乘。
+                        sc = 1.0
                 # 保持「算后除」数值口径：先在 host f32 精确算 ex=exp(score*scale-max)
                 # 与分母 den=sum(ex)，再用现有自适应缩放 MatMul 算 ex@V，最后除以 den。
                 # 这样避免 f16 归一化概率下溢（Z8 精度口径），同时仍跳过原 NPU 链上的
@@ -4074,6 +4254,23 @@ class ZeroCompileRuntime:
                               and isinstance(score_arr, np.ndarray)
                               and score_arr.flags["C_CONTIGUOUS"]
                               and score_arr.flags.writeable)
+                fast_sm = self._host_norm_softmax_scaled(
+                    score_arr, sc, inplace=sm_inplace)
+                if fast_sm is not None:
+                    # Z13-5：归一化 softmax×2^k 直接进 MatMul，输出端除回 S。
+                    ex, s_attn = fast_sm
+                    num = self._matmul(ex, vals[v_name], _auto_scale=False)
+                    if s_attn != 1.0:
+                        if (isinstance(num, np.ndarray) and num.flags.writeable
+                                and num.flags["C_CONTIGUOUS"]
+                                and num.dtype == np.float32):
+                            np.divide(num, np.float32(s_attn), out=num,
+                                      casting="unsafe")
+                        else:
+                            num = (num / np.float32(s_attn)).astype(
+                                np.float32, copy=False)
+                    vals[y_name] = num
+                    continue
                 ex, den = self._host_postdiv_softmax(score_arr, sc, inplace=sm_inplace)
                 num = self._matmul(ex, vals[v_name], _auto_scale=False)
                 if (isinstance(num, np.ndarray) and num.flags.writeable
@@ -4161,7 +4358,12 @@ class ZeroCompileRuntime:
                 _keep_view = False
                 res = self._call(kind, **feeds)
                 if not _keep_view:
-                    res = np.array(res, dtype=np.float32, copy=True)
+                    # Z13-2：大块输出拷贝走 torch 并行 copy_（微基准约 2.2×），
+                    # 小数组/异常由 _fast_copy 回退 numpy 赋值；Z13-4 输出缓冲走
+                    # 缓存分配器避免缺页。
+                    dst = _alloc_f32(res.shape)
+                    _fast_copy(dst, res)
+                    res = dst
                 vals[conv_out] = res
                 if add_out is not None:
                     vals[add_out] = res
@@ -4240,6 +4442,10 @@ class ZeroCompileRuntime:
                 res = self._batchnorm(args, getattr(op, "attrs", None) or {}, relu=True)
             elif idx in add_relu_plan:
                 res = self._binary("add_relu", args[0], args[1])
+            elif idx in pre_scale_matmul:
+                _pscore, _psval = pre_scale_matmul[idx]
+                res = self._run_op(op, args, _pre_scale=_psval)
+                pre_scaled_applied.add(_pscore)
             else:
                 res = self._run_op(op, args)
             if idx in fuse_plan:
@@ -4262,11 +4468,40 @@ class ZeroCompileRuntime:
             else:
                 raise UnsupportedOpError(f"算子 {op.name} 没有输出")
         out = {}
+        _protect_ids = {id(x) for x in feeds.values() if isinstance(x, np.ndarray)}
+        _gw = getattr(graph, "weights", None) or {}
+        _protect_ids.update(id(x) for x in _gw.values() if isinstance(x, np.ndarray))
+        _seen_out_ids = set()
         for t in graph.outputs:
             if t.name not in vals:
                 raise ZeroRuntimeError(f"图输出 {t.name} 没有被任何算子生产")
             arr = vals[t.name]
-            out[t.name] = np.array(arr, copy=True) if copy else arr
+            _arr_id = id(arr)
+            _fresh = (isinstance(arr, np.ndarray)
+                      and arr.flags.writeable and arr.flags["C_CONTIGUOUS"]
+                      and arr.dtype == np.float32
+                      and (arr.flags.owndata
+                           or type(arr.base).__name__ == "Tensor"))
+            if not copy:
+                out[t.name] = arr
+            elif (_fresh and _arr_id not in _protect_ids
+                  and _arr_id not in _seen_out_ids):
+                # Z13-6：chunk 输出本身已是本次执行新分配的自有连续 f32 数组
+                # （如 _linear/_geglu/_alloc_f32 的输出），直接返回即可，无需
+                # 再整块 np.array 复制一份；kernel USM 输出视图/输入别名仍显式
+                # 快速拷贝隔离。
+                out[t.name] = arr
+            else:
+                an = np.asarray(arr)
+                if (an.dtype == np.float32 and an.ndim > 0
+                        and an.flags["C_CONTIGUOUS"]):
+                    dst = _alloc_f32(an.shape)
+                    _fast_copy(dst, an)
+                    out[t.name] = dst
+                else:
+                    # 非 f32/非连续/scalar 输出保持原 dtype 与 copy 语义。
+                    out[t.name] = np.array(arr, copy=True)
+            _seen_out_ids.add(_arr_id)
         return out
 
 
@@ -4557,16 +4792,74 @@ def _fast_ascontiguous(a: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(a)
 
 
+def _fast_reduce_scalar(a: np.ndarray, kind: str) -> float:
+    """大数组全局 max/min 走 torch 并行归约，小数组/异常回退 numpy。"""
+    if a.nbytes >= 4194304:
+        try:
+            import torch
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                t = torch.from_numpy(a)
+            return float(torch.amax(t) if kind == "max" else torch.amin(t))
+        except Exception:  # noqa: BLE001
+            pass
+    return float(np.max(a) if kind == "max" else np.min(a))
+
+
+def _alloc_f32(shape) -> np.ndarray:
+    """分配可写 C 连续 float32 输出缓冲。
+
+    Z13-4：大张量走 torch CPU 缓存分配器，避免 np.empty 每次向系统重新要页
+    后首次写入触发缺页（实测 10 MB 顺写 1.95 ms → 0.65 ms，210 MB 39 ms →
+    8.9 ms）；小张量保留 numpy 以避免固定开销。torch 不可用/异常回退 numpy。
+    """
+    if isinstance(shape, int):
+        shape = (shape,)
+    else:
+        shape = tuple(int(v) for v in shape)
+    n = 1
+    for v in shape:
+        n *= max(v, 0)
+    if n * 4 >= 1048576:
+        try:
+            import torch
+            return torch.empty(shape, dtype=torch.float32).numpy()
+        except Exception:  # noqa: BLE001
+            pass
+    return np.empty(shape, np.float32)
+
+
 def _fast_copy(dst: np.ndarray, src: np.ndarray) -> None:
-    """大块/跨步切片复制走 torch 并行 copy，小拷贝回退 numpy（省固定开销）。"""
+    """大块/跨步切片复制走 torch 并行 copy，小拷贝回退 numpy（省固定开销）。
+
+    Z13-5：支持只读广播视图源（如 linear bias 的 np.broadcast_to 切片）；
+    torch.from_numpy 接受只读源并仅读取，告警在此静默，异常回退 numpy。
+    """
     if src.nbytes >= 1048576:
         try:
             import torch
-            torch.from_numpy(dst).copy_(torch.from_numpy(src))
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                torch.from_numpy(dst).copy_(torch.from_numpy(src))
             return
         except Exception:  # noqa: BLE001
             pass
     dst[...] = src
+
+
+def _fast_add2(dst: np.ndarray, a: np.ndarray, b: np.ndarray) -> None:
+    """dst = a + b（同 shape 视图，可含只读广播源）：大块走 torch 并行 add。"""
+    if dst.nbytes >= 1048576:
+        try:
+            import torch
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                torch.add(torch.from_numpy(a), torch.from_numpy(b),
+                          out=torch.from_numpy(dst))
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    np.add(a, b, out=dst)
 
 
 def _fast_zero(arr: np.ndarray) -> None:
@@ -4739,6 +5032,15 @@ def _norm_axis(axis, ndim: int) -> int:
     if a < -ndim or a >= ndim:
         raise UnsupportedOpError(f"axis={a} 超出输入维度 ndim={ndim}")
     return a % ndim
+
+
+def _is_pow2_scale(s: float) -> bool:
+    """判断标量缩放是否为普通范围内的 2 的幂（乘法仅改指数、逐位无舍入）。"""
+    s = float(s)
+    if not math.isfinite(s) or s == 0.0:
+        return False
+    m, e = math.frexp(abs(s))
+    return abs(m - 0.5) <= 1e-12 and -20 <= e <= 20
 
 
 def _as_int_list(v) -> list[int]:

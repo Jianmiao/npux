@@ -144,9 +144,9 @@ def load_config(path=None):
             f"npu_unet_backend 只能是 legacy 或 zero，得到 {backend!r}")
     cfg["npu_unet_backend"] = backend
     wmode = str(cfg.get("zero_unet_weight_mode", "f16")).strip().lower()
-    if wmode not in ("f16", "f32"):
+    if wmode not in ("f16", "f32", "bf16"):
         raise ValueError(
-            f"zero_unet_weight_mode 只能是 f16 或 f32，得到 {wmode!r}")
+            f"zero_unet_weight_mode 只能是 f16、f32 或 bf16，得到 {wmode!r}")
     cfg["zero_unet_weight_mode"] = wmode
     chunk = cfg.get("zero_attn_chunk_tokens", 1024)
     try:

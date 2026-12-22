@@ -222,6 +222,28 @@ def test_z7_runtime_keeps_prelaid_f32_views_zero_copy():
     ).reshape(3 * 3 * 4, 6))
 
 
+def test_bf16_software_simulated_weights_round_to_bf16_then_f16():
+    import torch
+
+    class FakeF:
+        def get_tensor(self, full):
+            return torch.tensor([[1.00390625, 0.12345678, 2.0 ** -13]],
+                                dtype=torch.float16)
+
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj.weight_mode = "bf16"
+    obj._loras = None
+    f = FakeF()
+    w = ZeroSDXLUNet._weight_f16(obj, "lin.weight", f)
+    ref = f.get_tensor("lin.weight").float().to(torch.bfloat16).to(torch.float16).numpy()
+    assert w.dtype == np.float16
+    np.testing.assert_array_equal(w, ref)
+    # f16 原生模式不额外舍入
+    obj.weight_mode = "f16"
+    wf = ZeroSDXLUNet._weight_f16(obj, "lin.weight", f)
+    np.testing.assert_array_equal(wf, f.get_tensor("lin.weight").numpy())
+
+
 def test_conv_3x3_weights_spatially_transposed_for_transposed_latent_space():
     """内部 H/W 互换运行空间要求 3×3 卷积核空间两维同样转置（与 legacy transpose=True 一致）。"""
     import torch
@@ -406,11 +428,15 @@ def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
     p3.write_text(json.dumps({**base, "npu_unet_backend": "vcl"}), encoding="utf-8")
     with pytest.raises(ValueError, match="npu_unet_backend"):
         npr.load_config(str(p3))
-    p4 = tmp_path / "bad2.json"
+    p4 = tmp_path / "bf16.json"
     p4.write_text(json.dumps({**base, "npu_unet_backend": "zero",
                               "zero_unet_weight_mode": "bf16"}), encoding="utf-8")
+    assert npr.load_config(str(p4))["zero_unet_weight_mode"] == "bf16"
+    p4b = tmp_path / "bad_mode.json"
+    p4b.write_text(json.dumps({**base, "npu_unet_backend": "zero",
+                               "zero_unet_weight_mode": "fp8"}), encoding="utf-8")
     with pytest.raises(ValueError, match="zero_unet_weight_mode"):
-        npr.load_config(str(p4))
+        npr.load_config(str(p4b))
 
 
 def test_plugin_zero_eps_helper_any_shape_and_shape_check():
