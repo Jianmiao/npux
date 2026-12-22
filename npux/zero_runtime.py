@@ -519,14 +519,14 @@ class ZeroCompileRuntime:
             out[i:i + m] = y.reshape(-1)[:m]
         return out.reshape(shape)
 
-    def _geglu_tanh(self, val: np.ndarray, gate: np.ndarray) -> np.ndarray:
-        """EVEC 宽融合 GEGLU tanh：val * gelu_tanh(gate)。"""
+    def _geglu(self, kind_g: str, val: np.ndarray, gate: np.ndarray) -> np.ndarray:
+        """宽融合 GEGLU：val * gelu(gate)。kind_g 为 geglu_tanh 或 geglu_exact。"""
         val, gate = np.broadcast_arrays(_f32(val), _f32(gate))
         shape = val.shape
         fv = np.ascontiguousarray(val).reshape(-1)
         fg = np.ascontiguousarray(gate).reshape(-1)
         n = fv.size
-        kind_g, vec = self._elem_kernel("geglu_tanh", n)
+        kind_g, vec = self._elem_kernel(kind_g, n)
         out = np.empty(n, np.float32)
         bv = self._scratch_buf("geglu_val", (1, vec))
         bg = self._scratch_buf("geglu_gate", (1, vec))
@@ -537,6 +537,14 @@ class ZeroCompileRuntime:
             y = self._call(kind_g, val=bv, gate=bg)
             out[i:i + m] = y.reshape(-1)[:m]
         return out.reshape(shape)
+
+    def _geglu_tanh(self, val: np.ndarray, gate: np.ndarray) -> np.ndarray:
+        """EVEC 宽融合 GEGLU tanh：val * gelu_tanh(gate)。"""
+        return self._geglu("geglu_tanh", val, gate)
+
+    def _geglu_exact(self, val: np.ndarray, gate: np.ndarray) -> np.ndarray:
+        """Z10-2：EVEC 宽融合精确 GEGLU：val * gelu_exact(gate)。"""
+        return self._geglu("geglu_exact", val, gate)
 
     def _binary(self, kind: str, a: np.ndarray, b: np.ndarray) -> np.ndarray:
         a0, b0 = _f32(a), _f32(b)
@@ -954,6 +962,37 @@ class ZeroCompileRuntime:
         if scale_s != 1.0:
             res = res / np.float32(scale_s)
         return np.asarray(res, dtype=np.float32)
+
+    @staticmethod
+    def _host_postdiv_softmax(rows: np.ndarray, scale: float = 1.0):
+        """Z10-1：host f32 算后除 softmax（任意形状/宽度，torch CPU 多线程）。
+
+        返回 (ex, den)，满足 ex=exp(x*scale - max)，den=sum(ex, last_dim)；
+        保持 Z9 的「先指数、后除分母」数值口径，调用方再算 ex@V / den。
+        torch 可用时零拷贝 from_numpy 走并行 mul/sub_/exp_/sum（1080p 长 key
+        约比 numpy 快 5×）；torch 不可用或异常时回退 numpy 通用实现。
+        """
+        arr = _f32(rows)
+        if not arr.flags["C_CONTIGUOUS"]:
+            arr = np.ascontiguousarray(arr)
+        sc = float(scale)
+        try:
+            import torch
+            t = torch.from_numpy(arr)
+            ex = t.clone() if sc == 1.0 else t.mul(sc)
+            ex.sub_(ex.amax(dim=-1, keepdim=True))
+            torch.exp_(ex)
+            den = ex.sum(dim=-1, keepdim=True)
+            return ex.numpy(), den.numpy()
+        except Exception:  # noqa: BLE001 - torch 缺省/异常时保持 numpy 口径
+            if sc != 1.0:
+                ex = np.multiply(arr, np.float32(sc), dtype=np.float32)
+                ex -= ex.max(axis=-1, keepdims=True)
+            else:
+                ex = arr - arr.max(axis=-1, keepdims=True)
+            np.exp(ex, out=ex)
+            den = ex.sum(axis=-1, keepdims=True, dtype=np.float32)
+            return ex, den
 
     @staticmethod
     def _host_softmax_rows(rows: np.ndarray, scale: float = 1.0) -> np.ndarray:
@@ -3639,6 +3678,55 @@ class ZeroCompileRuntime:
                 nops = len(ops)
                 if i in skip_idx:
                     return None
+                # Z10-2：精确 GEGLU 6 算子链：Mul(gate, inv_sqrt2) -> Erf ->
+                # Add(1) -> Mul(gate) -> Mul(0.5) -> Mul(val)，单消费且非图输出时
+                # 合并为单次 geglu_exact 宽向量内核（与 F.gelu 精确口径一致）。
+                if i + 5 < nops and "geglu_exact" in self._by_kind:
+                    c0, c1, c2, c3, c4, c5 = ops[i:i + 6]
+                    if ([getattr(o, "type", None) for o in (c0, c1, c2, c3, c4, c5)]
+                            == ["Mul", "Erf", "Add", "Mul", "Mul", "Mul"]
+                            and all(len(o.inputs) >= 1 and len(o.outputs) == 1
+                                    for o in (c0, c1, c2, c3, c4, c5))):
+                        # c0: Mul(gate, inv_sqrt2)
+                        gate = inv_sqrt2 = None
+                        if len(c0.inputs) == 2:
+                            ia, ib = c0.inputs
+                            if _scalar_eq(ia, 0.7071067811865476, 1e-6):
+                                gate, inv_sqrt2 = ib, ia
+                            elif _scalar_eq(ib, 0.7071067811865476, 1e-6):
+                                gate, inv_sqrt2 = ia, ib
+                        m1 = c0.outputs[0]
+                        if (gate is not None and producer_idx.get(gate, -1) < i
+                                and len(c1.inputs) == 1 and c1.inputs[0] == m1
+                                and c1.type == "Erf"):
+                            t2 = c1.outputs[0]
+                            one = None
+                            if len(c2.inputs) == 2 and t2 in c2.inputs:
+                                oc = c2.inputs[0] if c2.inputs[1] == t2 else c2.inputs[1]
+                                if _scalar_eq(oc, 1.0, 1e-6):
+                                    one = oc
+                            t3 = c2.outputs[0]
+                            if one is not None and _is_mul_of(c3, gate, t3):
+                                t4 = c3.outputs[0]
+                                half = None
+                                if len(c4.inputs) == 2 and t4 in c4.inputs:
+                                    hc = c4.inputs[0] if c4.inputs[1] == t4 else c4.inputs[1]
+                                    if _scalar_eq(hc, 0.5, 1e-6):
+                                        half = hc
+                                t5 = c4.outputs[0]
+                                if (half is not None and len(c5.inputs) == 2
+                                        and t5 in c5.inputs):
+                                    val = c5.inputs[0] if c5.inputs[1] == t5 else c5.inputs[1]
+                                    if (val != t5 and producer_idx.get(val, -1) < i
+                                            and all(nm not in out_names
+                                                    and consumers_ops.get(nm) == [i + off]
+                                                    for nm, off in (
+                                                        (m1, 1), (t2, 2), (t3, 3),
+                                                        (t4, 4), (t5, 5)))
+                                            and not any(j in skip_idx
+                                                        for j in range(i + 1, i + 6))):
+                                        return (("geglu_exact", val, gate, c5.outputs[0]),
+                                                {i + 1, i + 2, i + 3, i + 4, i + 5})
                 if i + 2 < nops and "quick_gelu" in self._by_kind:
                     o0, o1, o2 = ops[i], ops[i + 1], ops[i + 2]
                     if (getattr(o0, "type", None) == "Mul" and len(o0.inputs) == 2
@@ -3893,14 +3981,7 @@ class ZeroCompileRuntime:
                 # 与分母 den=sum(ex)，再用现有自适应缩放 MatMul 算 ex@V，最后除以 den。
                 # 这样避免 f16 归一化概率下溢（Z8 精度口径），同时仍跳过原 NPU 链上的
                 # ReduceMax/Sub+Exp/ReduceSum/scale Mul/Div 等 5~6 个整张量命令。
-                arr = _f32(vals[score_name])
-                if sc != 1.0:
-                    ex = np.multiply(arr, np.float32(sc), dtype=np.float32)
-                    ex -= ex.max(axis=-1, keepdims=True)
-                else:
-                    ex = arr - arr.max(axis=-1, keepdims=True)
-                np.exp(ex, out=ex)
-                den = ex.sum(axis=-1, keepdims=True, dtype=np.float32)
+                ex, den = self._host_postdiv_softmax(vals[score_name], sc)
                 num = self._matmul(ex, vals[v_name])
                 vals[y_name] = (num / den).astype(np.float32, copy=False)
                 continue
@@ -3934,6 +4015,10 @@ class ZeroCompileRuntime:
                     if b_name not in vals:
                         raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {b_name}")
                     res = self._geglu_tanh(vals[a_name], vals[b_name])
+                elif kind == "geglu_exact":
+                    if b_name not in vals:
+                        raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {b_name}")
+                    res = self._geglu_exact(vals[a_name], vals[b_name])
                 elif kind == "quick_gelu":
                     if b_name not in vals:
                         raise ZeroRuntimeError(f"算子 {op.name} 缺少缩放张量 {b_name}")
@@ -4324,6 +4409,20 @@ for (_m9, _k9, _n9, _c9) in (
     (80, 1280, 1280, 2.12), (80, 5120, 1280, 8.31),
 ):
     _LINEAR_TILE_COST_MS[(_m9, _k9, _n9)] = _c9
+
+# Z10-3：通用大 K/N 与窄 N tile 实测单次耗时（ms，3720，微基准中位）。
+# 640 维是 SDXL UNet/FF/注意力投影的公共倍数：M1024 K640 N640 一档同时覆盖
+# 640/1280/2560/5120/10240 投影，较 M256 或 K/N=512 分块显著减少调用并提高吞吐。
+_LINEAR_TILE_COST_MS.update({
+    (1024, 640, 640): 2.263,
+    (1024, 1024, 640): 3.253,
+    (1024, 1024, 512): 2.988,
+    (1024, 2048, 64): 2.187,
+    (1024, 4096, 64): 4.085,
+    (1024, 512, 64): 0.805,
+    (1024, 512, 512): 1.721,
+    (256, 640, 640): 1.068,
+})
 
 
 def _linear_kernel_cost_ms(m: int, k: int, n: int) -> float:

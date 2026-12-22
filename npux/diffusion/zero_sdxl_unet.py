@@ -919,11 +919,13 @@ class ZeroSDXLUNet:
                         f"ZeroSDXLUNet 建图 {idx + 1}/{len(self._topo)} "
                         f"({item.spec.name}) shape={hp}x{wp} ctx={ctx_len} "
                         f"build={time.perf_counter() - t0:.1f}s")
-                # 避免 FakeTensor/Python 元数据跨块累积；及时 trim working set，防止换页
-                gc.collect()
-                _trim_working_set()
-                gc.collect()
-                time.sleep(0.01)
+                # 避免 FakeTensor/Python 元数据跨块累积：每块回收一次循环引用，每 4 块
+                # trim 一次工作集即可（Z10-4：原每块 2 次 gc + 1 次 trim + sleep 占建图近半）；
+                # 末尾补一次，保证计划返回前临时元数据已释放。
+                if (idx + 1) % 2 == 0 or idx + 1 == len(self._topo):
+                    gc.collect()
+                if (idx + 1) % 4 == 0 or idx + 1 == len(self._topo):
+                    _trim_working_set()
         finally:
             if fh is not None:
                 fh.__exit__(None, None, None)

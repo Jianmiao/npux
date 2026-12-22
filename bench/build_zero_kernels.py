@@ -135,6 +135,26 @@ def _geglu_tanh_kernel(gb, evec=EVEC):
     gb.add_output("y", (1, evec), "float32")
 
 
+def _geglu_exact_kernel(gb, evec=EVEC):
+    """Z10-2：融合精确 GEGLU：y = val * 0.5 * gate * (1 + erf(gate / sqrt(2)))。"""
+    gb.add_weight("c_inv_sqrt2", np.array([0.7071067811865476], np.float32)); c_inv_sqrt2 = "c_inv_sqrt2"
+    gb.add_weight("c_one", np.array([1.0], np.float32)); c_one = "c_one"
+    gb.add_weight("c_half", np.array([0.5], np.float32)); c_half = "c_half"
+    gb.set_shape("t1", (1, evec), "float32")
+    gb.add_op("Mul", ["gate", c_inv_sqrt2], ["t1"])
+    gb.set_shape("t2", (1, evec), "float32")
+    gb.add_op("Erf", ["t1"], ["t2"])
+    gb.set_shape("t3", (1, evec), "float32")
+    gb.add_op("Add", ["t2", c_one], ["t3"])
+    gb.set_shape("t4", (1, evec), "float32")
+    gb.add_op("Mul", ["gate", "t3"], ["t4"])
+    gb.set_shape("t5", (1, evec), "float32")
+    gb.add_op("Mul", ["t4", c_half], ["t5"])
+    gb.set_shape("y", (1, evec), "float32")
+    gb.add_op("Mul", ["val", "t5"], ["y"])
+    gb.add_output("y", (1, evec), "float32")
+
+
 def _sub_exp(gb, evec=EVEC):
     # y = exp(a - b)：注意力 softmax 的 (logits - max) -> exp 两步合并一趟。
     gb.add_input("a", (1, evec), "float32")
@@ -470,6 +490,17 @@ KERNELS = {
                                {"x": [20, 96, 64], "w": [20, 64, 80]}, {"y": [20, 96, 80]}),
     "bmm_f32_20x96_k80_n64": ("bmm_20x96_k80_n64", _bmm_tile(20, 96, 80, 64),
                                {"x": [20, 96, 80], "w": [20, 80, 64]}, {"y": [20, 96, 64]}),
+    # Z10-3：通用大 M/N batched tile（长 key 自注意力 QK 分块；任意 M/N 可继续分块或回退）
+    "bmm_f32_20_m256_k64_n128": ("bmm_20_m256_k64_n128", _bmm_tile(20, 256, 64, 128),
+                                  {"x": [20, 256, 64], "w": [20, 64, 128]}, {"y": [20, 256, 128]}),
+    "bmm_f32_20_m512_k64_n256": ("bmm_20_m512_k64_n256", _bmm_tile(20, 512, 64, 256),
+                                  {"x": [20, 512, 64], "w": [20, 64, 256]}, {"y": [20, 512, 256]}),
+    "bmm_f32_20_m1024_k64_n256": ("bmm_20_m1024_k64_n256", _bmm_tile(20, 1024, 64, 256),
+                                   {"x": [20, 1024, 64], "w": [20, 64, 256]}, {"y": [20, 1024, 256]}),
+    "bmm_f32_10_m512_k64_n512": ("bmm_10_m512_k64_n512", _bmm_tile(10, 512, 64, 512),
+                                  {"x": [10, 512, 64], "w": [10, 64, 512]}, {"y": [10, 512, 512]}),
+    "bmm_f32_10_m1024_k64_n512": ("bmm_10_m1024_k64_n512", _bmm_tile(10, 1024, 64, 512),
+                                   {"x": [10, 1024, 64], "w": [10, 64, 512]}, {"y": [10, 1024, 512]}),
     "quick_gelu_f32_vec65536": ("quick_gelu", _quick_gelu_kernel,
                                  {"x": [1, EVEC], "s": [1, EVEC]}, {"y": [1, EVEC]}),
     # Z4-13：多行融合 Softmax（256 列自注意力，77 列 cross-attn 用 80 列 padding）
@@ -536,6 +567,8 @@ KERNELS = {
     "gelu_tanh_f32_vec64": ("gelu_tanh", _gelu_tanh_kernel, {"x": [1, VEC]}, {"y": [1, VEC]}),
     "geglu_tanh_f32_vec64": ("geglu_tanh", _geglu_tanh_kernel,
                              {"val": [1, VEC], "gate": [1, VEC]}, {"y": [1, VEC]}),
+    "geglu_exact_f32_vec64": ("geglu_exact", _geglu_exact_kernel,
+                              {"val": [1, VEC], "gate": [1, VEC]}, {"y": [1, VEC]}),
     "sigmoid_f32_vec64": ("sigmoid", _unary("Sigmoid"), {"x": [1, VEC]}, {"y": [1, VEC]}),
     "tanh_f32_vec64": ("tanh", _unary("Tanh"), {"x": [1, VEC]}, {"y": [1, VEC]}),
     "exp_f32_vec64": ("exp", _unary("Exp"), {"x": [1, VEC]}, {"y": [1, VEC]}),
@@ -640,6 +673,10 @@ _EXTRA_LINEAR_TILES = [
     # Z4-18：SDXL 卷积 im2col 高频 N=320（内层卷积 3×3 的 K=Ci*9 为 960 整数倍），
     # 精确 K=960/N=320 tile 免去旧 N=256+64 拆块与 K 补零；K=256/N=320 覆盖 1×1 小输入卷积。
     (256, 960, 320), (256, 256, 320),
+    # Z10-3：通用大 K 窄 N tile（长 key PV 的 ex@V，N=头维 64；任意 K 仍可继续分 K 块）
+    (1024, 2048, 64), (1024, 4096, 64),
+    # Z10-3：通用大 K/N 投影 tile（640/1280/5120 宽投影减少 K/N 分块；任意 M/K/N 仍可分块）
+    (1024, 1024, 512), (1024, 1024, 640), (1024, 640, 640),
     # Z4-19：SDXL VAE Decoder 高频通道/空间档（512/256/128 通道，K=1152/2304/4608=Ci*9，
     # M=64/256/1024/4096）：精确大 K/N tile 减少 K 补零与拆块，小 M 档覆盖首尾 1×1 卷积。
     (256, 2304, 512),
@@ -757,6 +794,9 @@ KERNELS["gelu_tanh_f32_w1m"] = (
 KERNELS["geglu_tanh_f32_w1m"] = (
     "geglu_tanh_w1m", (lambda gb: _geglu_tanh_kernel(gb, evec=WIDE_EVEC)),
     {"val": [1, WIDE_EVEC], "gate": [1, WIDE_EVEC]}, _wsh1o)
+KERNELS["geglu_exact_f32_w1m"] = (
+    "geglu_exact_w1m", (lambda gb: _geglu_exact_kernel(gb, evec=WIDE_EVEC)),
+    {"val": [1, WIDE_EVEC], "gate": [1, WIDE_EVEC]}, _wsh1o)
 KERNELS["add_relu_f32_w1m"] = (
     "add_relu_w1m", (lambda gb: _add_relu(gb, evec=WIDE_EVEC)),
     _wsh1, _wsh1o)
@@ -792,6 +832,9 @@ KERNELS["gelu_tanh_f32_w4m"] = (
     {"x": [1, WIDE4_EVEC]}, _w4sho)
 KERNELS["geglu_tanh_f32_w4m"] = (
     "geglu_tanh_w4m", (lambda gb: _geglu_tanh_kernel(gb, evec=WIDE4_EVEC)),
+    {"val": [1, WIDE4_EVEC], "gate": [1, WIDE4_EVEC]}, _w4sho)
+KERNELS["geglu_exact_f32_w4m"] = (
+    "geglu_exact_w4m", (lambda gb: _geglu_exact_kernel(gb, evec=WIDE4_EVEC)),
     {"val": [1, WIDE4_EVEC], "gate": [1, WIDE4_EVEC]}, _w4sho)
 KERNELS["add_relu_f32_w4m"] = (
     "add_relu_w4m", (lambda gb: _add_relu(gb, evec=WIDE4_EVEC)),

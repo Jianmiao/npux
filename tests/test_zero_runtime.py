@@ -170,9 +170,15 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 478
+    assert len(doc["kernels"]) == 496
     assert {"affine_silu", "affine_silu_w1m", "affine_silu_w4m",
             "sub_exp", "sub_exp_w1m", "sub_exp_w4m",
+            "geglu_exact", "geglu_exact_w1m", "geglu_exact_w4m",
+            "bmm_20_m256_k64_n128", "bmm_20_m512_k64_n256",
+            "bmm_20_m1024_k64_n256", "bmm_10_m512_k64_n512",
+            "bmm_10_m1024_k64_n512", "linear_mtile_k2048_n64",
+            "linear_mtile_k4096_n64", "linear_mtile_k640_n640",
+            "linear_mtile_k1024_n640", "linear_mtile_k1024_n512",
             "mul_w1m", "mul_w4m", "sub_w4m", "reduce_sum_mrow_m65536",
             "gn_sum_mrow_m16384", "gn_sum_mrow_m65536",
             "gn_stats_mrow_m16384", "gn_stats_mrow_m65536",
@@ -2113,12 +2119,12 @@ def test_vae_decoder_linear_tiles_zero_compile():
 
     rng = np.random.default_rng(20261227)
     cases = [
-        ((256, 4608, 512), "linear_mtile_m256_k2304_n512", 2),
+        ((256, 4608, 512), "linear_mtile_m256_k640_n640", 8),
         ((64, 4608, 512), "linear_mtile_m64_k2304_n512", 2),
         ((4096, 1152, 128), "linear_mtile_m4096_k1152_n128", 1),
         ((1024, 2304, 256), "linear_mtile_k2304_n256", 1),
         ((4096, 2304, 256), "linear_mtile_m2048_k1152_n256", 4),
-        ((1024, 4608, 512), "linear_mtile_k2304_n512", 2),
+        ((1024, 4608, 512), "linear_mtile_k1024_n512", 5),
         ((4096, 1152, 3), "linear_mtile_m4096_k1152_n16", 1),
         ((64, 64, 512), "linear_mtile_m64_k64_n512", 1),
     ]
@@ -3182,3 +3188,135 @@ def test_bind_prewarm_linear_and_plan_cache_zero_compile():
         cg.close()
     finally:
         backend.close()
+
+
+def test_z10_host_postdiv_softmax_matches_ref_and_fallback(monkeypatch):
+    """Z10-1：通用 host 算后除 softmax（torch 多线程路径 + numpy 回退）数值一致。"""
+    import torch
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261261)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        for shape, sc in [((3, 130), 1.0), ((2, 4, 65), 0.125), ((20, 130), 0.37)]:
+            x = _f32(rng.standard_normal(shape) * 2.0)
+            ex, den = rt._host_postdiv_softmax(x, sc)
+            xt = torch.from_numpy(x * np.float32(sc))
+            ref_ex = torch.exp(xt - xt.amax(dim=-1, keepdim=True)).numpy()
+            ref_den = ref_ex.sum(axis=-1, keepdims=True, dtype=np.float32)
+            assert ex.shape == x.shape and den.shape == shape[:-1] + (1,)
+            assert float(np.abs(ex - ref_ex).max()) < 1e-5
+            assert float(np.abs(den - ref_den).max()) < 1e-4
+            # 强制 torch 导入失败，验证 numpy 回退与 torch 路径一致。
+            monkeypatch.setitem(sys.modules, "torch", None)
+            ex_np, den_np = rt._host_postdiv_softmax(x, sc)
+            monkeypatch.undo()
+            assert float(np.abs(ex_np - ex).max()) < 1e-5
+            assert float(np.abs(den_np - den).max()) < 1e-4
+    finally:
+        rt.close()
+
+
+def test_z10_geglu_exact_fused_zero_compile():
+    """Z10-2：精确 GEGLU 6 算子链融合为单次 geglu_exact 宽向量内核。"""
+    import torch
+    import torch.nn.functional as F
+    from npux.frontend.torch_export import TorchExportRunner
+
+    class _Mod(torch.nn.Module):
+        def forward(self, x):
+            val, gate = x.chunk(2, dim=-1)
+            return val * F.gelu(gate)
+
+    mod = _Mod().eval()
+    xt = torch.randn(2, 8, 64)
+    runner = TorchExportRunner.from_module(mod, (xt,), zero_compile=True, strict=False)
+    try:
+        assert runner.degraded is False
+        with torch.no_grad():
+            ref = mod(xt).detach().numpy()
+            out = runner.run(xt).detach().numpy()
+        cos = _cos(out, ref)
+        assert cos > 0.9999
+        assert float(np.abs(out - ref).max()) < 2e-2
+        zr = runner.summary()["zero_runtime"]
+        assert zr["compile_calls"] == 0
+        # 精确 GEGLU 已融合为一个内核调用，不再出现 erf/mul/add 逐算子。
+        assert zr["per_kind"].get("geglu_exact", 0) == 1
+        assert "erf" not in zr["per_kind"] and "add" not in zr["per_kind"]
+        assert "mul" not in zr["per_kind"]
+    finally:
+        runner.close()
+
+
+def test_z10_large_bmm_and_linear_tiles_zero_compile():
+    """Z10-3：通用大 M/N bmm 与 K=2048/640 投影 tile 对任意形状分块/尾部正确。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261262)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # B20 M512 K64 N500 -> 新 bmm_20_m512_k64_n256 分 1×2 块（N=500 尾部补零裁剪）。
+        a = _f32(rng.standard_normal((20, 512, 64)) * 0.3)
+        b = _f32(rng.standard_normal((20, 64, 500)) * 0.3)
+        ref = a @ b
+        gb = GraphBuilder("z10_bmm_large_tile")
+        gb.add_input("a", (20, 512, 64), "float32")
+        gb.add_weight("w", b)
+        gb.set_shape("y", (20, 512, 500), "float32")
+        gb.add_op("MatMul", ["a", "w"], ["y"])
+        gb.add_output("y", (20, 512, 500), "float32")
+        g = gb.build()
+        g.weights.update({"w": b})
+        before = dict(rt.stats()["per_kind"])
+        y = rt.execute(g, {"a": a})["y"]
+        after = rt.stats()["per_kind"]
+        delta = {k: after.get(k, 0) - before.get(k, 0) for k in after}
+        assert delta.get("bmm_20_m512_k64_n256", 0) == 2
+        assert all(v == 0 or k.startswith("bmm_") for k, v in delta.items())
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 2e-2
+
+        # 2D M=1500 K2040 N64：PV 形态命中新 k2048_n64（1 次/头），且 M 边缘补齐正确。
+        a2 = _f32(rng.standard_normal((1500, 2040)) * 0.1)
+        w2 = _f32(rng.standard_normal((2040, 64)) * 0.1)
+        ref2 = a2 @ w2
+        gb2 = GraphBuilder("z10_linear_pv_tile")
+        gb2.add_input("a", (1500, 2040), "float32")
+        gb2.add_weight("w", w2)
+        gb2.set_shape("y", (1500, 64), "float32")
+        gb2.add_op("MatMul", ["a", "w"], ["y"])
+        gb2.add_output("y", (1500, 64), "float32")
+        g2 = gb2.build()
+        g2.weights.update({"w": w2})
+        before = dict(rt.stats()["per_kind"])
+        y2 = rt.execute(g2, {"a": a2})["y"]
+        after = rt.stats()["per_kind"]
+        delta = {k: after.get(k, 0) - before.get(k, 0) for k in after}
+        assert delta.get("linear_mtile_k2048_n64", 0) == 2
+        assert _cos(y2, ref2) > 0.9999
+        assert float(np.abs(y2 - ref2).max()) < 5e-3
+
+        # 2D M=1500 K640 N640：命中 M1024 K640 N640（2 块，第二块 476 行尾补齐）。
+        a3 = _f32(rng.standard_normal((1500, 640)) * 0.2)
+        w3 = _f32(rng.standard_normal((640, 640)) * 0.2)
+        ref3 = a3 @ w3
+        gb3 = GraphBuilder("z10_linear_proj_tile")
+        gb3.add_input("a", (1500, 640), "float32")
+        gb3.add_weight("w", w3)
+        gb3.set_shape("y", (1500, 640), "float32")
+        gb3.add_op("MatMul", ["a", "w"], ["y"])
+        gb3.add_output("y", (1500, 640), "float32")
+        g3 = gb3.build()
+        g3.weights.update({"w": w3})
+        before = dict(rt.stats()["per_kind"])
+        y3 = rt.execute(g3, {"a": a3})["y"]
+        after = rt.stats()["per_kind"]
+        delta = {k: after.get(k, 0) - before.get(k, 0) for k in after}
+        assert delta.get("linear_mtile_k640_n640", 0) == 2
+        assert _cos(y3, ref3) > 0.9999
+        assert float(np.abs(y3 - ref3).max()) < 5e-3
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()

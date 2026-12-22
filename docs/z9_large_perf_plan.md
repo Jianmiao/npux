@@ -158,10 +158,10 @@ cProfile 会放大 Python/建图开销；以下为 profile 口径，正式验收
       RSS after 6897 MB、峰值 wset **9452 MB**（Z8 8702 MB；建图占位张量峰值略高，仍在 32 GB 内）。
     - 精度：cos **0.9999998647** / maxabs **0.0032198**（Z8 0.9999998573 / 0.0044569，
       精度不降反略好；输出 `(1,4,135,240)` finite=True，参考对拍 56.50 s）。
-- **Z9-4 回归、文档与提交推送（待做）**：
-  - 专项 `tests/test_z6_zero_unet.py` + `tests/test_zero_runtime.py`，全量 `pytest tests`；
-    更新 `docs/goal.md`、`docs/roadmap.md`、本计划文档，必要时同步插件/README；
-    提交并走红米代理推送 `main`。
+- **Z9-4 回归、文档与提交推送（已完成，commit `6171032`）**：
+  - 专项 `tests/test_z6_zero_unet.py` + `tests/test_zero_runtime.py` 67 passed；全量 `pytest tests`
+    971 passed / 1 skipped / 0 failed / 833.32 s（exit 0）；`docs/goal.md`、`docs/roadmap.md`、本计划文档已同步，
+    改动已提交并走红米代理推送 `main`。
 
 ## 约束与风险
 
