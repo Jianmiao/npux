@@ -4981,18 +4981,31 @@ def _bf16_round_f32(arr: np.ndarray) -> np.ndarray:
     a = np.asarray(arr, dtype=np.float32)
     if a.size == 0:
         return a
-    if not a.flags["C_CONTIGUOUS"]:
-        a = np.ascontiguousarray(a)
-    if not a.flags.writeable:
-        a = a.copy()
     try:
         import torch
+        # Z17：torch 支持正步长跨步/只读视图，直接交给并行 cast，
+        # 避免像旧实现那样先 numpy.ascontiguousarray 拷一遍大激活。
+        src = a
+        if not src.flags["WRITEABLE"]:
+            try:
+                src = src.view()
+                src.setflags(write=True)
+            except Exception:  # noqa: BLE001
+                src = None
+        if src is not None:
+            return torch.from_numpy(src).to(torch.bfloat16).to(
+                torch.float32).numpy()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             return torch.from_numpy(a).to(torch.bfloat16).to(
                 torch.float32).numpy()
     except Exception:  # noqa: BLE001
         pass
+    # numpy 回退只支持 C 连续可写视图；负步长等 torch 不支持的布局在此归一。
+    if not a.flags["C_CONTIGUOUS"]:
+        a = np.ascontiguousarray(a)
+    if not a.flags.writeable:
+        a = a.copy()
     u = a.view(np.uint32)
     lsb = (u >> np.uint32(16)) & np.uint32(1)
     rounded = (u + np.uint32(0x7FFF) + lsb) & np.uint32(0xFFFF0000)

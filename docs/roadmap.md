@@ -4036,3 +4036,20 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 
 - 结论：zero-only prestartup 将真实 ComfyUI zero 冷启动从 **280.74 s 压到 6.20 s（−97.8%）**，端到端 1080×1920 BF16 1 步从 538.17 s 降到 500.31 s（−37.86 s）；关键是 prestartup 提前创建并共享 `npux.zero.Runtime()`，否则 XPU 初始化会阻断 NPU 驱动。1080 f16 复测仍受系统冷页影响（纯前向 96.86 s，未回到 94 s 内），需后续空闲复测。
 - 下一步：① 根据全量 pytest 结果收口提交；② BF16 1080 补 2-run 稳态并在系统空闲时复测 f16 1080；③ 压 host 调度/软件 BF16 舍入与并行争用，再跑 1080 多步质量图。
+
+## Z17 BF16 1080 稳态 / 软件 BF16 舍入快路径 / 1080 多步质量图（2026-12-22）
+
+> 详细记录见 `docs/z17_bf16_round_opt.md`。严格围绕「任意、通用、0 编译」：无新增内核/分辨率桶，`compile_calls=0`、`vcl_loaded=false`，快路径保留 numpy 通用回退。
+
+| 项目 | 内容 | 实测结果 |
+|---|---|---|
+| Z17-0 BF16 1080×1920 2-run 基线 | `bench/z6_zero_unet_bench.py --mode bf16 --height 135 --width 240 --runs 2 --reference --attn-chunk-tokens 1024 --stage Z17-bf16-1080`，`artifacts/_z17_bench1080_bf16.json` | `run_times_s=[488.8923, 118.3177]`；首跑含冷页权重载入 290.22 s + 建图 71.8438 s + 预排版 6.5218 s；**BF16 稳态 118.3177 s**（rss 7936 MB、kernel_calls 62888、plans 1/hits 1）；ref 55.532 s；cos 0.9999963180858397 / maxabs 0.015736818313598633；peak wset 11385.8 MB |
+| Z17-1 128 BF16 剖析（优化前） | `artifacts/_z17_prof128_bf16.py` → `_z17_prof128_bf16_before.log/.pstats` | exec **48.7976 s**（同口径 f16 40.7869 s）；`_bf16_round_f32` 2946 次累计 **7.722 s**：`.to` 3.215 s、`numpy.ascontiguousarray` 962 次/2.651 s、自身 1.657 s。根因：进入 torch 前无条件把非连续激活先 numpy 拷成连续 |
+| Z17-1 舍入快路径修复 | `npux/zero_runtime.py::_bf16_round_f32`：去掉 torch 前 `np.ascontiguousarray`，正步长跨步/只读视图直接 `torch.from_numpy(...).to(bf16).to(f32)`；只读先浅视图解除标志；负步长/torch 不可用/异常回退 numpy（回退前再连续化）；语义逐位不变 | 微基准：128 MB contiguous 8.49 ms（15.80 GB/s）、128 MB transposed 8.55 ms 与 contiguous 副本逐位一致；chunk2M 11.60 ms、inplace2M 44.25 ms（更慢，不采用）。新增单测覆盖 `x0.T` 与负步长视图 |
+| Z17-1 128 复测 | `artifacts/_z17_bf16_quick128.py`、`_z17_bf16_quick128.log`；新 cProfile `_z17_prof128_bf16.log/.pstats` | prep 86.71 s；run1 **43.7168 s**、run2 **43.5345 s**（与基线 46.0647 s 比 **−2.53 s / −5.49%**）；cProfile exec **45.6609 s**（−3.14 s / −6.4%），`_bf16_round_f32` 累计 **5.157 s**（−2.565 s） |
+| Z17-1 1080×1920 2-run 优化后 | `artifacts/_z17_bench1080_bf16_opt.json`（stage `Z17-bf16-1080-opt`） | `run_times_s=[204.2117, 105.5858]`（首跑含热页载入 23 s + 建图 68.4 s + 预排版 6.52 s）；**BF16 稳态 105.5858 s**，对比 118.3177 s **−12.7319 s / −10.76%**；精度 cos 0.9999963180858397 / maxabs 0.015736818313598633 **逐位一致**；ref 57.247 s；peak wset 11474 MB；`compile_calls=0`。相对 Z16 f16 96.8563 s 额外开销从 +21.6% 降到 **+9.0%**（相对 Z14 94.1261 s 为 +12.18%）；相对 GPU BF16 7.1323 s 仍慢 **14.8×**（原 16.6×） |
+| Z17-2 真实 ComfyUI 1080×1920 BF16 8 步质量图 | 临时配置 `artifacts/_npux_config_z17_zero_only_bf16.json`（zero/bf16/Hyper LoRA@0.8/attn_chunk1024）；工作流同 Z15 但 `steps=8`；`_z17_comfy_zero_only_8step_api.py` | prestartup 6.91 s；CLIP bigG 13.7/2.81 s、CLIP-L 5.1/0.35 s，coverage 1.0/`compile_calls=0`；zero 一次性权重 73.31 + 建图 106.9 + 预排版 8.96 = 189.17 s；step1 NPU 340.32/GPU 17.33/wall 340.51 s（扣一次性≈151.15 s）；step2–8 NPU 142.52/141.86/139.55/139.09/141.32/138.92/140.37 s（**均值 140.52 s**，GPU ~8 s）；8 步 NPU 合计 1323.95 s；VAE decode 4.2/0.09 s；execution_start→success **1488.25 s**、API wall **1491.3 s**、status=success；输出 `artifacts/z17_comfy_zero_only_1080_bf16_8step.png` 1080×1920 RGB/2,670,484 B（mean 117.89/std 44.29，有限，白发狐耳少女夕阳屋顶画面完整）；测试后停 ComfyUI/8188 无监听，D 盘正式配置未改（SHA256 `186EC8FF...63384A`） |
+
+- 结论：直接让 torch 处理跨步/只读激活 BF16 cast、把 numpy contiguous 拷贝留在回退路径，128 稳态 −5.49%，1080×1920 BF16 稳态从 118.32 s 降到 **105.59 s（−10.76%）**，精度逐位不变；软件 BF16 额外开销已压到约 9–12%，瓶颈回落到 NPU graph run + host→USM feed 拷贝。
+- 观察：ComfyUI 进程内稳态单步 NPU ≈140.5 s，比独立基准 105.59 s 多约 35 s（+33%）；插件路径与独立基准的优化收益一致（~−13 s），说明是 ComfyUI/插件环境固定开销。隔离实验排除 Python/torch 版本（ComfyUI 自带 D-python 独立跑循环 105.85 s）、后台线程（128 主线程 45.00 s vs 线程 43.95 s）与 XPU 初始化后 CPU BF16 cast 退化；下一步 A/B 隔离原生 GPU 模型常驻/并发负向分支。
+- 下一步：① 定位 ComfyUI 路径 ~35 s/步额外开销；② 全量回归与提交；③ 继续评估 host feed 静态缓存/调度与 GPU 并行争用优化空间。

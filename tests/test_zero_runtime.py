@@ -3807,6 +3807,11 @@ def test_bf16_activation_rounding_fastpath_and_numpy_fallback(monkeypatch):
     ref_ro = _bf16_round_f32(ro)
     assert np.array_equal(ref_ro, _bf16_round_f32(x0))
     assert not ro.flags.writeable
+    # Z17：正步长跨步视图与负步长视图都必须保持形状与逐位结果一致。
+    nc = x0.T
+    assert np.array_equal(_bf16_round_f32(nc), _bf16_round_f32(nc.copy()))
+    neg = x0[:, ::-1]
+    assert np.array_equal(_bf16_round_f32(neg), _bf16_round_f32(neg.copy()))
     monkeypatch.setitem(sys.modules, "torch", None)
     ref_np = _bf16_round_f32(arr)
     monkeypatch.undo()
