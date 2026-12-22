@@ -670,3 +670,35 @@ def _cos_np(a, b):
     a = np.asarray(a, dtype=np.float64).reshape(-1)
     b = np.asarray(b, dtype=np.float64).reshape(-1)
     return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-12))
+
+def test_bf16_dynamic_range_fallback_keeps_f32_outside_f16_range():
+    """BF16 动态范围兜底：超 FP16 上界或 <2^-24 的权重保留 f32（仍是 BF16 舍入值）。"""
+    import torch
+
+    class FakeF:
+        def get_tensor(self, full):
+            if full.endswith("big.weight"):
+                return torch.tensor([[131072.0, -65536.0]], dtype=torch.float32)
+            if full.endswith("tiny.weight"):
+                return torch.tensor([[2.0 ** -30, 0.0]], dtype=torch.float32)
+            return torch.tensor([[1.50390625, 2.0]], dtype=torch.float32)
+
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj.weight_mode = "bf16"
+    obj._loras = None
+    obj._bf16_f32_fallback = set()
+    f = FakeF()
+    normal = ZeroSDXLUNet._weight_f16(obj, "lin.weight", f)
+    big = ZeroSDXLUNet._weight_f16(obj, "big.weight", f)
+    tiny = ZeroSDXLUNet._weight_f16(obj, "tiny.weight", f)
+    assert normal.dtype == np.float16
+    assert obj._bf16_f32_fallback == {"big.weight", "tiny.weight"}
+    # big: 131072 / -65536 在 BF16 精确且保留完整动态范围
+    assert big.dtype == np.float32 and big.flags.writeable
+    np.testing.assert_array_equal(
+        big, torch.tensor([[131072.0, -65536.0]], dtype=torch.bfloat16).float().numpy())
+    # tiny: 2^-30 在 BF16 精确，f16 会直接下溢成 0，f32 兜底保留
+    assert tiny.dtype == np.float32
+    assert float(tiny[0, 0]) == 2.0 ** -30 and float(tiny[0, 1]) == 0.0
+    # 正常范围张量仍走 f16 存储
+    assert normal.dtype == np.float16

@@ -153,6 +153,8 @@ class ZeroCompileRuntime:
                 self._by_kind[kind] = (key, rec)
         self._runtime = runtime
         self._graphs = {}
+        # BF16 语义软件模拟（默认关闭；ZeroSDXLUNet bf16 模式按次传参开启）。
+        self.bf16_activation_rounding = False
         # Z4-34：按估算 I/O 字节数做 LRU 驱逐，防止 768/1024/1080p 大张量常驻
         # 导致 USM 内存耗尽（实测 1024px 解码 4 个大内核图累计 RSS 约 18GB，
         # 后续图加载/执行会 DEVICE_LOST 0x70000001）。默认预算 4GiB，可用
@@ -3483,8 +3485,24 @@ class ZeroCompileRuntime:
         except Exception:
             pass
 
-    def execute(self, graph, feeds: dict, copy: bool = True) -> dict:
-        """执行一个 npux.ir.Graph；所有权重/输入均按 f32 送入预编译内核。"""
+    def _bf16_round_value(self, v):
+        """对算子输出递归应用 BF16 语义舍入（仅 f32 ndarray；其余原样）。"""
+        if isinstance(v, np.ndarray) and v.dtype == np.float32 and v.size:
+            return _bf16_round_f32(v)
+        if isinstance(v, (tuple, list)):
+            return type(v)(self._bf16_round_value(x) for x in v)
+        return v
+
+    def execute(self, graph, feeds: dict, copy: bool = True, *,
+                bf16_round: bool | None = None) -> dict:
+        """执行一个 npux.ir.Graph；所有权重/输入均按 f32 送入预编译内核。
+
+        ``bf16_round=True`` 时在 host 侧把每个算子输出按 BF16 语义 RNE 舍入
+        （仍以 f32 承载，不增加常驻显存），用于 FP16 存储 + BF16 算力语义模拟；
+        默认关闭，性能基线路径零额外开销。
+        """
+        _bf16_round = bool(self.bf16_activation_rounding
+                           if bf16_round is None else bf16_round)
         vals = {}
         for name, w in (getattr(graph, "weights", None) or {}).items():
             vals[name] = self._weight_f32_cached(w)
@@ -4377,6 +4395,8 @@ class ZeroCompileRuntime:
                     gn_args.append(vals[name])
                 res = self._group_norm(gn_args, getattr(op, "attrs", None) or {},
                                        activate_silu=True)
+                if _bf16_round:
+                    res = self._bf16_round_value(res)
                 vals[op.outputs[0]] = res
                 vals[silu_out] = res
                 continue
@@ -4390,6 +4410,8 @@ class ZeroCompileRuntime:
                 if rn not in vals:
                     raise ZeroRuntimeError(f"算子 {op.name} 缺少残差张量 {rn}")
                 res = self._run_op(op, args, residual=vals[rn])
+                if _bf16_round:
+                    res = self._bf16_round_value(res)
                 vals[op.outputs[0]] = res
                 vals[add_out] = res
                 continue
@@ -4404,6 +4426,8 @@ class ZeroCompileRuntime:
                     raise ZeroRuntimeError(f"算子 {op.name} 缺少残差张量 {rn}")
                 res = self._conv2d(conv_args, getattr(op, "attrs", None) or {},
                                    residual=vals[rn])
+                if _bf16_round:
+                    res = self._bf16_round_value(res)
                 vals[op.outputs[0]] = res
                 vals[add_out] = res
                 continue
@@ -4423,6 +4447,8 @@ class ZeroCompileRuntime:
                     conv_args, getattr(op, "attrs", None) or {},
                     bn_args, getattr(bn_op, "attrs", None) or {},
                     relu=relu_op is not None)
+                if _bf16_round:
+                    res = self._bf16_round_value(res)
                 vals[op.outputs[0]] = res
                 vals[bn_op.outputs[0]] = res
                 if relu_op is not None:
@@ -4435,6 +4461,8 @@ class ZeroCompileRuntime:
                 args.append(vals[name])
             if idx in sub_exp_plan:
                 res = self._sub_exp(args[0], args[1])
+                if _bf16_round:
+                    res = self._bf16_round_value(res)
                 vals[op.outputs[0]] = res
                 vals[sub_exp_plan[idx]] = res
                 continue
@@ -4448,6 +4476,8 @@ class ZeroCompileRuntime:
                 pre_scaled_applied.add(_pscore)
             else:
                 res = self._run_op(op, args)
+            if _bf16_round:
+                res = self._bf16_round_value(res)
             if idx in fuse_plan:
                 vals[op.outputs[0]] = res
                 vals[fuse_plan[idx]] = res
@@ -4544,8 +4574,10 @@ class ZeroCompiledGraph:
             self.prewarm = {"error": f"{type(exc).__name__}: {exc}", "seconds": 0.0}
         self.meta["prewarm"] = self.prewarm
 
-    def run(self, feeds: dict, copy: bool = True) -> dict:
-        return self.runtime.execute(self.graph, feeds, copy=copy)
+    def run(self, feeds: dict, copy: bool = True, *,
+            bf16_round: bool | None = None) -> dict:
+        return self.runtime.execute(self.graph, feeds, copy=copy,
+                                    bf16_round=bf16_round)
 
     def stats(self) -> dict:
         return self.runtime.stats()
@@ -4770,6 +4802,36 @@ def _mrow_kernel_cost_ms(m: int) -> float:
     # 实测单次调用耗时（ms，3720）
     return {1024: 0.60, 4096: 1.10, 16384: 1.10, 65536: 2.85}.get(
         int(m), 0.6 + 0.00006 * int(m))
+
+
+def _bf16_round_f32(arr: np.ndarray) -> np.ndarray:
+    """返回按 BF16 语义（RNE，保留 8 位指数）舍入后的 f32 数组。
+
+    FP16 存储 + BF16 语义软件模拟：激活仍以 f32 承载，不增加常驻显存；
+    大块走 torch 并行转换（实测约 8–11 GB/s），缺 torch/异常走 numpy 位运算，
+    两者对有限值逐位一致（NaN payload 允许不同）。
+    """
+    a = np.asarray(arr, dtype=np.float32)
+    if a.size == 0:
+        return a
+    if not a.flags["C_CONTIGUOUS"]:
+        a = np.ascontiguousarray(a)
+    if not a.flags.writeable:
+        a = a.copy()
+    try:
+        import torch
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return torch.from_numpy(a).to(torch.bfloat16).to(
+                torch.float32).numpy()
+    except Exception:  # noqa: BLE001
+        pass
+    u = a.view(np.uint32)
+    lsb = (u >> np.uint32(16)) & np.uint32(1)
+    rounded = (u + np.uint32(0x7FFF) + lsb) & np.uint32(0xFFFF0000)
+    special = (u & np.uint32(0x7F800000)) == np.uint32(0x7F800000)
+    out_u = np.where(special, u, rounded).astype(np.uint32, copy=False)
+    return out_u.view(np.float32).reshape(a.shape)
 
 
 def _fast_ascontiguous(a: np.ndarray) -> np.ndarray:

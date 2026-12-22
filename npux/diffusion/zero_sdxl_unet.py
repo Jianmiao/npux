@@ -550,6 +550,7 @@ class ZeroSDXLUNet:
                  weight_mode: str = "f16", kernel_dir: str | None = None,
                  max_plans: int = 2, prefetch: bool = True,
                  attn_chunk_tokens: int = 1024,
+                 bf16_activation_rounding: bool | None = None,
                  log: Callable[[str], None] | None = None):
         if weight_mode not in ("f32", "f16", "bf16"):
             raise ValueError(f"weight_mode 只能是 f32、f16 或 bf16: {weight_mode!r}")
@@ -561,6 +562,11 @@ class ZeroSDXLUNet:
             raise FileNotFoundError(self.ckpt_path)
         self.kernel_dir = kernel_dir or DEFAULT_KERNEL_DIR
         self.weight_mode = weight_mode
+        # bf16 模式默认开启逐算子 BF16 激活舍入（FP16 存储 + f32 承载 BF16 语义）；
+        # 传 False 可只保留权重 BF16 舍入做快路径 A/B。
+        self.bf16_activation_rounding = (
+            (weight_mode == "bf16") if bf16_activation_rounding is None
+            else bool(bf16_activation_rounding))
         self.max_plans = max(1, int(max_plans))
         self.prefetch = bool(prefetch)
         self.attn_chunk_tokens = int(attn_chunk_tokens)
@@ -576,6 +582,8 @@ class ZeroSDXLUNet:
         self._f16_layouts: dict[str, str] = {}       # rel -> linear_f / conv_ohwi_*
         # rel -> (连续 f16 底层数组, 逻辑 shape, 逻辑 strides)
         self._f16_view_meta: dict[str, tuple[np.ndarray, tuple[int, ...], tuple[int, ...]]] = {}
+        # BF16 动态范围兜底：超出 FP16 可表示范围的张量保留 f32（仍为 BF16 舍入值）。
+        self._bf16_f32_fallback: set[str] = set()
         self._loras = None
         self._placeholder = np.zeros(0, dtype=np.float32)
         self._lock = threading.RLock()
@@ -598,6 +606,7 @@ class ZeroSDXLUNet:
             "prelayout_s": 0.0,
             "prelayout_conflicts": [],
             "attn_chunk_tokens": self.attn_chunk_tokens,
+            "bf16_activation_rounding": self.bf16_activation_rounding,
         }
 
         from safetensors import safe_open
@@ -649,15 +658,30 @@ class ZeroSDXLUNet:
         base = f.get_tensor(full)
         mode = getattr(self, "weight_mode", "f16")
         if mode == "bf16":
-            # 软件模拟 BF16：先得到合并后的权值，再舍入到 bf16 语义（尾数 7 位），
-            # 随后的 f16 存储不丢尾数（仅极少数 <2^-14 的小值进入 f16 非规格化区）。
+            # 软件模拟 BF16：先得到合并后的权值，再舍入到 bf16 语义（尾数 7 位）。
+            # 绝大多数权重可无损落入 f16 常驻；仅当数值超出 FP16 动态范围
+            # （|x|>65504 或 0<|x|<2^-24 会被 f16 溢出/清零）时保留 f32 承载
+            # （数值仍是 BF16 舍入值），以保留 BF16 8 位指数的完整动态范围。
             merged = base.float()
             if (self._loras is not None and rel_key.endswith(".weight")
                     and self._loras.has(rel_key[:-len(".weight")])):
                 merged = merged + self._loras.delta(
                     rel_key[:-len(".weight")], tuple(int(v) for v in base.shape),
                     mode="comfy")
-            arr = merged.to(torch.bfloat16).to(torch.float16)
+            a = merged.to(torch.bfloat16)
+            af = a.float()
+            finite = bool(torch.isfinite(af).all().item())
+            abs_a = af.abs()
+            max_abs = float(abs_a.max().item()) if abs_a.numel() else 0.0
+            nz = abs_a[abs_a > 0]
+            min_nz = float(nz.min().item()) if nz.numel() else 0.0
+            if (not finite) or max_abs > 65504.0 or (0.0 < min_nz < 2.0 ** -24):
+                fb = getattr(self, "_bf16_f32_fallback", None)
+                if fb is not None:
+                    fb.add(rel_key)
+                arr = af
+            else:
+                arr = a.to(torch.float16)
         elif (self._loras is not None and rel_key.endswith(".weight")
                 and self._loras.has(rel_key[:-len(".weight")])):
             delta = self._loras.delta(
@@ -993,7 +1017,11 @@ class ZeroSDXLUNet:
                 reqs.setdefault(local_to_rel[local], kind)
 
         n_lin = n_conv = n_bytes = 0
+        bf16_fb = getattr(self, "_bf16_f32_fallback", set())
         for rel, kind in reqs.items():
+            if rel in bf16_fb:
+                # 动态范围兜底的 f32 权重无需 f16 预排版，直接走 f32 路径。
+                continue
             arr = self._weights_f16.get(rel)
             if arr is None or not isinstance(arr, np.ndarray):
                 continue
@@ -1103,6 +1131,12 @@ class ZeroSDXLUNet:
         xp = np.ascontiguousarray(xp, dtype=np.float32)
         temb = np.ascontiguousarray(temb, dtype=np.float32)
         context = np.ascontiguousarray(context, dtype=np.float32)
+        bf16_round = bool(getattr(self, "bf16_activation_rounding", False))
+        if bf16_round:
+            from npux.zero_runtime import _bf16_round_f32
+            xp = _bf16_round_f32(xp)
+            temb = _bf16_round_f32(temb)
+            context = _bf16_round_f32(context)
         if tuple(xp.shape[-2:]) != (plan.key[0], plan.key[1]):
             raise ValueError(
                 f"padded shape {(xp.shape[-2], xp.shape[-1])} != "
@@ -1160,7 +1194,10 @@ class ZeroSDXLUNet:
                         for exp, local in step.exported_to_local:
                             step.cg.graph.weights[exp] = locals_arr[local]
                     try:
-                        out = step.cg.run(feeds)
+                        if bf16_round:
+                            out = step.cg.run(feeds, bf16_round=True)
+                        else:
+                            out = step.cg.run(feeds)
                     finally:
                         if use_stream:
                             for exp, _local in step.exported_to_local:
@@ -1330,6 +1367,10 @@ class ZeroSDXLUNet:
             else sum(int(a.nbytes) for a in (self._weights_f16 or {}).values())
         )
         out["f16_layouts"] = dict(self._f16_layouts)
+        out["bf16_activation_rounding"] = bool(
+            getattr(self, "bf16_activation_rounding", False))
+        out["bf16_f32_fallback_tensors"] = sorted(
+            getattr(self, "_bf16_f32_fallback", set()))
         out["vcl_loaded"] = ("npux.vcl" in __import__("sys").modules)
         out["compiler_backend_loaded"] = (
             "npux.backends.npu" in __import__("sys").modules)

@@ -3785,3 +3785,56 @@ def test_z13_norm_softmax_fast_copy_and_bmm_strided(monkeypatch):
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
+
+
+def test_bf16_activation_rounding_fastpath_and_numpy_fallback(monkeypatch):
+    """BF16 语义模拟：逐算子输出 RNE 舍入，torch 与 numpy 回退逐位一致。"""
+    from npux.ir import GraphBuilder
+    from npux.zero_runtime import ZeroCompileRuntime, _bf16_round_f32
+
+    rng = np.random.default_rng(20261229)
+    x0 = _f32(rng.standard_normal((64, 128)) * 2.0)
+    # 覆盖舍入到偶数、尾数进位、极小/极大有限值与特殊值。
+    edge = np.array([
+        0.0, -0.0, 1.0, 1.0 + 2.0 ** -8, 1.0 + 3.0 * 2.0 ** -8,
+        3.38953139e38, -3.38953139e38, np.inf, -np.inf, np.nan,
+    ], dtype=np.float32)
+    arr = _f32(np.concatenate([x0.reshape(-1), edge]))
+    ref = _bf16_round_f32(arr.copy())
+    # 非连续/只读输入可处理且不修改原数组。
+    ro = x0.copy()
+    ro.setflags(write=False)
+    ref_ro = _bf16_round_f32(ro)
+    assert np.array_equal(ref_ro, _bf16_round_f32(x0))
+    assert not ro.flags.writeable
+    monkeypatch.setitem(sys.modules, "torch", None)
+    ref_np = _bf16_round_f32(arr)
+    monkeypatch.undo()
+    fin = ~np.isnan(arr)
+    assert np.array_equal(ref_np[fin], ref[fin])
+    assert np.array_equal(np.isnan(ref_np), np.isnan(ref))
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        gb = GraphBuilder("z13_bf16_round_exec")
+        gb.add_input("a", (64, 128), "float32")
+        gb.add_input("b", (64, 128), "float32")
+        gb.add_op("Add", ["a", "b"], ["y"])
+        gb.add_output("y", (64, 128), "float32")
+        g = gb.build()
+        a = _f32(rng.standard_normal((64, 128)) * 0.7)
+        b = _f32(rng.standard_normal((64, 128)) * 0.7)
+        a_before, b_before = a.copy(), b.copy()
+        y_f32 = rt.execute(g, {"a": a, "b": b}, bf16_round=False)["y"]
+        y_ref = _bf16_round_f32(y_f32)
+        y = rt.execute(g, {"a": a, "b": b}, bf16_round=True)["y"]
+        assert np.array_equal(y, y_ref)
+        assert np.array_equal(_bf16_round_f32(y), y)  # 已是 BF16 可表示值
+        assert np.array_equal(a, a_before) and np.array_equal(b, b_before)
+        assert np.allclose(y_f32, a + b, atol=5e-3, rtol=5e-3)
+        # 默认零开销路径：未开启时与显式 False 一致。
+        y_def = rt.execute(g, {"a": a, "b": b})["y"]
+        assert np.array_equal(y_def, y_f32)
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()

@@ -3974,3 +3974,18 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 
 - 结论：Z13 在不新增编译内核、不引入分辨率/宽度桶、保持 `compile_calls=0` 与 31444/16409 calls 不变下，将 1080×1920 f16 纯前向从 **105.30 s 压到 92.20 s（−12.4%，达成 ≤98 s 目标）**，128×128 稳态 **43.27→39.43 s（−8.9%）**；精度与 Z12/Z13 前版同量级（cos 0.9999998976 / maxabs 0.00303）。
 - 下一步：① BF16 测试口径收口（FP16 存储 + BF16 权重舍入已接入，补全 BF16 动态范围兜底与严格激活舍入开关并实测开销）；② 继续评估 Graph feed 同源去重/零 bias 跳过、Kt==1 `_linear` 循环复用、conv im2col 拷贝融合等剩余 host 开销；③ 继续推进零编译 UNet 与 ComfyUI 插件真实大图采样验证。
+
+## BF16 软件模拟口径收口（FP16 存储 + BF16 语义，2026-12-22）
+
+> 详细口径与实测见 `docs/bf16_semantics.md`。`compile_calls=0`、manifest 保持 496、无新增分辨率/固定宽度桶。
+
+| 项 | 实现 / 结果 |
+|---|---|
+| 权重 FP16 存储 + BF16 舍入 | `weight_mode="bf16"`：f32 合并 LoRA → `to(bfloat16)` RNE → f16 存储；SDXL 1050 权重 `max_abs=2.34375`、`f32_fallback=0`，约 5.1 GB FP16 常驻，不常驻 f32 |
+| BF16 动态范围兜底 | 有限且 `max|x|≤65504`、无 `0<|x|<2^-24` 才转 f16；超界（>65504 或 <2^-24 非零）或非有限张量保留 f32 数组承载 BF16 舍入值，记入 `_bf16_f32_fallback` 并跳过 f16 预排版，保留 BF16 8 位指数完整动态范围 |
+| 逐算子 BF16 激活舍入 | `ZeroCompileRuntime.execute(..., bf16_round=True)`（覆盖 conv_fold/conv_add/matmul_add/gn_silu/sub_exp 各融合分支）对每个 f32 输出做 BF16 RNE；`ZeroCompiledGraph.run` 透传；`ZeroSDXLUNet` bf16 默认开启（入口 x/temb/context 也舍入），`--no-bf16-activation-rounding` 可关；默认/显式 False 零开销 |
+| 转换效率 | `_bf16_round_f32` torch 快路径 80MB f32→bf16→f32 6.8 ms ≈ 11.4 GB/s 输入口径；bf16_round_to_f16 6.5 ms vs f32_to_f16 2.6 ms（2.52×）；无 torch numpy 位运算回退 102 ms（约 0.8 GB/s，仅兜底） |
+| 完整 128×128 bf16 基准 | `artifacts/_z13_bf16_bench128.json`（stage `Z13-BF16`，Hyper-SDXL-8steps-lora@0.8，`--mode bf16` 默认严格激活舍入，2 runs + reference）：`run_times_s=[269.8358, 46.0647]`，build 65.1414 / prelayout 6.6137，稳态纯前向 **46.0647 s** vs f16 Z13 稳态 39.4337 s（**+6.631 s / +16.8%**），一次性权重载入 151.05 s（1672 张量 CPU 合并+BF16 舍入）；cos **0.9999961601** / maxabs **0.015995**（reference 为同一 BF16 权重下 torch f32 前向），repeat_maxabs=0、16409 calls/run、`compile_calls=0`、峰值 wset 11402.5 MB、`bf16_f32_fallback_tensors=[]` |
+| 回归 | 新增 `test_bf16_activation_rounding_fastpath_and_numpy_fallback`、`test_bf16_dynamic_range_fallback_keeps_f32_outside_f16_range`；专项 `test_z6_zero_unet.py + test_zero_runtime.py` **82 passed / 1 warning / 22.88 s**（`artifacts/_pytest_bf16_special.log`）；全量 `pytest tests` **986 passed, 1 skipped, 199 warnings / 795.71 s（exit 0）**（`artifacts/_pytest_all_bf16.log`） |
+
+- 结论：FP16 常驻 + 逐算子 BF16 语义在 CPU 上约 11 GB/s 转换，128×128 UNet 稳态额外约 6.6 s（+16.8%），可接受；常规性能基线仍走 f16 零额外开销路径，BF16 口径用于画质 / NPU vs GPU 对比。

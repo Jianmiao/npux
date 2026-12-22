@@ -40,7 +40,14 @@ def _parse_loras(specs):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=("f16", "f32", "bf16"), default="f16",
-                    help="f16/f32 为原生权重存储；bf16 为软件模拟 BF16（权重按 bf16 舍入后走 f16/NPU）")
+                    help="f16/f32 为原生权重存储；bf16 为软件模拟 BF16（FP16 存储 + BF16 舍入语义）")
+    bfg = ap.add_mutually_exclusive_group()
+    bfg.add_argument("--bf16-activation-rounding", dest="bf16_act",
+                     action="store_true", default=None,
+                     help="bf16 模式下强制开启逐算子激活 BF16 舍入（默认开启）")
+    bfg.add_argument("--no-bf16-activation-rounding", dest="bf16_act",
+                     action="store_false",
+                     help="bf16 模式仅权重 BF16 舍入，激活保持 f32（快路径 A/B）")
     ap.add_argument("--no-prefetch", action="store_true",
                     help="Z7：f16 流式模式关闭下一块权重转换预取（A/B 基准用）")
     ap.add_argument("--lora", action="append", default=None,
@@ -91,7 +98,8 @@ def main():
     log(f"构建 ZeroSDXLUNet mode={args.mode} latent={(h,w)} padded={(w, h)}")
     u = ZeroSDXLUNet(args.ckpt, loras=loras, weight_mode=args.mode,
                      prefetch=not args.no_prefetch,
-                     attn_chunk_tokens=int(args.attn_chunk_tokens), log=log)
+                     attn_chunk_tokens=int(args.attn_chunk_tokens),
+                     bf16_activation_rounding=args.bf16_act, log=log)
     log(f"构造完成 init={time.perf_counter() - t_all:.2f}s rss={rss_mb():.0f}MB")
     st0 = u.stats(include_runtime=False)
 
@@ -143,8 +151,14 @@ def main():
             "model": "SDXL UNet (80 zero-compiled chunks)",
             "checkpoint": u.ckpt_path,
             "weight_mode": args.mode,
-            "weight_storage": "float16" if args.mode in ("f16", "bf16") else "float32",
+            "weight_storage": (
+                "float16" if args.mode == "f16" else
+                ("float16+f32_fallback" if args.mode == "bf16" else "float32")),
             "bf16_software_simulated": bool(args.mode == "bf16"),
+            "bf16_activation_rounding": bool(
+                st_end.get("bf16_activation_rounding", False)),
+            "bf16_f32_fallback_tensors": list(
+                st_end.get("bf16_f32_fallback_tensors", ())),
             "loras": [[os.path.basename(p), float(s)] for p, s in loras],
             "prefetch": not args.no_prefetch,
             "attn_chunk_tokens": int(args.attn_chunk_tokens),
