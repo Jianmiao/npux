@@ -2517,6 +2517,36 @@ def test_vae_decoder_adaptive_tile_plan():
         raise AssertionError("不支持的 tile 应直接报错，不能偷偷改成其它 tile")
 
 
+def test_vae_encoder_arbitrary_shape_plan():
+    """Z21-1：VAE 编码解除 8 倍数硬限制——任意 H/W（>=8）都按真实尺寸整图动态直连，
+    latent 空间为 floor(H/8)×floor(W/8)，不再走带 GroupNorm 偏差的像素分块路径。"""
+    import importlib.util
+    from pathlib import Path
+
+    p = (Path(__file__).resolve().parents[1] / "comfy_plugin"
+         / "ComfyUI-NPUX" / "npux_npu_vae.py")
+    spec = importlib.util.spec_from_file_location("npux_npu_vae_z21", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    plan = mod.NpuVaeRuntime.encode_plan
+    assert plan(900, 900) == (900, 900, 112, 112)
+    assert plan(675, 900) == (675, 900, 84, 112)
+    assert plan(64, 96) == (64, 96, 8, 12)
+    assert plan(8, 8) == (8, 8, 1, 1)
+    assert plan(320, 128) == (320, 128, 40, 16)
+    assert plan(256, 320) == (256, 320, 32, 40)
+    assert plan(512, 512) == (512, 512, 64, 64)
+    assert plan(1024, 1024) == (1024, 1024, 128, 128)
+    assert plan(512, 256) == (512, 256, 64, 32)
+    assert plan(1920, 1080) == (1920, 1080, 240, 135)
+    try:
+        plan(7, 64)
+    except ValueError as e:
+        assert "8×8" in str(e)
+    else:
+        raise AssertionError("小于 8px 的尺寸应直接报错")
+
+
 def test_linear_transposed_weight_cache_zero_compile():
     """Z4-21：Gemm transB 的 F 连续转置权重视图按底层数组缓存 C 连续副本。"""
     from npux.ir import GraphBuilder

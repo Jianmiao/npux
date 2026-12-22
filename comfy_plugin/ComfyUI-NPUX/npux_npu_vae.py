@@ -369,9 +369,6 @@ class NpuVaeRuntime:
     def _dec_runner(self):
         return _get_runner(self.ckpt, "decoder", TILE_LATENT, TILE_LATENT)
 
-    def _enc_runner(self):
-        return _get_runner(self.ckpt, "encoder", TILE_PIXEL, TILE_PIXEL)
-
     @staticmethod
     def _native_direct_shape(h: int, w: int) -> bool:
         """Z4-34：任意 latent H×W 都可整图直连（原生桶整图优先，其余走
@@ -472,45 +469,34 @@ class NpuVaeRuntime:
                 den[:, :, oy:oy + tile_px, ox:ox + tile_px] += mask
         return out / den.clamp_min(1e-6)
 
+    @staticmethod
+    def encode_plan(h: int, w: int):
+        """任意像素尺寸的编码计划：(tile_h, tile_w, latent_h, latent_w)。
+
+        LDM/ComfyUI VAE encoder 三次 stride-2 下采样均为 floor 语义，故任意
+        H/W（>=8）输出 latent 空间为 floor(H/8) × floor(W/8)。编码器一律按
+        真实 H×W 整图动态建图直连：encoder 内 GroupNorm 是整图统计，像素分块
+        会引入瓦片间归一化偏差（512×512 分块实测 cos 仅 0.9955），而整图直连
+        对 900×900/675×900/512×512 均达到 cos>=0.9998。
+        """
+        h, w = int(h), int(w)
+        if h < SCALE or w < SCALE:
+            raise ValueError(f"图像尺寸至少为 {SCALE}×{SCALE}，收到 {h}×{w}")
+        return h, w, h // SCALE, w // SCALE
+
     @torch.no_grad()
     def encode(self, pixels: torch.Tensor) -> torch.Tensor:
-        """pixels: [B,3,H,W] in [-1,1] (CPU/XPU 均可) -> latent [B,4,H/8,W/8] float32 CPU。"""
+        """pixels: [B,3,H,W] in [-1,1] (CPU/XPU 均可) -> [B,4,floor(H/8),floor(W/8)] float32 CPU。"""
         x = pixels.detach().to(device="cpu", dtype=torch.float16).contiguous()
         if x.ndim != 4 or x.shape[1] != 3:
             raise ValueError(f"NPU VAE encode 仅支持 [B,3,H,W]，收到 {tuple(x.shape)}")
-        if x.shape[2] % SCALE != 0 or x.shape[3] % SCALE != 0:
-            raise ValueError(f"图像尺寸需为 {SCALE} 的倍数，收到 {tuple(x.shape[2:])}")
-        runner = self._enc_runner_for(x.shape[2], x.shape[3])
+        th, tw, _lh, _lw = self.encode_plan(x.shape[2], x.shape[3])
+        runner = _get_runner(self.ckpt, "encoder", th, tw)
         outs = []
         for b in range(x.shape[0]):
-            outs.append(self._encode_one(x[b:b + 1], runner))
+            res = runner.run(x[b:b + 1].contiguous())
+            outs.append(res.detach().to(device="cpu", dtype=torch.float32))
         return torch.cat(outs, dim=0)
-
-    def _enc_runner_for(self, h: int, w: int):
-        if h <= TILE_PIXEL and w <= TILE_PIXEL:
-            return _get_runner(self.ckpt, "encoder", h, w)
-        return self._enc_runner()
-
-    def _encode_one(self, x: torch.Tensor, runner) -> torch.Tensor:
-        _, _, H, W = x.shape
-        if H <= TILE_PIXEL and W <= TILE_PIXEL:
-            res = runner.run(x.contiguous())
-            return res.detach().to(device="cpu", dtype=torch.float32)
-        LH, LW = H // SCALE, W // SCALE
-        out = torch.zeros((1, 4, LH, LW), dtype=torch.float32)
-        den = torch.zeros((1, 1, LH, LW), dtype=torch.float32)
-        ys = _positions(H, TILE_PIXEL, OVERLAP_PIXEL)
-        xs = _positions(W, TILE_PIXEL, OVERLAP_PIXEL)
-        mask = _get_mask(TILE_PIXEL // SCALE, TILE_PIXEL // SCALE, OVERLAP_LATENT)
-        for py in ys:
-            for px in xs:
-                tile = x[:, :, py:py + TILE_PIXEL, px:px + TILE_PIXEL]
-                res = runner.run(tile.contiguous())
-                res = res.detach().to(device="cpu", dtype=torch.float32)
-                oy, ox = py // SCALE, px // SCALE
-                out[:, :, oy:oy + TILE_LATENT, ox:ox + TILE_LATENT] += res * mask
-                den[:, :, oy:oy + TILE_LATENT, ox:ox + TILE_LATENT] += mask
-        return out / den.clamp_min(1e-6)
 
 
 def _get_runtime(ckpt: str) -> NpuVaeRuntime:
