@@ -94,18 +94,15 @@ class _CumsumNet(nn.Module):
 
 
 class _UnsupportedNet(nn.Module):
-    """仍是已知回退：grid_sample.default 没有 NPU lowering（sort 已于 X50 支持）。"""
+    """仍是已知回退：special_bessel_j0 没有 NPU lowering（grid_sample 已于 Z29 支持）。"""
 
     def __init__(self):
         super().__init__()
         self.fc = nn.Linear(8, 8)
 
     def forward(self, x):
-        feat = self.fc(x).reshape(2, 1, 2, 4)
-        grid = torch.zeros(2, 2, 2, 2, dtype=feat.dtype, device=feat.device)
-        return torch.nn.functional.grid_sample(
-            feat, grid, align_corners=False
-        ).reshape(2, 4)
+        feat = self.fc(x)
+        return torch.special.bessel_j0(feat)
 
 
 class _InplaceNet(nn.Module):

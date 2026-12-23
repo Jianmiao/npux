@@ -1,6 +1,6 @@
 # NPUX 零编译路径不支持边界（Z24-1）
 
-> 更新：2026-12-23 · 对应阶段：Z24 前端 ATen lowering 缺口补齐 / Z25 长尾 / Z26 任意形状、dtype 与动态 shape 压力矩阵 / Z27 覆盖门禁 / Z28 现代新架构语料扩展
+> 更新：2026-12-23 · 对应阶段：Z24 前端 ATen lowering 缺口补齐 / Z25 长尾 / Z26 任意形状、dtype 与动态 shape 压力矩阵 / Z27 覆盖门禁 / Z28 现代新架构语料扩展 / Z29 边界算子收敛
 > 原则：**显式报错或显式 fallback，不静默冻结符号维、不静默用 CPU 数学冒充 NPU 覆盖、不以固定 shape 桶冒充通用支持。**
 
 本文件登记当前 Z 零编译路径（`ZeroCompileRuntime` / `TorchExportRunner(zero_compile=True)`）明确不支持的输入或算子形态，以及在这些边界下的实际行为、回归用例与后续归属阶段。新增能力或边界变化时同步更新本文件与 `bench/zero_coverage_audit.py`。
@@ -77,23 +77,36 @@
 - Z27 覆盖矩阵刷新（2026-12-23，`bench/coverage_gate.py --full`）：37 模型导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、R_exec 36/36、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36；唯一显式边界 `t2_dynamic_nonzero`（`dynamic_output`）仍在矩阵边界清单中，完整逐模型 C_ir/R_exec/A_acc/耗时/内存见 `docs/zero_coverage_matrix.md`。
 - Z28 覆盖矩阵刷新（2026-12-23，`bench/coverage_gate.py --full`，`artifacts/_z28_gate_full.json`）：新增 15 个现代 LLM/多模态/CNN/音频架构后共 **52 模型**，导出 **51**、全 NPU **51/51**、节点 **4598/4598=100%**、IR 实例 **10381/10381=100%**、R_exec **51/51**、`compile_calls==0` 51/51、`vcl_loaded==False` 51/51、最小 cos **0.99999805**、最大 maxabs **0.01159257**；唯一显式边界仍为 `t2_dynamic_nonzero`（`dynamic_output`），无新增静默回退或边界。
 
-## 8. Z25 剩余 ATen 长尾算子显式边界
+## 8. Z25 剩余 ATen 长尾算子（Z29 已收口）
 
-以下算子经 `artifacts/_z25_probe.py` 静态探测确认仍无通用 lowering；导出图中出现时节点保留为未注册 ATen，由 `partition_exported` 切成显式 **fallback 段**（`lowering_unsupported`），不会静默走 CPU 数学冒充 NPU：
+Z29 已把以下原显式 fallback 的边界算子全部收敛为零编译通用路径（详见第 10 节）：
 
-- **`aten.nan_to_num`**（含 `nan_to_num_`）：当前未实现。需 `IsNaN`/`IsInf` 或可分解比较链 + 目标 dtype 最大有限值常量；留待后续按语料频次补。
-- **`aten.fft_rfft` / `aten.fft_irfft` / `aten.stft`**（以及 `real` 视图消费）：当前无 FFT 复数/频谱 IR 算子，未实现；遇到时显式 fallback。
-- **`aten.grid_sampler` / `aten.grid_sampler_2d` / `aten.grid_sampler_3d`**：`grid_sample` 双线性/最近邻/双三次采样当前未实现；`affine_grid` 本身已支持（2D/3D，`align_corners` 两态），仅 `grid_sample` 采样步留边界。
-- **`aten.index_reduce`**：沿维归约写入（如 `amax/amin/prod/mean`）当前未实现；`index_put_` 既有路径不含 reduction 语义，保持显式 fallback。
-- **外部 bool placeholder 作为 `masked_fill`/`where`/比较链输入**：图内部由比较结果（`eq/ne/lt/gt...`）生成的布尔掩码可正常 lower；但导出图输入 placeholder 为 `bool` dtype 时当前前端不支持直接喂布尔占位（既有 Z24 设计边界），会显式 fallback。若需支持需在输入 dtype 映射/运行时补 bool 输入通道，属后续阶段。
+- **`aten.nan_to_num` / `nan_to_num_`**：新增 IR `NanToNum`，支持 f16/f32 默认上下界与编译期自定义 `nan/posinf/neginf`。
+- **`aten.fft_rfft` / `aten.fft_irfft` / `aten.stft` + `real/imag/abs/conj/view_as_real`**：导出期 `npux/frontend/complex_fft.py` 改写成实数 DFT 矩阵乘（复用 MatMul/Arange/Cos/Sin 等既有 IR 算子），支持任意 dim、n 补齐/截断、Norm backward/forward/ortho、STFT 窗函数/normalized/onesided。
+- **`aten.grid_sampler` / `grid_sampler_2d` / `grid_sampler_3d`**：新增 IR `GridSample`，支持 2D/3D、bilinear/nearest（2D 另含 bicubic）、zeros/border/reflection、align_corners 任意组合。
+- **`aten.index_reduce` / `index_reduce_`**：新增 IR `IndexReduce`，支持 `prod/mean/amax/amin` 与 `include_self=True/False`。
+- **外部 bool placeholder 作为 `masked_fill`/`where`/比较链输入**：导出期标记为数值 0/1 掩码输入（f16 承载），前端 `_mask_operand` 直接引用，不再整节点 fallback。
 
-上述边界不影响 Z25 已落地的组合式 lowering 覆盖；后续若在真实模型语料中触发，再按「出现频次 × 阻断程度」升级实现。
+当前仍保留的显式边界：
+
+- **FFT/STFT 复数结果直接作为图输出或参与未列出的复数逐元素运算**：`apply_complex_fft_rewrite` 在改写前整体校验，不满足 `real/imag/abs/conj/view_as_real` 消费链时返回 0 不改图，原复数节点保留走显式 fallback（不静默破坏语义）。
+- **超大 FFT**：rfft/irfft 的 DFT 矩阵规模 `k * n > 1 << 22`（约 4M 元素）时不改写，保留显式 fallback，避免展开出超大常量/中间张量。
+- **`grid_sample` 3D bicubic**：PyTorch 3D 仅支持 bilinear/nearest；3D 传 bicubic 在运行时抛 `UnsupportedOpError`，形成显式 fallback 段。
+- 其余仍无通用 lowering 的未注册 ATen 继续由 `partition_exported` 切成显式 fallback 段（`lowering_unsupported`），不会静默走 CPU 数学冒充 NPU。
 
 ## 9. Z26 任意形状 / dtype / 动态 shape 压力矩阵边界
 
-- **直接 `bfloat16` 输入 placeholder**：导出图输入为 `torch.bfloat16` 时，`TorchExportRunner(zero_compile=True, strict=False)` 静态落入 `plan.fallback_nodes`（如 `linear`/`mul`），执行的是 PyTorch fallback，不是全 NPU 零编译；`strict=False` 数值与 eager 对齐（大动态范围 `[1e5, -3e5, 1e-9]` 样例逐位一致），但显式记录为边界，不冒充覆盖。**BF16 严格语义走既有 FP16 存储 + 逐算子 BF16 RNE 模拟路径**（`ZeroCompileRuntime.execute(..., bf16_round=True)` / `ZeroSDXLUNet` 默认口径），FP16 范围外权重保留 f32 承载（`test_z6_zero_unet.py::test_bf16_dynamic_range_fallback_keeps_f32_outside_f16_range`）。回归：`tests/test_zero_z26_shape_dtype_matrix.py::test_dtype_matrix_linear`（f32/f16 全 NPU）、`test_bf16_strict_rounding_irregular_shape_zero_compile`、`test_bf16_direct_input_explicit_fallback_boundary`。
+- **直接 `bfloat16` 输入 placeholder**（Z29 已支持）：导出期 `npux/frontend/bf16_boundary.py::apply_bf16_boundary_promotion` 把 bf16 节点 meta、dtype 字面量、state_dict 权重/常量统一提升为 f32，输入边界按数值转 f32、图输出按原 bf16 dtype 还原；`TorchExportRunner(zero_compile=True)` 走零编译 NPU 路径，不再因 bf16 直接输入整节点 fallback。大动态范围标量乘（如 `[1e5, -3e5, 1e-9] * 2.0`）由运行时 `_mul_scalar_safe` 在结果触 f16 范围时走 f32 host 精确保底，仍保持逐位一致。**BF16 严格语义仍走既有 FP16 存储 + 逐算子 BF16 RNE 模拟路径**（`ZeroCompileRuntime.execute(..., bf16_round=True)` / `ZeroSDXLUNet` 默认口径）。回归：`tests/test_zero_z29_boundary_ops.py::test_direct_bf16_input_boundary`、`tests/test_zero_z26_shape_dtype_matrix.py::test_bf16_direct_input_explicit_fallback_boundary`（已更新为全 NPU 断言）。
 - **`dynamic_shapes` 多组 SymInt**：传入 3 个 `torch.export.Dim` 显式 `dynamic_shape_unsupported:` 拒绝；`strict=False` 返回 eager runner（`degraded=True`）并对多组新形状逐位一致，`strict=True` 抛 `TorchExportError`。回归：`test_dynamic_shapes_multi_symint_explicit_boundary`（模块使用显式 `forward(self, x)`，避免顶层参数名不匹配时退化成 `export_failed`）。
-- **外部 `bool` placeholder 掩码**：外部 bool 掩码喂 `masked_fill`/`where` 时静态落入 `plan.fallback_nodes`（显式 fallback）；图内比较生成的 bool 掩码可全 NPU。回归：`test_internal_bool_mask_zero_compile`、`test_external_bool_placeholder_explicit_boundary`。
+- **外部 `bool` placeholder 掩码**（Z29 已支持）：导出期 `_annotate_mask_nodes` 允许非图输出的外部 bool placeholder 在全部真实用户都是掩码消费者（`masked_fill`/`where`/比较链）时标记为 f16 数值 0/1 输入；`aten_lowering._mask_operand` 直接引用，不再整节点 fallback。未被标记的 bool placeholder 或作为图输出的 bool placeholder 仍显式报 unsupported/fallback。回归：`test_internal_bool_mask_zero_compile`、`test_external_bool_placeholder_explicit_boundary`（已更新为全 NPU 断言）、`tests/test_zero_z29_boundary_ops.py::test_external_bool_placeholder_mask`。
 - **归约动态范围处理口径**：`_reduce_with_axes` 对 `sum`（含 `mean` 的求和阶段）使用 2 的幂范围归一 + host `ldexp` 还原，修复极小值（`1e-20` 求和）被近似 f16 flush 成 0 与超大和溢出；`ReduceProd` 不做逐元素 2 的幂缩放（乘性缩放会按归约宽度指数放大/缩小乘积本身），保留既有近似 f16 语义，只验证常规乘积与含零乘积不退化。
 - **归一化大除数/大偏移**：`_div_scalar_safe` 先把分子数量级归一到 `[16384, 32768)`，分块除后若数量级跌到 `< 0.0625` 再回升并累计还原指数，最终 host `f64` `ldexp` 还原；修复 `LayerNorm(width=900, offset=1000, scale=10)` 方差求和 `≈90745` 除以 900 时被近似 f16 溢出成 `inf` → 输出全 0 的问题。压力矩阵实测 `cos=0.999885 / maxabs=0.0444`，`GroupNorm(4,8,31×47, offset=-200, scale=5)` `cos=0.999938 / maxabs=0.0261`，均为有限值、`compile_calls=0`。回归：`test_layernorm_groupnorm_large_divisor`、`test_reduce_underflow_and_large_sum_finite` 及既有 `test_norm_large_scalar_divisor_f16_safe_zero_compile`。
 - **固定内核只加速**：width=64 LayerNorm / width=256 Softmax 命中预编译 blob；width=900 LayerNorm / width=257 Softmax 未命中自动走通用分解，均 `compile_calls=0`、数值达标。回归：`test_fixed_kernel_fast_path_and_generic_miss_zero_compile`。
+
+## 10. Z29 边界算子收敛（2026-12-23）
+
+- **新增 IR 算子（71 个）**：`NanToNum`、`IndexReduce`、`GridSample`；前端 lowering 注册表 **579 键**。
+- **新增回归**：`tests/test_zero_z29_boundary_ops.py` 共 **60 项**：`nan_to_num` 默认/自定义/原地；`index_reduce` dim 0/1 × prod/mean/amax/amin × include_self；`grid_sample` 2D 18 组 + 3D 12 组（模式×padding×align）；外部 bool placeholder `masked_fill`/`where`；rfft/irfft 三 norm + n 补齐/截断/dim/3D/复数消费者、STFT window/normalized/onesided/center=False/win_length；直接 bf16 Linear/Mul 边界。全部 `compile_calls==0`、`fallback_segments==[]`、`coverage==1.0`。
+- **覆盖门禁**：`bench/coverage_gate.py --quick` PASS；`--full --json artifacts/_z29_gate_full.json --matrix docs/zero_coverage_matrix.md` PASS：52 模型导出 51、全 NPU 51/51、节点 4598/4598=100%、IR 实例 10381/10381=100%、`--run` 51/51、`compile_calls==0` 51/51、`vcl_loaded==False` 51/51，唯一显式边界仍为 `t2_dynamic_nonzero`（`dynamic_output`）。
+- **全量回归**：`pytest tests` **1169 项：1168 passed / 1 skipped / 0 failed，exit=0**（900.3 s，`artifacts/_z29_pytest_all2.log`、`artifacts/_z29_pytest.xml`）；同步将 X4 未知算子样例改为 `special_bessel_j0`、X8 外部 bool 掩码旧 fallback 断言更新为全 NPU 断言；`bench/selfcheck.py --full` **ALL GREEN 3 项 913.3 s**（单测 903.5 s / torch.export 桥接 PoC 6.8 s / IR→VCL→NPU 最小闭环 3.0 s，均 exit=0，`artifacts/_z29_selfcheck_full.log`、`bench/selfcheck.json`）。
+- **仍保留的显式边界**：见第 8 节（FFT 复数直接输出/未列复数消费者、超大 FFT `k*n > 1<<22`、3D bicubic `grid_sample`）。

@@ -139,15 +139,16 @@ def test_bool_graph_output_falls_back():
 
 
 def test_bool_placeholder_mask_falls_back():
-    """掩码来自外部 bool 输入时不走数值改写（边界上没有 i1 张量）。"""
+    """Z29：外部 bool 掩码输入被标记为数值 0/1 掩码，where 走全 NPU 零编译路径。"""
     backend = _require_npu()
     torch.manual_seed(0)
     args = (torch.randn(8, 8), torch.rand(8, 8) > 0.5)
     ep = torch.export.export(_BoolInputMask().eval(), args, strict=False)
     plan = partition_exported(ep, backend=backend, cost_aware=False)
     where = next(n for n in ep.graph.nodes if "where" in str(n.target)).name
-    assert where in set(plan.fallback_nodes), plan.segments
-    assert where not in set(plan.npu_nodes), plan.segments
+    assert where in set(plan.npu_nodes), plan.segments
+    assert where not in set(plan.fallback_nodes), plan.segments
+    assert all(seg.kind == "npu" for seg in plan.segments), plan.segments
 
 
 def test_mask_pruning_keeps_consistency():

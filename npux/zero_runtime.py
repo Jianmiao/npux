@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import bisect
+import itertools
 import json
 import math
 import os
@@ -64,6 +65,7 @@ SUPPORTED_OPS = (
     "HardSigmoid", "Elu", "Selu", "LeakyRelu", "Conv", "ConvTranspose",
     "AveragePool", "MaxPool", "GlobalAveragePool", "GlobalMaxPool",
     "Mod", "LogSoftmax", "ArgMax", "TopK", "Trilu", "ScatterND", "Resize",
+    "IndexReduce", "GridSample", "NanToNum",
     "BatchNormalization", "GroupNormalization", "InstanceNormalization",
     "ReduceSum", "ReduceMean", "ReduceMax", "ReduceMin", "ReduceProd", "ReduceL2",
     "Softmax", "LayerNormalization",
@@ -703,8 +705,48 @@ class ZeroCompileRuntime:
         """Z10-2：EVEC 宽融合精确 GEGLU：val * gelu_exact(gate)。"""
         return self._geglu("geglu_exact", val, gate)
 
+    def _mul_scalar_safe(self, x: np.ndarray, scalar: float) -> np.ndarray:
+        """标量乘法动态范围兜底。
+
+        预编译逐元素内核内部按近似 f16 执行：结果超出 f16 范围（如直接
+        bfloat16 输入含 1e5 量级值）会溢出成 inf，极小值也会被 flush。这里
+        只在标量乘法且动态范围触界时走 f32 host 精确乘，正常范围仍走 NPU
+        逐元素内核，不改变常规热路径。
+        """
+        x0 = _f32(x)
+        s = float(scalar)
+        if x0.size and np.isfinite(s):
+            try:
+                mn = float(np.min(x0))
+                mx = float(np.max(x0))
+            except Exception:
+                mn = mx = 0.0
+            if np.isfinite(mn) and np.isfinite(mx):
+                amax = max(abs(mn), abs(mx))
+                out_max = amax * abs(s)
+                if (out_max > 32768.0
+                        or (out_max > 0.0 and out_max < 1e-4)
+                        or (amax > 0.0 and not np.isfinite(out_max))):
+                    return np.ascontiguousarray(x0 * np.float32(s), dtype=np.float32)
+        return np.ascontiguousarray(self._binary_raw("mul", x0, np.asarray(s, dtype=np.float32)),
+                                    dtype=np.float32)
+
     def _binary(self, kind: str, a: np.ndarray, b: np.ndarray) -> np.ndarray:
         a0, b0 = _f32(a), _f32(b)
+        if kind == "mul":
+            if a0.size == 1 and (b0.size != 1 or a0.shape == ()):
+                try:
+                    return self._mul_scalar_safe(b0, float(a0.reshape(-1)[0]))
+                except Exception:
+                    pass
+            if b0.size == 1:
+                try:
+                    return self._mul_scalar_safe(a0, float(b0.reshape(-1)[0]))
+                except Exception:
+                    pass
+        return self._binary_raw(kind, a0, b0)
+
+    def _binary_raw(self, kind: str, a0: np.ndarray, b0: np.ndarray) -> np.ndarray:
         shape = np.broadcast_shapes(a0.shape, b0.shape)
         n = int(np.prod(shape)) if shape else 1
         kind_b, vec = self._elem_kernel(kind, n)
@@ -2967,6 +3009,196 @@ class ZeroCompileRuntime:
                 _put(c, vals[i])
         return out
 
+    def _index_reduce(self, args: list, attrs: dict) -> np.ndarray:
+        """``Tensor.index_reduce`` 的语义：仅被 index 命中的位置按下标规约，
+        未命中的位置保留 self；include_self 决定 self 是否参与命中位置的规约。"""
+        if len(args) < 3:
+            raise UnsupportedOpError(f"IndexReduce 需要 self/index/source，得到 {len(args)}")
+        x = _f32(args[0])
+        idx = np.rint(_f32(args[1])).astype(np.int64).reshape(-1)
+        src = _f32(args[2])
+        if x.ndim < 1:
+            raise UnsupportedOpError("IndexReduce 需要至少 1D self")
+        dim = int(attrs.get("dim", 0)) % x.ndim
+        mode = str(attrs.get("reduce", "amax") or "amax").lower()
+        include_self = bool(int(attrs.get("include_self", 1) or 0))
+        if mode not in ("prod", "mean", "amax", "amin"):
+            raise UnsupportedOpError(f"IndexReduce reduce={mode!r} 暂不支持")
+        if src.ndim != x.ndim or src.shape[dim] != idx.size:
+            raise UnsupportedOpError(
+                f"IndexReduce source 形状 {src.shape} 与 index({idx.size})/self{x.shape} 不匹配")
+        for d in range(x.ndim):
+            if d != dim and src.shape[d] != x.shape[d]:
+                raise UnsupportedOpError(f"IndexReduce source 形状 {src.shape} 与 self{x.shape} 不匹配")
+        size = x.shape[dim]
+        if idx.size and (int(idx.min()) < 0 or int(idx.max()) >= size):
+            raise UnsupportedOpError("IndexReduce 索引越界")
+        out = x.astype(np.float32, copy=True)
+        xt = np.moveaxis(out, dim, -1)
+        st = np.moveaxis(src.astype(np.float32, copy=False), dim, -1)
+        for target in np.unique(idx):
+            picked = st[..., idx == int(target)]
+            if include_self:
+                picked = np.concatenate([xt[..., int(target):int(target) + 1], picked], axis=-1)
+            if mode == "prod":
+                val = np.prod(picked, axis=-1, dtype=np.float32)
+            elif mode == "mean":
+                val = np.mean(picked, axis=-1, dtype=np.float32)
+            elif mode == "amax":
+                val = np.max(picked, axis=-1)
+            else:
+                val = np.min(picked, axis=-1)
+            xt[..., int(target)] = val
+        return np.ascontiguousarray(np.moveaxis(xt, -1, dim)).astype(np.float32)
+
+    def _nan_to_num(self, args: list, attrs: dict) -> np.ndarray:
+        if len(args) != 1:
+            raise UnsupportedOpError(f"NanToNum 需要 1 个输入，得到 {len(args)}")
+        x = _f32(args[0]).astype(np.float32, copy=True)
+        nan = float(attrs.get("nan", 0.0))
+        posinf = float(attrs.get("posinf", 3.4028234663852886e38))
+        neginf = float(attrs.get("neginf", -3.4028234663852886e38))
+        return np.nan_to_num(x, copy=False, nan=nan, posinf=posinf, neginf=neginf).astype(np.float32)
+
+    @staticmethod
+    def _grid_reflect(p: np.ndarray, size: int, align: bool) -> np.ndarray:
+        """PyTorch ``reflect_coordinates``：align=True 边界 [0,size-1]，
+        align=False 边界 [-0.5,size-0.5]，周期 2*span 三角波反射。"""
+        if size <= 1:
+            return np.zeros_like(p)
+        low, high = (0.0, float(size - 1)) if align else (-0.5, float(size) - 0.5)
+        span = high - low
+        if span <= 0.0:
+            return np.zeros_like(p)
+        q = np.abs(p - low)
+        q = np.mod(q, 2.0 * span)
+        q = np.where(q > span, 2.0 * span - q, q)
+        return q + low
+
+    @staticmethod
+    def _grid_cubic_w(x: np.ndarray) -> np.ndarray:
+        a = -0.75
+        x = np.abs(x)
+        return np.where(
+            x <= 1.0,
+            ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0,
+            np.where(x < 2.0, (((a * x - 5.0 * a) * x + 8.0 * a) * x - 4.0 * a), 0.0),
+        ).astype(np.float32)
+
+    def _grid_sample(self, args: list, attrs: dict) -> np.ndarray:
+        """``F.grid_sample`` 2D/3D 参考实现：bilinear/nearest/bicubic，
+        zeros/border/reflection，align_corners 任意。"""
+        if len(args) != 2:
+            raise UnsupportedOpError(f"GridSample 需要 input/grid 两个输入，得到 {len(args)}")
+        x = _f32(args[0]).astype(np.float32, copy=False)
+        grid = _f32(args[1]).astype(np.float32, copy=False)
+        mode = str(attrs.get("interpolation", "bilinear") or "bilinear").lower()
+        padding = str(attrs.get("padding", "zeros") or "zeros").lower()
+        align = bool(int(attrs.get("align_corners", 0) or 0))
+        if x.ndim not in (4, 5):
+            raise UnsupportedOpError(f"GridSample 需要 4D/5D input，得到 {x.shape}")
+        nd = x.ndim - 2
+        N, C = x.shape[:2]
+        spatial = tuple(int(v) for v in x.shape[2:])
+        if grid.ndim != nd + 2 or grid.shape[0] != N or grid.shape[-1] != nd:
+            raise UnsupportedOpError(f"GridSample grid 形状 {grid.shape} 与 input {x.shape} 不匹配")
+        if mode not in ("bilinear", "nearest", "bicubic"):
+            raise UnsupportedOpError(f"GridSample interpolation={mode!r} 暂不支持")
+        if padding not in ("zeros", "border", "reflection"):
+            raise UnsupportedOpError(f"GridSample padding={padding!r} 暂不支持")
+        if mode == "bicubic" and nd != 2:
+            raise UnsupportedOpError("GridSample bicubic 仅支持 2D")
+        out_spatial = tuple(int(v) for v in grid.shape[1:-1])
+        P = int(np.prod(out_spatial)) if out_spatial else 1
+        coords = grid.reshape(N, P, nd)
+        sizes = list(spatial[::-1])  # grid 坐标顺序 (x,y[,z]) 对应 (W,H[,D])
+        xf = x.reshape(N, C, -1)
+        M = xf.shape[2]
+        strides = []
+        s = 1
+        for d in reversed(range(nd)):
+            strides.append(s)
+            s *= spatial[d]
+        strides = list(reversed(strides))
+        axes = list(reversed(range(nd)))  # 每个 grid 坐标轴对应 tensor 的空间轴
+        p_axes = []
+        for a in range(nd):
+            size = sizes[a]
+            p = coords[..., a]
+            p = ((p + 1.0) * (size - 1) * 0.5) if align else (((p + 1.0) * size - 1.0) * 0.5)
+            if mode != "bicubic":
+                if padding == "reflection":
+                    p = np.clip(self._grid_reflect(p, size, align), 0.0, size - 1)
+                elif padding == "border":
+                    p = np.clip(p, 0.0, size - 1)
+            p_axes.append(p.astype(np.float32))
+
+        acc = np.zeros((N, C, P), np.float32)
+
+        def gather(flat_idx, weight):
+            idx = np.clip(flat_idx, 0, M - 1).astype(np.int64)
+            vals = np.take_along_axis(xf, idx[:, None, :], axis=2)
+            return vals * weight[:, None, :].astype(np.float32)
+
+        if mode == "nearest":
+            flat = np.zeros((N, P), np.int64)
+            valid = np.ones((N, P), bool)
+            for a, p in enumerate(p_axes):
+                ax = axes[a]
+                size = spatial[ax]
+                q = np.rint(p).astype(np.int64)
+                if padding == "zeros":
+                    valid &= (q >= 0) & (q < size)
+                    q = np.clip(q, 0, size - 1)
+                flat += q * strides[ax]
+            acc = gather(flat, valid.astype(np.float32))
+        elif mode == "bilinear":
+            base = [np.floor(p).astype(np.int64) for p in p_axes]
+            frac = [p - b for p, b in zip(p_axes, base)]
+            for corner in itertools.product((0, 1), repeat=nd):
+                w = np.ones((N, P), np.float32)
+                flat = np.zeros((N, P), np.int64)
+                valid = np.ones((N, P), bool)
+                for a in range(nd):
+                    ax = axes[a]
+                    size = spatial[ax]
+                    qi = base[a] + corner[a]
+                    w *= (frac[a] if corner[a] else (1.0 - frac[a]))
+                    if padding == "zeros":
+                        valid &= (qi >= 0) & (qi < size)
+                        qi = np.clip(qi, 0, size - 1)
+                    else:
+                        qi = np.clip(qi, 0, size - 1)
+                    flat += qi * strides[ax]
+                acc += gather(flat, w * valid.astype(np.float32))
+        else:  # bicubic 2D
+            base = [np.floor(p).astype(np.int64) for p in p_axes]
+
+            def fix_corner(q, size):
+                if padding == "border":
+                    return np.clip(q, 0, size - 1)
+                if padding == "reflection":
+                    r = np.rint(self._grid_reflect(q.astype(np.float32), size, align)).astype(np.int64)
+                    return np.clip(r, 0, size - 1)
+                return q
+
+            for k0 in range(4):
+                for k1 in range(4):
+                    qx = base[0] + k0 - 1
+                    qy = base[1] + k1 - 1
+                    w = self._grid_cubic_w(p_axes[0] - qx) * self._grid_cubic_w(p_axes[1] - qy)
+                    if padding == "zeros":
+                        valid = (qx >= 0) & (qx < spatial[1]) & (qy >= 0) & (qy < spatial[0])
+                        cx = np.clip(qx, 0, spatial[1] - 1)
+                        cy = np.clip(qy, 0, spatial[0] - 1)
+                    else:
+                        valid = np.ones_like(w, bool)
+                        cx = fix_corner(qx, spatial[1])
+                        cy = fix_corner(qy, spatial[0])
+                    flat = cy * spatial[1] + cx
+                    acc += gather(flat, w * valid.astype(np.float32))
+        return np.ascontiguousarray(acc.reshape(N, C, *out_spatial)).astype(np.float32)
+
     def _div_scalar_safe(self, x: np.ndarray, denom: float) -> np.ndarray:
         """按标量做除法，拆成不超过 1024 的因子链。
 
@@ -3622,8 +3854,14 @@ class ZeroCompileRuntime:
             return self._trilu(args, attrs)
         if t == "ScatterND":
             return self._scatter_nd(args, attrs)
+        if t == "IndexReduce":
+            return self._index_reduce(args, attrs)
         if t == "Resize":
             return self._resize(args, attrs)
+        if t == "GridSample":
+            return self._grid_sample(args, attrs)
+        if t == "NanToNum":
+            return self._nan_to_num(args, attrs)
         if t == "Softmax":
             if len(args) != 1:
                 raise UnsupportedOpError(f"Softmax 需要 1 个输入，得到 {len(args)}")

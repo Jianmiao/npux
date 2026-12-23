@@ -139,6 +139,16 @@
 - **新架构纳入**：`bench/zero_coverage_corpus.py` 新增 15 个 Tier1 小配置架构（Qwen3、Gemma2、Gemma3-Text、Phi3、DeepseekV3 MLA+MoE、DINOv2、SigLIP Vision、SegFormer、EfficientNet-B0、DenseNet121、ShuffleNetV2-x0.5、SqueezeNet1.1、RegNetY-400MF、Whisper Decoder、Wav2Vec2）；全部静态首次导出即全 NPU、0 fallback、IR 覆盖 1.0。
 - **Z28 收口（2026-12-23）**：① **语料规模** 37→52 模型；新增 `tests/test_zero_coverage_manifest.py::test_zero_coverage_corpus_z28_new_architectures_static` 覆盖 15 架构静态全 NPU/IR 1.0，manifest 文件 4 passed（`artifacts/_z28_pytest_manifest.log`）。② **full 覆盖门禁**：`artifacts/_z28_gate_full.json/.log`、`docs/zero_coverage_matrix.md`：52 模型导出 51、全 NPU **51/51**、节点 **4598/4598=100%**、IR 实例 **10381/10381=100%**、R_exec **51/51**、`compile_calls==0` 51/51、`vcl_loaded==False` 51/51；最小 cos **0.99999805**、最大 maxabs **0.01159257**；串行 73.2 s、最慢 `t1_efficientnet_b0` 9.88 s、峰值工作集 1518.3 MB；唯一显式边界仍为 `t2_dynamic_nonzero`（`dynamic_output`）。③ **不新增模型专用路径/固定 shape 桶**：15 个新架构全部复用既有通用 IR 算子与零编译运行时首次跑通；④ **回归**：全量 `pytest tests` 收集 1109 项（`artifacts/_z28_collect.log`）；`bench/selfcheck.py --full` **ALL GREEN 3 项 880.4 s**（单测 867.2 s / torch.export PoC 8.8 s / IR→VCL→NPU 最小闭环 4.4 s，exit=0，`artifacts/_z28_selfcheck_full.log`、`bench/selfcheck.json`）；`bench/coverage_gate.py --quick`/`--full` 均 PASS；后续继续按里程碑 `coverage_gate.py --full` 刷新矩阵并补充新架构/算子。
 
+### Z29 边界算子收敛（1 轮，已完成 2026-12-23）
+
+**目的**：把 Z25/Z26 登记为显式边界的算子/输入形态收敛为通用零编译路径，继续坚持「任意、通用、0 编译」，不新增固定 shape 内核或分辨率桶。
+
+- **新增 IR 算子与 lowering**：`SUPPORTED_OPS` 68→71（`NanToNum`、`IndexReduce`、`GridSample`）；`npux/frontend/aten_lowering.py` 新增 `nan_to_num` / `index_reduce` / `grid_sampler` 三组 lowering（覆盖 inplace、2d/3d 别名；当前注册表 579 键）。索引归约支持任意 dim 与 prod/mean/amax/amin × include_self 两态；grid_sample 支持 2D/3D × bilinear/nearest/2D bicubic × zeros/border/reflection × align_corners 任意。
+- **FFT/STFT**：新增 `npux/frontend/complex_fft.py`，导出期将 `fft_rfft`/`fft_irfft`/`stft` 及 `real/imag/abs/conj/view_as_real` 复数消费者改写成实数 DFT 矩阵乘（复用既有 IR MatMul/Arange/Cos/Sin 等），支持任意 dim、n 补齐/截断、Norm backward/forward/ortho、STFT window/normalized/onesided/center=False/win_length；改写后同步 `ep.graph_signature.output_specs`，避免旧输出名清理误删新节点。
+- **输入边界**：外部非图输出 bool placeholder 掩码（全部消费者为掩码）在导出期标记为 f16 数值 0/1 输入，前端 `_mask_operand` 直接引用；直接 bf16 输入/权重经新增 `npux/frontend/bf16_boundary.py` 提升 f32 计算、输出还原 bf16；运行时 `_mul_scalar_safe` 对标量乘动态范围超出 f16 范围时走 f32 host 精确保底，常规范围仍走 NPU 内核。
+- **显式剩余边界**：FFT 复数直接作为图输出或未列出复数逐元素运算不改写（显式 fallback）；rfft/irfft 矩阵规模 `k*n > 1<<22` 不改写；grid_sample 3D bicubic 不支持（PyTorch 3D 仅 bilinear/nearest）。已登记 `docs/zero_unsupported_boundaries.md` 第 8/10 节。
+- **回归与门禁**：新增 `tests/test_zero_z29_boundary_ops.py` **60 项全通过**；更新 Z26 两个旧边界用例为全 NPU 断言（Z26 矩阵 32 passed）。`bench/coverage_gate.py --quick` PASS，`--full` PASS（52 模型 / 51 全 NPU / 节点 4598/4598=100% / IR 实例 10381/10381=100% / R_exec 51/51 / `compile_calls==0` 51/51 / `vcl_loaded==False` 51/51；唯一显式边界仍为 `t2_dynamic_nonzero` 的 `dynamic_output`）。
+
 ## 五、明确不做 / 非目标
 
 - 不继续打磨 VAE 编码性能（仅保留多尺寸 encode runner LRU、batch 合并作为低优先级备选，暂不排期）。

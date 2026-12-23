@@ -780,7 +780,9 @@ def _annotate_mask_nodes(ep, consumers, graph_outputs, tensor_dtypes) -> list[st
     targets = {n.name: str(n.target) for n in ep.graph.nodes}
     marked: list[str] = []
     for node in ep.graph.nodes:
-        if node.op != "call_function":
+        # Z29：外部 bool placeholder（如 mask 输入）与图内布尔链一视同仁——
+        # 只要不逃逸且所有消费者都是掩码消费者，就在 NPU 边界按 0/1 数值掩码承载。
+        if node.op not in ("call_function", "placeholder"):
             continue
         if _dtype_name(node.meta.get("val")) != "bool":
             continue
@@ -1274,7 +1276,7 @@ def partition_exported(
         # 不能因此判定「掩码掉回 PyTorch」——否则掩码标记会被误撤（X18 的 ge 就踩这个）。
         bad = [
             m for m in mask_nodes
-            if kind.get(m) != "npu"
+            if (by_name_all[m].op != "placeholder" and kind.get(m) != "npu")
             or any(kind.get(u) != "npu" and u not in absorbed for u in consumers.get(m, []))
         ]
         if bad:
@@ -1770,6 +1772,9 @@ class _BoundaryStager:
         if not isinstance(tensor, torch.Tensor):
             return np.ascontiguousarray(np.asarray(tensor)), False
         t = tensor.detach()
+        if t.dtype == torch.bfloat16:
+            # 静态 IR 不承载 bf16 存储；边界按 f32 数值输入（Z29 已把图提升为 f32）。
+            t = t.to(torch.float32)
         if t.device.type == "cpu" and t.is_contiguous():
             return t.numpy(), False
         try:
@@ -2322,6 +2327,12 @@ class TorchExportRunner:
             apply_fnet_fourier_rewrite(ep)
         except Exception:
             pass
+        # Z29：rfft/irfft/stft + real/imag/view_as_real 等复数链改写成实数 DFT 矩阵乘。
+        try:
+            from .complex_fft import apply_complex_fft_rewrite
+            apply_complex_fft_rewrite(ep)
+        except Exception:
+            pass
         # X37：Rwkv 首次 eval 前向会给权重写 div_(1)（_rescale_layers 的 2^0 因子），
         # 折叠恒等原地写，否则 linear 的权重不是 lifted parameter 会回退。
         try:
@@ -2354,6 +2365,12 @@ class TorchExportRunner:
                 ep = ep.run_decompositions(decomp_table={})
             except Exception:
                 pass
+        # Z29：直接 bf16 输入/权重边界提升到 f32 计算，输出再还原 bf16。
+        try:
+            from .bf16_boundary import apply_bf16_boundary_promotion
+            apply_bf16_boundary_promotion(ep)
+        except Exception:
+            pass
         cf_target = _find_control_flow_target(ep)
         if cf_target is not None:
             msg = f"exported 图含控制流/higher-order 节点 {cf_target}，整体走 PyTorch fallback"
@@ -3141,8 +3158,11 @@ class TorchExportRunner:
             )
 
         env: dict[str, Any] = {}
+        bf16_promoted = bool(getattr(self.ep, "_npux_bf16_promoted", False))
         for name, val in zip(self.plan.user_inputs, flat_inputs):
             t = torch.as_tensor(val)
+            if bf16_promoted and t.dtype == torch.bfloat16:
+                t = t.to(torch.float32)
             env[name] = t.detach() if t.requires_grad else t
         # 参数直接引用构造时预置好的设备张量，稳态 run 不再 H2D/D2H 搬运。
         self.param_moves_per_run = 0
@@ -3273,6 +3293,16 @@ class TorchExportRunner:
             raise TorchExportError("exported graph 没有 output 节点")
         raw = self._resolve_arg(out_node.args[0], env, self.device)
         raw = _move_tensors(raw, self.device)
+        bf16_out_idx = getattr(self.ep, "_npux_bf16_out_indices", None)
+        if bf16_out_idx and raw is not None:
+            if isinstance(raw, (tuple, list)):
+                vals = list(raw)
+                for i in bf16_out_idx:
+                    if 0 <= i < len(vals) and isinstance(vals[i], torch.Tensor):
+                        vals[i] = vals[i].to(torch.bfloat16)
+                raw = tuple(vals) if isinstance(raw, tuple) else vals
+            elif isinstance(raw, torch.Tensor) and 0 in bf16_out_idx:
+                raw = raw.to(torch.bfloat16)
         out_spec = getattr(getattr(self.ep, "call_spec", None), "out_spec", None)
         restored = False
         if out_spec is not None and raw is not None:

@@ -235,10 +235,14 @@ def test_bf16_direct_input_explicit_fallback_boundary():
     x = (torch.randn(3, 16) * 0.5).to(torch.bfloat16)
     ref = mod(x)
     runner = TorchExportRunner.from_module(mod, (x,), zero_compile=True, strict=False)
+    assert runner.degraded is False, runner.degrade_reason
     try:
-        assert runner.plan.fallback_nodes == ["linear"]
+        assert runner.plan.fallback_nodes == []
         with torch.no_grad():
             out = runner.run(x)
+        zr = runner.summary()["zero_runtime"]
+        assert zr["compile_calls"] == 0
+        assert zr["fallback_segments"] == []
         assert out.dtype == ref.dtype
         assert float((out.float() - ref.float()).detach().abs().max()) < 0.03
     finally:
@@ -249,9 +253,13 @@ def test_bf16_direct_input_explicit_fallback_boundary():
     ref2 = mod2(xr)
     runner2 = TorchExportRunner.from_module(mod2, (xr,), zero_compile=True, strict=False)
     try:
-        assert runner2.plan.fallback_nodes == ["mul"]
+        assert runner2.plan.fallback_nodes == []
         with torch.no_grad():
             out2 = runner2.run(xr)
+        zr2 = runner2.summary()["zero_runtime"]
+        assert zr2["compile_calls"] == 0
+        assert zr2["fallback_segments"] == []
+        assert out2.dtype == ref2.dtype
         assert torch.equal(out2, ref2)
     finally:
         runner2.close()
@@ -285,11 +293,13 @@ def test_external_bool_placeholder_explicit_boundary():
     mod = _Fn(lambda a, mask: a.masked_fill(mask, -1.0)).eval()
     ref = mod(x, m)
     runner = TorchExportRunner.from_module(mod, (x, m), zero_compile=True, strict=False)
+    assert runner.degraded is False, runner.degrade_reason
     try:
-        assert runner.plan.fallback_nodes, "外部 bool 掩码应显式落入 fallback_nodes"
+        assert runner.plan.fallback_nodes == []
+        assert runner.summary()["zero_runtime"]["fallback_segments"] == []
         with torch.no_grad():
             out = runner.run(x, m)
-        assert torch.equal(out, ref)
+        assert torch.allclose(out, ref, atol=4e-3, rtol=0.0)
     finally:
         runner.close()
 

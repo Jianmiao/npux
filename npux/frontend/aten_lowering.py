@@ -5447,12 +5447,13 @@ def _lower_cmp_dispatch(node, weights):
 def _mask_operand(b: _Builder, v, what: str) -> str:
     """掩码位置：边内算出来的布尔节点直接引用；常量布尔张量转成 0/1 常量。"""
     if _is_node(v):
-        # 外部喂进来的 bool 张量（placeholder）没有 i1 表示可走，必须回退
-        if getattr(v, "op", "") == "placeholder":
-            raise LoweringUnsupported(f"{what} 是外部 bool 输入，边界上没有 i1 张量")
         val = v.meta.get("val") if hasattr(v, "meta") else None
         if not (hasattr(v, "meta") and v.meta.get("npux_mask_node")):
+            if getattr(v, "op", "") == "placeholder":
+                raise LoweringUnsupported(f"{what} 是未被标记为数值掩码的外部 bool 输入")
             raise LoweringUnsupported(f"{what} 不是边内布尔掩码节点（dtype={_dtype_name(val)}）")
+        # Z29：外部 bool placeholder 被分区器标记为 0/1 数值掩码后，边界直接以
+        # float16/f32 输入承载，这里与图内掩码节点同样引用。
         return v.name
     if hasattr(v, "detach") and hasattr(v, "shape"):
         return _mask_const(b, v, what, b.out_dtype)
@@ -8206,6 +8207,77 @@ def _fold_bf16_const_node(node, weights):
         dtypes={wname: "float32", node.name: "float32"},
         inline_weights={wname: np.ascontiguousarray(reshaped)},
     )
+
+
+@register("nan_to_num.default", "nan_to_num", "nan_to_num_.default", "nan_to_num_")
+def _lower_nan_to_num(node, weights):
+    b = _Builder(node, weights)
+    x_val = _arg(node.args, node.kwargs, 0, "self")
+    x = _operand(b, x_val, "x")
+    is_f16 = b.out_dtype == "float16"
+    default_max = 65504.0 if is_f16 else 3.4028234663852886e38
+    nan_v = _arg(node.args, node.kwargs, 1, "nan", None)
+    pos_v = _arg(node.args, node.kwargs, 2, "posinf", None)
+    neg_v = _arg(node.args, node.kwargs, 3, "neginf", None)
+    for val, label in ((nan_v, "nan"), (pos_v, "posinf"), (neg_v, "neginf")):
+        if val is not None and _is_node(val):
+            raise LoweringUnsupported(f"nan_to_num {label} 仅支持编译期标量")
+    attrs = {
+        "nan": 0.0 if nan_v is None else float(nan_v),
+        "posinf": default_max if pos_v is None else float(pos_v),
+        "neginf": -default_max if neg_v is None else float(neg_v),
+    }
+    b.op("NanToNum", [x], attrs=attrs)
+    return b.finish()
+
+
+@register("index_reduce.default", "index_reduce",
+          "index_reduce_.default", "index_reduce_")
+def _lower_index_reduce(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "self"), "self")
+    dim_raw = _arg(args, node.kwargs, 1, "dim")
+    dim = int(dim_raw)
+    if dim < 0:
+        dim += len(b.out_shape)
+    index = _operand(b, _arg(args, node.kwargs, 2, "index"), "index")
+    source = _operand(b, _arg(args, node.kwargs, 3, "source"), "source")
+    mode = str(_arg(args, node.kwargs, 4, "reduce")).lower()
+    if mode not in ("prod", "mean", "amax", "amin"):
+        raise LoweringUnsupported(f"index_reduce reduce={mode!r} 不支持")
+    include_self = bool(_arg(args, node.kwargs, 5, "include_self", True))
+    b.op("IndexReduce", [x, index, source],
+         attrs={"dim": dim, "reduce": mode, "include_self": int(include_self)})
+    return b.finish()
+
+
+_GRID_INTERP = {0: "bilinear", 1: "nearest", 2: "bicubic",
+                "bilinear": "bilinear", "nearest": "nearest", "bicubic": "bicubic"}
+_GRID_PADDING = {0: "zeros", 1: "border", 2: "reflection",
+                 "zeros": "zeros", "border": "border", "reflection": "reflection"}
+
+
+@register("grid_sampler.default", "grid_sampler",
+          "grid_sampler_2d.default", "grid_sampler_2d",
+          "grid_sampler_3d.default", "grid_sampler_3d")
+def _lower_grid_sampler(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x = _operand(b, _arg(args, node.kwargs, 0, "input"), "input")
+    grid = _operand(b, _arg(args, node.kwargs, 1, "grid"), "grid")
+    interp_raw = _arg(args, node.kwargs, 2, "interpolation_mode", 0)
+    pad_raw = _arg(args, node.kwargs, 3, "padding_mode", 0)
+    interp = _GRID_INTERP.get(interp_raw)
+    pad = _GRID_PADDING.get(pad_raw)
+    if interp is None:
+        raise LoweringUnsupported(f"grid_sample interpolation_mode={interp_raw!r} 不支持")
+    if pad is None:
+        raise LoweringUnsupported(f"grid_sample padding_mode={pad_raw!r} 不支持")
+    align = bool(_arg(args, node.kwargs, 4, "align_corners", False))
+    b.op("GridSample", [x, grid],
+         attrs={"interpolation": interp, "padding": pad, "align_corners": int(align)})
+    return b.finish()
 
 
 def lower_aten(node, weight_arrays: dict[str, np.ndarray]) -> LoweredNode:
