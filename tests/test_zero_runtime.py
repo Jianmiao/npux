@@ -4094,7 +4094,7 @@ def test_z34_usm_direct_hot_paths_and_resize(monkeypatch):
         assert np.allclose(mean_raw, work.mean(axis=2), rtol=5e-3, atol=5e-3)
         assert np.allclose(var_raw, work.var(axis=2), rtol=1e-2, atol=1e-2)
 
-        # 4) tiled Conv 带残差：画布直接使用 USM 输入端口（2 个横向 tile）。
+        # 4) tiled Conv 带残差：画布直接使用 USM 输入端口（32×33 小图按代价模型选单桶覆盖，至少 1 次 USM 预填）。
         xc = _f32(rng.standard_normal((1, 512, 32, 33)) * 0.1)
         wc = _f32(rng.standard_normal((512, 512, 1, 1)) * 0.04)
         bc = _f32(rng.standard_normal(512) * 0.05)
@@ -4105,7 +4105,7 @@ def test_z34_usm_direct_hot_paths_and_resize(monkeypatch):
             {"strides": [1, 1], "dilations": [1, 1], "pads": [0, 0, 0, 0]},
             residual=rc,
         )
-        assert len(prefilled_calls) - n0 >= 2
+        assert len(prefilled_calls) - n0 >= 1
         assert all(pf == ("x", "r") for pf in prefilled_calls[n0:])
         # OIHW 1x1 卷积等价于逐像素线性；用 float64 计算参考避免累积误差。
         refc = (xc.astype(np.float64).transpose(0, 2, 3, 1).reshape(-1, 512)

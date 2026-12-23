@@ -2774,22 +2774,52 @@ class ZeroCompileRuntime:
                 if T <= 0 or S < max(kH, kW):
                     continue
                 # 画布 bytes 上限约 160 MiB，避免单次 NPU/主机缓冲过大；
-                # 选择预计总耗时最小的桶。有实测 conv_ms 时直接按
-                # ty*tx*conv_ms 估计；否则用字节量感知的通用代价
-                # （输入画布+输出画布+权重；旧口径只看 S² 忽略了每次调用
-                # 固定带宽/权重读取开销，会在 1080P C512 层误选 S32）。
+                # 选择预计总耗时最小的桶。
                 if S * S * C * 4 > 160 * 1024 * 1024:
                     continue
                 ty = (H + T - 1) // T
                 tx = (W + T - 1) // T
                 ntiles = ty * tx
-                # 主机侧每 tile 的画布喂入 + 残差喂入 + 输出回写字节数；
-                # 实测 copy/feed 聚合带宽约 1.5 GB/s，按 ms 计入同口径成本，
-                # 避免只按 NPU 内核耗时选到 padding 面积更大的大桶。
-                copy_bytes = 4.0 * S * S * (C + O * (2 if use_res else 1))
-                copy_ms = copy_bytes / 1.5e6
+                # Z35：按实际 tile 循环的 host 开销重做代价模型：
+                #   1) 输入画布只拷贝有效 patch（带 halo），逐轴累加 patch 尺寸；
+                #   2) 输出写回恒为整图 O*H*W；融合残差路径再拷一遍残差，
+                #      非融合残差路径多一次 host `_fast_add`（按 3 倍写回量估）；
+                #   3) 非满 tile 需 `_fast_zero` 整块画布；
+                #   4) NPU 图提交/同步/静态权重检查每 tile 约 1ms。
+                # 实测带宽：torch copy_ 跨步切片约 8 GB/s，zero_ 约 30 GB/s；
+                # 旧模型把 copy 按 1.5 GB/s 且按 S*S 全画布计费，会系统性
+                # 高估大桶拷贝并偏向过小 tile（Z34 135 档误选 S32）。
+                sum_h = 0
+                full_h = 0
+                for oy in range(0, H, T):
+                    sy0 = max(0, oy - pad)
+                    sy1 = min(H, oy + S - pad)
+                    sum_h += sy1 - sy0
+                    if sy0 == oy - pad and sy1 - sy0 == S:
+                        full_h += 1
+                sum_w = 0
+                full_w = 0
+                for ox in range(0, W, T):
+                    sx0 = max(0, ox - pad)
+                    sx1 = min(W, ox + S - pad)
+                    sum_w += sx1 - sx0
+                    if sx0 == ox - pad and sx1 - sx0 == S:
+                        full_w += 1
+                in_bytes = 4.0 * C * sum_h * sum_w
+                out_bytes = 4.0 * H * W * O
+                if use_res:
+                    copy_bytes = in_bytes + 2.0 * out_bytes
+                elif residual is not None:
+                    copy_bytes = in_bytes + 4.0 * out_bytes
+                else:
+                    copy_bytes = in_bytes + out_bytes
+                boundary_tiles = ntiles - full_h * full_w
+                zero_bytes = float(boundary_tiles) * 4.0 * C * S * S
+                copy_ms = copy_bytes / 8.0e6
+                zero_ms = zero_bytes / 30.0e6
                 if conv_ms is not None:
-                    cost = float(ntiles) * (float(conv_ms) + copy_ms)
+                    cost = (float(ntiles) * float(conv_ms) + copy_ms + zero_ms
+                            + 1.0 * ntiles)
                 else:
                     tile_bytes = 4.0 * (
                         (C + O) * S * S + C * O * kH * kW)
@@ -2797,7 +2827,8 @@ class ZeroCompileRuntime:
                     # 对 S>128 加一个与 S 平方相关的惩罚项，避免无脑选最大桶。
                     if S > 128:
                         tile_bytes *= 1.0 + ((S - 128) / 128.0) ** 2 * 0.6
-                    cost = float(ntiles) * (tile_bytes / 1.5e6 + copy_ms)
+                    cost = (float(ntiles) * tile_bytes / 1.5e6 + copy_ms
+                            + zero_ms + 1.0 * ntiles)
                 cand = (cost, ntiles, S, kind, T)
                 if best is None or cand < best:
                     best = cand
@@ -2858,24 +2889,19 @@ class ZeroCompileRuntime:
                               and dy0 == 0 and dx0 == 0)
                 if not full_patch:
                     _fast_zero(canvas)
-                patch_area = (sx1 - sx0) * (sy1 - sy0)
-                if patch_area >= 65536:
-                    _fast_copy(
-                        canvas[:, :, dy0:dy0 + (sy1 - sy0), dx0:dx0 + (sx1 - sx0)],
-                        x[:, :, sy0:sy1, sx0:sx1])
-                else:
-                    canvas[:, :, dy0:dy0 + (sy1 - sy0), dx0:dx0 + (sx1 - sx0)] = \
-                        x[:, :, sy0:sy1, sx0:sx1]
+                # Z35：_fast_copy 内部按字节数决定 torch 并行 copy_ 或 numpy；
+                # 逐元素/通道切片在 S<=192 时仍然有数 MB~数十 MB，按像素面积
+                # 阈值会退回单线程 numpy 切片赋值（实测仅 ~6 GB/s，torch 并行
+                # copy_ ~15 GB/s）。直接交给 _fast_copy 统一判定。
+                _fast_copy(
+                    canvas[:, :, dy0:dy0 + (sy1 - sy0), dx0:dx0 + (sx1 - sx0)],
+                    x[:, :, sy0:sy1, sx0:sx1])
                 if use_res:
                     # rcanvas 边缘永久为零；有效输出区每次整块覆盖，无需清零。
                     if rf is not None:
-                        if patch_area >= 65536:
-                            _fast_copy(
-                                rcanvas[:, :, pad:pad + th, pad:pad + tw],
-                                rf[:, :, oy:oy + th, ox:ox + tw])
-                        else:
-                            rcanvas[:, :, pad:pad + th, pad:pad + tw] = \
-                                rf[:, :, oy:oy + th, ox:ox + tw]
+                        _fast_copy(
+                            rcanvas[:, :, pad:pad + th, pad:pad + tw],
+                            rf[:, :, oy:oy + th, ox:ox + tw])
                     if prefilled is not None:
                         y = self._call(kind, w=wf, b=b4, _graph=graph_rec,
                                        _prefilled=prefilled, _static=("w", "b"))
