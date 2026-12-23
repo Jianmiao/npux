@@ -577,6 +577,209 @@ def _build_cases() -> list[CoverageCase]:
     def dynamic_nonzero():
         return _NonZeroDynamic(), (torch.randn(2, 4),)
 
+    # ---- Z28: 现代 LLM / 多模态 / CNN / 音频新架构 ----------------------
+    def qwen3_l1():
+        from transformers import Qwen3Config, Qwen3Model
+
+        cfg = Qwen3Config(
+            vocab_size=128, hidden_size=64, intermediate_size=128,
+            num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2,
+            head_dim=16, max_position_embeddings=64,
+        )
+        m = Qwen3Model(cfg)
+        _init(m)
+        return _IdsLastHidden(m, use_cache=True), (torch.randint(0, 128, (1, 8)),)
+
+    def gemma2_l1():
+        from transformers import Gemma2Config, Gemma2Model
+
+        cfg = Gemma2Config(
+            vocab_size=128, hidden_size=64, intermediate_size=128,
+            num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2,
+            head_dim=16, max_position_embeddings=64,
+        )
+        m = Gemma2Model(cfg)
+        _init(m)
+        return _IdsLastHidden(m, use_cache=True), (torch.randint(0, 128, (1, 8)),)
+
+    def gemma3_text_l1():
+        from transformers import Gemma3TextConfig, Gemma3TextModel
+
+        cfg = Gemma3TextConfig(
+            vocab_size=128, hidden_size=64, intermediate_size=128,
+            num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2,
+            head_dim=16, max_position_embeddings=64,
+        )
+        m = Gemma3TextModel(cfg)
+        _init(m)
+        return _IdsLastHidden(m, use_cache=True), (torch.randint(0, 128, (1, 8)),)
+
+    def phi3_l1():
+        from transformers import Phi3Config, Phi3Model
+
+        cfg = Phi3Config(
+            vocab_size=128, hidden_size=64, intermediate_size=128,
+            num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2,
+            max_position_embeddings=64, pad_token_id=0,
+        )
+        m = Phi3Model(cfg)
+        _init(m)
+        return _IdsLastHidden(m, use_cache=True), (torch.randint(0, 128, (1, 8)),)
+
+    def deepseek_v3_l1():
+        from transformers import DeepseekV3Config, DeepseekV3Model
+
+        cfg = DeepseekV3Config(
+            vocab_size=128, hidden_size=64, intermediate_size=128,
+            moe_intermediate_size=64, num_hidden_layers=1,
+            num_attention_heads=4, num_key_value_heads=4,
+            n_routed_experts=2, n_shared_experts=1, num_experts_per_tok=1,
+            n_group=1, topk_group=1, first_k_dense_replace=0,
+            kv_lora_rank=16, q_lora_rank=16, qk_rope_head_dim=8,
+            qk_nope_head_dim=8, qk_head_dim=16, head_dim=8, v_head_dim=16,
+            max_position_embeddings=64,
+        )
+        m = DeepseekV3Model(cfg)
+        _init(m)
+        return _IdsLastHidden(m, use_cache=True), (torch.randint(0, 128, (1, 8)),)
+
+    def dinov2_small():
+        from transformers import Dinov2Config, Dinov2Model
+
+        cfg = Dinov2Config(
+            image_size=32, patch_size=8, hidden_size=32, num_hidden_layers=1,
+            num_attention_heads=2, mlp_ratio=2, num_channels=3,
+        )
+        m = Dinov2Model(cfg)
+        _init(m)
+        return _TensorOut(m), (torch.randn(1, 3, 32, 32),)
+
+    def siglip_vision():
+        from transformers import SiglipVisionConfig, SiglipVisionModel
+
+        cfg = SiglipVisionConfig(
+            hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+            num_attention_heads=2, image_size=32, patch_size=8,
+        )
+        m = SiglipVisionModel(cfg)
+        _init(m)
+
+        class _W(nn.Module):
+            def __init__(self, inner):
+                super().__init__()
+                self.inner = inner
+
+            def forward(self, x):
+                return self.inner(pixel_values=x).last_hidden_state
+        return _W(m), (torch.randn(1, 3, 32, 32),)
+
+    def segformer_small():
+        from transformers import SegformerConfig, SegformerModel
+
+        cfg = SegformerConfig(
+            num_channels=3, num_encoder_blocks=2,
+            depths=[1, 1], sr_ratios=[2, 1], hidden_sizes=[16, 32],
+            patch_sizes=[7, 3], strides=[4, 2], num_attention_heads=[1, 2],
+            mlp_ratios=[2, 2], image_size=32,
+        )
+        m = SegformerModel(cfg)
+        _init(m)
+
+        class _W(nn.Module):
+            def __init__(self, inner):
+                super().__init__()
+                self.inner = inner
+
+            def forward(self, x):
+                return self.inner(pixel_values=x).last_hidden_state[0]
+        return _W(m), (torch.randn(1, 3, 32, 32),)
+
+    def efficientnet_b0():
+        import torchvision
+
+        m = torchvision.models.efficientnet_b0(weights=None, num_classes=10)
+        _init(m)
+        return _TensorOut(m), (torch.randn(1, 3, 32, 32),)
+
+    def densenet121():
+        import torchvision
+
+        m = torchvision.models.densenet121(weights=None, num_classes=10)
+        _init(m)
+        return _TensorOut(m), (torch.randn(1, 3, 32, 32),)
+
+    def shufflenet_v2_small():
+        import torchvision
+
+        m = torchvision.models.shufflenet_v2_x0_5(weights=None, num_classes=10)
+        _init(m)
+        return _TensorOut(m), (torch.randn(1, 3, 32, 32),)
+
+    def squeezenet1_1():
+        import torchvision
+
+        m = torchvision.models.squeezenet1_1(weights=None, num_classes=10)
+        _init(m)
+        return _TensorOut(m), (torch.randn(1, 3, 32, 32),)
+
+    def regnet_y400mf():
+        import torchvision
+
+        m = torchvision.models.regnet_y_400mf(weights=None, num_classes=10)
+        _init(m)
+        return _TensorOut(m), (torch.randn(1, 3, 32, 32),)
+
+    def whisper_decoder_l1():
+        from transformers import WhisperConfig, WhisperModel
+
+        cfg = WhisperConfig(
+            vocab_size=128, num_mel_bins=80, encoder_layers=1,
+            encoder_attention_heads=4, decoder_layers=1,
+            decoder_attention_heads=4, decoder_ffn_dim=128,
+            encoder_ffn_dim=128, d_model=64, max_source_positions=64,
+            max_target_positions=32, use_cache=False, dropout=0.0,
+            attention_dropout=0.0, pad_token_id=0, bos_token_id=1,
+            eos_token_id=2, decoder_start_token_id=1,
+        )
+        dec = WhisperModel(cfg).get_decoder()
+
+        class _WD(nn.Module):
+            def __init__(self, d):
+                super().__init__()
+                self.d = d
+
+            def forward(self, ids, enc):
+                return self.d(
+                    input_ids=ids, encoder_hidden_states=enc, use_cache=False,
+                ).last_hidden_state
+        _init(dec)
+        return _WD(dec), (
+            torch.randint(0, 128, (1, 4)), torch.randn(1, 8, 64),
+        )
+
+    def wav2vec2_small():
+        from transformers import Wav2Vec2Config, Wav2Vec2Model
+
+        cfg = Wav2Vec2Config(
+            hidden_size=32, num_hidden_layers=1, num_attention_heads=2,
+            intermediate_size=64, conv_dim=(16, 16), conv_stride=(2, 2),
+            conv_kernel=(3, 3), num_feat_extract_layers=2,
+            do_stable_layer_norm=False, layer_norm_eps=1e-5,
+            hidden_dropout=0.0, attention_dropout=0.0, activation_dropout=0.0,
+            feat_extract_dropout=0.0,
+        )
+        m = Wav2Vec2Model(cfg)
+        _init(m)
+
+        class _W(nn.Module):
+            def __init__(self, inner):
+                super().__init__()
+                self.inner = inner
+
+            def forward(self, x):
+                return self.inner(input_values=x).last_hidden_state
+        return _W(m), (torch.randn(1, 128),)
+
     return [
         CoverageCase("t0_sdxl_vae_resblock", 0, "sdxl_vae", "VAE ResBlock Conv/GN/SiLU/residual", simple_builder(t0_resblock)),
         CoverageCase("t0_sdxl_vae_attention", 0, "sdxl_vae", "VAE GroupNorm/Linear/MatMul/Softmax attention", simple_builder(t0_vae_attn)),
@@ -615,6 +818,21 @@ def _build_cases() -> list[CoverageCase]:
         CoverageCase("t2_edge_reduce_tuple_keepdim", 2, "semantics_edge", "ReduceSum multi-axis with keepdim", simple_builder(lambda: (_ReduceTuple(), (torch.randn(2, 3, 4, 5),)))),
         CoverageCase("t2_edge_layernorm_eps", 2, "semantics_edge", "LayerNorm non-default eps", simple_builder(lambda: (_LayerNormEps(), (torch.randn(2, 3, 32),)))),
         CoverageCase("t2_edge_slice_step", 2, "semantics_edge", "Slice negative/step indexing", simple_builder(lambda: (_SliceStep(), (torch.randn(1, 8, 9, 11),)))),
+        CoverageCase("t1_qwen3_l1", 1, "qwen3", "Qwen3 decoder layer", qwen3_l1),
+        CoverageCase("t1_gemma2_l1", 1, "gemma2", "Gemma2 decoder layer (sliding/softcap)", gemma2_l1),
+        CoverageCase("t1_gemma3_text_l1", 1, "gemma3_text", "Gemma3 text decoder layer", gemma3_text_l1),
+        CoverageCase("t1_phi3_l1", 1, "phi3", "Phi3 decoder layer (long RoPE)", phi3_l1),
+        CoverageCase("t1_deepseek_v3_l1", 1, "deepseek_v3", "DeepseekV3 MLA + MoE decoder layer", deepseek_v3_l1),
+        CoverageCase("t1_dinov2_small", 1, "dinov2", "DINOv2 vision encoder tiny", dinov2_small),
+        CoverageCase("t1_siglip_vision", 1, "siglip", "SigLIP vision encoder tiny", siglip_vision),
+        CoverageCase("t1_segformer_small", 1, "segformer", "SegFormer hierarchical encoder tiny", segformer_small),
+        CoverageCase("t1_efficientnet_b0", 1, "efficientnet", "torchvision EfficientNet-B0 32x32", efficientnet_b0),
+        CoverageCase("t1_densenet121", 1, "densenet", "torchvision DenseNet121 32x32", densenet121),
+        CoverageCase("t1_shufflenet_v2_small", 1, "shufflenet", "torchvision ShuffleNetV2-x0.5 32x32", shufflenet_v2_small),
+        CoverageCase("t1_squeezenet1_1", 1, "squeezenet", "torchvision SqueezeNet1.1 32x32", squeezenet1_1),
+        CoverageCase("t1_regnet_y400mf", 1, "regnet", "torchvision RegNetY-400MF 32x32", regnet_y400mf),
+        CoverageCase("t1_whisper_decoder_l1", 1, "whisper_decoder", "Whisper decoder layer with cross-attention", whisper_decoder_l1),
+        CoverageCase("t1_wav2vec2_small", 1, "wav2vec2", "Wav2Vec2 waveform encoder tiny", wav2vec2_small),
     ]
 
 

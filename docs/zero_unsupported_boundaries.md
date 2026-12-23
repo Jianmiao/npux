@@ -1,6 +1,6 @@
 # NPUX 零编译路径不支持边界（Z24-1）
 
-> 更新：2026-12-23 · 对应阶段：Z24 前端 ATen lowering 缺口补齐 / Z25 长尾 / Z26 任意形状、dtype 与动态 shape 压力矩阵
+> 更新：2026-12-23 · 对应阶段：Z24 前端 ATen lowering 缺口补齐 / Z25 长尾 / Z26 任意形状、dtype 与动态 shape 压力矩阵 / Z27 覆盖门禁 / Z28 现代新架构语料扩展
 > 原则：**显式报错或显式 fallback，不静默冻结符号维、不静默用 CPU 数学冒充 NPU 覆盖、不以固定 shape 桶冒充通用支持。**
 
 本文件登记当前 Z 零编译路径（`ZeroCompileRuntime` / `TorchExportRunner(zero_compile=True)`）明确不支持的输入或算子形态，以及在这些边界下的实际行为、回归用例与后续归属阶段。新增能力或边界变化时同步更新本文件与 `bench/zero_coverage_audit.py`。
@@ -75,6 +75,7 @@
 - Z25 刷新（2026-12-23，`artifacts/_z25_full_audit.*`）：37 模型中静态导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、`--run` 36/36、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36，与 Z24 一致无回退；Z25 新增 lowering 的剩余边界见第 8 节。
 - Z26 刷新（2026-12-23，`artifacts/_z26_full_audit.*`）：37 模型中静态导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、`--run` 36/36、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36，与 Z25 一致无回退；Z26 压力矩阵新增边界见第 9 节。
 - Z27 覆盖矩阵刷新（2026-12-23，`bench/coverage_gate.py --full`）：37 模型导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、R_exec 36/36、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36；唯一显式边界 `t2_dynamic_nonzero`（`dynamic_output`）仍在矩阵边界清单中，完整逐模型 C_ir/R_exec/A_acc/耗时/内存见 `docs/zero_coverage_matrix.md`。
+- Z28 覆盖矩阵刷新（2026-12-23，`bench/coverage_gate.py --full`，`artifacts/_z28_gate_full.json`）：新增 15 个现代 LLM/多模态/CNN/音频架构后共 **52 模型**，导出 **51**、全 NPU **51/51**、节点 **4598/4598=100%**、IR 实例 **10381/10381=100%**、R_exec **51/51**、`compile_calls==0` 51/51、`vcl_loaded==False` 51/51、最小 cos **0.99999805**、最大 maxabs **0.01159257**；唯一显式边界仍为 `t2_dynamic_nonzero`（`dynamic_output`），无新增静默回退或边界。
 
 ## 8. Z25 剩余 ATen 长尾算子显式边界
 
