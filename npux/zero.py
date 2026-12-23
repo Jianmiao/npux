@@ -340,6 +340,19 @@ class Graph:
     def outputs(self) -> list[ArgInfo]:
         return list(self._output_args)
 
+    def input_array(self, name: str) -> np.ndarray:
+        """返回输入端口的 USM numpy 视图（供调用方直接填入数据后以 prefilled 执行）。
+
+        外部指针绑定的输入没有 host 侧 Tensor，访问时抛 ValueError。
+        """
+        entry = self._input_fast.get(name)
+        if entry is None:
+            raise KeyError(f"graph 没有输入端口 {name!r}")
+        _a, tt, arr = entry
+        if tt is None or arr is None:
+            raise ValueError(f"input '{name}' 绑定外部指针，不能直接写 host 缓冲")
+        return arr
+
     def output_pointer(self, name: str | None = None) -> int:
         """返回输出张量 USM 基址（供同队列后续图作为外部绑定输入，零拷贝接力）。"""
         if name is None:
@@ -424,12 +437,28 @@ class Graph:
 
     def run(self, feeds: dict[str, np.ndarray], timeout_ns: int = 10_000_000_000,
             copy: bool = True, *, static_feeds=None,
-            feed_session=None) -> dict[str, np.ndarray]:
+            feed_session=None,
+            prefilled=None) -> dict[str, np.ndarray]:
+        """执行图并等待完成。
+
+        prefilled：调用方已直接写入这些输入端口的 USM 缓冲（通过 input_array
+        获取），本次跳过 host→USM 拷贝；仍会校验端口存在并作废旧静态缓存。
+        """
         self._ensure_pipeline()
         prof = self._prof is not None
         t = time.perf_counter() if prof else 0.0
 
         ifast = self._input_fast
+        if prefilled:
+            for name in prefilled:
+                entry = ifast.get(name)
+                if entry is None:
+                    raise KeyError(f"unknown input '{name}', expected one of {list(self._input_by_name)}")
+                if entry[1] is None:
+                    raise ValueError(f"input '{name}' is bound to an external pointer and cannot be prefilled")
+                if name in feeds:
+                    raise ValueError(f"input '{name}' 同时出现在 feeds 与 prefilled 中")
+                self._static_feed_cache.pop(name, None)
         for name, data in feeds.items():
             entry = ifast.get(name)
             if entry is None:

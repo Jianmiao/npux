@@ -4001,3 +4001,132 @@ def test_z14_static_feed_skip_and_single_k_linear_reorder():
         assert _cos(yf2, xf @ wf + bf) > 0.9999
     finally:
         rt.close()
+
+def test_z34_graph_input_array_and_prefilled_run():
+    """Z34：Graph.input_array 返回 USM 输入视图，prefilled 跳过host拷贝但做校验并清静态缓存。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        g, rec = rt._kernel_graph("add")
+        a = g.input_array("a")
+        b = g.input_array("b")
+        assert a.shape == tuple(rec["inputs"]["a"])
+        assert b.shape == tuple(rec["inputs"]["b"])
+        a[...] = 1.5
+        b[...] = 2.25
+        res = g.run({}, copy=False, prefilled=("a", "b"))
+        out = np.asarray(next(iter(res.values())), np.float32)
+        assert np.allclose(out, 3.75)
+        # 直接改 USM 端口后再次 prefilled，内核必须读到新值。
+        a[...] = -4.0
+        res = g.run({}, copy=False, prefilled=("a", "b"))
+        assert np.allclose(np.asarray(next(iter(res.values()))), -1.75)
+        with pytest.raises(KeyError):
+            g.input_array("missing")
+        with pytest.raises(KeyError):
+            g.run({}, copy=False, prefilled=("missing",))
+        with pytest.raises(ValueError):
+            g.run({"a": a.copy()}, copy=False, prefilled=("a",))
+        # prefilled 端口若恰好命中旧静态缓存，必须作废以免误跳过后续 feed。
+        g._static_feed_cache["a"] = (object(), ("stale",))
+        g.run({"b": b.copy()}, copy=False, prefilled=("a",))
+        assert "a" not in g._static_feed_cache
+    finally:
+        rt.close()
+
+
+def test_z34_usm_direct_hot_paths_and_resize(monkeypatch):
+    """Z34：scalar/wide affine、GN 统计、tiled Conv 走 USM 直写；nearest 上采样快路径与回退一致。"""
+    from npux.zero import Graph
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261234)
+    orig_run = Graph.run
+    prefilled_calls = []
+
+    def spy_run(self, feeds, *args, **kwargs):
+        pf = kwargs.get("prefilled")
+        if pf:
+            prefilled_calls.append(tuple(pf))
+        return orig_run(self, feeds, *args, **kwargs)
+
+    monkeypatch.setattr(Graph, "run", spy_run)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        # 1) scalar affine+SiLU：空间维恰好 512K，逐通道直写 USM（c=3 次）。
+        x = _f32(rng.standard_normal((1, 3, 512, 1024)) * 0.5)
+        sc = _f32(np.array([0.7, -0.3, 1.1], np.float32))
+        bi = _f32(np.array([0.2, 0.05, -0.4], np.float32))
+        n0 = len(prefilled_calls)
+        y = rt._scalar_affine_silu(x, sc, bi)
+        assert y is not None and y.shape == x.shape
+        assert len(prefilled_calls) - n0 >= 3
+        assert all(pf == ("x", "scale", "bias") for pf in prefilled_calls[n0:])
+        ref = x.reshape(3, 524288) * sc[:, None] + bi[:, None]
+        ref = (ref / (1.0 + np.exp(-ref))).reshape(x.shape)
+        assert _cos(y, ref) > 0.9999
+        assert float(np.abs(y - ref).max()) < 5e-3
+
+        # 2) wide affine 广播路径：scale/bias 直写 USM。
+        xw = _f32(rng.standard_normal((1, 2, 300, 300)) * 0.4)
+        sw = _f32(rng.standard_normal((1, 2, 1, 1)) * 0.3 + 1.0)
+        bw = _f32(rng.standard_normal((1, 1, 1, 1)) * 0.1)
+        n0 = len(prefilled_calls)
+        yw = rt._wide_affine(xw, sw, bw)
+
+        assert yw.shape == xw.shape
+        assert len(prefilled_calls) > n0
+        assert all(pf == ("x", "scale", "bias") for pf in prefilled_calls[n0:])
+        refw = xw * sw + bw
+        assert _cos(yw, refw) > 0.9999
+        assert float(np.abs(yw - refw).max()) < 5e-3
+
+        # 3) GroupNorm 统计：gn_sum/gn_stats 两趟均直写 USM（含非整块尾块）。
+        n0 = len(prefilled_calls)
+        work = _f32(rng.standard_normal((1, 2, 64)) * 0.8 + 0.15)
+        inv_gn = _f32(np.array([[[0.5]], [[0.125]]], np.float32))
+        mean_raw, var_raw = rt._gn_stats_mrow(work, inv_gn)
+        assert len(prefilled_calls) - n0 >= 2
+        assert prefilled_calls[n0] == ("x", "scale")
+        assert prefilled_calls[n0 + 1] == ("x", "scale", "mean")
+        # 内核返回反缩放后的原始均值/方差：与直接对 work 统计对齐。
+        assert np.allclose(mean_raw, work.mean(axis=2), rtol=5e-3, atol=5e-3)
+        assert np.allclose(var_raw, work.var(axis=2), rtol=1e-2, atol=1e-2)
+
+        # 4) tiled Conv 带残差：画布直接使用 USM 输入端口（2 个横向 tile）。
+        xc = _f32(rng.standard_normal((1, 512, 32, 33)) * 0.1)
+        wc = _f32(rng.standard_normal((512, 512, 1, 1)) * 0.04)
+        bc = _f32(rng.standard_normal(512) * 0.05)
+        rc = _f32(rng.standard_normal((1, 512, 32, 33)) * 0.2)
+        n0 = len(prefilled_calls)
+        yc = rt._conv2d(
+            [xc, wc, bc],
+            {"strides": [1, 1], "dilations": [1, 1], "pads": [0, 0, 0, 0]},
+            residual=rc,
+        )
+        assert len(prefilled_calls) - n0 >= 2
+        assert all(pf == ("x", "r") for pf in prefilled_calls[n0:])
+        # OIHW 1x1 卷积等价于逐像素线性；用 float64 计算参考避免累积误差。
+        refc = (xc.astype(np.float64).transpose(0, 2, 3, 1).reshape(-1, 512)
+                @ wc[:, :, 0, 0].astype(np.float64).T
+                + bc.astype(np.float64)
+                + rc.astype(np.float64).transpose(0, 2, 3, 1).reshape(-1, 512))
+        refc = refc.reshape(1, 32, 33, 512).transpose(0, 3, 1, 2).astype(np.float32)
+        assert _cos(yc, refc) > 0.999
+        assert float(np.abs(yc - refc).max()) < 0.05
+
+        # 5) Resize nearest 整数倍 4D 快路径，torch 缺失时逐位等价回退。
+        xr = _f32(rng.standard_normal((1, 2, 9, 11)))
+        attrs = {"mode": "nearest", "coordinate_transformation_mode": "asymmetric",
+                 "nearest_mode": "floor"}
+        yr = rt._resize([xr, _f32([1.0, 1.0, 2.0, 2.0])], attrs)
+        refr = np.repeat(np.repeat(xr, 2, axis=2), 2, axis=3)
+        assert yr.shape == refr.shape and np.array_equal(yr, refr)
+        monkeypatch.setitem(sys.modules, "torch", None)
+        yr2 = rt._resize([xr, _f32([1.0, 1.0, 2.0, 2.0])], attrs)
+        monkeypatch.undo()
+        assert yr2.shape == refr.shape and np.array_equal(yr2, refr)
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
