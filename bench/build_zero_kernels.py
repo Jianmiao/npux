@@ -194,6 +194,22 @@ def _affine_silu(gb, evec=EVEC):
     gb.add_output("y", (1, evec), "float32")
 
 
+def _affine_silu_scalar(gb, evec=EVEC):
+    # Z32：按通道标量 scale/bias 的融合仿射+SiLU：y = silu(x*s + b)。
+    # 每通道调用一次，只读 x/写 y（不再搬运整块广播后的 scale/bias 向量），
+    # 用于 GroupNorm 折入仿射后空间维接近内核宽度档的常见大张量。
+    gb.add_input("x", (1, evec), "float32")
+    gb.add_input("scale", (1,), "float32")
+    gb.add_input("bias", (1,), "float32")
+    gb.set_shape("h", (1, evec), "float32")
+    gb.add_op("Mul", ["x", "scale"], ["h"])
+    gb.set_shape("a", (1, evec), "float32")
+    gb.add_op("Add", ["h", "bias"], ["a"])
+    gb.set_shape("y", (1, evec), "float32")
+    gb.add_op("Silu", ["a"], ["y"])
+    gb.add_output("y", (1, evec), "float32")
+
+
 def _binary(op, evec=EVEC):
     def build(gb):
         gb.add_input("a", (1, evec), "float32")
@@ -824,6 +840,21 @@ for _wname, _wfn, _wbase in (
     KERNELS[f"{_wname}_f32_w4m"] = (
         f"{_wbase}_w4m", (lambda gb, _f=_wfn: _f(gb, evec=WIDE4_EVEC)),
         _w43sh, _w4sho)
+# Z32：标量 scale/bias 的温和宽度档（128K/256K/512K/1M/2M/4M），给
+# GroupNorm 折入仿射后的逐通道大空间张量按空间尺寸选档、免广播搬运。
+_scalar_aff_sh = {"x": [1, EVEC], "scale": [1], "bias": [1]}
+_scalar_aff_sho = {"y": [1, EVEC]}
+KERNELS["affine_silu_scalar_f32"] = (
+    "affine_silu_scalar", lambda gb: _affine_silu_scalar(gb),
+    _scalar_aff_sh, _scalar_aff_sho)
+for _swidth, _ssuffix in ((131072, "w128k"), (262144, "w256k"),
+                          (524288, "w512k"), (WIDE_EVEC, "w1m"),
+                          (2097152, "w2m"), (WIDE4_EVEC, "w4m")):
+    KERNELS[f"affine_silu_scalar_f32_{_ssuffix}"] = (
+        f"affine_silu_scalar_{_ssuffix}",
+        (lambda gb, _w=_swidth: _affine_silu_scalar(gb, evec=_w)),
+        {"x": [1, _swidth], "scale": [1], "bias": [1]},
+        {"y": [1, _swidth]})
 KERNELS["quick_gelu_f32_w4m"] = (
     "quick_gelu_w4m", (lambda gb: _quick_gelu_kernel(gb, evec=WIDE4_EVEC)),
     {"x": [1, WIDE4_EVEC], "s": [1, WIDE4_EVEC]}, _w4sho)

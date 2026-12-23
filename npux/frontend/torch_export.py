@@ -812,7 +812,8 @@ def _annotate_mask_nodes(ep, consumers, graph_outputs, tensor_dtypes) -> list[st
 
 def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
                        tensor_dtypes, graph_outputs: set[str], consumers: dict[str, list[str]],
-                       ignored_users: set[str] | None = None) -> TorchSegment:
+                       ignored_users: set[str] | None = None,
+                       absorbed_users: set[str] | None = None) -> TorchSegment:
     """把一组连续的 NPU 节点建成 NPUX IR Graph。"""
     nodes = [d[0] for d in decisions]
     lowered = {n.name: d[1] for n, d in zip(nodes, decisions)}
@@ -867,13 +868,31 @@ def _build_npu_segment(seg_index: int, decisions, weight_arrays, tensor_shapes,
                 produced_so_far.add(out_name)
 
     ignored = ignored_users or set()
+    virtual = absorbed_users or set()
+
+    def _escapes(u: str, seen: frozenset[str] = frozenset()) -> bool:
+        # 已吸收节点自身不产出运行期张量；只有在它的下游消费者（递归）落到
+        # 段外/回退段时，才需要把上游节点值作为段输出保留。像 VAE attention
+        # 里的 max.dim 被吸收后由段内 getitem 消化，就不该把 QK bmm 误标成
+        # 图输出；而 MoE 里被吸收索引链若被回退段消费，则仍必须保留上游输出。
+        if u in produced or u in ignored:
+            return False
+        if u not in virtual:
+            return True
+        if u in seen:
+            return False
+        if u in graph_outputs:
+            return True
+        nxt = seen | {u}
+        return any(_escapes(v, nxt) for v in consumers.get(u, []))
+
     outputs: list[str] = []
     for nm in names:
         # 形状断言（_assert_tensor_metadata）之类的节点不参与执行，不能因为它们
         # 「不在 produced 里」就把上游一律当成段输出——T5 因此多出 10 个 Result，
         # vpux 的 TileActShaveKernelTask 直接失败。
-        users = [u for u in consumers.get(nm, []) if u not in ignored]
-        if nm in graph_outputs or any(u not in produced for u in users):
+        users = consumers.get(nm, [])
+        if nm in graph_outputs or any(_escapes(u) for u in users):
             outputs.append(nm)
     for nm in outputs:
         out_shp = tensor_shapes.get(nm)
@@ -1328,7 +1347,10 @@ def partition_exported(
         if kind == "npu":
             seg = _build_npu_segment(len(segments), [(n, low) for n, _, low, _ in group],
                                      weight_arrays, tensor_shapes, tensor_dtypes,
-                                     graph_outputs, consumers, ignored_nodes)
+                                     graph_outputs, consumers,
+                                     ignored_nodes,
+                                     {n for n in absorbed
+                                      if str(by_name_all[n].target) == "aten.max.dim"})
             segments.append(seg)
         else:
             node_names = [n.name for n, _, _, _ in group]

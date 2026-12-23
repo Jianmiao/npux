@@ -240,6 +240,23 @@ class ZeroCompileRuntime:
             kind = rec.get("kind")
             if kind:
                 self._by_kind[kind] = (key, rec)
+        # Z32：标量 scale/bias 的 affine+SiLU 内核档位（按单通道空间尺寸选档）。
+        # 仅收 ≤2M 宽的档（4M 标量档实测 per-element 反而慢于满宽 broadcast 档）。
+        self._scalar_affine_opts = []
+        for kind, (_key, rec) in self._by_kind.items():
+            if kind != "affine_silu_scalar" and not kind.startswith("affine_silu_scalar_"):
+                continue
+            xs = (rec.get("inputs") or {}).get("x")
+            if not (isinstance(xs, (list, tuple)) and len(xs) == 2):
+                continue
+            try:
+                vec = int(xs[1])
+            except Exception:
+                continue
+            if vec <= 0 or vec > 2097152:
+                continue
+            self._scalar_affine_opts.append((kind, vec, 0.55 + 1.8 * vec / 1e6))
+        self._scalar_affine_opts.sort(key=lambda t: t[1])
         self._runtime = runtime
         self._graphs = {}
         # Z14-1：多 kernel 图槽位与每次 execute 内静态 feed 缓存的会话标记。
@@ -336,7 +353,12 @@ class ZeroCompileRuntime:
                     continue
                 key = (int(nx[1]), int(nw[0]), int(nw[2]), int(nw[3]),
                        int(pd[0]), bool(nres))
-                self._conv_tile_opts.setdefault(key, []).append((S, kind))
+                # Z32：manifest 带 conv_ms（由 bench/calibrate_conv_costs.py 标定）时
+                # 优先按实测单次耗时选桶；缺失时 None，运行时用字节量感知代价模型。
+                rec = self._by_kind.get(kind, (None, {}))[1]
+                cms = rec.get("conv_ms")
+                cms = float(cms) if isinstance(cms, (int, float)) and cms > 0 else None
+                self._conv_tile_opts.setdefault(key, []).append((S, kind, cms))
             except Exception:
                 continue
         for _k, _v in self._conv_tile_opts.items():
@@ -765,6 +787,82 @@ class ZeroCompileRuntime:
                 out[i:i + m] = ys
         return out.reshape(shape)
 
+    def _scalar_affine_silu(self, x: np.ndarray, scale: np.ndarray,
+                            bias: np.ndarray) -> np.ndarray | None:
+        """Z32：NCHW 逐通道标量 scale/bias 的 affine+SiLU 快速路径。
+
+        当单通道空间尺寸 S 恰好接近某档标量内核宽度（≥85% 利用率）时，
+        逐通道调用 y_c = silu(x_c * s_c + b_c)：只搬运 x/y 两份全张量，
+        省掉广播 scale/bias 两份整块读写和 host 侧 _fill_bcast_chunk；
+        不满足条件返回 None，走原满宽 broadcast 路径（保证任意形状通用）。
+        """
+        opts = getattr(self, "_scalar_affine_opts", None)
+        if not opts or x.ndim < 3 or x.shape[0] != 1 or not x.flags["C_CONTIGUOUS"]:
+            return None
+        c = int(x.shape[1])
+        s = int(x.size // c) if c else 0
+        if c <= 0 or s <= 0:
+            return None
+        sarr, barr = _f32(scale), _f32(bias)
+        if sarr.size == 1:
+            sflat = np.full((c,), float(sarr.reshape(-1)[0]), np.float32)
+        elif sarr.shape == (c,) or sarr.shape == (1, c, 1, 1):
+            sflat = np.ascontiguousarray(sarr.reshape(c), np.float32)
+        else:
+            return None
+        if barr.size == 1:
+            bflat = np.full((c,), float(barr.reshape(-1)[0]), np.float32)
+        elif barr.shape == (c,) or barr.shape == (1, c, 1, 1):
+            bflat = np.ascontiguousarray(barr.reshape(c), np.float32)
+        else:
+            return None
+        best = None
+        for kind, vec, est_ms in opts:
+            if s > vec or s < int(vec * 0.85):
+                continue
+            calls = (s + vec - 1) // vec
+            est = c * calls * est_ms
+            if best is None or est < best[0]:
+                best = (est, kind, vec, calls)
+        if best is None:
+            return None
+        est_scalar, kind_s, vec, calls = best
+        # 与满宽 broadcast 路径的估计耗时比较：只有明显更快才切换。
+        kind_f, vec_f = self._elem_kernel("affine_silu", c * s)
+        full_chunks = (c * s + vec_f - 1) // vec_f
+        if vec_f >= self.elem_4m_vec:
+            full_cost = 15.5
+        elif vec_f >= self.elem_wide_vec:
+            full_cost = 5.2
+        else:
+            full_cost = 0.8
+        if est_scalar >= 0.9 * full_chunks * full_cost:
+            return None
+        out = _alloc_f32(x.shape)
+        xflat = x.reshape(-1)
+        oflat = out.reshape(-1)
+        xbuf = None
+        sfeed = np.zeros((1,), np.float32)
+        bfeed = np.zeros((1,), np.float32)
+        for ch in range(c):
+            start = ch * s
+            if s == vec:
+                xf = xflat[start:start + vec].reshape(1, vec)
+            else:
+                if xbuf is None:
+                    xbuf = self._scratch_buf("affine_scalar_x", (1, vec))
+                xbuf[0, :s] = xflat[start:start + s]
+                xf = xbuf
+            sfeed[0] = sflat[ch]
+            bfeed[0] = bflat[ch]
+            y = self._call(kind_s, x=xf, scale=sfeed, bias=bfeed)
+            ys = y.reshape(-1)[:s]
+            if s >= 65536:
+                _fast_copy(oflat[start:start + s], ys)
+            else:
+                oflat[start:start + s] = ys
+        return out
+
     def _wide_affine(self, x: np.ndarray, scale: np.ndarray, bias: np.ndarray,
                      relu: bool = False, silu: bool = False) -> np.ndarray:
         """宽融合仿射 y = x * scale + bias（可顺带融合 ReLU/SiLU）。"""
@@ -778,6 +876,10 @@ class ZeroCompileRuntime:
                 f"affine 广播形状不匹配：scale={s0.shape}, bias={b0.shape}, x={shape}") from exc
         ps = _bcast_chunk_plan(s0, shape)
         pb = _bcast_chunk_plan(b0, shape)
+        if silu and not relu:
+            fast = self._scalar_affine_silu(x, s0, b0)
+            if fast is not None:
+                return fast
         fx = x.reshape(-1)
         use_silu = bool(silu) and "affine_silu" in self._by_kind
         use_relu = (not use_silu) and bool(relu) and "affine_relu" in self._by_kind
@@ -2454,7 +2556,7 @@ class ZeroCompileRuntime:
                 if residual is not None:
                     rf = _fast_ascontiguous(residual)
                     feeds["r"] = rf
-                arr = self._call(nk, **feeds)
+                arr = self._call(nk, _static=("w", "b"), **feeds)
                 dst = _alloc_f32(arr.shape)
                 _fast_copy(dst, arr)
                 return dst
@@ -2570,18 +2672,36 @@ class ZeroCompileRuntime:
             if not opts:
                 continue
             best = None
-            for S, kind in opts:
+            for S, kind, conv_ms in opts:
                 T = S - 2 * pad
                 if T <= 0 or S < max(kH, kW):
                     continue
                 # 画布 bytes 上限约 160 MiB，避免单次 NPU/主机缓冲过大；
-                # 选择有效像素总开销最小的桶（等价于最少 halo 浪费）。
+                # 选择预计总耗时最小的桶。有实测 conv_ms 时直接按
+                # ty*tx*conv_ms 估计；否则用字节量感知的通用代价
+                # （输入画布+输出画布+权重；旧口径只看 S² 忽略了每次调用
+                # 固定带宽/权重读取开销，会在 1080P C512 层误选 S32）。
                 if S * S * C * 4 > 160 * 1024 * 1024:
                     continue
                 ty = (H + T - 1) // T
                 tx = (W + T - 1) // T
-                cost = ty * tx * S * S
-                cand = (cost, ty * tx, S, kind, T)
+                ntiles = ty * tx
+                # 主机侧每 tile 的画布喂入 + 残差喂入 + 输出回写字节数；
+                # 实测 copy/feed 聚合带宽约 1.5 GB/s，按 ms 计入同口径成本，
+                # 避免只按 NPU 内核耗时选到 padding 面积更大的大桶。
+                copy_bytes = 4.0 * S * S * (C + O * (2 if use_res else 1))
+                copy_ms = copy_bytes / 1.5e6
+                if conv_ms is not None:
+                    cost = float(ntiles) * (float(conv_ms) + copy_ms)
+                else:
+                    tile_bytes = 4.0 * (
+                        (C + O) * S * S + C * O * kH * kW)
+                    # 大 S 超过 128 后实测吞吐回落（256² 缓存压力），
+                    # 对 S>128 加一个与 S 平方相关的惩罚项，避免无脑选最大桶。
+                    if S > 128:
+                        tile_bytes *= 1.0 + ((S - 128) / 128.0) ** 2 * 0.6
+                    cost = float(ntiles) * (tile_bytes / 1.5e6 + copy_ms)
+                cand = (cost, ntiles, S, kind, T)
                 if best is None or cand < best:
                     best = cand
             if best is not None:
@@ -2633,9 +2753,11 @@ class ZeroCompileRuntime:
                         else:
                             rcanvas[:, :, pad:pad + th, pad:pad + tw] = \
                                 rf[:, :, oy:oy + th, ox:ox + tw]
-                    y = self._call(kind, x=canvas, w=wf, b=b4, r=rcanvas)
+                    y = self._call(kind, x=canvas, w=wf, b=b4, r=rcanvas,
+                                   _static=("w", "b"))
                 else:
-                    y = self._call(kind, x=canvas, w=wf, b=b4)
+                    y = self._call(kind, x=canvas, w=wf, b=b4,
+                                   _static=("w", "b"))
                 ya = np.asarray(y, np.float32)
                 _fast_copy(out[:, :, oy:oy + th, ox:ox + tw],
                            ya[0, :, pad:pad + th, pad:pad + tw])
@@ -3329,7 +3451,10 @@ class ZeroCompileRuntime:
         bm = self._scratch_buf(("gn_m", M), (M, 1))
         bxflat = bx.reshape(-1)
 
-        def fill_block(r0, rr, mean_flat=None):
+        partial = np.zeros(rg, np.float64)
+        exact_rows = (inner % vec == 0)
+
+        def fill_block_legacy(r0, rr, mean_flat=None):
             pos = 0
             row = r0
             while pos < rr:
@@ -3353,23 +3478,40 @@ class ZeroCompileRuntime:
                 pos += take
                 row += take
 
-        partial = np.zeros(rg, np.float64)
-        exact_rows = (inner % vec == 0)
-
         def block_feed(r0, rr, mean_flat=None):
-            """返回整块输入：同组连续整块直接视图，跨组/尾块走 fill_block。"""
-            if rr == M and exact_rows:
-                g0 = r0 // nch
-                g1 = (r0 + rr - 1) // nch
-                if g0 == g1:
-                    j0 = r0 - g0 * nch
-                    bs[:, 0] = inv_flat[g0]
-                    if mean_flat is not None:
-                        bm[:, 0] = mean_flat[g0]
-                    src = g0 * inner + j0 * vec
-                    return wflat[src:src + rr * vec].reshape(rr, vec)
-            fill_block(r0, rr, mean_flat)
-            return bx
+            """准备整块 (M,vec) 输入与逐行 scale/mean。
+
+            Z32：inner 是 vec 整数倍时，wflat 本身就是按行连续排布的完整
+            分组数据，跨组整块无需再拷贝进 bx；只有不足 M 的尾块需要把
+            rr 行拷进复用缓冲。逐行 scale/mean 只写 (M,1) 小数组，按块内
+            是否跨组选择常量/向量填充。非整数倍（组尾需补零到 vec）仍走
+            旧的逐组搬运。
+            """
+            if not exact_rows:
+                fill_block_legacy(r0, rr, mean_flat)
+                return bx
+            if rr == M:
+                xfeed = wflat[r0 * vec:(r0 + rr) * vec].reshape(M, vec)
+            else:
+                n_el = rr * vec
+                src = wflat[r0 * vec:r0 * vec + n_el]
+                if n_el >= 65536:
+                    _fast_copy(bxflat[:n_el], src)
+                else:
+                    bxflat[:n_el] = src
+                xfeed = bx
+            g0 = r0 // nch
+            g1 = (r0 + rr - 1) // nch
+            if g0 == g1:
+                bs[:rr, 0] = inv_flat[g0]
+                if mean_flat is not None:
+                    bm[:rr, 0] = mean_flat[g0]
+            else:
+                rows = np.arange(r0, r0 + rr, dtype=np.int64) // nch
+                bs[:rr, 0] = inv_flat[rows]
+                if mean_flat is not None:
+                    bm[:rr, 0] = mean_flat[rows]
+            return xfeed
 
         for r0 in range(0, total_rows, M):
             rr = min(M, total_rows - r0)
@@ -3381,7 +3523,7 @@ class ZeroCompileRuntime:
                 g = row // nch
                 j = row - g * nch
                 take = min(rr - pos, nch - j)
-                partial[g] += y[pos:pos + take].astype(np.float64).sum()
+                partial[g] += float(y[pos:pos + take].sum(dtype=np.float64))
                 pos += take
                 row += take
         mean_scaled = partial / float(inner)
@@ -3398,7 +3540,7 @@ class ZeroCompileRuntime:
                 g = row // nch
                 j = row - g * nch
                 take = min(rr - pos, nch - j)
-                qsum[g] += y[pos:pos + take].astype(np.float64).sum()
+                qsum[g] += float(y[pos:pos + take].sum(dtype=np.float64))
                 pos += take
                 row += take
         var_scaled = qsum / float(inner)
@@ -3466,9 +3608,24 @@ class ZeroCompileRuntime:
         # 2 的幂缩放 s_g 使每组 max|x/s_g|∈[1,2)，同时 eps_g = eps/s_g²；
         # 归一化正尺度不变，2^k 缩放不丢尾数，结果与未缩放数学等价。
         if work.size:
-            wmax = work.max(axis=2, keepdims=True)
-            wmin = work.min(axis=2, keepdims=True)
-            gmax = np.maximum(wmax, -wmin).astype(np.float64)
+            # Z32：大张量用 torch.aminmax 单趟同时取每组 max/min（多线程归约），
+            # 避免 numpy 的 max/min 两趟单线程扫描；小张量保持 numpy 快路径。
+            if work.size >= 524288:
+                try:
+                    tm = _torch_mod()
+                    wt = tm.from_numpy(work)
+                    wmin_t, wmax_t = tm.aminmax(wt, dim=2, keepdim=True)
+                    wmax = wmax_t.numpy()
+                    wmin = wmin_t.numpy()
+                    gmax = np.maximum(wmax, -wmin).astype(np.float64)
+                except Exception:  # noqa: BLE001
+                    wmax = work.max(axis=2, keepdims=True)
+                    wmin = work.min(axis=2, keepdims=True)
+                    gmax = np.maximum(wmax, -wmin).astype(np.float64)
+            else:
+                wmax = work.max(axis=2, keepdims=True)
+                wmin = work.min(axis=2, keepdims=True)
+                gmax = np.maximum(wmax, -wmin).astype(np.float64)
         else:
             gmax = np.zeros((n, groups, 1), np.float64)
         gn_scale = None
@@ -3677,8 +3834,21 @@ class ZeroCompileRuntime:
                     fast_ok = False
                     break
             if fast_ok and fast_axes:
-                # 逐相位 strided 切片写入：2× 放大 4 次写回实测比 broadcast reshape
-                # 快约 12×、比 take+astype 快约 2.4×（artifacts/_z430_resize_bench.py）。
+                # Z32：大张量优先 torch repeat_interleave（C++ 连续写，实测
+                # 1080P 三层上采样 0.35s vs 逐相位 strided 写入 0.78s）；
+                # torch 不可用/失败时回退逐相位 strided 切片（已实测比
+                # broadcast reshape 快约 12×、比 take+astype 快约 2.4×）。
+                if x.size >= 65536:
+                    try:
+                        tm = _torch_mod()
+                        t = tm.from_numpy(x)
+                        for d in sorted(fast_axes):
+                            t = t.repeat_interleave(int(fast_axes[d]), dim=int(d))
+                        if t.dtype != tm.float32:
+                            t = t.to(tm.float32)
+                        return np.asarray(t.contiguous().numpy(), np.float32)
+                    except Exception:  # noqa: BLE001
+                        pass
                 out = np.empty(out_shape, np.float32)
                 fast_items = sorted(fast_axes.items())
                 combos = [()]
@@ -4071,7 +4241,7 @@ class ZeroCompileRuntime:
                                     and H + pt + pb - eff_h + 1 == H
                                     and W + pl + pr - eff_w + 1 == W):
                                 for use_res in (False, True):
-                                    for S, _kind in self._conv_tile_opts.get(
+                                    for S, _kind, *_rest in self._conv_tile_opts.get(
                                             (C, O, kH, kW, pt, use_res), ()):
                                         T = S - 2 * pt
                                         if (T <= 0 or S < max(kH, kW)

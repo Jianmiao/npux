@@ -170,7 +170,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 496
+    assert len(doc["kernels"]) == 503
     assert {"affine_silu", "affine_silu_w1m", "affine_silu_w4m",
             "sub_exp", "sub_exp_w1m", "sub_exp_w4m",
             "geglu_exact", "geglu_exact_w1m", "geglu_exact_w4m",

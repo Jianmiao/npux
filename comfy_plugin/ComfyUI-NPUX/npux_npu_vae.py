@@ -450,8 +450,13 @@ class NpuVaeRuntime:
                     overlap: int = OVERLAP_LATENT, direct: bool = False) -> torch.Tensor:
         _, _, H, W = z.shape
         if direct:
+            t0 = time.perf_counter()
             res = runner.run(z.contiguous())
-            return res.detach().to(device="cpu", dtype=torch.float32)
+            dt_run = time.perf_counter() - t0
+            out = res.detach().to(device="cpu", dtype=torch.float32)
+            _log(f"VAE decode {H}x{W} direct run={dt_run:.2f}s "
+                 f"to_cpu={time.perf_counter() - t0 - dt_run:.2f}s")
+            return out
         OH, OW = H * SCALE, W * SCALE
         out = torch.zeros((1, 3, OH, OW), dtype=torch.float32)
         den = torch.zeros((1, 1, OH, OW), dtype=torch.float32)
