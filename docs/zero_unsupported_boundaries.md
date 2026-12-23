@@ -74,6 +74,7 @@
 - 新增回归：`tests/test_zero_z24_frontend_lowering.py` 覆盖 RNN 多形态、vmap 批次维、grouped_mm、动态 shape/动态输出边界；Z 路径与全量 pytest 结果记录于 `docs/goal.md` / `docs/roadmap.md` / `docs/z22_operator_coverage_plan.md`。
 - Z25 刷新（2026-12-23，`artifacts/_z25_full_audit.*`）：37 模型中静态导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、`--run` 36/36、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36，与 Z24 一致无回退；Z25 新增 lowering 的剩余边界见第 8 节。
 - Z26 刷新（2026-12-23，`artifacts/_z26_full_audit.*`）：37 模型中静态导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、`--run` 36/36、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36，与 Z25 一致无回退；Z26 压力矩阵新增边界见第 9 节。
+- Z27 覆盖矩阵刷新（2026-12-23，`bench/coverage_gate.py --full`）：37 模型导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、R_exec 36/36、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36；唯一显式边界 `t2_dynamic_nonzero`（`dynamic_output`）仍在矩阵边界清单中，完整逐模型 C_ir/R_exec/A_acc/耗时/内存见 `docs/zero_coverage_matrix.md`。
 
 ## 8. Z25 剩余 ATen 长尾算子显式边界
 

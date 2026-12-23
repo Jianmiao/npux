@@ -130,6 +130,7 @@
   - 用户遇到的每个新模型/新算子都进入语料；
   - 新增算子必须同时提交：通用实现 + 参数边界测试 + 任意形状测试 + `compile_calls=0` 断言 + 覆盖矩阵更新；
   - 不建形状白名单、不以模型数刷指标；无法支持的明确写边界，不静默回退。
+- **Z27 收口（2026-12-23）**：① **门禁脚本**：新增 `bench/coverage_gate.py`（独立于 `bench/selfcheck.py`），`--quick` 默认 10 个代表 case 静态/小样本门禁（Tier0 4 + Tier1 4 + Tier2 LSTM/dynamic_nonzero，PASS，`artifacts/_z27_gate_quick.log`），`--full` 全语料 37 模型整模型 Z 零编译实跑并自动生成 `docs/zero_coverage_matrix.md`（模型族 × 形状档 × 支持状态；列含 C_ir、R_exec、A_acc、耗时 s、内存 RSS/峰值 MB、边界清单与长期维护规则）。② **full 实测**：导出 36、全 NPU **36/36**、节点 **2260/2260**、IR 实例 C_ir **3235/3235**、R_exec **36/36**、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36、最小 cos **0.99999898**、最大 maxabs **0.00853**、串行总耗时 **34.0 s**、最慢单模型 `t1_convnext_tiny` 6.44 s、主机峰值工作集 **1061.9 MB**；唯一失败为显式边界 `t2_dynamic_nonzero`（`dynamic_output`，已登记）。③ **日常 pytest 门禁**：新增 `tests/test_zero_coverage_gate.py` 2 项（矩阵渲染/门禁对 fallback 与 compile_calls 回归的拦截、quick 小样本），连同 `tests/test_zero_coverage_manifest.py` 纳入日常 pytest；`artifacts/_z27_gate_pytest.log` 2 passed。④ **长期维护**：5 条规则写入 `docs/zero_coverage_matrix.md` 固定区：新模型/新算子必须进入语料、新增算子必须带通用实现+参数边界+任意形状+0 编译断言+矩阵更新、禁止 shape 白名单/静默回退、不支持写边界、里程碑复跑 full gate。⑤ **全量回归**：全量 `pytest tests` 收集 **1108 项：1107 passed / 1 skipped / 0 failed**（exit=0，`artifacts/_z27_collect.log`）；`bench/selfcheck.py --full` **ALL GREEN 3 项 862.0 s**（单测 851.2 s / torch.export PoC 6.2 s / IR→VCL→NPU 最小闭环 4.6 s，均 exit=0，`artifacts/_z27_selfcheck_full.log`、`bench/selfcheck.json`）；`bench/coverage_gate.py --quick`/`--full` 均 PASS。
 
 ## 五、明确不做 / 非目标
 
