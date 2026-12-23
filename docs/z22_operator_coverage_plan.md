@@ -47,7 +47,7 @@
 
 ## 四、分阶段路线图
 
-### Z22 覆盖审计基建与基线（1 轮）
+### Z22 覆盖审计基建与基线（1 轮，已完成；基线见 `docs/z22_coverage_audit_baseline.md`）
 
 **目的**：先把「哪里缺、缺在哪一层、占多少」量出来，避免盲目加算子。
 
@@ -57,11 +57,12 @@
     - **Tier 1 通用架构**：Llama/Qwen/Mistral/Gemma/Phi 系列 decoder、BERT/RoBERTa/CLIP 文本编码器、ViT/Swin/DeiT/ConvNeXt/ResNet、Whisper encoder、基础 MoE；
     - **Tier 2 长尾**：音频/OCR/视频/3D 卷积、成对视觉编码-解码、RNN/GRU/LSTM、SSM/Mamba、动态输出算子模型；
     - 模型规格优先复用现有 X 系列 sweep 的小配置定义，避免引入新依赖与大权重。
-  - 新增 `bench/zero_coverage_audit.py`：依次记录 export → NPUX IR 导出 → `diagnose_graph` →（可选 `--run`）Z 零编译实跑；失败归类为 `export_unsupported` / `lowering_unsupported` / `zero_unsupported` / `shape_dtype_error` / `runtime_error` / `numeric_error`；输出 JSON 与 Markdown，按加权出现次数输出 Top unsupported 清单。
+  - 新增 `bench/zero_coverage_audit.py`：依次记录 export → NPUX IR 导出 → `diagnose_graph` →（可选 `--run`）Z 零编译实跑；失败归类为 `export_unsupported` / `lowering_unsupported` / `zero_unsupported` / `shape_dtype_error` / `dynamic_output` / `runtime_error` / `numeric_error`；输出 JSON 与 Markdown，按加权出现次数输出 Top unsupported 清单。
 - **Z22-1 基线报告与快速门禁**：
   - 生成 `docs/z22_coverage_audit_baseline.md` + `docs/z22_coverage_audit_baseline.json`，记录 `E_export`/`C_ir`/`R_exec` 基线与 Top 20 缺口。
   - 新增轻量测试 `tests/test_zero_coverage_manifest.py`：只做静态导出/diagnose 的小样本，无 NPU 依赖，防止覆盖基线回退。
 - **验收**：审计脚本可一键复现；基线数字与失败阶段齐全；不引入新算子实现；现有测试全绿。
+- **Z22-2 实测收口（2026-12-23）**：语料 37 个（T0 4 / T1 17 / T2 16）；静态导出 36、全 NPU 32、静态覆盖 32；节点覆盖 1965/1996=98.4469%，IR 实例覆盖 2809/2809=100%；`--run` 尝试 32、通过 30，全部 `compile_calls=0`、`vcl_loaded=false`；T0/T1 21/21 全绿。剩余缺口：`LeakyRelu alpha`/`Elu alpha` 语义（Z23）、LSTM/GRU/Mamba/Mixtral 前端 lowering（Z24）、`nonzero` 数据依赖输出（Z26）。
 
 ### Z23 已有 68 个 IR 算子的语义完整化（2 轮）
 

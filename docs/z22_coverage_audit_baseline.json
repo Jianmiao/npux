@@ -1,0 +1,2983 @@
+{
+  "generated_at": "2026-12-23 08:35:18",
+  "mode": "run",
+  "tiers": null,
+  "only": null,
+  "aggregate": {
+    "models": 37,
+    "tier_breakdown": {
+      "0": {
+        "models": 4,
+        "node_coverage": 1.0,
+        "ir_coverage": 1.0,
+        "export_ok": 4,
+        "covered_static": 4,
+        "full_npu": 4
+      },
+      "1": {
+        "models": 17,
+        "node_coverage": 1.0,
+        "ir_coverage": 1.0,
+        "export_ok": 17,
+        "covered_static": 17,
+        "full_npu": 17
+      },
+      "2": {
+        "models": 16,
+        "node_coverage": 0.899023,
+        "ir_coverage": 1.0,
+        "export_ok": 15,
+        "covered_static": 11,
+        "full_npu": 11
+      }
+    },
+    "export_ok": 36,
+    "static_covered": 32,
+    "full_npu": 32,
+    "models_with_fallback": 4,
+    "total_nodes": 1996,
+    "npu_nodes": 1965,
+    "fallback_nodes": 31,
+    "node_coverage": 0.984469,
+    "ir_total_ops": 2809,
+    "ir_supported_ops": 2809,
+    "ir_coverage": 1.0,
+    "failure_stage_counts": {
+      "lowering_unsupported": 4,
+      "zero_unsupported": 2,
+      "dynamic_output": 1
+    },
+    "fallback_type_counts": {
+      "lowering_unsupported": 31
+    },
+    "top_unsupported_at_en": [
+      {
+        "aten": "_add_batch_dim",
+        "count": 17,
+        "models": [
+          "t2_mamba_l1"
+        ]
+      },
+      {
+        "aten": "_remove_batch_dim",
+        "count": 7,
+        "models": [
+          "t2_mamba_l1"
+        ]
+      },
+      {
+        "aten": "getitem",
+        "count": 2,
+        "models": [
+          "t2_gru_small",
+          "t2_lstm_small"
+        ]
+      },
+      {
+        "aten": "transformers.grouped_mm_fallback.default",
+        "count": 2,
+        "models": [
+          "t2_mixtral_moe_l1"
+        ]
+      },
+      {
+        "aten": "aten.lstm.input",
+        "count": 1,
+        "models": [
+          "t2_lstm_small"
+        ]
+      },
+      {
+        "aten": "aten.gru.input",
+        "count": 1,
+        "models": [
+          "t2_gru_small"
+        ]
+      },
+      {
+        "aten": "aten.empty_like.default",
+        "count": 1,
+        "models": [
+          "t2_mixtral_moe_l1"
+        ]
+      }
+    ],
+    "top_unsupported_ir": [],
+    "top_ir_ops": [
+      {
+        "ir_op": "Mul",
+        "count": 385
+      },
+      {
+        "ir_op": "Reshape",
+        "count": 385
+      },
+      {
+        "ir_op": "Add",
+        "count": 261
+      },
+      {
+        "ir_op": "Transpose",
+        "count": 216
+      },
+      {
+        "ir_op": "Slice",
+        "count": 180
+      },
+      {
+        "ir_op": "Gemm",
+        "count": 170
+      },
+      {
+        "ir_op": "Unsqueeze",
+        "count": 157
+      },
+      {
+        "ir_op": "Conv",
+        "count": 111
+      },
+      {
+        "ir_op": "Sub",
+        "count": 94
+      },
+      {
+        "ir_op": "Cast",
+        "count": 77
+      },
+      {
+        "ir_op": "LayerNormalization",
+        "count": 69
+      },
+      {
+        "ir_op": "Expand",
+        "count": 63
+      },
+      {
+        "ir_op": "Identity",
+        "count": 61
+      },
+      {
+        "ir_op": "MatMul",
+        "count": 60
+      },
+      {
+        "ir_op": "BatchNormalization",
+        "count": 54
+      },
+      {
+        "ir_op": "Gather",
+        "count": 51
+      },
+      {
+        "ir_op": "Clip",
+        "count": 43
+      },
+      {
+        "ir_op": "Concat",
+        "count": 39
+      },
+      {
+        "ir_op": "Erf",
+        "count": 35
+      },
+      {
+        "ir_op": "Relu",
+        "count": 33
+      },
+      {
+        "ir_op": "Abs",
+        "count": 30
+      },
+      {
+        "ir_op": "Softmax",
+        "count": 23
+      },
+      {
+        "ir_op": "Squeeze",
+        "count": 22
+      },
+      {
+        "ir_op": "Div",
+        "count": 20
+      },
+      {
+        "ir_op": "Pow",
+        "count": 19
+      },
+      {
+        "ir_op": "HardSwish",
+        "count": 19
+      },
+      {
+        "ir_op": "ReduceMean",
+        "count": 18
+      },
+      {
+        "ir_op": "Sqrt",
+        "count": 17
+      },
+      {
+        "ir_op": "Neg",
+        "count": 14
+      },
+      {
+        "ir_op": "Pad",
+        "count": 14
+      }
+    ],
+    "runtime_attempted": 32,
+    "runtime_ok": 30,
+    "runtime_compile_calls_zero": 32,
+    "runtime_vcl_unloaded": 32
+  },
+  "models": [
+    {
+      "id": "t0_sdxl_vae_resblock",
+      "tier": 0,
+      "family": "sdxl_vae",
+      "description": "VAE ResBlock Conv/GN/SiLU/residual",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 6,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 8,
+      "ir_supported_ops": 8,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 1,
+        "Conv": 2,
+        "GroupNormalization": 1,
+        "Mul": 2,
+        "Sigmoid": 2
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 6,
+        "kernel_calls": 9,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.084,
+        "out_shape": [
+          1,
+          8,
+          13,
+          17
+        ],
+        "ref_shape": [
+          1,
+          8,
+          13,
+          17
+        ],
+        "finite": true,
+        "cos": 0.99999998,
+        "maxabs": 0.00096583,
+        "meanabs": 0.00014096
+      },
+      "elapsed_s": 3.102,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8,
+          13,
+          17
+        ]
+      ],
+      "parameters": 1184,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t0_sdxl_vae_attention",
+      "tier": 0,
+      "family": "sdxl_vae",
+      "description": "VAE GroupNorm/Linear/MatMul/Softmax attention",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 19,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 19,
+      "ir_supported_ops": 19,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 2,
+        "Gemm": 2,
+        "GroupNormalization": 1,
+        "MatMul": 2,
+        "Mul": 1,
+        "Reshape": 2,
+        "Slice": 3,
+        "Softmax": 1,
+        "Transpose": 5
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 7,
+        "kernel_calls": 12,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.043,
+        "out_shape": [
+          1,
+          8,
+          13,
+          17
+        ],
+        "ref_shape": [
+          1,
+          8,
+          13,
+          17
+        ],
+        "finite": true,
+        "cos": 0.99999995,
+        "maxabs": 0.00181961,
+        "meanabs": 0.00021149
+      },
+      "elapsed_s": 0.209,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8,
+          13,
+          17
+        ]
+      ],
+      "parameters": 304,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t0_sdxl_clip_block",
+      "tier": 0,
+      "family": "sdxl_clip",
+      "description": "CLIP Linear/LayerNorm/GELU block",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 7,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 15,
+      "ir_supported_ops": 15,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 3,
+        "Erf": 2,
+        "Gemm": 3,
+        "LayerNormalization": 1,
+        "Mul": 6
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 8,
+        "kernel_calls": 23,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.058,
+        "out_shape": [
+          2,
+          7,
+          32
+        ],
+        "ref_shape": [
+          2,
+          7,
+          32
+        ],
+        "finite": true,
+        "cos": 0.99999969,
+        "maxabs": 0.00131714,
+        "meanabs": 0.00032191
+      },
+      "elapsed_s": 0.206,
+      "error": null,
+      "input_shapes": [
+        [
+          2,
+          7,
+          32
+        ]
+      ],
+      "parameters": 15776,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t0_sdxl_unet_conv",
+      "tier": 0,
+      "family": "sdxl_unet",
+      "description": "UNet Conv/GroupNorm/SiLU/Resize",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 7,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 8,
+      "ir_supported_ops": 8,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Conv": 2,
+        "GroupNormalization": 1,
+        "Mul": 1,
+        "Resize": 1,
+        "Sigmoid": 1,
+        "Slice": 2
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 5,
+        "kernel_calls": 7,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.034,
+        "out_shape": [
+          1,
+          8,
+          15,
+          19
+        ],
+        "ref_shape": [
+          1,
+          8,
+          15,
+          19
+        ],
+        "finite": true,
+        "cos": 0.99999978,
+        "maxabs": 0.00068605,
+        "meanabs": 0.0001365
+      },
+      "elapsed_s": 0.159,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          4,
+          15,
+          19
+        ]
+      ],
+      "parameters": 896,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_llama_l1",
+      "tier": 1,
+      "family": "llama",
+      "description": "Llama decoder layer (RMSNorm/RoPE/GQA)",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 117,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 158,
+      "ir_supported_ops": 158,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Abs": 2,
+        "Add": 13,
+        "Cast": 7,
+        "Clip": 3,
+        "Concat": 4,
+        "Div": 3,
+        "Expand": 8,
+        "Gather": 3,
+        "Gemm": 7,
+        "Identity": 6,
+        "MatMul": 4,
+        "Mul": 24,
+        "Neg": 2,
+        "Pow": 3,
+        "ReduceMean": 3,
+        "Reshape": 25,
+        "Sigmoid": 1,
+        "Slice": 7,
+        "Softmax": 1,
+        "Sqrt": 3,
+        "Sub": 6,
+        "Transpose": 6,
+        "Unsqueeze": 17
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 15,
+        "kernel_calls": 77,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.121,
+        "out_shape": [
+          1,
+          8,
+          64
+        ],
+        "ref_shape": [
+          1,
+          8,
+          64
+        ],
+        "finite": true,
+        "cos": 0.99999981,
+        "maxabs": 0.00029722,
+        "meanabs": 2.364e-05
+      },
+      "elapsed_s": 2.492,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8
+        ]
+      ],
+      "parameters": 45248,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_qwen2_l1",
+      "tier": 1,
+      "family": "qwen2",
+      "description": "Qwen2 decoder layer",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 117,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 158,
+      "ir_supported_ops": 158,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Abs": 2,
+        "Add": 13,
+        "Cast": 7,
+        "Clip": 3,
+        "Concat": 4,
+        "Div": 3,
+        "Expand": 8,
+        "Gather": 3,
+        "Gemm": 7,
+        "Identity": 6,
+        "MatMul": 4,
+        "Mul": 24,
+        "Neg": 2,
+        "Pow": 3,
+        "ReduceMean": 3,
+        "Reshape": 25,
+        "Sigmoid": 1,
+        "Slice": 7,
+        "Softmax": 1,
+        "Sqrt": 3,
+        "Sub": 6,
+        "Transpose": 6,
+        "Unsqueeze": 17
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 15,
+        "kernel_calls": 77,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.119,
+        "out_shape": [
+          1,
+          8,
+          64
+        ],
+        "ref_shape": [
+          1,
+          8,
+          64
+        ],
+        "finite": true,
+        "cos": 0.99999982,
+        "maxabs": 0.00023094,
+        "meanabs": 1.932e-05
+      },
+      "elapsed_s": 0.812,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8
+        ]
+      ],
+      "parameters": 45376,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_mistral_l1",
+      "tier": 1,
+      "family": "mistral",
+      "description": "Mistral decoder layer (sliding window config)",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 124,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 171,
+      "ir_supported_ops": 171,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Abs": 2,
+        "Add": 13,
+        "Cast": 9,
+        "Clip": 4,
+        "Concat": 4,
+        "Div": 3,
+        "Expand": 10,
+        "Gather": 3,
+        "Gemm": 7,
+        "Identity": 7,
+        "MatMul": 4,
+        "Mul": 25,
+        "Neg": 2,
+        "Pow": 3,
+        "ReduceMean": 3,
+        "Reshape": 29,
+        "Sigmoid": 1,
+        "Slice": 7,
+        "Softmax": 1,
+        "Sqrt": 3,
+        "Sub": 8,
+        "Transpose": 6,
+        "Unsqueeze": 17
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 15,
+        "kernel_calls": 82,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.12,
+        "out_shape": [
+          1,
+          8,
+          64
+        ],
+        "ref_shape": [
+          1,
+          8,
+          64
+        ],
+        "finite": true,
+        "cos": 0.99999985,
+        "maxabs": 0.00013404,
+        "meanabs": 1.466e-05
+      },
+      "elapsed_s": 0.822,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8
+        ]
+      ],
+      "parameters": 45248,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_gemma_l1",
+      "tier": 1,
+      "family": "gemma",
+      "description": "Gemma decoder layer (GeGLU)",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 125,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 172,
+      "ir_supported_ops": 172,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Abs": 2,
+        "Add": 18,
+        "Cast": 10,
+        "Clip": 3,
+        "Concat": 4,
+        "Div": 3,
+        "Expand": 8,
+        "Gather": 3,
+        "Gemm": 7,
+        "Identity": 6,
+        "MatMul": 4,
+        "Mul": 28,
+        "Neg": 2,
+        "Pow": 4,
+        "ReduceMean": 3,
+        "Reshape": 26,
+        "Slice": 7,
+        "Softmax": 1,
+        "Sqrt": 3,
+        "Sub": 6,
+        "Tanh": 1,
+        "Transpose": 6,
+        "Unsqueeze": 17
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 15,
+        "kernel_calls": 81,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.119,
+        "out_shape": [
+          1,
+          8,
+          64
+        ],
+        "ref_shape": [
+          1,
+          8,
+          64
+        ],
+        "finite": true,
+        "cos": 0.99999981,
+        "maxabs": 0.00338745,
+        "meanabs": 0.00044123
+      },
+      "elapsed_s": 1.008,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8
+        ]
+      ],
+      "parameters": 45248,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_phi_l1",
+      "tier": 1,
+      "family": "phi",
+      "description": "Phi decoder layer (partial RoPE)",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 104,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 138,
+      "ir_supported_ops": 138,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Abs": 2,
+        "Add": 12,
+        "Cast": 7,
+        "Clip": 3,
+        "Concat": 6,
+        "Expand": 6,
+        "Gather": 3,
+        "Gemm": 6,
+        "Identity": 6,
+        "LayerNormalization": 2,
+        "MatMul": 4,
+        "Mul": 17,
+        "Neg": 2,
+        "Pow": 1,
+        "Reshape": 21,
+        "Slice": 11,
+        "Softmax": 1,
+        "Sub": 6,
+        "Tanh": 1,
+        "Transpose": 6,
+        "Unsqueeze": 15
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 13,
+        "kernel_calls": 59,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.105,
+        "out_shape": [
+          1,
+          8,
+          64
+        ],
+        "ref_shape": [
+          1,
+          8,
+          64
+        ],
+        "finite": true,
+        "cos": 0.99999973,
+        "maxabs": 0.00241494,
+        "meanabs": 0.00057573
+      },
+      "elapsed_s": 0.781,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8
+        ]
+      ],
+      "parameters": 41664,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_bert_l1",
+      "tier": 1,
+      "family": "bert",
+      "description": "BERT encoder layer",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 40,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 62,
+      "ir_supported_ops": 62,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 9,
+        "Cast": 7,
+        "Clip": 1,
+        "Erf": 1,
+        "Expand": 3,
+        "Gather": 3,
+        "GatherElements": 1,
+        "Gemm": 6,
+        "Identity": 1,
+        "LayerNormalization": 3,
+        "MatMul": 2,
+        "Mul": 7,
+        "Reshape": 7,
+        "Slice": 1,
+        "Softmax": 1,
+        "Sub": 1,
+        "Transpose": 5,
+        "Unsqueeze": 3
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 11,
+        "kernel_calls": 55,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.091,
+        "out_shape": [
+          1,
+          8,
+          64
+        ],
+        "ref_shape": [
+          1,
+          8,
+          64
+        ],
+        "finite": true,
+        "cos": 0.99999976,
+        "maxabs": 0.00332808,
+        "meanabs": 0.00048125
+      },
+      "elapsed_s": 0.732,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8
+        ]
+      ],
+      "parameters": 50176,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_clip_text_l1",
+      "tier": 1,
+      "family": "clip_text",
+      "description": "CLIP text encoder",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 40,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 57,
+      "ir_supported_ops": 57,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 8,
+        "Cast": 4,
+        "Clip": 1,
+        "Expand": 3,
+        "Gather": 2,
+        "Gemm": 6,
+        "Identity": 2,
+        "LayerNormalization": 3,
+        "MatMul": 2,
+        "Mul": 6,
+        "Reshape": 5,
+        "Sigmoid": 1,
+        "Slice": 1,
+        "Softmax": 1,
+        "Sub": 1,
+        "Transpose": 5,
+        "Unsqueeze": 6
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 10,
+        "kernel_calls": 25,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.061,
+        "out_shape": [
+          1,
+          8,
+          64
+        ],
+        "ref_shape": [
+          1,
+          8,
+          64
+        ],
+        "finite": true,
+        "cos": 0.99999958,
+        "maxabs": 0.00284386,
+        "meanabs": 0.00073479
+      },
+      "elapsed_s": 0.833,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8
+        ]
+      ],
+      "parameters": 42816,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_bart_decoder_l1",
+      "tier": 1,
+      "family": "bart",
+      "description": "BART decoder layer with cross-attention",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 85,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 121,
+      "ir_supported_ops": 121,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 17,
+        "Cast": 6,
+        "Clip": 2,
+        "Erf": 1,
+        "Expand": 5,
+        "Gather": 3,
+        "Gemm": 10,
+        "Identity": 7,
+        "LayerNormalization": 4,
+        "MatMul": 4,
+        "Mul": 12,
+        "Reshape": 20,
+        "Softmax": 2,
+        "Sub": 2,
+        "Transpose": 10,
+        "Unsqueeze": 16
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 10,
+        "kernel_calls": 54,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.093,
+        "out_shape": [
+          1,
+          8,
+          64
+        ],
+        "ref_shape": [
+          1,
+          8,
+          64
+        ],
+        "finite": true,
+        "cos": 0.99999968,
+        "maxabs": 0.0042336,
+        "meanabs": 0.00054087
+      },
+      "elapsed_s": 0.767,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8
+        ],
+        [
+          1,
+          6,
+          64
+        ],
+        [
+          1,
+          6
+        ]
+      ],
+      "parameters": 62784,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_vit_small",
+      "tier": 1,
+      "family": "vit",
+      "description": "torchvision ViT tiny 32x32",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 80,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 103,
+      "ir_supported_ops": 103,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 7,
+        "Concat": 1,
+        "Conv": 1,
+        "Erf": 2,
+        "Expand": 1,
+        "Gemm": 9,
+        "LayerNormalization": 5,
+        "MatMul": 4,
+        "Mul": 8,
+        "Reshape": 28,
+        "Slice": 7,
+        "Softmax": 2,
+        "Squeeze": 9,
+        "Transpose": 17,
+        "Unsqueeze": 2
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 9,
+        "kernel_calls": 76,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.109,
+        "out_shape": [
+          1,
+          10
+        ],
+        "ref_shape": [
+          1,
+          10
+        ],
+        "finite": true,
+        "cos": 0.99999993,
+        "maxabs": 0.00028571,
+        "meanabs": 0.0001188
+      },
+      "elapsed_s": 0.66,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          3,
+          32,
+          32
+        ]
+      ],
+      "parameters": 24234,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_swin_small",
+      "tier": 1,
+      "family": "swin",
+      "description": "torchvision Swin tiny 32x32",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 199,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 227,
+      "ir_supported_ops": 227,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 16,
+        "Concat": 3,
+        "Conv": 1,
+        "Erf": 4,
+        "Flatten": 1,
+        "Gather": 4,
+        "Gemm": 20,
+        "GlobalAveragePool": 1,
+        "LayerNormalization": 13,
+        "MatMul": 8,
+        "Mul": 16,
+        "Pad": 7,
+        "Reshape": 47,
+        "Slice": 40,
+        "Softmax": 4,
+        "Squeeze": 12,
+        "Transpose": 26,
+        "Unsqueeze": 4
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 17,
+        "kernel_calls": 228,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.216,
+        "out_shape": [
+          1,
+          10
+        ],
+        "ref_shape": [
+          1,
+          10
+        ],
+        "finite": true,
+        "cos": 0.99999773,
+        "maxabs": 0.00163359,
+        "meanabs": 0.00085173
+      },
+      "elapsed_s": 1.828,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          3,
+          32,
+          32
+        ]
+      ],
+      "parameters": 310702,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_resnet18_small",
+      "tier": 1,
+      "family": "resnet",
+      "description": "torchvision ResNet18 32x32",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 69,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 69,
+      "ir_supported_ops": 69,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 8,
+        "BatchNormalization": 20,
+        "Conv": 20,
+        "Flatten": 1,
+        "Gemm": 1,
+        "GlobalAveragePool": 1,
+        "MaxPool": 1,
+        "Relu": 17
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 15,
+        "kernel_calls": 549,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.356,
+        "out_shape": [
+          1,
+          10
+        ],
+        "ref_shape": [
+          1,
+          10
+        ],
+        "finite": true,
+        "cos": 0.99999942,
+        "maxabs": 0.01076818,
+        "meanabs": 0.00401659
+      },
+      "elapsed_s": 1.568,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          3,
+          32,
+          32
+        ]
+      ],
+      "parameters": 11181642,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_mobilenet_v3_small",
+      "tier": 1,
+      "family": "mobilenet",
+      "description": "torchvision MobileNetV3-Small 32x32",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 157,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 157,
+      "ir_supported_ops": 157,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 6,
+        "BatchNormalization": 34,
+        "Conv": 52,
+        "Flatten": 1,
+        "Gemm": 2,
+        "GlobalAveragePool": 10,
+        "HardSigmoid": 9,
+        "HardSwish": 19,
+        "Mul": 9,
+        "Relu": 14,
+        "Reshape": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 19,
+        "kernel_calls": 4584,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 1.814,
+        "out_shape": [
+          1,
+          10
+        ],
+        "ref_shape": [
+          1,
+          10
+        ],
+        "finite": true,
+        "cos": 0.99999992,
+        "maxabs": 5.324e-05,
+        "meanabs": 2.176e-05
+      },
+      "elapsed_s": 4.904,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          3,
+          32,
+          32
+        ]
+      ],
+      "parameters": 1528106,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_convnext_tiny",
+      "tier": 1,
+      "family": "convnext",
+      "description": "torchvision ConvNeXt-Tiny 32x32",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 184,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 256,
+      "ir_supported_ops": 256,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 36,
+        "Conv": 22,
+        "Erf": 18,
+        "Flatten": 1,
+        "Gemm": 37,
+        "GlobalAveragePool": 1,
+        "LayerNormalization": 23,
+        "Mul": 72,
+        "Transpose": 46
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 17,
+        "kernel_calls": 7794,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 3.743,
+        "out_shape": [
+          1,
+          10
+        ],
+        "ref_shape": [
+          1,
+          10
+        ],
+        "finite": true,
+        "cos": 0.99999909,
+        "maxabs": 0.0041182,
+        "meanabs": 0.00161686
+      },
+      "elapsed_s": 6.445,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          3,
+          32,
+          32
+        ]
+      ],
+      "parameters": 27827818,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_whisper_encoder",
+      "tier": 1,
+      "family": "whisper",
+      "description": "Whisper encoder tiny",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 38,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 81,
+      "ir_supported_ops": 81,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 8,
+        "Cast": 1,
+        "Concat": 2,
+        "Erf": 3,
+        "Gather": 1,
+        "Gemm": 6,
+        "Identity": 3,
+        "LayerNormalization": 3,
+        "MatMul": 4,
+        "Mul": 11,
+        "Pad": 2,
+        "Reshape": 14,
+        "Slice": 6,
+        "Softmax": 1,
+        "Transpose": 10,
+        "Unsqueeze": 6
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 9,
+        "kernel_calls": 38,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.067,
+        "out_shape": [
+          1,
+          64,
+          64
+        ],
+        "ref_shape": [
+          1,
+          64,
+          64
+        ],
+        "finite": true,
+        "cos": 0.99999954,
+        "maxabs": 0.00563073,
+        "meanabs": 0.00072542
+      },
+      "elapsed_s": 0.521,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          80,
+          128
+        ]
+      ],
+      "parameters": 65408,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_ast_encoder",
+      "tier": 1,
+      "family": "ast",
+      "description": "Audio Spectrogram Transformer tiny",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 33,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 41,
+      "ir_supported_ops": 41,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 4,
+        "Concat": 1,
+        "Conv": 1,
+        "Erf": 1,
+        "Expand": 2,
+        "Flatten": 1,
+        "Gemm": 6,
+        "LayerNormalization": 3,
+        "MatMul": 2,
+        "Mul": 4,
+        "Reshape": 7,
+        "Softmax": 1,
+        "Transpose": 7,
+        "Unsqueeze": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 11,
+        "kernel_calls": 45,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.327,
+        "out_shape": [
+          1,
+          66,
+          64
+        ],
+        "ref_shape": [
+          1,
+          66,
+          64
+        ],
+        "finite": true,
+        "cos": 0.99999976,
+        "maxabs": 0.00382352,
+        "meanabs": 0.00052353
+      },
+      "elapsed_s": 0.79,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          64,
+          64
+        ]
+      ],
+      "parameters": 42112,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_videomae_mini",
+      "tier": 1,
+      "family": "videomae",
+      "description": "VideoMAE tiny 3D tubelet",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 30,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 50,
+      "ir_supported_ops": 50,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 6,
+        "Cast": 1,
+        "Conv": 2,
+        "Erf": 1,
+        "Flatten": 1,
+        "Gather": 2,
+        "Gemm": 6,
+        "Identity": 1,
+        "LayerNormalization": 2,
+        "MatMul": 2,
+        "Mul": 4,
+        "Reshape": 11,
+        "Softmax": 1,
+        "Transpose": 10
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 8,
+        "kernel_calls": 38,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.062,
+        "out_shape": [
+          1,
+          32,
+          32
+        ],
+        "ref_shape": [
+          1,
+          32,
+          32
+        ],
+        "finite": true,
+        "cos": 0.99999989,
+        "maxabs": 0.00298166,
+        "meanabs": 0.000306
+      },
+      "elapsed_s": 0.495,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          4,
+          3,
+          16,
+          16
+        ]
+      ],
+      "parameters": 11648,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t1_donut_swin",
+      "tier": 1,
+      "family": "donut",
+      "description": "DonutSwin OCR/document encoder tiny",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 108,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 116,
+      "ir_supported_ops": 116,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 8,
+        "Concat": 1,
+        "Conv": 1,
+        "Div": 2,
+        "Erf": 2,
+        "Flatten": 1,
+        "Gather": 2,
+        "Gemm": 13,
+        "LayerNormalization": 6,
+        "MatMul": 4,
+        "Mul": 6,
+        "Pad": 2,
+        "Reshape": 39,
+        "Slice": 8,
+        "Softmax": 2,
+        "Transpose": 17,
+        "Unsqueeze": 2
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 10,
+        "kernel_calls": 66,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.085,
+        "out_shape": [
+          1,
+          16,
+          32
+        ],
+        "ref_shape": [
+          1,
+          16,
+          32
+        ],
+        "finite": true,
+        "cos": 0.99999966,
+        "maxabs": 0.00121528,
+        "meanabs": 0.00028257
+      },
+      "elapsed_s": 1.089,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          3,
+          32,
+          32
+        ]
+      ],
+      "parameters": 13858,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_conv3d_small",
+      "tier": 2,
+      "family": "conv3d",
+      "description": "Conv3d/MaxPool3d/ReduceMean",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 5,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 52,
+      "ir_supported_ops": 52,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 6,
+        "Conv": 6,
+        "Gather": 8,
+        "Identity": 3,
+        "Max": 1,
+        "MaxPool": 2,
+        "Pad": 2,
+        "ReduceMean": 1,
+        "Relu": 1,
+        "Reshape": 11,
+        "Transpose": 11
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 8,
+        "kernel_calls": 14,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.043,
+        "out_shape": [
+          1,
+          6
+        ],
+        "ref_shape": [
+          1,
+          6
+        ],
+        "finite": true,
+        "cos": 0.99999999,
+        "maxabs": 6.05e-05,
+        "meanabs": 4.246e-05
+      },
+      "elapsed_s": 0.152,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          2,
+          6,
+          7,
+          9
+        ]
+      ],
+      "parameters": 874,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_lstm_small",
+      "tier": 2,
+      "family": "lstm",
+      "description": "nn.LSTM sequence model",
+      "status": "partial",
+      "static_covered": false,
+      "failure_stage": "lowering_unsupported",
+      "export_ok": true,
+      "npu_nodes": 2,
+      "fallback_nodes": 2,
+      "node_coverage": 0.5,
+      "ir_total_ops": 2,
+      "ir_supported_ops": 2,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Identity": 2
+      },
+      "unsupported_at_en": {
+        "aten.lstm.input": 1,
+        "getitem": 1
+      },
+      "fallback_reasons": [
+        {
+          "node": "lstm",
+          "aten": "aten.lstm.input",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 lstm.input"
+        },
+        {
+          "node": "getitem",
+          "aten": "getitem",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: getitem 的生产者不是 split/chunk/max: lstm.input"
+        }
+      ],
+      "runtime": {
+        "attempted": false,
+        "ok": false,
+        "reason": "has_fallback_nodes"
+      },
+      "elapsed_s": 0.2,
+      "error": "2 fallback node(s), 2 distinct ATen op(s); IR 2/2",
+      "input_shapes": [
+        [
+          2,
+          7,
+          16
+        ]
+      ],
+      "parameters": 4032,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {
+        "lowering_unsupported": 2
+      }
+    },
+    {
+      "id": "t2_gru_small",
+      "tier": 2,
+      "family": "gru",
+      "description": "nn.GRU sequence model",
+      "status": "partial",
+      "static_covered": false,
+      "failure_stage": "lowering_unsupported",
+      "export_ok": true,
+      "npu_nodes": 1,
+      "fallback_nodes": 2,
+      "node_coverage": 0.333333,
+      "ir_total_ops": 1,
+      "ir_supported_ops": 1,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Identity": 1
+      },
+      "unsupported_at_en": {
+        "aten.gru.input": 1,
+        "getitem": 1
+      },
+      "fallback_reasons": [
+        {
+          "node": "gru",
+          "aten": "aten.gru.input",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 gru.input"
+        },
+        {
+          "node": "getitem",
+          "aten": "getitem",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: getitem 的生产者不是 split/chunk/max: gru.input"
+        }
+      ],
+      "runtime": {
+        "attempted": false,
+        "ok": false,
+        "reason": "has_fallback_nodes"
+      },
+      "elapsed_s": 0.202,
+      "error": "2 fallback node(s), 2 distinct ATen op(s); IR 1/1",
+      "input_shapes": [
+        [
+          2,
+          7,
+          16
+        ]
+      ],
+      "parameters": 3024,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {
+        "lowering_unsupported": 2
+      }
+    },
+    {
+      "id": "t2_mixtral_moe_l1",
+      "tier": 2,
+      "family": "mixtral",
+      "description": "Mixtral MoE decoder layer",
+      "status": "partial",
+      "static_covered": false,
+      "failure_stage": "lowering_unsupported",
+      "export_ok": true,
+      "npu_nodes": 150,
+      "fallback_nodes": 3,
+      "node_coverage": 0.980392,
+      "ir_total_ops": 413,
+      "ir_supported_ops": 413,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Abs": 19,
+        "Add": 31,
+        "Cast": 17,
+        "Clip": 23,
+        "Concat": 4,
+        "Div": 4,
+        "Expand": 9,
+        "Floor": 1,
+        "Gather": 8,
+        "Gemm": 5,
+        "Identity": 8,
+        "MatMul": 5,
+        "Mul": 78,
+        "Neg": 2,
+        "Pow": 3,
+        "ReduceMean": 3,
+        "ReduceSum": 3,
+        "Reshape": 53,
+        "Sigmoid": 1,
+        "Slice": 41,
+        "Softmax": 2,
+        "Sqrt": 3,
+        "Sub": 58,
+        "TopK": 5,
+        "Transpose": 8,
+        "Unsqueeze": 19
+      },
+      "unsupported_at_en": {
+        "transformers.grouped_mm_fallback.default": 2,
+        "aten.empty_like.default": 1
+      },
+      "fallback_reasons": [
+        {
+          "node": "empty_like",
+          "aten": "aten.empty_like.default",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 empty_like.default"
+        },
+        {
+          "node": "grouped_mm_fallback",
+          "aten": "transformers.grouped_mm_fallback.default",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 transformers.grouped_mm_fallback.default"
+        },
+        {
+          "node": "grouped_mm_fallback_1",
+          "aten": "transformers.grouped_mm_fallback.default",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 transformers.grouped_mm_fallback.default"
+        }
+      ],
+      "runtime": {
+        "attempted": false,
+        "ok": false,
+        "reason": "has_fallback_nodes"
+      },
+      "elapsed_s": 1.069,
+      "error": "3 fallback node(s), 2 distinct ATen op(s); IR 413/413",
+      "input_shapes": [
+        [
+          1,
+          8
+        ]
+      ],
+      "parameters": 119232,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {
+        "lowering_unsupported": 3
+      }
+    },
+    {
+      "id": "t2_mamba_l1",
+      "tier": 2,
+      "family": "mamba",
+      "description": "Mamba SSM layer",
+      "status": "partial",
+      "static_covered": false,
+      "failure_stage": "lowering_unsupported",
+      "export_ok": true,
+      "npu_nodes": 107,
+      "fallback_nodes": 24,
+      "node_coverage": 0.816794,
+      "ir_total_ops": 139,
+      "ir_supported_ops": 139,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Abs": 1,
+        "Add": 15,
+        "Cast": 1,
+        "Concat": 5,
+        "Div": 2,
+        "Exp": 3,
+        "Gather": 1,
+        "Gemm": 4,
+        "Identity": 1,
+        "Log": 1,
+        "MatMul": 1,
+        "Mul": 24,
+        "Neg": 2,
+        "Pad": 1,
+        "Pow": 2,
+        "ReduceMean": 2,
+        "Relu": 1,
+        "Reshape": 13,
+        "Sigmoid": 2,
+        "Slice": 30,
+        "Sqrt": 2,
+        "Squeeze": 1,
+        "Transpose": 9,
+        "Unsqueeze": 15
+      },
+      "unsupported_at_en": {
+        "_add_batch_dim": 17,
+        "_remove_batch_dim": 7
+      },
+      "fallback_reasons": [
+        {
+          "node": "_add_batch_dim",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_1",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_2",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_3",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_remove_batch_dim",
+          "aten": "_remove_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _remove_batch_dim at 0x00000281B1C1DF30>"
+        },
+        {
+          "node": "_remove_batch_dim_1",
+          "aten": "_remove_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _remove_batch_dim at 0x00000281B1C1DF30>"
+        },
+        {
+          "node": "_add_batch_dim_4",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_5",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_6",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_7",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_remove_batch_dim_2",
+          "aten": "_remove_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _remove_batch_dim at 0x00000281B1C1DF30>"
+        },
+        {
+          "node": "_remove_batch_dim_3",
+          "aten": "_remove_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _remove_batch_dim at 0x00000281B1C1DF30>"
+        },
+        {
+          "node": "_add_batch_dim_9",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_10",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_11",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_remove_batch_dim_5",
+          "aten": "_remove_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _remove_batch_dim at 0x00000281B1C1DF30>"
+        },
+        {
+          "node": "_add_batch_dim_17",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_18",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_19",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_remove_batch_dim_9",
+          "aten": "_remove_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _remove_batch_dim at 0x00000281B1C1DF30>"
+        },
+        {
+          "node": "_add_batch_dim_21",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_22",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_add_batch_dim_23",
+          "aten": "_add_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _add_batch_dim at 0x00000281B1C1DEA0>"
+        },
+        {
+          "node": "_remove_batch_dim_11",
+          "aten": "_remove_batch_dim",
+          "stage": "lowering_unsupported",
+          "reason": "unsupported_lowering: 未适配的 ATen 算子 <function _remove_batch_dim at 0x00000281B1C1DF30>"
+        }
+      ],
+      "runtime": {
+        "attempted": false,
+        "ok": false,
+        "reason": "has_fallback_nodes"
+      },
+      "elapsed_s": 1.563,
+      "error": "24 fallback node(s), 2 distinct ATen op(s); IR 139/139",
+      "input_shapes": [
+        [
+          1,
+          8
+        ]
+      ],
+      "parameters": 37888,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {
+        "lowering_unsupported": 24
+      }
+    },
+    {
+      "id": "t2_dynamic_nonzero",
+      "tier": 2,
+      "family": "dynamic_output",
+      "description": "data-dependent nonzero output boundary",
+      "status": "failed",
+      "static_covered": false,
+      "failure_stage": "dynamic_output",
+      "export_ok": false,
+      "npu_nodes": 0,
+      "fallback_nodes": 0,
+      "node_coverage": 0.0,
+      "ir_total_ops": 0,
+      "ir_supported_ops": 0,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 0.0,
+      "op_counts": {},
+      "unsupported_at_en": {},
+      "fallback_reasons": [
+        {
+          "node": "<eager>",
+          "aten": "<export>",
+          "stage": "dynamic_output",
+          "reason": "export_failed: torch.export 失败: GuardOnDataDependentSymNode: Could not guard on data-dependent expression Ne(2*u0, 0) (unhinted: Ne(2*u0, 0)). (Size-like symbols: u0) consider using data-dependent friendly APIs such as guard_or_false, gu..."
+        }
+      ],
+      "runtime": {
+        "attempted": false,
+        "ok": null
+      },
+      "elapsed_s": 0.099,
+      "error": "export_failed: torch.export 失败: GuardOnDataDependentSymNode: Could not guard on data-dependent expression Ne(2*u0, 0) (unhinted: Ne(2*u0, 0)). (Size-like symbols: u0) consider using data-dependent friendly APIs such as guard_or_false, guard_or_true and statically_known_true. Caused by: (bench\\zero_coverage_corpus.py:205 in forward) For more information, run with TORCH_LOGS=\"dynamic\" For extende...",
+      "input_shapes": [
+        [
+          2,
+          4
+        ]
+      ],
+      "parameters": 0
+    },
+    {
+      "id": "t2_edge_leakyrelu_alpha",
+      "tier": 2,
+      "family": "semantics_edge",
+      "description": "LeakyReLU non-default negative_slope=0.2",
+      "status": "failed",
+      "static_covered": true,
+      "failure_stage": "zero_unsupported",
+      "export_ok": true,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 1,
+      "ir_supported_ops": 1,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "LeakyRelu": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": false,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 0,
+        "kernel_calls": 0,
+        "coverage": 1.0,
+        "fallback_segments": [
+          0
+        ],
+        "fallback_reasons": {
+          "0": "segment 0 零编译执行失败: UnsupportedOpError: LeakyRelu alpha 当前只支持 0.01，得到 0.2"
+        },
+        "degraded": false,
+        "elapsed_s": 0.007,
+        "out_shape": [
+          2,
+          5,
+          7
+        ],
+        "ref_shape": [
+          2,
+          5,
+          7
+        ],
+        "finite": true,
+        "cos": 1.0,
+        "maxabs": 0.0,
+        "meanabs": 0.0,
+        "stage": "zero_unsupported",
+        "error": "segment 0 零编译执行失败: UnsupportedOpError: LeakyRelu alpha 当前只支持 0.01，得到 0.2"
+      },
+      "elapsed_s": 0.072,
+      "error": "segment 0 零编译执行失败: UnsupportedOpError: LeakyRelu alpha 当前只支持 0.01，得到 0.2",
+      "input_shapes": [
+        [
+          2,
+          5,
+          7
+        ]
+      ],
+      "parameters": 0,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_edge_elu_alpha",
+      "tier": 2,
+      "family": "semantics_edge",
+      "description": "ELU non-default alpha=0.5",
+      "status": "failed",
+      "static_covered": true,
+      "failure_stage": "zero_unsupported",
+      "export_ok": true,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 1,
+      "ir_supported_ops": 1,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Elu": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": false,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 0,
+        "kernel_calls": 0,
+        "coverage": 1.0,
+        "fallback_segments": [
+          0
+        ],
+        "fallback_reasons": {
+          "0": "segment 0 零编译执行失败: UnsupportedOpError: Elu alpha 当前只支持 1.0，得到 0.5"
+        },
+        "degraded": false,
+        "elapsed_s": 0.006,
+        "out_shape": [
+          2,
+          5,
+          7
+        ],
+        "ref_shape": [
+          2,
+          5,
+          7
+        ],
+        "finite": true,
+        "cos": 1.0,
+        "maxabs": 0.0,
+        "meanabs": 0.0,
+        "stage": "zero_unsupported",
+        "error": "segment 0 零编译执行失败: UnsupportedOpError: Elu alpha 当前只支持 1.0，得到 0.5"
+      },
+      "elapsed_s": 0.064,
+      "error": "segment 0 零编译执行失败: UnsupportedOpError: Elu alpha 当前只支持 1.0，得到 0.5",
+      "input_shapes": [
+        [
+          2,
+          5,
+          7
+        ]
+      ],
+      "parameters": 0,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_edge_conv_groups_dilation",
+      "tier": 2,
+      "family": "semantics_edge",
+      "description": "Conv2d groups=2 + dilation=2",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 1,
+      "ir_supported_ops": 1,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Conv": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 1,
+        "kernel_calls": 2,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.028,
+        "out_shape": [
+          1,
+          8,
+          9,
+          11
+        ],
+        "ref_shape": [
+          1,
+          8,
+          9,
+          11
+        ],
+        "finite": true,
+        "cos": 0.99999994,
+        "maxabs": 0.00032383,
+        "meanabs": 4.794e-05
+      },
+      "elapsed_s": 0.1,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          4,
+          9,
+          11
+        ]
+      ],
+      "parameters": 152,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_edge_conv_transpose",
+      "tier": 2,
+      "family": "semantics_edge",
+      "description": "ConvTranspose2d stride=2 output_padding=1",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 3,
+      "ir_supported_ops": 3,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Add": 1,
+        "ConvTranspose": 1,
+        "Reshape": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 2,
+        "kernel_calls": 11,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.027,
+        "out_shape": [
+          1,
+          8,
+          14,
+          18
+        ],
+        "ref_shape": [
+          1,
+          8,
+          14,
+          18
+        ],
+        "finite": true,
+        "cos": 0.99999989,
+        "maxabs": 0.00047755,
+        "meanabs": 4.57e-05
+      },
+      "elapsed_s": 0.111,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          4,
+          7,
+          9
+        ]
+      ],
+      "parameters": 296,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_edge_pool_ceil",
+      "tier": 2,
+      "family": "semantics_edge",
+      "description": "MaxPool2d ceil_mode + padding",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 1,
+      "ir_supported_ops": 1,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "MaxPool": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 1,
+        "kernel_calls": 1,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.016,
+        "out_shape": [
+          1,
+          4,
+          5,
+          6
+        ],
+        "ref_shape": [
+          1,
+          4,
+          5,
+          6
+        ],
+        "finite": true,
+        "cos": 0.99999998,
+        "maxabs": 0.00092006,
+        "meanabs": 0.00016956
+      },
+      "elapsed_s": 0.076,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          4,
+          9,
+          11
+        ]
+      ],
+      "parameters": 0,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_edge_pad_reflect",
+      "tier": 2,
+      "family": "semantics_edge",
+      "description": "Pad reflect mode",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 3,
+      "ir_supported_ops": 3,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Gather": 2,
+        "Identity": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 0,
+        "kernel_calls": 0,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.262,
+        "out_shape": [
+          1,
+          4,
+          12,
+          14
+        ],
+        "ref_shape": [
+          1,
+          4,
+          12,
+          14
+        ],
+        "finite": true,
+        "cos": 1.0,
+        "maxabs": 0.0,
+        "meanabs": 0.0
+      },
+      "elapsed_s": 0.329,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          4,
+          9,
+          11
+        ]
+      ],
+      "parameters": 0,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_edge_upsample_bilinear",
+      "tier": 2,
+      "family": "semantics_edge",
+      "description": "Resize bilinear align_corners=False",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 1,
+      "ir_supported_ops": 1,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Resize": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 2,
+        "kernel_calls": 6,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.02,
+        "out_shape": [
+          1,
+          4,
+          14,
+          18
+        ],
+        "ref_shape": [
+          1,
+          4,
+          14,
+          18
+        ],
+        "finite": true,
+        "cos": 0.99999988,
+        "maxabs": 0.00166225,
+        "meanabs": 0.00023586
+      },
+      "elapsed_s": 0.11,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          4,
+          7,
+          9
+        ]
+      ],
+      "parameters": 0,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_edge_reduce_tuple_keepdim",
+      "tier": 2,
+      "family": "semantics_edge",
+      "description": "ReduceSum multi-axis with keepdim",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 1,
+      "ir_supported_ops": 1,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "ReduceSum": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 1,
+        "kernel_calls": 1,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.013,
+        "out_shape": [
+          2,
+          1,
+          1,
+          5
+        ],
+        "ref_shape": [
+          2,
+          1,
+          1,
+          5
+        ],
+        "finite": true,
+        "cos": 0.99999996,
+        "maxabs": 0.00151587,
+        "meanabs": 0.0007978
+      },
+      "elapsed_s": 0.064,
+      "error": null,
+      "input_shapes": [
+        [
+          2,
+          3,
+          4,
+          5
+        ]
+      ],
+      "parameters": 0,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_edge_layernorm_eps",
+      "tier": 2,
+      "family": "semantics_edge",
+      "description": "LayerNorm non-default eps",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 1,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 1,
+      "ir_supported_ops": 1,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "LayerNormalization": 1
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 5,
+        "kernel_calls": 9,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.034,
+        "out_shape": [
+          2,
+          3,
+          32
+        ],
+        "ref_shape": [
+          2,
+          3,
+          32
+        ],
+        "finite": true,
+        "cos": 0.99999993,
+        "maxabs": 0.00167739,
+        "meanabs": 0.00024579
+      },
+      "elapsed_s": 0.11,
+      "error": null,
+      "input_shapes": [
+        [
+          2,
+          3,
+          32
+        ]
+      ],
+      "parameters": 64,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    },
+    {
+      "id": "t2_edge_slice_step",
+      "tier": 2,
+      "family": "semantics_edge",
+      "description": "Slice negative/step indexing",
+      "status": "covered",
+      "static_covered": true,
+      "failure_stage": null,
+      "export_ok": true,
+      "npu_nodes": 2,
+      "fallback_nodes": 0,
+      "node_coverage": 1.0,
+      "ir_total_ops": 2,
+      "ir_supported_ops": 2,
+      "ir_unsupported_count": 0,
+      "ir_coverage": 1.0,
+      "op_counts": {
+        "Slice": 2
+      },
+      "unsupported_at_en": {},
+      "fallback_reasons": [],
+      "runtime": {
+        "attempted": true,
+        "ok": true,
+        "compile_calls": 0,
+        "vcl_loaded": false,
+        "graphs_loaded": 0,
+        "kernel_calls": 0,
+        "coverage": 1.0,
+        "fallback_segments": [],
+        "fallback_reasons": {},
+        "degraded": false,
+        "elapsed_s": 0.007,
+        "out_shape": [
+          1,
+          4,
+          3,
+          11
+        ],
+        "ref_shape": [
+          1,
+          4,
+          3,
+          11
+        ],
+        "finite": true,
+        "cos": 1.0,
+        "maxabs": 0.0,
+        "meanabs": 0.0
+      },
+      "elapsed_s": 0.066,
+      "error": null,
+      "input_shapes": [
+        [
+          1,
+          8,
+          9,
+          11
+        ]
+      ],
+      "parameters": 0,
+      "unsupported_ir": {},
+      "fallback_stage_counts": {}
+    }
+  ]
+}
