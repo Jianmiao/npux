@@ -1841,6 +1841,25 @@ class ZeroCompileRuntime:
                 f"归约宽度为 0 暂不支持：shape={x.shape}, axes={axes}")
         rows = np.ascontiguousarray(work).reshape(-1, width)
         R = rows.shape[0]
+        # Z26：NPU 归约内核按近似 f16 执行，sum 的输入若极小会被 flush 成 0、
+        # 极大则中间部分和溢出。先用 2 的幂把整块归一到 [0.5,1) 再做 NPU 归约，
+        # 结果在 host 用 ldexp 精确还原（不改变数学结果，只避开 f16 动态范围）。
+        # prod 不做逐元素 2 的幂缩放：乘性缩放会按宽度指数放大/缩小乘积本身。
+        scale_k = 0
+        if mode == "sum" and rows.size:
+            amax = float(np.max(np.abs(rows)))
+            if np.isfinite(amax) and amax > 0.0:
+                _, e = np.frexp(amax)
+                scale_k = int(e)
+                if scale_k:
+                    rows = np.ldexp(rows.astype(np.float64), -scale_k).astype(np.float32)
+
+        def _restore_range(res):
+            if not scale_k:
+                return res
+            ex = scale_k
+            with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                return np.ldexp(res.astype(np.float64), ex).astype(np.float32)
         # 任意大宽度（>VEC）分层多行归约：每次把一行切成若干 64 宽块，
         # 把所有 (行, 块) 一起交给 mrow 内核降到 1 个部分和，再对
         # ceil(W/64) 个部分和重复，直到宽度 <=VEC。GroupNorm 在
@@ -1875,7 +1894,7 @@ class ZeroCompileRuntime:
             if keepdims:
                 kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
                 res = res.reshape(kshape)
-            return res
+            return _restore_range(res)
         # 多行归约内核（M=1024/4096/16384）：一次处理 M 行 × VEC 宽（要求
         # width<=VEC），按“调用数 × 单次耗时”与宽向量折叠/逐行归约比较取最省。
         if 1 < width <= self.vec and mode in ("sum", "max", "min", "prod"):
@@ -1914,7 +1933,7 @@ class ZeroCompileRuntime:
                 if keepdims:
                     kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
                     res = res.reshape(kshape)
-                return res
+                return _restore_range(res)
         # 选择调用次数更少的归约策略：逐行 reduce kernel，或沿宽度用逐元素
         # add/max/min/mul 宽向量内核折叠（大 R 小 width 时快几十倍）。
         reduce_calls = R * ((width + self.vec - 1) // self.vec)
@@ -1931,7 +1950,7 @@ class ZeroCompileRuntime:
             if keepdims:
                 kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
                 res = res.reshape(kshape)
-            return res
+            return _restore_range(res)
         kind = {"sum": "reduce_sum", "max": "reduce_max",
                 "min": "reduce_min", "prod": "reduce_prod"}[mode]
         out = np.empty(rows.shape[0], np.float32)
@@ -1968,7 +1987,7 @@ class ZeroCompileRuntime:
         if keepdims:
             kshape = tuple(1 if i in set(axes) else x.shape[i] for i in range(ndim))
             res = res.reshape(kshape)
-        return res
+        return _restore_range(res)
 
     def _reduce_op(self, t: str, x: np.ndarray, attrs: dict) -> np.ndarray:
         x = _f32(x)
@@ -1994,7 +2013,7 @@ class ZeroCompileRuntime:
             y = self._reduce_with_axes(x, axes, keep, "sum")
             if y.size == 0:
                 return y
-            return self._binary("div", y, np.full(y.shape, float(count), np.float32))
+            return self._div_scalar_safe(y, float(count))
         if t == "ReduceL2":
             if x.size == 0:
                 y = self._reduce_with_axes(x, axes, keep, "sum")
@@ -2958,12 +2977,34 @@ class ZeroCompileRuntime:
         if not np.isfinite(d) or d <= 0:
             raise UnsupportedOpError(f"除法标量非法：{denom}")
         out = _f32(x)
+        restore_exp = 0
+        if out.size:
+            amax = float(np.max(np.abs(out)))
+            if np.isfinite(amax) and amax > 0.0:
+                # NPU 逐元素/归约内核内部按近似 f16 执行：把最大数量级用 2 的幂
+                # 归一到 [16384, 32768)（f16 安全上界内最大），保留最大相对动态
+                # 范围、避免 >65504 溢出成 inf 或小值过早被 flush 成 0。
+                _, e = np.frexp(amax)
+                shift = int(e) - 15
+                if shift:
+                    out = np.ldexp(out.astype(np.float64), -shift).astype(np.float32)
+                    restore_exp = shift
         while d > 1024.0:
             step = 1024.0
             out = self._binary("div", out, np.float32(step))
             d /= step
+            if out.size:
+                cur = float(np.max(np.abs(out)))
+                if np.isfinite(cur) and 0.0 < cur < 0.0625:
+                    # 多个大因子连乘后再次归一到安全上界，避免后续除/还原前下溢。
+                    _, ec = np.frexp(cur)
+                    s = 15 - int(ec)
+                    out = np.ldexp(out.astype(np.float64), s).astype(np.float32)
+                    restore_exp -= s
         if d != 1.0:
             out = self._binary("div", out, np.float32(d))
+        if restore_exp:
+            out = np.ldexp(out.astype(np.float64), restore_exp).astype(np.float32)
         return out
 
     def _norm_div(self, centered: np.ndarray, var: np.ndarray, eps: float) -> np.ndarray:

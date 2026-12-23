@@ -1,6 +1,6 @@
 # NPUX 零编译路径不支持边界（Z24-1）
 
-> 更新：2026-12-23 · 对应阶段：Z24 前端 ATen lowering 缺口补齐 / Z24-1 动态 shape 与动态输出边界  
+> 更新：2026-12-23 · 对应阶段：Z24 前端 ATen lowering 缺口补齐 / Z25 长尾 / Z26 任意形状、dtype 与动态 shape 压力矩阵
 > 原则：**显式报错或显式 fallback，不静默冻结符号维、不静默用 CPU 数学冒充 NPU 覆盖、不以固定 shape 桶冒充通用支持。**
 
 本文件登记当前 Z 零编译路径（`ZeroCompileRuntime` / `TorchExportRunner(zero_compile=True)`）明确不支持的输入或算子形态，以及在这些边界下的实际行为、回归用例与后续归属阶段。新增能力或边界变化时同步更新本文件与 `bench/zero_coverage_audit.py`。
@@ -73,6 +73,7 @@
 - 运行期 `--run`：尝试 36、通过 **36**；`compile_calls==0` **36/36**；`vcl_loaded==False` **36/36**；失败阶段仅 `{"dynamic_output": 1}`。
 - 新增回归：`tests/test_zero_z24_frontend_lowering.py` 覆盖 RNN 多形态、vmap 批次维、grouped_mm、动态 shape/动态输出边界；Z 路径与全量 pytest 结果记录于 `docs/goal.md` / `docs/roadmap.md` / `docs/z22_operator_coverage_plan.md`。
 - Z25 刷新（2026-12-23，`artifacts/_z25_full_audit.*`）：37 模型中静态导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、`--run` 36/36、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36，与 Z24 一致无回退；Z25 新增 lowering 的剩余边界见第 8 节。
+- Z26 刷新（2026-12-23，`artifacts/_z26_full_audit.*`）：37 模型中静态导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、`--run` 36/36、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36，与 Z25 一致无回退；Z26 压力矩阵新增边界见第 9 节。
 
 ## 8. Z25 剩余 ATen 长尾算子显式边界
 
@@ -85,3 +86,12 @@
 - **外部 bool placeholder 作为 `masked_fill`/`where`/比较链输入**：图内部由比较结果（`eq/ne/lt/gt...`）生成的布尔掩码可正常 lower；但导出图输入 placeholder 为 `bool` dtype 时当前前端不支持直接喂布尔占位（既有 Z24 设计边界），会显式 fallback。若需支持需在输入 dtype 映射/运行时补 bool 输入通道，属后续阶段。
 
 上述边界不影响 Z25 已落地的组合式 lowering 覆盖；后续若在真实模型语料中触发，再按「出现频次 × 阻断程度」升级实现。
+
+## 9. Z26 任意形状 / dtype / 动态 shape 压力矩阵边界
+
+- **直接 `bfloat16` 输入 placeholder**：导出图输入为 `torch.bfloat16` 时，`TorchExportRunner(zero_compile=True, strict=False)` 静态落入 `plan.fallback_nodes`（如 `linear`/`mul`），执行的是 PyTorch fallback，不是全 NPU 零编译；`strict=False` 数值与 eager 对齐（大动态范围 `[1e5, -3e5, 1e-9]` 样例逐位一致），但显式记录为边界，不冒充覆盖。**BF16 严格语义走既有 FP16 存储 + 逐算子 BF16 RNE 模拟路径**（`ZeroCompileRuntime.execute(..., bf16_round=True)` / `ZeroSDXLUNet` 默认口径），FP16 范围外权重保留 f32 承载（`test_z6_zero_unet.py::test_bf16_dynamic_range_fallback_keeps_f32_outside_f16_range`）。回归：`tests/test_zero_z26_shape_dtype_matrix.py::test_dtype_matrix_linear`（f32/f16 全 NPU）、`test_bf16_strict_rounding_irregular_shape_zero_compile`、`test_bf16_direct_input_explicit_fallback_boundary`。
+- **`dynamic_shapes` 多组 SymInt**：传入 3 个 `torch.export.Dim` 显式 `dynamic_shape_unsupported:` 拒绝；`strict=False` 返回 eager runner（`degraded=True`）并对多组新形状逐位一致，`strict=True` 抛 `TorchExportError`。回归：`test_dynamic_shapes_multi_symint_explicit_boundary`（模块使用显式 `forward(self, x)`，避免顶层参数名不匹配时退化成 `export_failed`）。
+- **外部 `bool` placeholder 掩码**：外部 bool 掩码喂 `masked_fill`/`where` 时静态落入 `plan.fallback_nodes`（显式 fallback）；图内比较生成的 bool 掩码可全 NPU。回归：`test_internal_bool_mask_zero_compile`、`test_external_bool_placeholder_explicit_boundary`。
+- **归约动态范围处理口径**：`_reduce_with_axes` 对 `sum`（含 `mean` 的求和阶段）使用 2 的幂范围归一 + host `ldexp` 还原，修复极小值（`1e-20` 求和）被近似 f16 flush 成 0 与超大和溢出；`ReduceProd` 不做逐元素 2 的幂缩放（乘性缩放会按归约宽度指数放大/缩小乘积本身），保留既有近似 f16 语义，只验证常规乘积与含零乘积不退化。
+- **归一化大除数/大偏移**：`_div_scalar_safe` 先把分子数量级归一到 `[16384, 32768)`，分块除后若数量级跌到 `< 0.0625` 再回升并累计还原指数，最终 host `f64` `ldexp` 还原；修复 `LayerNorm(width=900, offset=1000, scale=10)` 方差求和 `≈90745` 除以 900 时被近似 f16 溢出成 `inf` → 输出全 0 的问题。压力矩阵实测 `cos=0.999885 / maxabs=0.0444`，`GroupNorm(4,8,31×47, offset=-200, scale=5)` `cos=0.999938 / maxabs=0.0261`，均为有限值、`compile_calls=0`。回归：`test_layernorm_groupnorm_large_divisor`、`test_reduce_underflow_and_large_sum_finite` 及既有 `test_norm_large_scalar_divisor_f16_safe_zero_compile`。
+- **固定内核只加速**：width=64 LayerNorm / width=256 Softmax 命中预编译 blob；width=900 LayerNorm / width=257 Softmax 未命中自动走通用分解，均 `compile_calls=0`、数值达标。回归：`test_fixed_kernel_fast_path_and_generic_miss_zero_compile`。
