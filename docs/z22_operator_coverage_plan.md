@@ -90,7 +90,7 @@
 - **Z24-0 收口（2026-12-23）**：① `npux/frontend/rnn_decomp.py`：`aten.lstm.input` / `aten.gru.input` 导出期按时间步通用分解为现有 ATen 算子，支持 `train=False` 推理态下任意层数/双向/bias/batch_first/静态任意 seq_len；`train=True` 显式回退。② `npux/frontend/vmap_batch.py` + `aten_lowering.py`：把 functorch `_add_batch_dim`/`_remove_batch_dim` 区域标注为显式前导批次维（`npux_vmap_shape` 等 meta）并 lower 为 `Identity`/`Transpose`，中间节点按显式批维广播；无法安全标注时整体回滚为显式 fallback。③ `aten_lowering.py` 新增 `empty_like` 与 `transformers.grouped_mm_fallback`（静态专家数 E，逐专家 masked MatMul 累加，支持空专家/尾部空组）。④ 四模型静态审计 100%：`t2_lstm_small` 126/0、`t2_gru_small` 145/0、`t2_mixtral_moe_l1` 153/0、`t2_mamba_l1` 131/0 节点；合计 555/555 节点、981/981 IR 实例；四模型零编译实跑 OK（cos≥0.999999，`compile_calls=0`、`vcl_loaded=False`）。多形态变体脚本覆盖 8 组 LSTM/GRU、4 组 vmap、2 组 grouped_mm 全部通过。
 - **Z24-1 收口（2026-12-23）**：`TorchExportRunner.from_module` 透传 `dynamic_shapes`；`partition_exported` 入口仅扫描输入 placeholder 的 `meta["val"].shape` 非 int 维（SymInt/符号维）并抛 `dynamic_shape_unsupported:`（`strict=True` 直接抛，`strict=False` 返回 eager runner、`degrade_reason` 以该前缀开头）；导出失败文本命中 `GuardOnDataDependentSymNode` 且含 size-like 符号（排除 `Size-like symbols: none` 的普通数据依赖分支）时归类 `dynamic_output:`（如 `nonzero`/`unique`/动态长度 `repeat_interleave` 参与分支），非严格 eager 回退、严格抛 `TorchExportError`；导出成功的数据依赖中间 `u0` 保留 X57 `dynamic_output_shape` lowering 诊断/fallback，常量 repeats 特化不变。`aten._to_copy.default` 委托 `_lower_to_layout` 统一 cast 语义（修复 strict=False 导出图 WavLM `gt.to(int64)` 等回退）。新增边界文档 `docs/zero_unsupported_boundaries.md`（登记 dynamic shape、动态输出两路径、vmap 嵌套/回滚、RNN 训练态、grouped_mm 静态 E 等）。新增 `tests/test_zero_z24_frontend_lowering.py`（14 例）与 `tests/test_zero_z24_boundaries.py`（2 例）；`tests/test_zero_coverage_manifest.py` 更新 known-gap 断言。⑤ 全量审计（`artifacts/_z24_full_audit.*`）：37 模型静态导出 36、全 NPU 36/36、节点 **2260/2260=100%**、IR 实例 **3235/3235=100%**；`--run` 尝试 36、通过 **36/36**、`compile_calls==0` 36、`vcl_loaded==False` 36；失败阶段仅 `{"dynamic_output": 1}`（`t2_dynamic_nonzero`）。
 
-### Z25 缺失 IR 算子族与长尾补齐（2–3 轮，按加权频率推进）
+### Z25 缺失 IR 算子族与长尾补齐（已完成，2026-12-23）
 
 **目的**：对 Z22 审计中高频且无法靠现有 68 算子分解的缺口，补通用 IR 算子能力。
 
@@ -98,6 +98,14 @@
 - **Z25-B 卷积/池化/3D/RNN/SSM**：Conv1d/3d、ConvTranspose 变体、adaptive pooling、3D pool、RNN/GRU/LSTM、SSM scan 等，按「模型阻断频次 × 出现次数」排序。
 - **Z25-C 索引/scatter/动态算子**：索引读写、masked_fill、index_put、scatter/gather 长尾；数据依赖动态输出若不能在 0 编译约束内下沉，明确登记到 `docs/zero_unsupported_boundaries.md`。
 - **验收**：每批完成后刷新覆盖报告；新增算子必须有通用分块/分解实现、任意形状用例、`compile_calls=0` 断言；禁止只对单模型有效。
+- **Z25 收口（2026-12-23）**：① 第一批落地 **36 个新 ATen lowering 注册键**（注册表 529→565，全部基于既有 68 个 IR 算子组合，不新增固定 shape 内核/编译）：
+  - 累积/统计：`cumprod`、`cummax`（values+indices，tie-last 语义）、`logcumsumexp`、`var_mean`、`trapezoid`、`gradient`（标量 spacing，edge_order 1/2）；
+  - 几何/索引：`diagonal`、`diag_embed`、`take_along_dim`、`pixel_unshuffle`、`channel_shuffle`（任意 rest 轴 rank）；
+  - 线代/距离：`dot`、`ger`、`tensordot`（任意收缩维/外积）、`cdist`（p=1/2/inf，支持 3D batch）、`pdist`；
+  - 搜索：`searchsorted`、`bucketize`（left/right、重复边界、任意 values 秩）；
+  - 视觉/自适应池化：`upsample_trilinear3d`、`affine_grid`（2D/3D × align_corners 两态）、`adaptive_max_pool1d/2d/3d` 任意输出网格 values 与 indices；
+  - `torch_export.py` 多输出吸收规则升级为 `_MULTI_OUT_ALL`，统一吸收 `cummax`/`var_mean`/`gradient`/`adaptive_max_pool*` 的 getitem 消费者。
+  ② **验证**：`tests/test_zero_z25_longtail_lowering.py` 新增 **11 项**（61 个子用例，覆盖 3D/矩形/非整除/并列 tie/多轴等任意形状），全部走 `TorchExportRunner(zero_compile=True)`，断言 `compile_calls==0`、`fallback_segments==[]` 并数值/整数逐位对拍，**11 passed**（`artifacts/_z25_pytest.log`）；独立实跑脚本 `artifacts/_z25_runtime_check.py` **61/61 passed**。③ **边界登记**：`grid_sampler` 2D/3D、`index_reduce`、`nan_to_num`、FFT/STFT、外部 bool placeholder 掩码仍保持显式 `lowering_unsupported` fallback，已写入 `docs/zero_unsupported_boundaries.md` 第 8 节。④ **审计刷新**：`artifacts/_z25_full_audit.*`：37 模型静态导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、`--run` 36/36、`compile_calls==0` 36/36，与 Z24 收口一致无回退。
 
 ### Z26 任意形状 / dtype / 动态 shape 压力矩阵（2 轮）
 

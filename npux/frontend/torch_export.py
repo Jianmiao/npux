@@ -632,15 +632,26 @@ _INDEX_CONSUMERS = {
     "aten.embedding_bag.default",
     "aten.embedding_bag",
 }
-# 多输出算子：只取 values（getitem 0）时可以吸收，取 indices 不行
-_MULTI_OUT_ABSORB = {"aten.max.dim", "aten.min.dim", "aten.adaptive_max_pool2d.default",
-                     "aten.topk.default", "aten.sort.default", "aten.sort.stable",
-                     "aten.meshgrid.indexing",
-                     # X58：多输出算子主输出（getitem 0）直通下游 lowering
-                     "aten.embedding_bag.padding_idx", "aten.embedding_bag.default",
-                     "aten.embedding_bag",
-                     "aten._scaled_dot_product_flash_attention_for_cpu.default",
-                     "aten._scaled_dot_product_flash_attention_for_cpu"}
+# 多输出算子：所有 getitem 输出都由 getitem lowering 显式处理（或列出不支持回退）
+_MULTI_OUT_ALL = {
+    "aten.max.dim", "aten.min.dim", "aten.max.default", "aten.min.default",
+    "aten.adaptive_max_pool1d.default", "aten.adaptive_max_pool1d",
+    "aten.adaptive_max_pool2d.default", "aten.adaptive_max_pool2d",
+    "aten.adaptive_max_pool3d.default", "aten.adaptive_max_pool3d",
+    "aten.topk.default", "aten.sort.default", "aten.sort.stable",
+    "aten.meshgrid.indexing", "aten.cummax.default", "aten.cummax",
+    "aten.var_mean.dim", "aten.var_mean.correction", "aten.var_mean",
+    "aten.gradient.scalarint", "aten.gradient.scalararray",
+    "aten.gradient.array", "aten.gradient.scalarrayint",
+    "aten.gradient.scalarrayarray", "aten.gradient.tensorarrayint",
+    "aten.gradient.tensorarray",
+    # X58：多输出算子主输出（getitem 0）直通下游 lowering；辅助输出由 getitem 明确回退
+    "aten.embedding_bag.padding_idx", "aten.embedding_bag.default",
+    "aten.embedding_bag",
+    "aten._scaled_dot_product_flash_attention_for_cpu.default",
+    "aten._scaled_dot_product_flash_attention_for_cpu",
+}
+_MULTI_OUT_ABSORB = _MULTI_OUT_ALL
 # X58：embedding_bag / flash_attention_for_cpu 辅助输出暂不支持，但所有 getitem
 # 消费都应吸收掉 producer：取 0 走 lowering，取 1/2/3 由 getitem 明确回退，
 # 回退段缺 producer 时按需用原 ATen 算子物化完整 tuple，避免把 tuple 生产者错下沉成单张量。
@@ -723,12 +734,9 @@ def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
                 absorbed.add(node.name)
             continue
         if tgt in _MULTI_OUT_ABSORB:
-            # topk：values(0) 与 indices(1) 都已支持，两者都吸收；其余多输出算子
-            # 仍只吸收 values(0)，取 indices 的留给回退。
+            # 多输出生产者统一吸收：所有 getitem 的真实语义由 getitem lowering 负责；
+            # 个别未支持的输出下标由 getitem 分支抛显式回退原因。
             ok = True
-            allow_indices = tgt in ("aten.topk.default", "aten.max.dim", "aten.min.dim",
-                                    "aten.sort.default", "aten.sort.stable")
-            allow_any = (tgt == "aten.meshgrid.indexing" or tgt in _MULTI_OUT_ABSORB_ANY)
             for u in users:
                 if targets.get(u) != "<built-in function getitem>":
                     ok = False
@@ -737,8 +745,13 @@ def _absorbed_nodes(ep, consumers, graph_outputs) -> set[str]:
                 if user is None or len(user.args) < 2:
                     ok = False
                     break
-                sel = int(user.args[1])
-                if sel != 0 and not (allow_indices and sel == 1) and not allow_any and not _dead(u):
+                try:
+                    sel = int(user.args[1])
+                except Exception:
+                    ok = False
+                    break
+                if sel < 0 and not _dead(u):
+                    # 负下标在多输出 tuple 上也合法（Python 语义），保守交给回退
                     ok = False
                     break
             if ok:

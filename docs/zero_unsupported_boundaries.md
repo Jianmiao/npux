@@ -72,3 +72,16 @@
 - 语料：37 个模型；静态导出成功 36（唯一失败为 `t2_dynamic_nonzero` → `dynamic_output`）；全 NPU 36/36；节点覆盖 **2260/2260=100%**；IR 实例覆盖 **3235/3235=100%**。
 - 运行期 `--run`：尝试 36、通过 **36**；`compile_calls==0` **36/36**；`vcl_loaded==False` **36/36**；失败阶段仅 `{"dynamic_output": 1}`。
 - 新增回归：`tests/test_zero_z24_frontend_lowering.py` 覆盖 RNN 多形态、vmap 批次维、grouped_mm、动态 shape/动态输出边界；Z 路径与全量 pytest 结果记录于 `docs/goal.md` / `docs/roadmap.md` / `docs/z22_operator_coverage_plan.md`。
+- Z25 刷新（2026-12-23，`artifacts/_z25_full_audit.*`）：37 模型中静态导出 36、全 NPU 36/36、节点 2260/2260、IR 实例 3235/3235、`--run` 36/36、`compile_calls==0` 36/36、`vcl_loaded==False` 36/36，与 Z24 一致无回退；Z25 新增 lowering 的剩余边界见第 8 节。
+
+## 8. Z25 剩余 ATen 长尾算子显式边界
+
+以下算子经 `artifacts/_z25_probe.py` 静态探测确认仍无通用 lowering；导出图中出现时节点保留为未注册 ATen，由 `partition_exported` 切成显式 **fallback 段**（`lowering_unsupported`），不会静默走 CPU 数学冒充 NPU：
+
+- **`aten.nan_to_num`**（含 `nan_to_num_`）：当前未实现。需 `IsNaN`/`IsInf` 或可分解比较链 + 目标 dtype 最大有限值常量；留待后续按语料频次补。
+- **`aten.fft_rfft` / `aten.fft_irfft` / `aten.stft`**（以及 `real` 视图消费）：当前无 FFT 复数/频谱 IR 算子，未实现；遇到时显式 fallback。
+- **`aten.grid_sampler` / `aten.grid_sampler_2d` / `aten.grid_sampler_3d`**：`grid_sample` 双线性/最近邻/双三次采样当前未实现；`affine_grid` 本身已支持（2D/3D，`align_corners` 两态），仅 `grid_sample` 采样步留边界。
+- **`aten.index_reduce`**：沿维归约写入（如 `amax/amin/prod/mean`）当前未实现；`index_put_` 既有路径不含 reduction 语义，保持显式 fallback。
+- **外部 bool placeholder 作为 `masked_fill`/`where`/比较链输入**：图内部由比较结果（`eq/ne/lt/gt...`）生成的布尔掩码可正常 lower；但导出图输入 placeholder 为 `bool` dtype 时当前前端不支持直接喂布尔占位（既有 Z24 设计边界），会显式 fallback。若需支持需在输入 dtype 映射/运行时补 bool 输入通道，属后续阶段。
+
+上述边界不影响 Z25 已落地的组合式 lowering 覆盖；后续若在真实模型语料中触发，再按「出现频次 × 阻断程度」升级实现。

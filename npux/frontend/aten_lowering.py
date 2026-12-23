@@ -1696,7 +1696,8 @@ def _lower_outer(node, weights):
 
 
 def _add_slice_op(b: _Builder, x: str, starts, ends, axes, steps,
-                  output: str | None = None, shape: tuple | None = None):
+                  output: str | None = None, shape: tuple | None = None,
+                  dtype: str | None = None):
     starts_l = [int(v) for v in starts]
     ends_l = [int(v) for v in ends]
     axes_l = [int(v) for v in axes]
@@ -1711,7 +1712,7 @@ def _add_slice_op(b: _Builder, x: str, starts, ends, axes, steps,
         output = b._tmp("sl")
     return b.op("Slice", [x, st, en, ax, sp], output, attrs={
         "starts": starts_l, "ends": ends_l, "axes": axes_l, "steps": steps_l,
-    }, shape=shape)
+    }, shape=shape, dtype=dtype)
 
 
 @register("slice.Tensor", "slice.default")
@@ -2555,22 +2556,16 @@ def _lower_getitem_split(node, weights):
         else:
             raise LoweringUnsupported(f"sort 输出下标 {idx} 非法")
         return b.finish()
-    elif pkey in ("adaptive_max_pool2d.default", "adaptive_max_pool2d"):
-        if idx != 0:
-            raise LoweringUnsupported("adaptive_max_pool2d 的 indices 输出暂不支持")
-        out_size = pa[1]
-        if isinstance(out_size, (list, tuple)):
-            want = [int(v) for v in out_size]
-        else:
-            want = [int(out_size)] * 2
-        if want != [1, 1]:
-            raise LoweringUnsupported(f"adaptive_max_pool2d 只支持 (1,1)，收到 {want}")
-        base = pa[0]
-        b = _Builder(node, weights)
-        x = _operand(b, base, "x")
-        b.op("ReduceMax", [x],
-             attrs={"axes": [-2, -1], "keepdims": 1})
-        return b.finish()
+    elif pkey in ("var_mean.dim", "var_mean.correction", "var_mean"):
+        return _lower_var_mean_getitem(node, weights, producer, idx)
+    elif pkey in ("cummax.default", "cummax"):
+        return _lower_cummax_getitem(node, weights, producer, idx)
+    elif pkey.startswith("gradient."):
+        return _lower_gradient_getitem(node, weights, producer, idx)
+    elif pkey in ("adaptive_max_pool1d.default", "adaptive_max_pool1d",
+                  "adaptive_max_pool2d.default", "adaptive_max_pool2d",
+                  "adaptive_max_pool3d.default", "adaptive_max_pool3d"):
+        return _lower_adaptive_max_pool_getitem(node, weights, producer, idx)
     elif pkey in ("meshgrid.indexing", "meshgrid"):
         # X47：DINOv3 ViT 的 2D RoPE 中心坐标用 torch.meshgrid(a, b, indexing="ij")
         # 生成；meshgrid 本身返回 tuple，导出成 meshgrid + 两个 builtin getitem。
@@ -9276,4 +9271,1132 @@ def _lower_grouped_mm_fallback(node, weights):
             outn = b.node_name if last else b._tmp(f"acc{i}")
             b.op("Add", [acc, c], output=outn, shape=b.out_shape, dtype=out_dt)
             acc = outn
+    return b.finish()
+
+
+# ---------------------------------------------------------------------------
+# Z25：缺失 ATen 算子族与长尾补齐
+# ---------------------------------------------------------------------------
+# 约定：所有实现只用现有 68 个 IR 算子做形状无关分解（不建 shape 桶、不新增 NPU
+# 编译产物）；数据依赖动态输出仍走 X57 的显式边界诊断。测试覆盖任意轴/任意秩，
+# 并断言 compile_calls == 0。
+
+_Z25_INTS = ("int64", "int32", "int16", "int8", "uint8", "long", "int")
+
+
+def _z25_val_dtype(v) -> str:
+    if _is_node(v):
+        return _dtype_name((getattr(v, "meta", {}) or {}).get("val"))
+    if hasattr(v, "dtype"):
+        return _dtype_name(v)
+    return "float32"
+
+
+def _z25_float_dtype(v, default: str = "float32") -> str:
+    dt = _z25_val_dtype(v)
+    if dt == "float16":
+        return "float16"
+    if dt in ("float32", "float64"):
+        return "float32"
+    return default
+
+
+def _z25_cast(b: _Builder, name: str, shape: tuple, target: str) -> str:
+    cur = b.dtypes.get(name)
+    if cur == target:
+        return name
+    attrs = {"to": 10 if target == "float16" else (1 if target == "float32" else 6)}
+    out = b._tmp(f"c_{target}")
+    b.op("Cast", [name], output=out, attrs=attrs, shape=tuple(shape), dtype=target)
+    return out
+
+
+def _z25_move_dim_last(b: _Builder, x: str, shape, dim: int, tag: str, dtype: str):
+    nd = len(shape)
+    dim %= nd
+    if dim == nd - 1:
+        return x, tuple(shape), None
+    perm = [i for i in range(nd) if i != dim] + [dim]
+    pshape = tuple(int(shape[i]) for i in perm)
+    y = b._tmp(tag)
+    b.op("Transpose", [x], output=y, attrs={"perm": perm}, shape=pshape, dtype=dtype)
+    return y, pshape, perm
+
+
+def _z25_restore_dim_last(b: _Builder, y: str, orig_shape, perm, tag: str,
+                          dtype: str, out: str | None = None) -> str:
+    if perm is None:
+        if out is None:
+            return y
+        b.op("Identity", [y], output=out, shape=tuple(orig_shape), dtype=dtype)
+        return out
+    inv = [0] * len(perm)
+    for i, p in enumerate(perm):
+        inv[p] = i
+    o = out or b._tmp(tag)
+    b.op("Transpose", [y], output=o, attrs={"perm": inv},
+         shape=tuple(orig_shape), dtype=dtype)
+    return o
+
+
+def _z25_slice_last(b: _Builder, x: str, shape, start: int, end: int,
+                    tag: str, dtype: str) -> str:
+    nd = len(shape)
+    oshape = tuple(shape[:-1]) + (int(end) - int(start),)
+    o = b._tmp(tag)
+    _add_slice_op(b, x, [start], [end], [nd - 1], [1],
+                  output=o, shape=oshape, dtype=dtype)
+    return o
+
+
+def _z25_cat(b: _Builder, parts, axis: int, shape, dtype: str,
+             out: str | None = None) -> str:
+    if len(parts) == 1:
+        if out is None:
+            return parts[0]
+        b.op("Identity", [parts[0]], output=out, shape=tuple(shape), dtype=dtype)
+        return out
+    o = out or b._tmp("cat")
+    b.op("Concat", list(parts), output=o, attrs={"axis": int(axis)},
+         shape=tuple(shape), dtype=dtype)
+    return o
+
+
+def _z25_finish_reshape(b: _Builder, x: str, shape, dtype: str,
+                        out: str | None = None) -> str:
+    """把中间张量落到目标 shape（同 shape 用 Identity，避免多余 Reshape）。"""
+    target = tuple(int(v) for v in shape)
+    dst = out or b.node_name
+    cur_shape = tuple(b.shapes.get(x, target))
+    if cur_shape == target:
+        b.op("Identity", [x], output=dst, shape=target, dtype=dtype)
+        return dst
+    return _reshape_to(b, x, target, "rs25", out=dst, dtype=dtype)
+
+
+# ---- var_mean（tuple getitem：values=方差，indices=均值） ----
+
+def _lower_var_mean_getitem(node, weights, producer, idx: int):
+    b = _Builder(node, weights)
+    args = producer.args
+    kw = getattr(producer, "kwargs", None) or {}
+    key = _op_key(producer)
+    x_val = _arg(args, kw, 0, "self")
+    x = _operand(b, x_val, "x")
+    shape = _arg_shape(x_val, "var_mean x")
+    if not shape:
+        raise LoweringUnsupported("var_mean 不支持 0 维输入")
+    dims = _arg(args, kw, 1, "dim", None)
+    if key.endswith(".correction"):
+        corr = _arg(args, kw, 2, "correction", None)
+        correction = 1.0 if corr is None else float(corr)
+        keep = bool(_arg(args, kw, 3, "keepdim", False))
+    else:
+        unbiased = bool(_arg(args, kw, 2, "unbiased", True))
+        correction = 1.0 if unbiased else 0.0
+        keep = bool(_arg(args, kw, 3, "keepdim", False))
+    if idx not in (0, 1):
+        raise LoweringUnsupported(f"var_mean 输出下标 {idx} 非法")
+    dt = _z25_float_dtype(x_val)
+    x = _z25_cast(b, x, shape, dt)
+    attrs = _axes_attrs(b, dims, True, "var_mean dim")
+    ax = attrs.get("axes") or list(range(len(shape)))
+    kshape = _keep_shape(shape, ax)
+    n = 1
+    for a in ax:
+        n *= int(shape[int(a) % len(shape)])
+    mean = b._tmp("mean")
+    b.op("ReduceMean", [x], output=mean, attrs=attrs, shape=kshape, dtype=dt)
+    sq = b._tmp("sq")
+    b.op("Mul", [x, x], output=sq, shape=shape, dtype=dt)
+    msq = b._tmp("msq")
+    b.op("ReduceMean", [sq], output=msq, attrs=attrs, shape=kshape, dtype=dt)
+    m2 = b._tmp("m2")
+    b.op("Mul", [mean, mean], output=m2, shape=kshape, dtype=dt)
+    var = b._tmp("var")
+    b.op("Sub", [msq, m2], output=var, shape=kshape, dtype=dt)
+    if correction:
+        if n <= correction:
+            raise LoweringUnsupported(f"var_mean correction={correction} 不小于样本数 {n}")
+        corrn = b.const(np.float32(n / (n - correction)), "corr", dtype=np.float32)
+        vv = b._tmp("varc")
+        b.op("Mul", [var, corrn], output=vv, shape=kshape, dtype=dt)
+        var = vv
+    src = var if idx == 0 else mean
+    if keep:
+        b.op("Identity", [src], output=b.node_name, shape=kshape, dtype=dt)
+    else:
+        b.op("Squeeze", [src], output=b.node_name, attrs={"axes": ax},
+             shape=tuple(b.out_shape), dtype=dt)
+    return b.finish()
+
+
+# ---- cummax（tuple：values/indices）、cumprod、logcumsumexp ----
+
+def _lower_cummax_getitem(node, weights, producer, idx: int):
+    b = _Builder(node, weights)
+    args = producer.args
+    kw = getattr(producer, "kwargs", None) or {}
+    x_val = _arg(args, kw, 0, "self")
+    dim = int(_arg(args, kw, 1, "dim", -1))
+    shape = _arg_shape(x_val, "cummax 输入")
+    if not shape:
+        raise LoweringUnsupported("cummax 不支持 0 维输入")
+    if idx not in (0, 1):
+        raise LoweringUnsupported(f"cummax 输出下标 {idx} 非法")
+    nd = len(shape)
+    dim %= nd
+    n = int(shape[dim])
+    if n <= 0:
+        raise LoweringUnsupported("cummax 输入在该维长度为 0")
+    dt = _z25_float_dtype(x_val)
+    x = _z25_cast(b, _operand(b, x_val, "x"), shape, dt)
+    xm, mshape, perm = _z25_move_dim_last(b, x, shape, dim, "cm_mv", dt)
+    prefix = tuple(mshape[:-1])
+    prefix1 = prefix + (1,)
+    if idx == 0:
+        parts = []
+        last = None
+        for i in range(n):
+            vi = _z25_slice_last(b, xm, mshape, i, i + 1, f"v{i}", dt)
+            if last is None:
+                last = vi
+            else:
+                nm = b._tmp(f"mx{i}")
+                b.op("Max", [last, vi], output=nm, shape=prefix1, dtype=dt)
+                last = nm
+            parts.append(last)
+        res = _z25_cat(b, parts, len(mshape) - 1, mshape, dt)
+        _z25_restore_dim_last(b, res, shape, perm, "cm_rs", dt, out=b.node_name)
+        return b.finish()
+    # indices：每个前缀用 ArgMax，保证与 torch 的 first-max 语义一致。
+    parts = []
+    z = b.const(np.asarray(0, dtype=np.int32), "z0", dtype=np.int32)
+    parts.append(_expand_to(b, z, (1,), prefix1, dtype="int32"))
+    for i in range(1, n):
+        pref = _z25_slice_last(b, xm, mshape, 0, i + 1, f"pf{i}", dt)
+        # torch.cummax 遇到相等最大值时取**最后**一次出现的位置；把前缀反转后
+        # 取 ArgMax（ArgMax 取首个最大值）再换算回原下标即可精确对齐。
+        rv = np.arange(i, -1, -1, dtype=np.int32)
+        rvc = b.const(rv, f"rv{i}", dtype=np.int32)
+        rv_t = b._tmp(f"rvt{i}")
+        b.op("Gather", [pref, rvc], output=rv_t,
+             attrs={"axis": len(prefix), "batch_dims": 0},
+             shape=prefix + (i + 1,), dtype=dt)
+        am = b._tmp(f"am{i}")
+        b.op("ArgMax", [rv_t], output=am,
+             attrs={"axis": len(prefix), "keepdims": 1},
+             shape=prefix1, dtype="int32")
+        ic = b.const(np.asarray(i, dtype=np.int32), f"i{i}", dtype=np.int32)
+        orig = b._tmp(f"oi{i}")
+        b.op("Sub", [ic, am], output=orig, shape=prefix1, dtype="int32")
+        parts.append(orig)
+    res = _z25_cat(b, parts, len(mshape) - 1, mshape, "int32")
+    _z25_restore_dim_last(b, res, shape, perm, "cm_rs", "int32", out=b.node_name)
+    return b.finish()
+
+
+@register("cumprod.default", "cumprod")
+def _lower_cumprod(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    dim = int(_arg(args, node.kwargs, 1, "dim", -1))
+    shape = _arg_shape(x_val, "cumprod 输入")
+    if not shape:
+        raise LoweringUnsupported("cumprod 不支持 0 维输入")
+    nd = len(shape)
+    dim %= nd
+    n = int(shape[dim])
+    if n <= 0:
+        raise LoweringUnsupported("cumprod 输入在该维长度为 0")
+    dt = b.out_dtype
+    x = _z25_cast(b, _operand(b, x_val, "x"), shape, dt)
+    xm, mshape, perm = _z25_move_dim_last(b, x, shape, dim, "cp_mv", dt)
+    prefix1 = tuple(mshape[:-1]) + (1,)
+    parts = []
+    last = None
+    for i in range(n):
+        vi = _z25_slice_last(b, xm, mshape, i, i + 1, f"v{i}", dt)
+        if last is None:
+            last = vi
+        else:
+            nm = b._tmp(f"mul{i}")
+            b.op("Mul", [last, vi], output=nm, shape=prefix1, dtype=dt)
+            last = nm
+        parts.append(last)
+    res = _z25_cat(b, parts, len(mshape) - 1, mshape, dt)
+    _z25_restore_dim_last(b, res, shape, perm, "cp_rs", dt, out=b.node_name)
+    return b.finish()
+
+
+@register("logcumsumexp.default", "logcumsumexp")
+def _lower_logcumsumexp(node, weights):
+    """稳定递推：logaddexp(a,b)=max(a,b)+log(1+exp(-|a-b|))。"""
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "self")
+    dim = int(_arg(args, node.kwargs, 1, "dim", -1))
+    shape = _arg_shape(x_val, "logcumsumexp 输入")
+    if not shape:
+        raise LoweringUnsupported("logcumsumexp 不支持 0 维输入")
+    nd = len(shape)
+    dim %= nd
+    n = int(shape[dim])
+    if n <= 0:
+        raise LoweringUnsupported("logcumsumexp 输入在该维长度为 0")
+    dt = b.out_dtype
+    x = _z25_cast(b, _operand(b, x_val, "x"), shape, dt)
+    xm, mshape, perm = _z25_move_dim_last(b, x, shape, dim, "lce_mv", dt)
+    prefix1 = tuple(mshape[:-1]) + (1,)
+    one = b.const(np.float32(1.0), "one", dtype=np.float32)
+    parts = []
+    last = None
+    for i in range(n):
+        vi = _z25_slice_last(b, xm, mshape, i, i + 1, f"v{i}", dt)
+        if last is None:
+            last = vi
+        else:
+            mx = b._tmp(f"mx{i}")
+            b.op("Max", [last, vi], output=mx, shape=prefix1, dtype=dt)
+            d = b._tmp(f"d{i}")
+            b.op("Sub", [last, vi], output=d, shape=prefix1, dtype=dt)
+            ad = b._tmp(f"ad{i}")
+            b.op("Abs", [d], output=ad, shape=prefix1, dtype=dt)
+            ng = b._tmp(f"ng{i}")
+            b.op("Neg", [ad], output=ng, shape=prefix1, dtype=dt)
+            ex = b._tmp(f"ex{i}")
+            b.op("Exp", [ng], output=ex, shape=prefix1, dtype=dt)
+            e1 = b._tmp(f"e1{i}")
+            b.op("Add", [ex, one], output=e1, shape=prefix1, dtype=dt)
+            lg = b._tmp(f"lg{i}")
+            b.op("Log", [e1], output=lg, shape=prefix1, dtype=dt)
+            nl = b._tmp(f"nl{i}")
+            b.op("Add", [mx, lg], output=nl, shape=prefix1, dtype=dt)
+            last = nl
+        parts.append(last)
+    res = _z25_cat(b, parts, len(mshape) - 1, mshape, dt)
+    _z25_restore_dim_last(b, res, shape, perm, "lce_rs", dt, out=b.node_name)
+    return b.finish()
+
+
+# ---- trapezoid / gradient ----
+
+@register("trapezoid.dx", "trapezoid.x", "trapezoid")
+def _lower_trapezoid(node, weights):
+    b = _Builder(node, weights)
+    key = _op_key(node)
+    args = node.args
+    kw = node.kwargs or {}
+    y_val = _arg(args, kw, 0, "y")
+    y_shape = _arg_shape(y_val, "trapezoid y")
+    if not y_shape:
+        raise LoweringUnsupported("trapezoid 不支持 0 维输入")
+    nd = len(y_shape)
+    # schema: trapezoid.x(y, x, *, dim=-1) / trapezoid.dx(y, *, dx=1, dim=-1)
+    dim = int(_arg(args, kw, 2, "dim", -1)) % nd
+    if "dim" in kw and kw.get("dim") is not None:
+        dim = int(kw["dim"]) % nd
+    n = int(y_shape[dim])
+    if n < 2:
+        raise LoweringUnsupported(f"trapezoid 输入在 dim={dim} 上长度 {n} < 2")
+    dt = b.out_dtype
+    y = _z25_cast(b, _operand(b, y_val, "y"), y_shape, dt)
+    ym, mshape, _ = _z25_move_dim_last(b, y, y_shape, dim, "tz_mv", dt)
+    y0 = _z25_slice_last(b, ym, mshape, 0, n - 1, "y0", dt)
+    y1 = _z25_slice_last(b, ym, mshape, 1, n, "y1", dt)
+    sm = b._tmp("sumy")
+    b.op("Add", [y0, y1], output=sm, shape=mshape[:-1] + (n - 1,), dtype=dt)
+    half = b.const(np.float32(0.5), "half", dtype=np.float32)
+    h = b._tmp("halfsum")
+    b.op("Mul", [sm, half], output=h, shape=mshape[:-1] + (n - 1,), dtype=dt)
+    if key == "trapezoid.x":
+        x_val = _arg(args, kw, 1, "x")
+        x_shape = _arg_shape(x_val, "trapezoid x")
+        if len(x_shape) != nd:
+            raise LoweringUnsupported(f"trapezoid x 秩不匹配: {x_shape} vs {y_shape}")
+        x = _z25_cast(b, _operand(b, x_val, "x"), x_shape, dt)
+        xm, xms, _ = _z25_move_dim_last(b, x, x_shape, dim, "tzx_mv", dt)
+        x0 = _z25_slice_last(b, xm, xms, 0, n - 1, "x0", dt)
+        x1 = _z25_slice_last(b, xm, xms, 1, n, "x1", dt)
+        dxs = b._tmp("dxs")
+        b.op("Sub", [x1, x0], output=dxs, shape=mshape[:-1] + (n - 1,), dtype=dt)
+        prod = b._tmp("prod")
+        b.op("Mul", [h, dxs], output=prod, shape=mshape[:-1] + (n - 1,), dtype=dt)
+        term = prod
+    else:
+        dx = _arg(args, kw, 1, "dx", 1.0)
+        dx = 1.0 if dx is None else float(dx)
+        if dx == 1.0:
+            term = h
+        else:
+            cdx = b.const(np.float32(dx), "dx", dtype=np.float32)
+            term = b._tmp("term")
+            b.op("Mul", [h, cdx], output=term,
+                 shape=mshape[:-1] + (n - 1,), dtype=dt)
+    axes = len(mshape) - 1
+    b.op("ReduceSum", [term], output=b.node_name,
+         attrs={"axes": [axes], "keepdims": 0},
+         shape=tuple(b.out_shape), dtype=dt)
+    return b.finish()
+
+
+def _lower_gradient_getitem(node, weights, producer, idx: int):
+    b = _Builder(node, weights)
+    pa = producer.args
+    pk = getattr(producer, "kwargs", None) or {}
+    x_val = _arg(pa, pk, 0, "self")
+    shape = _arg_shape(x_val, "gradient 输入")
+    if not shape:
+        raise LoweringUnsupported("gradient 不支持 0 维输入")
+    nd = len(shape)
+    spacing = _arg(pa, pk, 1, "spacing", None)
+    if _is_node(spacing) or spacing is None:
+        spacing = 1.0
+    if isinstance(spacing, (list, tuple)):
+        raise LoweringUnsupported("gradient 仅支持标量 spacing")
+    spacing = float(spacing)
+    if spacing <= 0:
+        raise LoweringUnsupported(f"gradient spacing={spacing} 非法")
+    dim_arg = _arg(pa, pk, 2, "dim", None)
+    if dim_arg is None:
+        dims = list(range(nd))
+    elif isinstance(dim_arg, (list, tuple)):
+        dims = [int(d) % nd for d in dim_arg]
+    else:
+        dims = [int(dim_arg) % nd]
+    if idx < 0 or idx >= len(dims):
+        raise LoweringUnsupported(f"gradient 输出下标 {idx} 越界（共 {len(dims)} 项）")
+    edge = int(_arg(pa, pk, 3, "edge_order", 1))
+    if edge not in (1, 2):
+        raise LoweringUnsupported(f"gradient edge_order={edge} 暂不支持")
+    dim = dims[idx]
+    n = int(shape[dim])
+    if n < 2 or (edge == 2 and n < 3):
+        raise LoweringUnsupported(
+            f"gradient dim={dim} 长度 {n} 不足以支持 edge_order={edge}")
+    dt = b.out_dtype
+    x = _z25_cast(b, _operand(b, x_val, "x"), shape, dt)
+    xm, mshape, perm = _z25_move_dim_last(b, x, shape, dim, "gd_mv", dt)
+    p1 = tuple(mshape[:-1]) + (1,)
+    inv_dx = 1.0 / spacing
+    inv_2dx = 0.5 / spacing
+    c_inv = b.const(np.float32(inv_dx), "invd", dtype=np.float32)
+    c_inv2 = b.const(np.float32(inv_2dx), "inv2d", dtype=np.float32)
+
+    def _scaled(src, c, tag, out=None):
+        o = out or b._tmp(tag)
+        b.op("Mul", [src, c], output=o, shape=p1, dtype=dt)
+        return o
+
+    x0 = _z25_slice_last(b, xm, mshape, 0, 1, "x0", dt)
+    x1 = _z25_slice_last(b, xm, mshape, 1, 2, "x1", dt)
+    if edge == 2 and n >= 3:
+        x2 = _z25_slice_last(b, xm, mshape, 2, 3, "x2", dt)
+        # (-3x0 + 4x1 - x2) / (2 dx)
+        a = _scaled(x0, b.const(np.float32(-3.0), "m3", dtype=np.float32), "a")
+        c4 = _scaled(x1, b.const(np.float32(4.0), "p4", dtype=np.float32), "b")
+        c1 = _scaled(x2, b.const(np.float32(-1.0), "m1", dtype=np.float32), "c")
+        t = b._tmp("num0")
+        b.op("Add", [a, c4], output=t, shape=p1, dtype=dt)
+        num0 = b._tmp("num0b")
+        b.op("Add", [t, c1], output=num0, shape=p1, dtype=dt)
+        edge0 = _scaled(num0, c_inv2, "e0")
+    else:
+        d0 = b._tmp("d0")
+        b.op("Sub", [x1, x0], output=d0, shape=p1, dtype=dt)
+        edge0 = _scaled(d0, c_inv, "e0")
+
+    xl = _z25_slice_last(b, xm, mshape, n - 1, n, "xl", dt)
+    xl1 = _z25_slice_last(b, xm, mshape, n - 2, n - 1, "xl1", dt)
+    if edge == 2 and n >= 3:
+        xl2 = _z25_slice_last(b, xm, mshape, n - 3, n - 2, "xl2", dt)
+        a = _scaled(xl, b.const(np.float32(3.0), "p3", dtype=np.float32), "a")
+        c4 = _scaled(xl1, b.const(np.float32(-4.0), "m4", dtype=np.float32), "b")
+        c1 = _scaled(xl2, b.const(np.float32(1.0), "p1", dtype=np.float32), "c")
+        t = b._tmp("numl")
+        b.op("Add", [a, c4], output=t, shape=p1, dtype=dt)
+        numl = b._tmp("numlb")
+        b.op("Add", [t, c1], output=numl, shape=p1, dtype=dt)
+        edge_l = _scaled(numl, c_inv2, "el")
+    else:
+        dl = b._tmp("dl")
+        b.op("Sub", [xl, xl1], output=dl, shape=p1, dtype=dt)
+        edge_l = _scaled(dl, c_inv, "el")
+
+    parts = [edge0]
+    if n > 2:
+        hi = _z25_slice_last(b, xm, mshape, 2, n, "hi", dt)
+        lo = _z25_slice_last(b, xm, mshape, 0, n - 2, "lo", dt)
+        di = b._tmp("di")
+        b.op("Sub", [hi, lo], output=di, shape=tuple(mshape[:-1]) + (n - 2,), dtype=dt)
+        mid = b._tmp("mid")
+        b.op("Mul", [di, c_inv2], output=mid,
+             shape=tuple(mshape[:-1]) + (n - 2,), dtype=dt)
+        parts.append(mid)
+    parts.append(edge_l)
+    res = _z25_cat(b, parts, len(mshape) - 1, mshape, dt)
+    _z25_restore_dim_last(b, res, shape, perm, "gd_rs", dt, out=b.node_name)
+    return b.finish()
+
+
+# ---- diagonal / diag_embed ----
+
+@register("diagonal.default", "diagonal")
+def _lower_diagonal(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    x_val = _arg(args, kw, 0, "self")
+    offset = int(_arg(args, kw, 1, "offset", 0))
+    shape = _arg_shape(x_val, "diagonal 输入")
+    if len(shape) < 2:
+        raise LoweringUnsupported(f"diagonal 输入秩 {len(shape)} < 2")
+    nd = len(shape)
+    d1 = int(_arg(args, kw, 2, "dim1", 0)) % nd
+    d2 = int(_arg(args, kw, 3, "dim2", 1)) % nd
+    if d1 == d2:
+        raise LoweringUnsupported("diagonal dim1 == dim2")
+    rows, cols = int(shape[d1]), int(shape[d2])
+    if offset >= 0:
+        L = min(rows, cols - offset)
+        i_idx = np.arange(L, dtype=np.int64)
+        j_idx = i_idx + offset
+    else:
+        L = min(rows + offset, cols)
+        j_idx = np.arange(L, dtype=np.int64)
+        i_idx = j_idx - offset
+    if L <= 0:
+        raise LoweringUnsupported(
+            f"diagonal offset={offset} 超出矩阵尺寸 ({rows},{cols})")
+    dt = b.out_dtype
+    x = _z25_cast(b, _operand(b, x_val, "x"), shape, dt)
+    others = [i for i in range(nd) if i not in (d1, d2)]
+    perm = others + [d1, d2]
+    prefix = tuple(int(shape[i]) for i in others)
+    if perm != list(range(nd)):
+        xt = b._tmp("dg_tr")
+        pshape = prefix + (rows, cols)
+        b.op("Transpose", [x], output=xt, attrs={"perm": perm},
+             shape=pshape, dtype=dt)
+    else:
+        xt = x
+    flat = _reshape_to(b, xt, prefix + (rows * cols,), "dg_flat", dtype=dt)
+    lin = (i_idx * cols + j_idx).astype(np.int32)
+    idxc = b.const(np.ascontiguousarray(lin), "dg_idx", dtype=np.int32)
+    out_shape = prefix + (L,)
+    b.op("Gather", [flat, idxc], output=b.node_name,
+         attrs={"axis": len(prefix), "batch_dims": 0},
+         shape=out_shape, dtype=dt)
+    return b.finish()
+
+
+@register("diag_embed.default", "diag_embed")
+def _lower_diag_embed(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    x_val = _arg(args, kw, 0, "self")
+    offset = int(_arg(args, kw, 1, "offset", 0))
+    shape = _arg_shape(x_val, "diag_embed 输入")
+    if not shape:
+        raise LoweringUnsupported("diag_embed 不支持 0 维输入")
+    in_rank = len(shape)
+    out_rank = in_rank + 1
+    d1 = int(_arg(args, kw, 2, "dim1", -2))
+    d2 = int(_arg(args, kw, 3, "dim2", -1))
+    if d1 < 0:
+        d1 += out_rank
+    if d2 < 0:
+        d2 += out_rank
+    if (d1, d2) != (out_rank - 2, out_rank - 1):
+        raise LoweringUnsupported(
+            f"diag_embed 仅支持默认末尾两维，收到 dim1={d1} dim2={d2} rank={out_rank}")
+    L = int(shape[-1])
+    prefix = tuple(int(v) for v in shape[:-1])
+    M = L + abs(offset)
+    if M <= 0:
+        raise LoweringUnsupported("diag_embed 输出尺寸为 0")
+    dt = b.out_dtype
+    x = _z25_cast(b, _operand(b, x_val, "x"), shape, dt)
+    zero = b.const(np.asarray(0.0, dtype=np.float32), "z", dtype=np.float32)
+    zero_exp = _expand_to(b, zero, (1,), prefix + (1,), dtype=dt)
+    padded_shape = prefix + (L + 1,)
+    padded = b._tmp("padded")
+    b.op("Concat", [x, zero_exp], output=padded, attrs={"axis": in_rank - 1},
+         shape=padded_shape, dtype=dt)
+    idx = np.full((M, M), L, dtype=np.int32)
+    for l in range(L):
+        if offset >= 0:
+            idx[l, l + offset] = l
+        else:
+            idx[l - offset, l] = l
+    idxc = b.const(np.ascontiguousarray(idx), "dg_map", dtype=np.int32)
+    out_shape = prefix + (M, M)
+    b.op("Gather", [padded, idxc], output=b.node_name,
+         attrs={"axis": in_rank - 1, "batch_dims": 0},
+         shape=out_shape, dtype=dt)
+    return b.finish()
+
+
+# ---- 线性代数/成对距离/张量收缩 ----
+
+@register("dot.default", "dot")
+def _lower_dot(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    a_val = _arg(args, kw, 0, "self")
+    c_val = _arg(args, kw, 1, "tensor")
+    sa = _arg_shape(a_val, "dot a")
+    sc = _arg_shape(c_val, "dot b")
+    if len(sa) != 1 or len(sc) != 1 or sa[0] != sc[0]:
+        raise LoweringUnsupported(f"dot 需要同长度 1D 张量，收到 {sa} 和 {sc}")
+    n = int(sa[0])
+    dt = b.out_dtype
+    a = _z25_cast(b, _operand(b, a_val, "a"), sa, dt)
+    c = _z25_cast(b, _operand(b, c_val, "b"), sc, dt)
+    prod = b._tmp("prod")
+    b.op("Mul", [a, c], output=prod, shape=(n,), dtype=dt)
+    b.op("ReduceSum", [prod], output=b.node_name,
+         attrs={"axes": [0], "keepdims": 0}, shape=tuple(b.out_shape), dtype=dt)
+    return b.finish()
+
+
+@register("ger.default", "ger")
+def _lower_ger(node, weights):
+    return _lower_outer(node, weights)
+
+
+@register("tensordot.default", "tensordot")
+def _lower_tensordot(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    a_val = _arg(args, kw, 0, "self")
+    b_val = _arg(args, kw, 1, "other")
+    sa = _arg_shape(a_val, "tensordot self")
+    sb = _arg_shape(b_val, "tensordot other")
+    da = _dims(_arg(args, kw, 2, "dims_self"), "tensordot dims_self")
+    db = _dims(_arg(args, kw, 3, "dims_other"), "tensordot dims_other")
+    if len(da) != len(db):
+        raise LoweringUnsupported(f"tensordot 收缩维数量不一致: {da} vs {db}")
+    da = [int(d) % len(sa) for d in da]
+    db = [int(d) % len(sb) for d in db]
+    if len(set(da)) != len(da) or len(set(db)) != len(db):
+        raise LoweringUnsupported("tensordot 收缩维重复")
+    for x, y in zip(da, db):
+        if int(sa[x]) != int(sb[y]):
+            raise LoweringUnsupported(
+                f"tensordot 收缩维尺寸不匹配: a{sa}[{x}] vs b{sb}[{y}]")
+    dt = b.out_dtype
+    a = _z25_cast(b, _operand(b, a_val, "a"), sa, dt)
+    c = _z25_cast(b, _operand(b, b_val, "b"), sb, dt)
+    free_a = [i for i in range(len(sa)) if i not in set(da)]
+    free_b = [i for i in range(len(sb)) if i not in set(db)]
+    perm_a = free_a + da
+    perm_b = db + free_b
+    psa = tuple(int(sa[i]) for i in perm_a)
+    psb = tuple(int(sb[i]) for i in perm_b)
+    if perm_a != list(range(len(sa))):
+        at = b._tmp("td_at")
+        b.op("Transpose", [a], output=at, attrs={"perm": perm_a}, shape=psa, dtype=dt)
+    else:
+        at = a
+    if perm_b != list(range(len(sb))):
+        bt = b._tmp("td_bt")
+        b.op("Transpose", [c], output=bt, attrs={"perm": perm_b}, shape=psb, dtype=dt)
+    else:
+        bt = c
+    Ma = int(np.prod([psa[i] for i in range(len(free_a))])) if free_a else 1
+    K = int(np.prod([psa[len(free_a) + i] for i in range(len(da))])) if da else 1
+    Kb = int(np.prod([psb[i] for i in range(len(db))])) if db else 1
+    Nb = int(np.prod([psb[len(db) + i] for i in range(len(free_b))])) if free_b else 1
+    if K != Kb:
+        raise LoweringUnsupported(f"tensordot 收缩元素数不匹配: {K} vs {Kb}")
+    a2 = _reshape_to(b, at, (Ma, K), "td_a2", dtype=dt)
+    b2 = _reshape_to(b, bt, (K, Nb), "td_b2", dtype=dt)
+    mm = b._tmp("td_mm")
+    b.op("MatMul", [a2, b2], output=mm,
+         attrs={"transpose_a": False, "transpose_b": False},
+         shape=(Ma, Nb), dtype=dt)
+    out_shape = tuple(int(sa[i]) for i in free_a) + tuple(int(sb[i]) for i in free_b)
+    if not out_shape:
+        b.op("ReduceSum", [mm], output=b.node_name,
+             attrs={"axes": [0, 1], "keepdims": 0}, shape=(), dtype=dt)
+    else:
+        _reshape_to(b, mm, out_shape, "td_out", out=b.node_name, dtype=dt)
+    return b.finish()
+
+
+def _emit_cdist_pair(b: _Builder, a_val, b_val, p: float, out_dtype: str) -> str:
+    sa = _arg_shape(a_val, "cdist x1")
+    sb = _arg_shape(b_val, "cdist x2")
+    if len(sa) not in (2, 3) or len(sb) != len(sa) or sa[-1] != sb[-1]:
+        raise LoweringUnsupported(f"cdist 输入形状不支持: {sa} vs {sb}")
+    if len(sa) == 2:
+        B, P, M = 1, int(sa[0]), int(sa[1])
+        R = int(sb[0])
+        sa3, sb3 = (1, P, M), (1, R, M)
+    else:
+        B, P, M = int(sa[0]), int(sa[1]), int(sa[2])
+        if int(sb[0]) != B:
+            raise LoweringUnsupported(f"cdist 批大小不匹配: {sa} vs {sb}")
+        R = int(sb[1])
+        sa3, sb3 = sa, sb
+    a = _z25_cast(b, _operand(b, a_val, "a"), sa3, out_dtype)
+    c = _z25_cast(b, _operand(b, b_val, "b"), sb3, out_dtype)
+    a3 = _reshape_to(b, a, (B, P, 1, M), "cd_a", dtype=out_dtype)
+    c3 = _reshape_to(b, c, (B, 1, R, M), "cd_b", dtype=out_dtype)
+    big = (B, P, R, M)
+    a4 = _expand_to(b, a3, (B, P, 1, M), big, dtype=out_dtype)
+    c4 = _expand_to(b, c3, (B, 1, R, M), big, dtype=out_dtype)
+    diff = b._tmp("cd_diff")
+    b.op("Sub", [a4, c4], output=diff, shape=big, dtype=out_dtype)
+    if p == 2.0:
+        sq = b._tmp("cd_sq")
+        b.op("Mul", [diff, diff], output=sq, shape=big, dtype=out_dtype)
+        sm = b._tmp("cd_sm")
+        b.op("ReduceSum", [sq], output=sm,
+             attrs={"axes": [3], "keepdims": 0},
+             shape=(B, P, R), dtype=out_dtype)
+        res = b._tmp("cd_res")
+        b.op("Sqrt", [sm], output=res, shape=(B, P, R), dtype=out_dtype)
+    elif p == 1.0:
+        ab = b._tmp("cd_abs")
+        b.op("Abs", [diff], output=ab, shape=big, dtype=out_dtype)
+        res = b._tmp("cd_res")
+        b.op("ReduceSum", [ab], output=res,
+             attrs={"axes": [3], "keepdims": 0},
+             shape=(B, P, R), dtype=out_dtype)
+    elif p == float("inf"):
+        ab = b._tmp("cd_abs")
+        b.op("Abs", [diff], output=ab, shape=big, dtype=out_dtype)
+        res = b._tmp("cd_res")
+        b.op("ReduceMax", [ab], output=res,
+             attrs={"axes": [3], "keepdims": 1},
+             shape=(B, P, R, 1), dtype=out_dtype)
+        sq = b._tmp("cd_sq")
+        b.op("Squeeze", [res], output=sq, attrs={"axes": [3]},
+             shape=(B, P, R), dtype=out_dtype)
+        res = sq
+    else:
+        raise LoweringUnsupported(f"cdist 仅支持 p∈{{1,2,inf}}，收到 p={p}")
+    if len(sa) == 2:
+        return _reshape_to(b, res, (P, R), "cd_out", dtype=out_dtype)
+    return res
+
+
+@register("cdist.default", "cdist")
+def _lower_cdist(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    a_val = _arg(args, kw, 0, "x1")
+    c_val = _arg(args, kw, 1, "x2")
+    p = float(_arg(args, kw, 2, "p", 2.0))
+    dt = b.out_dtype
+    res = _emit_cdist_pair(b, a_val, c_val, p, dt)
+    _z25_finish_reshape(b, res, b.out_shape, dt)
+    return b.finish()
+
+
+@register("pdist.default", "pdist")
+def _lower_pdist(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    x_val = _arg(args, kw, 0, "self")
+    p = float(_arg(args, kw, 1, "p", 2.0))
+    shape = _arg_shape(x_val, "pdist 输入")
+    if len(shape) != 2 or int(shape[0]) < 2:
+        raise LoweringUnsupported(f"pdist 需要 (N>=2, D) 输入，收到 {shape}")
+    N = int(shape[0])
+    dt = b.out_dtype
+    full = _emit_cdist_pair(b, x_val, x_val, p, dt)
+    flat = _reshape_to(b, full, (N * N,), "pd_flat", dtype=dt)
+    idx = np.asarray([i * N + j for i in range(N) for j in range(i + 1, N)],
+                     dtype=np.int32)
+    idxc = b.const(np.ascontiguousarray(idx), "pd_idx", dtype=np.int32)
+    b.op("Gather", [flat, idxc], output=b.node_name,
+         attrs={"axis": 0, "batch_dims": 0}, shape=(int(idx.size),), dtype=dt)
+    return b.finish()
+
+
+# ---- searchsorted / bucketize ----
+
+def _z25_lower_searchsorted(node, weights, seq_pos: int, val_pos: int,
+                            is_searchsorted: bool):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    seq_val = _arg(args, kw, seq_pos, "sorted_sequence")
+    val_val = _arg(args, kw, val_pos, "self" if not is_searchsorted else "values")
+    if is_searchsorted and kw.get("sorter") is not None:
+        raise LoweringUnsupported("searchsorted 带 sorter 暂不展开")
+    right = bool(_arg(args, kw, 2 if is_searchsorted else 2, "right", False))
+    if is_searchsorted:
+        side = kw.get("side")
+        if side == "left":
+            right = False
+        elif side == "right":
+            right = True
+    seq_shape = _arg_shape(seq_val, "searchsorted sorted_sequence")
+    val_shape = _arg_shape(val_val, "searchsorted values")
+    if len(seq_shape) != 1:
+        raise LoweringUnsupported(f"searchsorted 边界必须是 1D，收到 {seq_shape}")
+    K = int(seq_shape[0])
+    out_shape = tuple(int(v) for v in b.out_shape)
+    # 选择公共浮点 dtype：两侧都是 f16 才走 f16，其余统一 f32。
+    d_seq = _z25_val_dtype(seq_val)
+    d_val = _z25_val_dtype(val_val)
+    dt = "float16" if (d_seq == "float16" and d_val == "float16") else "float32"
+    val = _operand(b, val_val, "x")
+    seq = _operand(b, seq_val, "seq")
+    val = _z25_cast(b, val, val_shape, dt)
+    seq = _z25_cast(b, seq, seq_shape, dt)
+    if K == 0:
+        z = b.const(np.zeros(out_shape, dtype=np.float32), "zero", dtype=np.float32)
+        zi = _z25_cast(b, z, out_shape, "int32")
+        b.op("Identity", [zi], output=b.node_name, shape=out_shape, dtype="int32")
+        return b.finish()
+    full_shape = out_shape + (K,)
+    seq_t = (1,) * len(out_shape) + (K,)
+    if tuple(seq_shape) != seq_t:
+        seq_r = _reshape_to(b, seq, seq_t, "ss_seq", dtype=dt)
+    else:
+        seq_r = seq
+    val_t = out_shape + (1,)
+    if tuple(val_shape) != val_t:
+        val_r = _reshape_to(b, val, val_t, "ss_val", dtype=dt)
+    else:
+        val_r = val
+    seq_e = _expand_to(b, seq_r, seq_t, full_shape, dtype=dt)
+    val_e = _expand_to(b, val_r, val_t, full_shape, dtype=dt)
+    d = b._tmp("ss_d")
+    b.op("Sub", [val_e, seq_e], output=d, shape=full_shape, dtype=dt)
+    big = b.const(np.float32(_MASK_BIG), "big", dtype=np.float32)
+    sc = b._tmp("ss_sc")
+    b.op("Mul", [d, big], output=sc, shape=full_shape, dtype=dt)
+    if right:
+        one = b.const(np.float32(1.0), "one", dtype=np.float32)
+        sh = b._tmp("ss_sh")
+        b.op("Add", [sc, one], output=sh, shape=full_shape, dtype=dt)
+        cur = sh
+    else:
+        cur = sc
+    mask = b._tmp("ss_mask")
+    b.op("Clip", [cur], output=mask, attrs={"min": 0.0, "max": 1.0},
+         shape=full_shape, dtype=dt)
+    if dt != "float32":
+        mask = _z25_cast(b, mask, full_shape, "float32")
+    sm = b._tmp("ss_sum")
+    b.op("ReduceSum", [mask], output=sm,
+         attrs={"axes": [len(full_shape) - 1], "keepdims": 0},
+         shape=out_shape, dtype="float32")
+    ii = b._tmp("ss_i")
+    b.op("Cast", [sm], output=ii, attrs={"to": 6}, shape=out_shape, dtype="int32")
+    b.op("Identity", [ii], output=b.node_name, shape=out_shape, dtype="int32")
+    return b.finish()
+
+
+@register("searchsorted.Tensor", "searchsorted")
+def _lower_searchsorted(node, weights):
+    return _z25_lower_searchsorted(node, weights, 0, 1, True)
+
+
+@register("bucketize.Tensor", "bucketize")
+def _lower_bucketize(node, weights):
+    return _z25_lower_searchsorted(node, weights, 1, 0, False)
+
+
+# ---- take_along_dim ----
+
+@register("take_along_dim.default", "take_along_dim")
+def _lower_take_along_dim(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    x_val = _arg(args, kw, 0, "self")
+    idx_val = _arg(args, kw, 1, "indices")
+    dim_arg = _arg(args, kw, 2, "dim", None)
+    xs = _arg_shape(x_val, "take_along_dim input")
+    ixs = _arg_shape(idx_val, "take_along_dim indices")
+    out_shape = tuple(int(v) for v in b.out_shape)
+    dt = b.out_dtype
+    x = _z25_cast(b, _operand(b, x_val, "x"), xs, dt)
+    idx = _operand(b, idx_val, "idx")
+    idt = b.dtypes.get(idx) or _z25_val_dtype(idx_val)
+    if idt != "int32":
+        idx = _z25_cast(b, idx, ixs, "int32")
+    if dim_arg is None:
+        n = int(np.prod(xs)) if xs else 1
+        flat = _reshape_to(b, x, (n,), "ta_flat", dtype=dt)
+        if tuple(ixs) != (int(np.prod(out_shape)) if out_shape else 1,):
+            idx = _reshape_to(b, idx, (int(np.prod(out_shape)),), "ta_idx", dtype="int32")
+        g = b._tmp("ta_g")
+        b.op("Gather", [flat, idx], output=g, attrs={"axis": 0, "batch_dims": 0},
+             shape=(int(np.prod(out_shape)),), dtype=dt)
+        _z25_finish_reshape(b, g, out_shape, dt)
+        return b.finish()
+    if len(xs) != len(ixs) or len(xs) == 0:
+        raise LoweringUnsupported(f"take_along_dim 秩不匹配: {xs} vs {ixs}")
+    dim = int(dim_arg) % len(xs)
+    if tuple(ixs) != out_shape:
+        # torch.gather 输出形状就是 indices 形状；这里只接受 meta 直接一致
+        if int(np.prod(ixs)) != int(np.prod(out_shape)):
+            raise LoweringUnsupported(f"take_along_dim 索引形状不支持: {ixs} -> {out_shape}")
+    for d in range(len(xs)):
+        if d == dim:
+            continue
+        if int(xs[d]) < int(ixs[d]):
+            raise LoweringUnsupported(
+                f"take_along_dim 非目标维尺寸不足: input{xs} idx{ixs} dim={dim}")
+    if tuple(ixs) != out_shape:
+        idx = _reshape_to(b, idx, out_shape, "ta_idx", dtype="int32")
+    strides = [1] * len(xs)
+    for d in range(len(xs) - 2, -1, -1):
+        strides[d] = strides[d + 1] * int(xs[d + 1])
+    base = np.zeros(out_shape, dtype=np.int64)
+    for d in range(len(xs)):
+        if d == dim:
+            continue
+        arr = np.arange(int(out_shape[d]), dtype=np.int64) * strides[d]
+        sh = [1] * len(out_shape)
+        sh[d] = int(out_shape[d])
+        base = base + arr.reshape(sh)
+    stride_dim = strides[dim]
+    lin = idx
+    if stride_dim != 1:
+        sc = b.const(np.asarray(stride_dim, dtype=np.int32), "ta_sc", dtype=np.int32)
+        lm = b._tmp("ta_mul")
+        b.op("Mul", [lin, sc], output=lm, shape=out_shape, dtype="int32")
+        lin = lm
+    if np.any(base != 0):
+        bc = b.const(np.ascontiguousarray(base.astype(np.int32)), "ta_base", dtype=np.int32)
+        la = b._tmp("ta_add")
+        b.op("Add", [lin, bc], output=la, shape=out_shape, dtype="int32")
+        lin = la
+    nin = int(np.prod(xs)) if xs else 1
+    flat = _reshape_to(b, x, (nin,), "ta_flat", dtype=dt)
+    b.op("Gather", [flat, lin], output=b.node_name,
+         attrs={"axis": 0, "batch_dims": 0}, shape=out_shape, dtype=dt)
+    return b.finish()
+
+
+# ---- pixel_unshuffle / channel_shuffle / trilinear upsample ----
+
+@register("pixel_unshuffle.default", "pixel_unshuffle")
+def _lower_pixel_unshuffle(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    x_val = _arg(args, kw, 0, "self")
+    r = int(_arg(args, kw, 1, "downscale_factor"))
+    shape = _arg_shape(x_val, "pixel_unshuffle 输入")
+    if len(shape) != 4:
+        raise LoweringUnsupported(f"pixel_unshuffle 仅支持 4D，收到 {shape}")
+    if r <= 0:
+        raise LoweringUnsupported(f"pixel_unshuffle downscale_factor={r} 非法")
+    n, c, h, w = (int(v) for v in shape)
+    if h % r or w % r:
+        raise LoweringUnsupported(f"pixel_unshuffle H/W={h}/{w} 不能被 {r} 整除")
+    dt = b.out_dtype
+    x = _z25_cast(b, _operand(b, x_val, "x"), shape, dt)
+    mid = _reshape_to(b, x, (n, c, h // r, r, w // r, r), "pu_mid", dtype=dt)
+    tr = b._tmp("pu_tr")
+    b.op("Transpose", [mid], output=tr, attrs={"perm": [0, 1, 3, 5, 2, 4]},
+         shape=(n, c, r, r, h // r, w // r), dtype=dt)
+    _reshape_to(b, tr, (n, c * r * r, h // r, w // r), "pu_out",
+                out=b.node_name, dtype=dt)
+    return b.finish()
+
+
+@register("channel_shuffle.default", "channel_shuffle")
+def _lower_channel_shuffle(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    x_val = _arg(args, kw, 0, "self")
+    groups = int(_arg(args, kw, 1, "groups"))
+    shape = _arg_shape(x_val, "channel_shuffle 输入")
+    if len(shape) < 2:
+        raise LoweringUnsupported(f"channel_shuffle 输入秩 {len(shape)} < 2")
+    c = int(shape[1])
+    if groups <= 0 or c % groups:
+        raise LoweringUnsupported(f"channel_shuffle C={c} 不能被 groups={groups} 整除")
+    dt = b.out_dtype
+    x = _z25_cast(b, _operand(b, x_val, "x"), shape, dt)
+    rest = tuple(int(v) for v in shape[2:])
+    mid_shape = (int(shape[0]), groups, c // groups) + rest
+    mid = _reshape_to(b, x, mid_shape, "cs_mid", dtype=dt)
+    perm = [0, 2, 1] + list(range(3, len(shape) + 1))
+    tr_shape = (int(shape[0]), c // groups, groups) + rest
+    tr = b._tmp("cs_tr")
+    b.op("Transpose", [mid], output=tr, attrs={"perm": perm}, shape=tr_shape, dtype=dt)
+    _reshape_to(b, tr, tuple(int(v) for v in shape), "cs_out",
+                out=b.node_name, dtype=dt)
+    return b.finish()
+
+
+@register("upsample_trilinear3d.vec", "upsample_trilinear3d.default",
+          "upsample_trilinear3d")
+def _lower_upsample_trilinear(node, weights):
+    return _lower_upsample(node, weights, "linear")
+
+
+# ---- affine_grid_generator（2D/3D 通用坐标栅格） ----
+
+@register("affine_grid_generator.default", "affine_grid_generator")
+def _lower_affine_grid_generator(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    kw = node.kwargs or {}
+    theta_val = _arg(args, kw, 0, "theta")
+    size_raw = _arg(args, kw, 1, "size")
+    align = bool(_arg(args, kw, 2, "align_corners", False))
+    tshape = _arg_shape(theta_val, "affine_grid theta")
+    if len(tshape) != 3:
+        raise LoweringUnsupported(f"affine_grid theta 需 3D，收到 {tshape}")
+    N, Dout = int(tshape[0]), int(tshape[1])
+    in_dim = Dout + 1
+    if Dout not in (2, 3) or int(tshape[2]) != in_dim:
+        raise LoweringUnsupported(f"affine_grid theta 形状不支持: {tshape}")
+    size = [int(v) for v in size_raw]
+    if len(size) != Dout + 2 or size[0] != N:
+        # size 也可显式给出 [N,C,*spatial]；按 theta 批大小取 N
+        if len(size) == Dout + 2:
+            if int(size[0]) != N:
+                raise LoweringUnsupported(f"affine_grid theta batch={N} 与 size={size} 不符")
+        else:
+            raise LoweringUnsupported(f"affine_grid size 长度非法: {size}")
+    spatial = [int(v) for v in size[2:]]
+    if any(v <= 0 for v in spatial):
+        raise LoweringUnsupported(f"affine_grid 空间尺寸非法: {spatial}")
+
+    def _axis_coord(n: int):
+        if n <= 1:
+            return np.zeros(1, dtype=np.float64)
+        if align:
+            return np.linspace(-1.0, 1.0, n, dtype=np.float64)
+        return (np.arange(n, dtype=np.float64) * 2.0 + 1.0) / n - 1.0
+
+    if Dout == 2:
+        H, W = spatial
+        xs = _axis_coord(W)
+        ys = _axis_coord(H)
+        # grid 顺序 (N, H, W, 2)，每列 [x(w), y(h), 1]
+        gx, gy = np.meshgrid(xs, ys, indexing="xy")
+        base = np.stack([gx.reshape(-1), gy.reshape(-1),
+                         np.ones(H * W, dtype=np.float64)], axis=0)
+        out_shape = (N, H, W, 2)
+    else:
+        D, H, W = spatial
+        xs = _axis_coord(W)
+        ys = _axis_coord(H)
+        zs = _axis_coord(D)
+        gz, gy, gx = np.meshgrid(zs, ys, xs, indexing="ij")
+        base = np.stack([gx.reshape(-1), gy.reshape(-1), gz.reshape(-1),
+                         np.ones(D * H * W, dtype=np.float64)], axis=0)
+        out_shape = (N, D, H, W, 3)
+    HW = base.shape[1]
+    dt = b.out_dtype
+    theta = _z25_cast(b, _operand(b, theta_val, "theta"), tshape, dt)
+    cdt = np.float16 if dt == "float16" else np.float32
+    base_c = b.const(np.ascontiguousarray(base.astype(cdt)), "ag_base", dtype=cdt)
+    mm = b._tmp("ag_mm")
+    b.op("MatMul", [theta, base_c], output=mm,
+         attrs={"transpose_a": False, "transpose_b": False},
+         shape=(N, Dout, HW), dtype=dt)
+    tr = b._tmp("ag_tr")
+    b.op("Transpose", [mm], output=tr, attrs={"perm": [0, 2, 1]},
+         shape=(N, HW, Dout), dtype=dt)
+    _reshape_to(b, tr, out_shape, "ag_out", out=b.node_name, dtype=dt)
+    return b.finish()
+
+
+# ---- adaptive_max_pool1d/2d/3d（values + indices，任意输出网格） ----
+
+def _lower_adaptive_max_pool_getitem(node, weights, producer, idx: int):
+    b = _Builder(node, weights)
+    args = producer.args
+    kw = getattr(producer, "kwargs", None) or {}
+    key = _op_key(producer)
+    x_val = _arg(args, kw, 0, "input")
+    out_raw = _arg(args, kw, 1, "output_size")
+    shape = _arg_shape(x_val, "adaptive_max_pool 输入")
+    sp = 1 if key.startswith("adaptive_max_pool1d") else (
+        2 if key.startswith("adaptive_max_pool2d") else 3)
+    if len(shape) not in (sp + 1, sp + 2):
+        raise LoweringUnsupported(f"{key} 输入秩不支持: {shape}")
+    if isinstance(out_raw, (list, tuple)):
+        outs = [int(v) for v in out_raw]
+    else:
+        outs = [int(out_raw)]
+    if len(outs) == 1 and sp > 1:
+        outs = outs * sp
+    if len(outs) != sp or any(v <= 0 for v in outs):
+        raise LoweringUnsupported(f"{key} output_size 非法: {out_raw!r}")
+    if idx not in (0, 1):
+        raise LoweringUnsupported(f"{key} 输出下标 {idx} 非法")
+    in_sp = tuple(int(v) for v in shape[-sp:])
+    prefix = tuple(int(v) for v in shape[:-sp])
+    spatial_axes = list(range(len(shape) - sp, len(shape)))
+    x_dt = _z25_float_dtype(x_val)
+    x = _z25_cast(b, _operand(b, x_val, "x"), shape, x_dt)
+    out_dt = x_dt if idx == 0 else "int32"
+    in_strides = [1] * sp
+    for d in range(sp - 2, -1, -1):
+        in_strides[d] = in_strides[d + 1] * int(in_sp[d + 1])
+
+    cells: dict[tuple, str] = {}
+    for coord in np.ndindex(*outs):
+        starts = [int(coord[d]) * int(in_sp[d]) // int(outs[d]) for d in range(sp)]
+        ends = [((int(coord[d]) + 1) * int(in_sp[d]) + int(outs[d]) - 1) // int(outs[d])
+                for d in range(sp)]
+        if any(ends[d] <= starts[d] for d in range(sp)):
+            raise LoweringUnsupported(
+                f"{key} 自适应窗口为空: coord={coord} in={in_sp} out={outs}")
+        region = tuple(ends[d] - starts[d] for d in range(sp))
+        rshape = prefix + region
+        cell = b._tmp(f"ap_{'_'.join(str(c) for c in coord)}")
+        _add_slice_op(b, x, starts, ends, spatial_axes, [1] * sp,
+                      output=cell, shape=rshape, dtype=x_dt)
+        if idx == 0:
+            rm = b._tmp(f"am_{'_'.join(str(c) for c in coord)}")
+            b.op("ReduceMax", [cell], output=rm,
+                 attrs={"axes": spatial_axes, "keepdims": 1},
+                 shape=prefix + (1,) * sp, dtype=x_dt)
+            cells[tuple(coord)] = rm
+        else:
+            R = int(np.prod(region))
+            flat = _reshape_to(b, cell, prefix + (R,), "ap_flat", dtype=x_dt)
+            am = b._tmp(f"ai_{'_'.join(str(c) for c in coord)}")
+            b.op("ArgMax", [flat], output=am,
+                 attrs={"axis": len(prefix), "keepdims": 1},
+                 shape=prefix + (1,), dtype="int32")
+            offs = np.empty(R, dtype=np.int64)
+            for lin in range(R):
+                mult = np.unravel_index(lin, region)
+                offs[lin] = sum((starts[d] + int(mult[d])) * in_strides[d]
+                                for d in range(sp))
+            oc = b.const(np.ascontiguousarray(offs.astype(np.int32)),
+                         "ap_off", dtype=np.int32)
+            gi = b._tmp(f"ag_{'_'.join(str(c) for c in coord)}")
+            b.op("Gather", [oc, am], output=gi,
+                 attrs={"axis": 0, "batch_dims": 0},
+                 shape=prefix + (1,), dtype="int32")
+            cells[tuple(coord)] = _reshape_to(
+                b, gi, prefix + (1,) * sp, "ap_idx", dtype="int32")
+
+    def _combine(level: int, coords: tuple) -> str:
+        if level == sp:
+            return cells[coords]
+        parts = [_combine(level + 1, coords + (k,)) for k in range(int(outs[level]))]
+        axis = -(sp - level)
+        new_shape = prefix + (1,) * level + tuple(int(v) for v in outs[level:])
+        return _z25_cat(b, parts, axis, new_shape, out_dt)
+
+    res = _combine(0, ())
+    _z25_finish_reshape(b, res, b.out_shape, out_dt)
     return b.finish()
