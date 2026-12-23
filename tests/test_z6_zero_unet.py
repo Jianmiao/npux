@@ -731,6 +731,19 @@ def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
     assert cfg["zero_attn_chunk_tokens"] == 1024
     assert cfg["zero_hybrid_stop_after"] == "input_blocks.3"
     assert cfg["zero_hybrid_first_stop_after"] == ""
+    assert cfg["hybrid_vae_backend"] == "npu"
+
+    p3 = tmp_path / "gpu_vae.json"
+    p3.write_text(json.dumps({**base, "hybrid_vae_backend": "XPU"}), encoding="utf-8")
+    assert npr.load_config(str(p3))["hybrid_vae_backend"] == "gpu"
+    p4 = tmp_path / "bad_vae.json"
+    p4.write_text(json.dumps({**base, "hybrid_vae_backend": "tpu"}), encoding="utf-8")
+    try:
+        npr.load_config(str(p4))
+    except ValueError as exc:
+        assert "hybrid_vae_backend" in str(exc)
+    else:
+        raise AssertionError("非法 hybrid_vae_backend 应报错")
 
     p2 = tmp_path / "zero.json"
     p2.write_text(json.dumps({
@@ -1636,3 +1649,57 @@ def test_z31_gpu_suffix_from_input_blocks_k_runs_remaining_input_blocks(monkeypa
     assert tuple(out.shape) == (1, 4, lat_h, lat_w)
     assert np.allclose(out.numpy(), expected)
     assert calls == ["in1", "in2", "middle", "out0", "out1", "out2"]
+
+
+def test_z36_device_switch_hybrid_vae_backend_config(monkeypatch):
+    """Z36：NPU+GPU 可按 hybrid_vae_backend 选择 NPU/GPU VAE，默认保持 NPU。"""
+    import types
+
+    pdir = os.path.join(ROOT, "comfy_plugin", "ComfyUI-NPUX")
+    if pdir not in sys.path:
+        sys.path.insert(0, pdir)
+
+    logs = []
+    state = {"config": {"hybrid_vae_backend": "gpu"}}
+    fake_npr = types.ModuleType("npux_plugin_runtime")
+    fake_npr.get_state = lambda: state
+    fake_npr.plugin_log = lambda msg, config=None: logs.append(str(msg))
+    fake_npr.patch_model_with_mode = lambda m, en, par: ("patched", en, par)
+
+    calls = []
+    fake_clip = types.ModuleType("npux_npu_clip")
+    fake_clip.enable_npu_clip = lambda c, ckpt, mode="NPU+GPU": calls.append(("clip", mode)) or ("clip_npu", c)
+    fake_vae = types.ModuleType("npux_npu_vae")
+    fake_vae.enable_npu_vae = lambda v, ckpt, mode="NPU+GPU": calls.append(("vae", mode)) or ("vae_npu", v)
+
+    monkeypatch.setitem(sys.modules, "npux_plugin_runtime", fake_npr)
+    monkeypatch.setitem(sys.modules, "npux_npu_clip", fake_clip)
+    monkeypatch.setitem(sys.modules, "npux_npu_vae", fake_vae)
+    monkeypatch.setitem(sys.modules, "npux_generic_torch", types.ModuleType("npux_generic_torch"))
+
+    path = os.path.join(pdir, "npux_plugin_nodes.py")
+    spec = importlib.util.spec_from_file_location("npux_plugin_nodes_z36test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    sw = mod.NPUXDeviceSwitch()
+
+    out = sw.apply("m", device="NPU+GPU", clip="c", vae="v")
+    assert out[0] == ("patched", True, True)
+    assert out[1] == ("clip_npu", "c")
+    assert out[2] == "v"
+    assert calls == [("clip", "NPU+GPU")]
+    assert any("vae=GPU" in msg for msg in logs)
+
+    calls.clear()
+    logs.clear()
+    state["config"] = {"hybrid_vae_backend": "npu"}
+    out2 = sw.apply("m", device="NPU+GPU", clip="c", vae="v")
+    assert out2[2] == ("vae_npu", "v")
+    assert calls == [("clip", "NPU+GPU"), ("vae", "NPU+GPU")]
+    assert any("vae=NPU" in msg for msg in logs)
+
+    calls.clear()
+    state["config"] = {"hybrid_vae_backend": "gpu"}
+    out3 = sw.apply("m", device="NPU only", clip="c", vae="v")
+    assert out3[2] == ("vae_npu", "v")
+    assert calls == [("clip", "NPU only"), ("vae", "NPU only")]

@@ -21,5 +21,6 @@
   "log_file": "C:\\path\\to\\npux\\artifacts\\layout\\_comfy_plugin.log",
   "hybrid_first_stop_after": "out0",
   "zero_hybrid_stop_after": "input_blocks.3",
+  "hybrid_vae_backend": "npu",
   "warmup_gpu": true
 }

@@ -26,6 +26,17 @@ except Exception:  # noqa: BLE001 - 精简安装可只装设备选择节点
 DEVICE_CHOICES = ("GPU only", "NPU only", "NPU+GPU")
 
 
+def _hybrid_vae_backend(cfg) -> str:
+    """Z36：NPU+GPU 模式的 VAE 后端选择（配置 hybrid_vae_backend）。
+
+    默认 "npu"（保持既有逐位输出与 NPU VAE 覆盖）；设为 "gpu"/"xpu" 时
+    CLIP 仍走 NPU、采样仍为 NPU 前缀 + GPU 尾段 hybrid，VAE 编解码交给
+    ComfyUI 原生 XPU VAE（1080×1920 decode 实测约 11.8s vs NPU 43.1s）。
+    """
+    v = str((cfg or {}).get("hybrid_vae_backend", "npu") or "npu").strip().lower()
+    return "gpu" if v in ("gpu", "xpu") else "npu"
+
+
 def _checkpoint_choices():
     try:
         import folder_paths
@@ -147,7 +158,8 @@ class NPUXDeviceSwitch:
         "唯一的 NPUX 推理设备选择节点：接在模型加载链之后，选择 GPU only / NPU only / "
         "NPU+GPU；下游用 ComfyUI 原生 CLIPTextEncode、KSampler、VAEDecode/VAEEncode 即可。"
         "GPU only=全原生 GPU；NPU only=CLIP/采样/VAE 全走 NPU；NPU+GPU=CLIP/VAE 走 NPU，"
-        "采样 NPU+GPU 并行。"
+        "采样 NPU+GPU 并行。配置 hybrid_vae_backend=\"gpu\" 可让 NPU+GPU 的 VAE 改走原生 "
+        "XPU（CLIP/采样不变，默认 npu 保持既有输出）。"
     )
 
     def apply(self, model, device="NPU+GPU", clip=None, vae=None):
@@ -176,6 +188,9 @@ class NPUXDeviceSwitch:
             ckpt_hint = cfg.get("checkpoint")
 
         if enable_npu:
+            cfg = npr.get_state().get("config") or {}
+            hybrid_vae_backend = _hybrid_vae_backend(cfg)
+            use_npu_vae = not (mode == "NPU+GPU" and hybrid_vae_backend == "gpu")
             try:
                 from npux_npu_clip import enable_npu_clip
                 if clip is not None:
@@ -185,15 +200,22 @@ class NPUXDeviceSwitch:
                     raise
                 npr.plugin_log(f"NPUXDeviceSwitch: CLIP NPU 接管失败，回退原 CLIP: {e}")
                 clip_out = clip
-            try:
-                from npux_npu_vae import enable_npu_vae
-                if vae is not None:
-                    vae_out = enable_npu_vae(vae, ckpt_hint, mode=mode)
-            except Exception as e:
-                if mode == "NPU only":
-                    raise
-                npr.plugin_log(f"NPUXDeviceSwitch: VAE NPU 接管失败，回退原 VAE: {e}")
-                vae_out = vae
+            if use_npu_vae:
+                try:
+                    from npux_npu_vae import enable_npu_vae
+                    if vae is not None:
+                        vae_out = enable_npu_vae(vae, ckpt_hint, mode=mode)
+                except Exception as e:
+                    if mode == "NPU only":
+                        raise
+                    npr.plugin_log(f"NPUXDeviceSwitch: VAE NPU 接管失败，回退原 VAE: {e}")
+                    vae_out = vae
+            elif vae is not None:
+                # Z36：hybrid_vae_backend=gpu 时 VAE 保持 ComfyUI 原生 XPU 实现。
+                try:
+                    setattr(vae_out, "_npux_device_mode", "GPU only")
+                except Exception:
+                    pass
         else:
             for obj in (clip_out, vae_out):
                 if obj is not None:

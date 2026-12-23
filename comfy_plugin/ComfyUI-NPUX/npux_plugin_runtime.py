@@ -162,6 +162,15 @@ def load_config(path=None):
     # 4..8+middle+output）。原来的 input 会留在 NPU 跑昂贵的 4/5/7/8 attention。
     cfg.setdefault("zero_hybrid_stop_after", "input_blocks.3")
     cfg.setdefault("zero_hybrid_first_stop_after", "")
+    # Z36：NPU+GPU 模式下 VAE 编解码后端：npu（默认，保持既有 NPU VAE 输出）
+    # 或 gpu/xpu（改用 ComfyUI 原生 XPU VAE；1080×1920 decode 约 11.8s vs 43.1s）。
+    vae_be = str(cfg.get("hybrid_vae_backend", "npu") or "npu").strip().lower()
+    if vae_be in ("gpu", "xpu"):
+        vae_be = "gpu"
+    elif vae_be != "npu":
+        raise ValueError(
+            f"hybrid_vae_backend 只能是 npu 或 gpu，得到 {vae_be!r}")
+    cfg["hybrid_vae_backend"] = vae_be
     cfg.setdefault("warmup_gpu", True)
     cfg.setdefault("prewarm", True)
     cfg.setdefault("latent_height", 240)
