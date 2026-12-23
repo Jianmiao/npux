@@ -27,7 +27,7 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
   不再构造 legacy 5.1GB 共享池/图/pack/prewarm，启动时先初始化 `npux.zero.Runtime()` 加载带 ZE_extension_graph 的
   NPU 驱动（必须早于 torch.xpu 初始化），`NPUXLoadSDXL` 改用 ComfyUI 原生加载器拿 MODEL/CLIP/VAE；NPU 正向/纯 NPU
   走 `ZeroSDXLUNet`，GPU 负向/纯 GPU 走原生 XPU 模型。首次采样含 ZeroSDXLUNet 权重载入/建图/预排版约 2–3 分钟，
-  之后每步复用图与计划缓存。Z30 起 zero 后端在 `NPU+GPU` 下支持 `hybrid_positive`：NPU 跑 zero 前缀、GPU 并行负向并接续剩余 output_blocks/out（见 `zero_hybrid_stop_after`））
+  之后每步复用图与计划缓存。Z30 起 zero 后端在 `NPU+GPU` 下支持 `hybrid_positive`：NPU 跑 zero 前缀、GPU 并行负向并接续剩余路径；Z31 起支持 `input_blocks.<0..8>` 细切分，默认 `input_blocks.3`（NPU 跑 input_blocks.0..3，GPU 续跑剩余 input_blocks+middle+output，见 `zero_hybrid_stop_after`））
 - `zero_unet_weight_mode`：`f16`（默认，常驻约 5.1GB f16 权重、一次性预排版 790 个权重（5117.2MB）后逐块转 f32 流式执行并预取，内存优先；
   16×16 稳态 11.26 s/步，较 Z6 21.2 s 约 1.9×）/ `f32`（常驻约 10.2GB f32，重排缓存跨步保持，吞吐优先；16×16
   稳态 8.31 s/步，与 f16 数值 cos 一致到 1e-9，但建图约 248 s；与 legacy 共享池同开时需充足内存）/ `bf16`
@@ -41,7 +41,7 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
 - `hybrid_positive`：true（并行模式下正向分支改为 NPU 跑 prefix + GPU 接续剩余 output_blocks 的混合流水）
 - `hybrid_stop_after`：`out1`（稳态时 NPU 跑到 output_blocks.1，GPU 跑 out2→out8 与 out；当前最优切分）
 - `hybrid_first_stop_after`：`out0`（配合 `warmup_gpu=true`，首步 NPU 只跑到 out0，让 GPU 冷启动后的尾段更短）
-- `zero_hybrid_stop_after`：`input`（仅 zero 后端 hybrid 生效；可选 `input` / `middle` / `output_blocks.<k>` / `out`。`input` 表示 NPU 只跑 input_blocks、middle 与全部 output_blocks 交给 GPU；1024×1024 BF16 实测 `input` 19.17 s < `mid` 22.22 s，故默认 `input`）
+- `zero_hybrid_stop_after`：`input_blocks.3`（仅 zero 后端 hybrid 生效；可选 `input` / `input_blocks.<0..8>` / `middle` / `output_blocks.<k>` / `out`。`input_blocks.<k>` 表示 NPU 停在 input_blocks.k 之后，GPU 先续跑剩余 input_blocks k+1..8 并补 skip 栈，再跑 middle+output；`input` 表示 NPU 跑完整个 input_blocks、middle 与全部 output_blocks 交给 GPU。Z31 实测 1080×1920 稳态单步：`input` 44.15 s → `input_blocks.3` **13.91 s**（NPUprefix 2.99 s 被 GPUneg 6.89 s 完全掩盖，GPUsuffix 7.01 s），1024×1024 19.17→**5.75 s**，故默认 `input_blocks.3`）
 - `zero_hybrid_first_stop_after`（可选）：zero 首步切分点覆盖；缺省沿用 `zero_hybrid_stop_after`
 - `warmup_gpu`：true（加载器返回后后台线程先跑一遍完整 UNet 预热 GPU 内核；与后续 CLIP 编码重叠，
   采样 hook/纯 GPU 前向前会 join，确保不与共享 staging 争用）
@@ -81,7 +81,7 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
      一并接入；下游全部使用 ComfyUI 原生节点 `CLIPTextEncode` / `KSampler` / `VAEDecode`/`VAEEncode`）
      - `GPU only`：纯 GPU（GPU 从共享池分块 staging），CLIP/VAE 原样透传
      - `NPU only`：CLIP 文本编码、正负 CFG 分支采样、VAE 编解码全走 NPU；接管失败直接报错
-     - `NPU+GPU`：CLIP/VAE 走 NPU；正向 NPU prefix + 负向 GPU 并行，随后 GPU 接续正向剩余 output_blocks（`hybrid_positive=true` 时；legacy 默认 out1 / 首步 out0，zero 默认 `zero_hybrid_stop_after=input`）；CLIP/VAE 接管失败回退 GPU
+     - `NPU+GPU`：CLIP/VAE 走 NPU；正向 NPU prefix + 负向 GPU 并行，随后 GPU 接续正向剩余路径（`hybrid_positive=true` 时；legacy 默认 out1 / 首步 out0，zero 默认 `zero_hybrid_stop_after=input_blocks.3`，GPU 续跑剩余 input_blocks+middle+output）；CLIP/VAE 接管失败回退 GPU
    - `NPU only` 下只接 `model`、没接 `clip`/`vae` 时对应部分保持原样（需要三档全覆盖请把 CLIP/VAE 也接进来）
    - CLIP/VAE NPU 适配细节：
      - CLIP：SDXL 双文本编码器（CLIP-L + OpenCLIP bigG），固定 seq=77、batch=1，`CLIPTextEncode`

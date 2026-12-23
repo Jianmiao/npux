@@ -134,10 +134,12 @@ def _copy_to_f32_prealloc(dst: np.ndarray, src: np.ndarray) -> None:
 def _resolve_prefix_stop_index(steps, stop_after: str = "middle") -> tuple[int, str]:
     """把 ``stop_after`` 解析成分块下标（含）与规范段名。
 
-    支持 ``input``（input_blocks 全部）、``mid``/``middle``（middle_block 全部）、
-    ``out0``..``out8`` 或 ``output_blocks.<k>``（output_blocks.k 全部块）。
-    这些边界上的最后一个分块都写回主干状态 ``x``，返回的 ``(h, skips)`` 可直接
-    交给 GPU 后缀从对应 output_blocks 起点继续执行。
+    支持 ``input``（input_blocks 全部）、``input_blocks.<k>``（k=0..8，停在
+    input_blocks.k 之后，GPU 可续跑剩余 input_blocks 再 middle/output）、
+    ``mid``/``middle``（middle_block 全部）、``out0``..``out8`` 或
+    ``output_blocks.<k>``（output_blocks.k 全部块）。这些边界上的最后一个
+    分块都写回主干状态 ``x``，返回的 ``(h, skips)`` 可直接交给 GPU 后缀
+    从对应位置继续执行。
     """
     raw = str(stop_after or "middle").strip().lower().replace(" ", "")
     names = [str(getattr(st.chunk, "name", "")) for st in steps]
@@ -150,6 +152,15 @@ def _resolve_prefix_stop_index(steps, stop_after: str = "middle") -> tuple[int, 
 
     if raw in ("input", "inputs", "input_blocks", "in"):
         return last_with("input_blocks."), "input"
+    if raw.startswith("input_blocks."):
+        head = raw[len("input_blocks."):].split(".", 1)[0]
+        if head.isdigit():
+            k = int(head)
+            if not 0 <= k <= 8:
+                raise ValueError(
+                    f"stop_after={stop_after!r}: input_blocks 下标需在 0..8")
+            return (last_with(f"input_blocks.{k}."),
+                    f"input_blocks.{k}")
     if raw in ("middle", "mid", "middle_block", "mid_block"):
         return last_with("middle_block."), "middle"
     k = None
@@ -164,7 +175,8 @@ def _resolve_prefix_stop_index(steps, stop_after: str = "middle") -> tuple[int, 
             raise ValueError(f"stop_after={stop_after!r}: output_blocks 下标需在 0..8")
         return last_with(f"output_blocks.{k}."), f"output_blocks.{k}"
     raise ValueError(
-        f"未知 stop_after={stop_after!r}；可用: input / mid / out0..out8 / output_blocks.<k>")
+        f"未知 stop_after={stop_after!r}；可用: input / input_blocks.<0..8> / "
+        f"mid / out0..out8 / output_blocks.<k>")
 
 
 @dataclass

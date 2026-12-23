@@ -463,7 +463,16 @@ def test_z30_prefix_stop_index_resolver_and_partial_exec():
     assert _resolve_prefix_stop_index(steps, "output_blocks.1") == (
         53, "output_blocks.1")
     assert _resolve_prefix_stop_index(steps, "out8") == (78, "output_blocks.8")
-    for bad in ("out9", "nope", "output_blocks.x", "middle_block.0.res"):
+    topo_names = [t.spec.name for t in topo]
+    for k in (0, 3, 4, 5, 7, 8):
+        want_idx = max(i for i, n in enumerate(topo_names)
+                       if n.startswith(f"input_blocks.{k}."))
+        assert _resolve_prefix_stop_index(
+            steps, f"input_blocks.{k}") == (want_idx, f"input_blocks.{k}")
+    assert _resolve_prefix_stop_index(steps, "input_blocks.8")[0] == \
+        _resolve_prefix_stop_index(steps, "input")[0]
+    for bad in ("out9", "nope", "output_blocks.x", "middle_block.0.res",
+                "input_blocks.9", "input_blocks.x"):
         with pytest.raises(ValueError):
             _resolve_prefix_stop_index(steps, bad)
 
@@ -586,7 +595,7 @@ def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
     assert cfg["npu_unet_backend"] == "legacy"
     assert cfg["zero_unet_weight_mode"] == "f16"
     assert cfg["zero_attn_chunk_tokens"] == 1024
-    assert cfg["zero_hybrid_stop_after"] == "input"
+    assert cfg["zero_hybrid_stop_after"] == "input_blocks.3"
     assert cfg["zero_hybrid_first_stop_after"] == ""
 
     p2 = tmp_path / "zero.json"
@@ -967,6 +976,19 @@ def test_plugin_make_npu_hook_zero_backend_hybrid_prefix_and_gpu_suffix(
     assert fake_zero.calls[-1][0] == "prefix"
     assert fake_zero.calls[-1][-1] == "input"
     assert suffix_calls == [((1, 4, 24, 16), 9, 15, 21, "input", True)]
+
+    # 更细切分点 input_blocks.5：原样传给 GPU suffix，由它续跑剩余 input_blocks
+    suffix_calls.clear()
+    cfg["zero_hybrid_stop_after"] = "input_blocks.5"
+    hook3 = npr.make_npu_hook(parallel=True, log=logs.append)
+    out3 = hook3({
+        "conds": conds, "input": x, "sigma": sigma,
+        "model": model, "model_options": {},
+    })
+    assert tuple(out3[0].shape) == (1, 4, 15, 21)
+    assert fake_zero.calls[-1][-1] == "input_blocks.5"
+    assert suffix_calls == [
+        ((1, 4, 24, 16), 9, 15, 21, "input_blocks.5", True)]
 
 
 def _attn_chunk_module(channels=128, depth_chunk=1, attn_chunk_tokens=0):
@@ -1423,3 +1445,60 @@ def test_z30_gpu_suffix_from_zero_transposes_activation_and_crops(monkeypatch):
     assert np.allclose(out.numpy(), expected)
     assert calls[0] == ("middle", (1, 4, 4, 8), (1, 4, 4, 8))
     assert calls[1] == ("out0", (1, 8, 4, 8), (1, 4, 4, 8))
+
+
+def test_z31_gpu_suffix_from_input_blocks_k_runs_remaining_input_blocks(monkeypatch):
+    """Z31：NPU 停在 input_blocks.k 后，GPU 续跑 k+1..末尾再 middle/output。"""
+    import types
+    import numpy as np
+    import torch
+
+    npr = _load_plugin_runtime()
+    calls = []
+
+    def fake_forward(ts, x, emb, ctx, opts, output_shape=None):
+        calls.append(ts)
+        if ts in ("in1", "in2", "middle"):
+            return x + 1.0
+        return x[:, :4]
+
+    fake_mod = types.ModuleType("comfy.ldm.modules.diffusionmodules.openaimodel")
+    fake_mod.forward_timestep_embed = fake_forward
+    fake_mod.timestep_embedding = lambda t, dim, repeat_only=False: t.reshape(1, 1)
+    for name in ("comfy", "comfy.ldm", "comfy.ldm.modules",
+                 "comfy.ldm.modules.diffusionmodules"):
+        m = types.ModuleType(name)
+        m.__path__ = []
+        monkeypatch.setitem(sys.modules, name, m)
+    monkeypatch.setitem(
+        sys.modules, "comfy.ldm.modules.diffusionmodules.openaimodel", fake_mod)
+
+    fake_unet = types.SimpleNamespace(
+        model_channels=4,
+        time_embed=lambda t: torch.zeros((1, 4), dtype=torch.float32),
+        num_classes=None,
+        input_blocks=["in0", "in1", "in2"],
+        middle_block="middle",
+        output_blocks=["out0", "out1", "out2"],
+        out=lambda h: h,
+        dtype=torch.float32,
+    )
+    monkeypatch.setattr(npr, "_resolve_unet", lambda model_i: fake_unet)
+
+    lat_h, lat_w = 3, 5
+    h_np = np.arange(1, 1 + 4 * 8 * 4, dtype=np.float32).reshape(1, 4, 8, 4)
+    hs_np = [np.full((1, 4, 8, 4), 1000.0, dtype=np.float32)]  # 仅 input_blocks.0
+    cond = [{"model_conds": {
+        "c_crossattn": types.SimpleNamespace(cond=torch.zeros((1, 77, 2048))),
+        "y": types.SimpleNamespace(cond=torch.zeros((1, 2816))),
+    }}]
+    model_i = types.SimpleNamespace(get_dtype_inference=lambda: torch.float32)
+    x = torch.zeros((1, 4, lat_h, lat_w), dtype=torch.float32)
+
+    out = npr._gpu_suffix_from_prefix(
+        model_i, x, 999.0, cond, h_np, hs_np, lat_h, lat_w,
+        stage="input_blocks.0", from_zero=True)
+    expected = h_np.transpose(0, 1, 3, 2)[:, :, :lat_h, :lat_w] + 3.0
+    assert tuple(out.shape) == (1, 4, lat_h, lat_w)
+    assert np.allclose(out.numpy(), expected)
+    assert calls == ["in1", "in2", "middle", "out0", "out1", "out2"]

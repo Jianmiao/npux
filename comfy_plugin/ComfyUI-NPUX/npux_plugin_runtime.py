@@ -157,7 +157,10 @@ def load_config(path=None):
     # 首步可让 NPU 多跑几段（如 out2/out3），避免 GPU 冷启动结束后还要串行跑
     # 较长的 GPU suffix。留空表示首步与后续一致。
     cfg.setdefault("hybrid_first_stop_after", "")
-    cfg.setdefault("zero_hybrid_stop_after", "input")
+    # Z31：实测 1080×1920/1024×1024 下 input_blocks.3 最优（NPUprefix 约
+    # 2.7/1.5 s，可被并行 GPUneg 6.9/2.9 s 完全掩盖；GPU 接续剩余 input_blocks
+    # 4..8+middle+output）。原来的 input 会留在 NPU 跑昂贵的 4/5/7/8 attention。
+    cfg.setdefault("zero_hybrid_stop_after", "input_blocks.3")
     cfg.setdefault("zero_hybrid_first_stop_after", "")
     cfg.setdefault("warmup_gpu", True)
     cfg.setdefault("prewarm", True)
@@ -1328,8 +1331,10 @@ def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat
     激活转置回标准 (H,W) 再送入 ``unet``，输出裁回原始 latent 且无需再转置。
     context/y 直接用 hook 里已处理好的正向 cond 张量；
     ``stage="input"`` 表示 NPU 停在 input_blocks 之后（h 为 input_blocks 输出，
-    尚未过 middle_block），先补跑 GPU middle_block；``stage="middle"`` 表示 NPU
-    已跑完 middle_block（或更后面的 output_blocks，由 len(hs) 决定起点）。
+    尚未过 middle_block），先补跑 GPU middle_block；``stage="input_blocks.<k>"``
+    表示 NPU 停在 input_blocks.k 之后，GPU 先续跑剩余 input_blocks k+1..8
+    并补 skip 栈，再跑 middle+output；``stage="middle"`` 表示 NPU 已跑完
+    middle_block（或更后面的 output_blocks，由 len(hs) 决定起点）。
     """
     import numpy as np
     import torch
@@ -1367,11 +1372,6 @@ def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat
             for a in hs_np
         ]
         n_out = len(unet.output_blocks)
-        start_block = n_out - len(hs)
-        if start_block < 0 or len(hs) > n_out:
-            raise RuntimeError(
-                f"NPU prefix skips={len(hs)} 与 UNet output_blocks={n_out} 不匹配"
-            )
         timesteps = torch.tensor([float(t_val)], device=dev, dtype=torch.float32)
         t_emb = timestep_embedding(
             timesteps, unet.model_channels, repeat_only=False
@@ -1380,7 +1380,34 @@ def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat
         if getattr(unet, "num_classes", None) is not None:
             emb = emb + unet.label_emb(y_t)
         transformer_options = {"original_shape": list(h.shape), "transformer_index": 0}
-        if str(stage).strip().lower() in ("input", "inputs", "in"):
+        stage_s = str(stage).strip().lower().replace(" ", "")
+        input_blk = None
+        if stage_s.startswith("input_blocks."):
+            head = stage_s[len("input_blocks."):].split(".", 1)[0]
+            if head.isdigit():
+                input_blk = int(head)
+        if input_blk is not None:
+            # NPU 停在 input_blocks.<k> 之后：GPU 先续跑剩余 input_blocks
+            # k+1..8 并逐个补进 skip 栈，再走 middle/output。所有 skip 与
+            # 主干激活都已转回标准 (H, W) 空间，可直接交给原生 GPU UNet。
+            in_blocks = getattr(unet, "input_blocks", None)
+            if in_blocks is None or not 0 <= input_blk < len(in_blocks):
+                raise RuntimeError(
+                    f"GPU suffix input_blocks 下标非法: {input_blk} / "
+                    f"{None if in_blocks is None else len(in_blocks)}"
+                )
+            for idx in range(input_blk + 1, len(in_blocks)):
+                transformer_options["block"] = ("input", idx)
+                h = forward_timestep_embed(
+                    in_blocks[idx], h, emb, ctx_t, transformer_options)
+                hs.append(h)
+        start_block = n_out - len(hs)
+        if start_block < 0 or len(hs) > n_out:
+            raise RuntimeError(
+                f"NPU prefix skips={len(hs)} 与 UNet output_blocks={n_out} 不匹配"
+            )
+        if input_blk is not None or stage_s in (
+                "input", "inputs", "in", "input_blocks"):
             transformer_options["block"] = ("middle", 0)
             if getattr(unet, "middle_block", None) is not None:
                 h = forward_timestep_embed(
@@ -1449,7 +1476,9 @@ def make_npu_hook(parallel=True, log=None):
         # zero 后端用独立的切分点配置（默认 input：NPU 只跑 input_blocks，
         # GPU 接手 middle+全部 output_blocks+out；input 档在 1024/1080 实测都
         # 比 mid 更快，因为 NPU 的 output 段占全图 ~57%）；legacy 的 out1 口径保持不变。
-        hybrid_stop_after = str(cfg.get("zero_hybrid_stop_after", "input") or "input")
+        hybrid_stop_after = str(
+            cfg.get("zero_hybrid_stop_after", "input_blocks.3")
+            or "input_blocks.3")
         hybrid_first_stop_after = str(
             cfg.get("zero_hybrid_first_stop_after", "") or "")
     else:
@@ -1598,12 +1627,20 @@ def make_npu_hook(parallel=True, log=None):
                                 else hybrid_stop_after
                             )
                             res["stop"] = stop
-                            res["stage"] = (
-                                "input"
-                                if str(stop).strip().lower() in (
-                                    "input", "inputs", "in", "input_blocks")
-                                else "middle"
-                            )
+                            stop_s = str(stop).strip().lower().replace(" ", "")
+                            if stop_s in (
+                                "input", "inputs", "in", "input_blocks"
+                            ):
+                                res["stage"] = "input"
+                            elif (zero_enabled and stop_s.startswith(
+                                    "input_blocks.")):
+                                head = stop_s[len("input_blocks."):].split(".", 1)[0]
+                                res["stage"] = (
+                                    f"input_blocks.{int(head)}"
+                                    if head.isdigit() else "middle"
+                                )
+                            else:
+                                res["stage"] = "middle"
                             with npu_lock:
                                 if zero_enabled:
                                     zu = _STATE.get("zero_unet")
