@@ -448,6 +448,117 @@ def test_z7_f16_prefetch_serial_and_parallel_produce_same_result_and_clear_each_
     assert run_with(True) == run_with(False)
 
 
+def test_z30_prefix_stop_index_resolver_and_partial_exec():
+    from types import SimpleNamespace
+    from npux.diffusion.zero_sdxl_unet import (
+        _resolve_prefix_stop_index, build_sdxl_topology, _PlanStep, _ShapePlan,
+    )
+
+    topo = build_sdxl_topology()
+    steps = [SimpleNamespace(chunk=SimpleNamespace(name=t.spec.name)) for t in topo]
+    assert _resolve_prefix_stop_index(steps, "input") == (28, "input")
+    assert _resolve_prefix_stop_index(steps, "mid") == (37, "middle")
+    assert _resolve_prefix_stop_index(steps, "middle") == (37, "middle")
+    assert _resolve_prefix_stop_index(steps, "out0") == (45, "output_blocks.0")
+    assert _resolve_prefix_stop_index(steps, "output_blocks.1") == (
+        53, "output_blocks.1")
+    assert _resolve_prefix_stop_index(steps, "out8") == (78, "output_blocks.8")
+    for bad in ("out9", "nope", "output_blocks.x", "middle_block.0.res"):
+        with pytest.raises(ValueError):
+            _resolve_prefix_stop_index(steps, bad)
+
+    class FakeGraph:
+        weights = {}
+
+    class FakeCG:
+        def __init__(self, tag):
+            self.tag = tag
+            self.graph = FakeGraph()
+            self.calls = 0
+
+        def run(self, feeds, **kw):
+            self.calls += 1
+            if self.tag == "boom":
+                raise AssertionError("stop_index 之后的分块不应执行")
+            return {"y": feeds["x"] + float(self.tag)}
+
+    cgs = [FakeCG(1.0), FakeCG(2.0), FakeCG(4.0), FakeCG("boom")]
+    names = ["input_blocks.0.conv_in", "input_blocks.1.res", "middle_block.0.res",
+             "output_blocks.0.res"]
+    plan_steps = []
+    for i, (cg, name) in enumerate(zip(cgs, names)):
+        plan_steps.append(_PlanStep(
+            chunk=SimpleNamespace(name=name, local_names=()),
+            cg=cg, cg_inputs=("x",), source_names=("x",),
+            out_slot="x", save_residual=False, push_skip=(i < 2),
+            exported_to_local=(), local_to_rel=(), out_name="y",
+            input_shapes=[[1, 4, 16, 16]], output_shape=[1, 4, 16, 16],
+            export_s=0.0, bind_s=0.0, prewarm=None))
+    plan = _ShapePlan(key=(16, 16, 77), steps=plan_steps, build_s=0.0,
+                      export_s=0.0, bind_s=0.0, built_at=0.0)
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj.weight_mode = "f32"
+    obj.bf16_activation_rounding = False
+    obj.prefetch = False
+    obj._zr = None
+    xp = np.zeros((1, 4, 16, 16), np.float32)
+    temb = np.zeros((1, 1280), np.float32)
+    ctx = np.zeros((1, 77, 2048), np.float32)
+    h, skips = ZeroSDXLUNet._exec_plan(
+        obj, plan, xp, temb, ctx, zero=True, stop_index=2)
+    assert float(h.reshape(-1)[0]) == 7.0
+    assert [float(s.reshape(-1)[0]) for s in skips] == [1.0, 3.0]
+    assert [cg.calls for cg in cgs] == [1, 1, 1, 0]
+
+
+def test_z30_forward_prefix_padded_reuses_plan_and_updates_stats():
+    import threading
+    from npux.diffusion.zero_sdxl_unet import _ShapePlan
+
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj._lock = threading.RLock()
+    obj._plans = {}
+    obj.max_plans = 2
+    obj._stats = {
+        "plan_cache_hits": 0, "prefix_calls": 0, "last_prefix_s": 0.0,
+        "total_prefix_s": 0.0, "last_prefix_stage": "",
+    }
+    obj.log = lambda _m: None
+    calls = []
+
+    class FakePlan(_ShapePlan):
+        pass
+
+    from types import SimpleNamespace
+    steps = [SimpleNamespace(chunk=SimpleNamespace(name=n)) for n in (
+        "input_blocks.0.conv_in", "middle_block.0.res", "output_blocks.0.res")]
+    plan = _ShapePlan(key=(16, 16, 77), steps=steps, build_s=0.0,
+                      export_s=0.0, bind_s=0.0, built_at=0.0)
+    obj._get_plan = lambda key: (plan, True)
+
+    def fake_exec(p, xp, temb, context, *, zero, stop_index=None):
+        calls.append(stop_index)
+        return (np.zeros((1, 4, 16, 16), np.float32),
+                [np.ones((1, 1, 1, 1), np.float32)])
+
+    obj._exec_plan = fake_exec
+
+    h, skips = ZeroSDXLUNet.forward_prefix_padded(
+        obj, np.zeros((1, 4, 16, 16), np.float32),
+        np.zeros((1, 1280), np.float32), np.zeros((1, 77, 2048), np.float32),
+        stop_after="out0")
+    assert calls == [2]
+    assert h.shape == (1, 4, 16, 16) and len(skips) == 1
+    assert obj._stats["prefix_calls"] == 1
+    assert obj._stats["plan_cache_hits"] == 1
+    assert obj._stats["last_prefix_stage"] == "output_blocks.0"
+    with pytest.raises(ValueError, match="8 的倍数"):
+        ZeroSDXLUNet.forward_prefix_padded(
+            obj, np.zeros((1, 4, 15, 21), np.float32),
+            np.zeros((1, 1280), np.float32),
+            np.zeros((1, 77, 2048), np.float32))
+
+
 def _load_plugin_runtime():
     pdir = os.path.join(ROOT, "comfy_plugin", "ComfyUI-NPUX")
     if pdir not in sys.path:
@@ -475,6 +586,8 @@ def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
     assert cfg["npu_unet_backend"] == "legacy"
     assert cfg["zero_unet_weight_mode"] == "f16"
     assert cfg["zero_attn_chunk_tokens"] == 1024
+    assert cfg["zero_hybrid_stop_after"] == "input"
+    assert cfg["zero_hybrid_first_stop_after"] == ""
 
     p2 = tmp_path / "zero.json"
     p2.write_text(json.dumps({
@@ -725,7 +838,7 @@ def test_plugin_zero_eps_helper_any_shape_and_shape_check():
                            np.zeros((1, 77, 2048), np.float32), 15, 21)
 
 
-def test_plugin_make_npu_hook_zero_backend_any_latent_and_hybrid_disabled(
+def test_plugin_make_npu_hook_zero_backend_hybrid_prefix_and_gpu_suffix(
         tmp_path, monkeypatch):
     import threading
     import types
@@ -738,9 +851,19 @@ def test_plugin_make_npu_hook_zero_backend_any_latent_and_hybrid_disabled(
             self.calls = []
 
         def forward(self, xc, emb, ctx):
-            self.calls.append((tuple(xc.shape), tuple(emb.shape), tuple(ctx.shape)))
+            self.calls.append(("forward", tuple(xc.shape), tuple(emb.shape),
+                               tuple(ctx.shape)))
             # 用常数 eps=1 校验 hook 的 den_pos/x 归一化链路
             return np.ones_like(xc, dtype=np.float32)
+
+        def forward_prefix_padded(self, xp, emb, ctx, stop_after="mid"):
+            self.calls.append(("prefix", tuple(xp.shape), tuple(emb.shape),
+                               tuple(ctx.shape), stop_after))
+            assert xp.shape == (1, 4, 24, 16)  # (W_pad=24, H_pad=16)
+            h = np.full((1, 4, 24, 16), 0.25, dtype=np.float32)
+            hs = [np.full((1, 1, 1, 1), float(i), dtype=np.float32)
+                  for i in range(9)]
+            return h, hs
 
     class FakeEmb:
         def __call__(self, t):
@@ -762,8 +885,8 @@ def test_plugin_make_npu_hook_zero_backend_any_latent_and_hybrid_disabled(
     cfg = {
         "npu_unet_backend": "zero",
         "hybrid_positive": True,
-        "hybrid_stop_after": "out1",
-        "hybrid_first_stop_after": "",
+        "zero_hybrid_stop_after": "mid",
+        "zero_hybrid_first_stop_after": "",
         "latent_height": 240,
         "latent_width": 135,
         "log_file": str(tmp_path / "plugin.log"),
@@ -772,7 +895,7 @@ def test_plugin_make_npu_hook_zero_backend_any_latent_and_hybrid_disabled(
         "ready": True,
         "error": None,
         "config": cfg,
-        "rt": object(),
+        "rt": None,
         "thin": None,
         "te": FakeEmb(),
         "le": FakeEmb(),
@@ -794,10 +917,19 @@ def test_plugin_make_npu_hook_zero_backend_any_latent_and_hybrid_disabled(
     monkeypatch.setitem(sys.modules, "comfy", comfy)
     monkeypatch.setitem(sys.modules, "comfy.samplers", samplers)
 
+    suffix_calls = []
+
+    def fake_suffix(model_i, x, t_val, cond_pos, h_np, hs_np,
+                    lat_h, lat_w, stage="middle", from_zero=False):
+        suffix_calls.append((tuple(h_np.shape), len(hs_np), lat_h, lat_w, stage, from_zero))
+        return torch.ones((1, 4, lat_h, lat_w), dtype=torch.float32)
+
+    monkeypatch.setattr(npr, "_gpu_suffix_from_prefix", fake_suffix)
+
     logs = []
     hook = npr.make_npu_hook(parallel=True, log=logs.append)
-    # zero 后端应自动关闭 hybrid_positive（否则会调用不存在的 run_prefix）
-    assert any("自动关闭 hybrid_positive" in m for m in logs)
+    # zero 后端不再自动关闭 hybrid_positive：默认 mid 切分走 NPU prefix+GPU suffix
+    assert not any("自动关闭 hybrid_positive" in m for m in logs)
 
     conds = [
         [{"model_conds": {"c_crossattn": FakeConds(), "y": FakeY()}}],
@@ -812,11 +944,29 @@ def test_plugin_make_npu_hook_zero_backend_any_latent_and_hybrid_disabled(
     })
     assert len(out) == 2
     assert tuple(out[0].shape) == (1, 4, 15, 21)
-    assert fake_zero.calls == [((1, 4, 15, 21), (1, 1280), (1, 77, 2048))]
+    assert len(fake_zero.calls) == 1
+    kind, xp_shape, emb_shape, ctx_shape, stop = fake_zero.calls[0]
+    assert kind == "prefix" and stop == "mid"
+    assert xp_shape == (1, 4, 24, 16)
+    assert emb_shape == (1, 1280) and ctx_shape == (1, 77, 2048)
+    assert suffix_calls == [((1, 4, 24, 16), 9, 15, 21, "middle", True)]
     # x=2, normalized=2/sqrt(1.25), eps=1 -> den=x - eps*sigma = 1.5
     assert torch.allclose(out[0], torch.full_like(x, 1.5), atol=1e-6)
-    assert any("backend=zero" in m for m in logs)
+    assert any("backend=zero" in m and "GPU suffix" in m for m in logs)
     assert len(gpu_calls) == 1  # 负向 GPU 分支仍调用了一次 calc_cond_batch
+
+    # stop_after=input 时传给 GPU 后缀的 stage 应为 input（由 GPU 补 middle_block）
+    suffix_calls.clear()
+    cfg["zero_hybrid_stop_after"] = "input"
+    hook2 = npr.make_npu_hook(parallel=True, log=logs.append)
+    out2 = hook2({
+        "conds": conds, "input": x, "sigma": sigma,
+        "model": model, "model_options": {},
+    })
+    assert tuple(out2[0].shape) == (1, 4, 15, 21)
+    assert fake_zero.calls[-1][0] == "prefix"
+    assert fake_zero.calls[-1][-1] == "input"
+    assert suffix_calls == [((1, 4, 24, 16), 9, 15, 21, "input", True)]
 
 
 def _attn_chunk_module(channels=128, depth_chunk=1, attn_chunk_tokens=0):
@@ -1216,3 +1366,60 @@ def test_plugin_enable_npu_clip_reloads_before_attaching(monkeypatch):
     assert out._npux_ckpt_path == "x.safetensors"
     assert clip._npux_lazy_state["device_mode"] == "NPU only"
     assert copy.copy(out)._npux_device_mode == "NPU only"
+
+
+def test_z30_gpu_suffix_from_zero_transposes_activation_and_crops(monkeypatch):
+    """Z30：zero 内部转置激活交给标准 GPU UNet 前需转置回 (H,W)，输出裁回原 latent。"""
+    import types
+    import numpy as np
+    import torch
+
+    npr = _load_plugin_runtime()
+    calls = []
+
+    def fake_forward(ts, x, emb, ctx, opts, output_shape=None):
+        calls.append((ts, tuple(x.shape), tuple(opts.get("original_shape", ()))))
+        if ts == "middle":
+            return x
+        return x[:, :4]
+
+    fake_mod = types.ModuleType("comfy.ldm.modules.diffusionmodules.openaimodel")
+    fake_mod.forward_timestep_embed = fake_forward
+    fake_mod.timestep_embedding = lambda t, dim, repeat_only=False: t.reshape(1, 1)
+    for name in ("comfy", "comfy.ldm", "comfy.ldm.modules",
+                 "comfy.ldm.modules.diffusionmodules"):
+        m = types.ModuleType(name)
+        m.__path__ = []
+        monkeypatch.setitem(sys.modules, name, m)
+    monkeypatch.setitem(
+        sys.modules, "comfy.ldm.modules.diffusionmodules.openaimodel", fake_mod)
+
+    fake_unet = types.SimpleNamespace(
+        model_channels=4,
+        time_embed=lambda t: torch.zeros((1, 4), dtype=torch.float32),
+        num_classes=None,
+        middle_block="middle",
+        output_blocks=["out0"],
+        out=lambda h: h,
+        dtype=torch.float32,
+    )
+    monkeypatch.setattr(npr, "_resolve_unet", lambda model_i: fake_unet)
+
+    lat_h, lat_w = 3, 5  # 非方图：pad 后 NPU 转置空间 (rows=8, cols=4)，标准空间 (4, 8)
+    h_np = np.arange(1, 1 + 4 * 8 * 4, dtype=np.float32).reshape(1, 4, 8, 4)
+    hs_np = [np.full((1, 4, 8, 4), 1000.0, dtype=np.float32)]
+    cond = [{"model_conds": {
+        "c_crossattn": types.SimpleNamespace(cond=torch.zeros((1, 77, 2048))),
+        "y": types.SimpleNamespace(cond=torch.zeros((1, 2816))),
+    }}]
+    model_i = types.SimpleNamespace(get_dtype_inference=lambda: torch.float32)
+    x = torch.zeros((1, 4, lat_h, lat_w), dtype=torch.float32)
+
+    out = npr._gpu_suffix_from_prefix(
+        model_i, x, 999.0, cond, h_np, hs_np, lat_h, lat_w,
+        stage="input", from_zero=True)
+    expected = h_np.transpose(0, 1, 3, 2)[:, :, :lat_h, :lat_w]
+    assert tuple(out.shape) == (1, 4, lat_h, lat_w)
+    assert np.allclose(out.numpy(), expected)
+    assert calls[0] == ("middle", (1, 4, 4, 8), (1, 4, 4, 8))
+    assert calls[1] == ("out0", (1, 8, 4, 8), (1, 4, 4, 8))

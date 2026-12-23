@@ -157,6 +157,8 @@ def load_config(path=None):
     # 首步可让 NPU 多跑几段（如 out2/out3），避免 GPU 冷启动结束后还要串行跑
     # 较长的 GPU suffix。留空表示首步与后续一致。
     cfg.setdefault("hybrid_first_stop_after", "")
+    cfg.setdefault("zero_hybrid_stop_after", "input")
+    cfg.setdefault("zero_hybrid_first_stop_after", "")
     cfg.setdefault("warmup_gpu", True)
     cfg.setdefault("prewarm", True)
     cfg.setdefault("latent_height", 240)
@@ -1316,12 +1318,18 @@ def _resolve_unet(model_i):
     raise RuntimeError(f"无法从 {type(model_i).__name__} 解析 diffusion_model")
 
 
-def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat_w):
-    """接手 NPU prefix 的 (h, hs_remaining)，在 GPU 上跑剩余 output_blocks + out，返回 eps f32。
+def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat_w,
+                            stage="middle", from_zero=False):
+    """接手 NPU prefix 的 (h, hs_remaining)，在 GPU 上跑剩余 middle/output_blocks + out，返回 eps f32。
 
-    输入 h/hs 已在转置 + pad8 的激活空间（与 wrap_unet_transposed_forward 同口径），
-    context/y 直接用 hook 里已处理好的正向 cond 张量；pool staging hooks 会在调用
-    output_blocks/out 各子模块时自动从共享池加载权重。
+    输入 h/hs 在 NPU 内部转置 + pad8 的激活空间：legacy 共享池的 3x3 权重也已
+    空间转置，可直接交给 GPU 后缀；zero 后端的 ``ZeroSDXLUNet`` 内部同样在转置
+    空间计算，但原生 GPU MODEL 是标准空间权重，``from_zero=True`` 时需把每个
+    激活转置回标准 (H,W) 再送入 ``unet``，输出裁回原始 latent 且无需再转置。
+    context/y 直接用 hook 里已处理好的正向 cond 张量；
+    ``stage="input"`` 表示 NPU 停在 input_blocks 之后（h 为 input_blocks 输出，
+    尚未过 middle_block），先补跑 GPU middle_block；``stage="middle"`` 表示 NPU
+    已跑完 middle_block（或更后面的 output_blocks，由 len(hs) 决定起点）。
     """
     import numpy as np
     import torch
@@ -1329,6 +1337,12 @@ def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat
         forward_timestep_embed,
         timestep_embedding,
     )
+
+    def _to_std(a):
+        arr = np.ascontiguousarray(a, dtype=np.float32)
+        if from_zero:
+            arr = np.ascontiguousarray(arr.transpose(0, 1, 3, 2))
+        return arr
 
     unet = _resolve_unet(model_i)
     dtype = None
@@ -1347,13 +1361,9 @@ def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat
     y_t = mc["y"].cond.to(device=dev, dtype=dtype)
 
     with torch.no_grad():
-        h = torch.from_numpy(np.ascontiguousarray(h_np, dtype=np.float32)).to(
-            device=dev, dtype=dtype
-        )
+        h = torch.from_numpy(_to_std(h_np)).to(device=dev, dtype=dtype)
         hs = [
-            torch.from_numpy(np.ascontiguousarray(a, dtype=np.float32)).to(
-                device=dev, dtype=dtype
-            )
+            torch.from_numpy(_to_std(a)).to(device=dev, dtype=dtype)
             for a in hs_np
         ]
         n_out = len(unet.output_blocks)
@@ -1370,6 +1380,11 @@ def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat
         if getattr(unet, "num_classes", None) is not None:
             emb = emb + unet.label_emb(y_t)
         transformer_options = {"original_shape": list(h.shape), "transformer_index": 0}
+        if str(stage).strip().lower() in ("input", "inputs", "in"):
+            transformer_options["block"] = ("middle", 0)
+            if getattr(unet, "middle_block", None) is not None:
+                h = forward_timestep_embed(
+                    unet.middle_block, h, emb, ctx_t, transformer_options)
         for idx in range(start_block, n_out):
             module = unet.output_blocks[idx]
             transformer_options["block"] = ("output", idx)
@@ -1381,7 +1396,10 @@ def _gpu_suffix_from_prefix(model_i, x, t_val, cond_pos, h_np, hs_np, lat_h, lat
             )
         h = h.type(dtype)
         out = unet.out(h)
-        eps = out[:, :, :lat_w, :lat_h].transpose(-1, -2).contiguous().float()
+        if from_zero:
+            eps = out[:, :, :lat_h, :lat_w].contiguous().float()
+        else:
+            eps = out[:, :, :lat_w, :lat_h].transpose(-1, -2).contiguous().float()
         if tuple(eps.shape) != (1, 4, lat_h, lat_w):
             raise RuntimeError(f"GPU suffix eps shape 异常: {tuple(eps.shape)}")
         return eps
@@ -1427,12 +1445,17 @@ def make_npu_hook(parallel=True, log=None):
     lat_h = int(cfg.get("latent_height", 240))
     lat_w = int(cfg.get("latent_width", 135))
     hybrid_cfg = bool(cfg.get("hybrid_positive", False))
-    hybrid_stop_after = str(cfg.get("hybrid_stop_after", "out1") or "out1")
-    hybrid_first_stop_after = str(cfg.get("hybrid_first_stop_after", "") or "")
+    if zero_enabled:
+        # zero 后端用独立的切分点配置（默认 input：NPU 只跑 input_blocks，
+        # GPU 接手 middle+全部 output_blocks+out；input 档在 1024/1080 实测都
+        # 比 mid 更快，因为 NPU 的 output 段占全图 ~57%）；legacy 的 out1 口径保持不变。
+        hybrid_stop_after = str(cfg.get("zero_hybrid_stop_after", "input") or "input")
+        hybrid_first_stop_after = str(
+            cfg.get("zero_hybrid_first_stop_after", "") or "")
+    else:
+        hybrid_stop_after = str(cfg.get("hybrid_stop_after", "out1") or "out1")
+        hybrid_first_stop_after = str(cfg.get("hybrid_first_stop_after", "") or "")
     step_holder = {"i": 0}
-    if zero_enabled and hybrid_cfg:
-        log("zero UNet 后端：自动关闭 hybrid_positive（ZeroSDXLUNet 暂不支持 prefix 切分）")
-        hybrid_cfg = False
 
     def hook(call_args):
         import numpy as np
@@ -1511,8 +1534,9 @@ def make_npu_hook(parallel=True, log=None):
             xc_np = (
                 x.detach().float() / ((sig_val * sig_val + 1.0) ** 0.5)
             ).cpu().numpy().astype(np.float32, copy=True)
+            use_hybrid = bool(hybrid_cfg and parallel and conds[1] is not None)
             xp = None
-            if not zero_enabled:
+            if (not zero_enabled) or use_hybrid:
                 xc_t = torch.from_numpy(np.ascontiguousarray(xc_np))
                 xp = _pad8_cpu(xc_t.transpose(-1, -2)).contiguous().numpy().astype(
                     np.float32, copy=False
@@ -1549,8 +1573,6 @@ def make_npu_hook(parallel=True, log=None):
                     raise RuntimeError(f"NPU eps shape 异常: {tuple(eps.shape)}")
                 return eps
 
-            use_hybrid = bool(
-                hybrid_cfg and parallel and conds[1] is not None and not zero_enabled)
             if parallel:
                 res = {}
 
@@ -1576,8 +1598,22 @@ def make_npu_hook(parallel=True, log=None):
                                 else hybrid_stop_after
                             )
                             res["stop"] = stop
+                            res["stage"] = (
+                                "input"
+                                if str(stop).strip().lower() in (
+                                    "input", "inputs", "in", "input_blocks")
+                                else "middle"
+                            )
                             with npu_lock:
-                                if thin is not None:
+                                if zero_enabled:
+                                    zu = _STATE.get("zero_unet")
+                                    if zu is None:
+                                        raise RuntimeError("zero UNet 未就绪")
+                                    res["prefix_h"], res["prefix_hs"] = (
+                                        zu.forward_prefix_padded(
+                                            xp, emb_np, pos[0], stop_after=stop)
+                                    )
+                                elif thin is not None:
                                     res["prefix_h"], res["prefix_hs"] = thin.run_prefix(
                                         xp, pos[0], emb=emb_np, stop_after=stop
                                     )
@@ -1637,11 +1673,15 @@ def make_npu_hook(parallel=True, log=None):
                 if res.get("err"):
                     raise RuntimeError(f"NPUX NPU 分支失败: {res['err']}")
                 if use_hybrid:
-                    # 正向：NPU 先算 input 路径 + mid，再交给刚跑完负向的 GPU 跑 output 路径
+                    # 正向：NPU 先算到切分点（zero 默认 input+middle；legacy 默认
+                    # 到 out1），再交给刚跑完负向的 GPU 跑剩余 middle/output 路径
                     t_suf0 = time.perf_counter()
                     eps_gpu = _gpu_suffix_from_prefix(
                         model_i, x, t_val, conds[0],
-                        res["prefix_h"], res["prefix_hs"], lat_h, lat_w,
+                        res["prefix_h"], res["prefix_hs"],
+                        lat_h_cur, lat_w_cur,
+                        stage=res.get("stage", "middle"),
+                        from_zero=zero_enabled,
                     )
                     try:
                         torch.xpu.synchronize()
@@ -1661,6 +1701,7 @@ def make_npu_hook(parallel=True, log=None):
                     log(
                         f"step {step + 1}: mode=NPU prefix({res.get('stop', hybrid_stop_after)})+GPU suffix "
                         f"sigma={sig_val:.4f} t={t_val:.0f} "
+                        f"backend={'zero' if zero_enabled else 'legacy'} "
                         f"NPUprefix {res['t1'] - res['t0']:.2f}s "
                         f"GPUneg {gpu_s:.2f}s GPUsuffix {t_suf1 - t_suf0:.2f}s "
                         f"wall {t_end - t_hook0:.2f}s{mem_txt}"

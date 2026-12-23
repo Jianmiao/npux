@@ -131,6 +131,42 @@ def _copy_to_f32_prealloc(dst: np.ndarray, src: np.ndarray) -> None:
         np.copyto(dst, src, casting="unsafe")
 
 
+def _resolve_prefix_stop_index(steps, stop_after: str = "middle") -> tuple[int, str]:
+    """把 ``stop_after`` 解析成分块下标（含）与规范段名。
+
+    支持 ``input``（input_blocks 全部）、``mid``/``middle``（middle_block 全部）、
+    ``out0``..``out8`` 或 ``output_blocks.<k>``（output_blocks.k 全部块）。
+    这些边界上的最后一个分块都写回主干状态 ``x``，返回的 ``(h, skips)`` 可直接
+    交给 GPU 后缀从对应 output_blocks 起点继续执行。
+    """
+    raw = str(stop_after or "middle").strip().lower().replace(" ", "")
+    names = [str(getattr(st.chunk, "name", "")) for st in steps]
+
+    def last_with(prefix: str) -> int:
+        idx = [i for i, n in enumerate(names) if n.startswith(prefix)]
+        if not idx:
+            raise ValueError(f"stop_after={stop_after!r}: 找不到分块前缀 {prefix!r}")
+        return max(idx)
+
+    if raw in ("input", "inputs", "input_blocks", "in"):
+        return last_with("input_blocks."), "input"
+    if raw in ("middle", "mid", "middle_block", "mid_block"):
+        return last_with("middle_block."), "middle"
+    k = None
+    if raw.startswith("out") and raw[3:].isdigit():
+        k = int(raw[3:])
+    elif raw.startswith("output_blocks."):
+        head = raw[len("output_blocks."):].split(".", 1)[0]
+        if head.isdigit():
+            k = int(head)
+    if k is not None:
+        if not 0 <= k <= 8:
+            raise ValueError(f"stop_after={stop_after!r}: output_blocks 下标需在 0..8")
+        return last_with(f"output_blocks.{k}."), f"output_blocks.{k}"
+    raise ValueError(
+        f"未知 stop_after={stop_after!r}；可用: input / mid / out0..out8 / output_blocks.<k>")
+
+
 @dataclass
 class _ChunkSpec:
     name: str
@@ -656,6 +692,9 @@ class ZeroSDXLUNet:
             "plan_cache_hits": 0,
             "forward_calls": 0,
             "last_forward_s": 0.0,
+            "prefix_calls": 0,
+            "last_prefix_s": 0.0,
+            "total_prefix_s": 0.0,
             "last_build_s": 0.0,
             "total_build_s": 0.0,
             "total_forward_s": 0.0,
@@ -1236,7 +1275,14 @@ class ZeroSDXLUNet:
         return plan, False
 
     def _exec_plan(self, plan: _ShapePlan, xp: np.ndarray, temb: np.ndarray,
-                   context: np.ndarray, *, zero: bool):
+                   context: np.ndarray, *, zero: bool,
+                   stop_index: int | None = None):
+        """执行分块计划；``stop_index`` 给定时只执行到该分块并返回 (h, skips)。
+
+        stop_index=None 为完整前向；前缀模式供 NPU+GPU hybrid 使用：提前停在
+        任意分块边界，返回当前主干激活与尚未消费的 skip 列表（早期→晚期顺序），
+        不重建图、不改变算子的零编译/BF16 语义。
+        """
         xp = np.ascontiguousarray(xp, dtype=np.float32)
         temb = np.ascontiguousarray(temb, dtype=np.float32)
         context = np.ascontiguousarray(context, dtype=np.float32)
@@ -1276,6 +1322,8 @@ class ZeroSDXLUNet:
                     self._f16_locals_for_step, plan.steps[0],
                     arena_slots[0] if arena_slots is not None else None)
             for step_idx, step in enumerate(plan.steps):
+                if stop_index is not None and step_idx > stop_index:
+                    break
                 if step.save_residual:
                     state["residual"] = state["x"]
                 feeds: dict[str, Any] = {}
@@ -1302,7 +1350,9 @@ class ZeroSDXLUNet:
                             next_fut = None
                             # 当前块计算期间后台预取下一块 f32（最多多驻留一个块，
                             # 最大块约 278MB），隐藏 f16→f32 转换。
-                            if step_idx + 1 < len(plan.steps):
+                            if (step_idx + 1 < len(plan.steps)
+                                    and (stop_index is None
+                                         or step_idx < stop_index)):
                                 nxt_slot = (arena_slots[(step_idx + 1) % 2]
                                             if arena_slots is not None else None)
                                 next_fut = pool.submit(
@@ -1340,6 +1390,8 @@ class ZeroSDXLUNet:
         finally:
             if pool is not None:
                 pool.shutdown(wait=True)
+        if stop_index is not None:
+            return state["x"], list(skips)
         if skips:
             raise RuntimeError(f"执行结束 skip 栈未清空: {len(skips)}")
         return state["x"]
@@ -1406,6 +1458,40 @@ class ZeroSDXLUNet:
             self._stats["last_forward_s"] = round(dt, 4)
             self._stats["total_forward_s"] += dt
             return out
+
+    def forward_prefix_padded(self, xp: np.ndarray, temb: np.ndarray,
+                              context: np.ndarray, stop_after: str = "mid"
+                              ) -> tuple[np.ndarray, list[np.ndarray]]:
+        """只执行前向到指定段边界，返回 ``(h, remaining_skips)``。
+
+        输入与 ``forward_padded`` 同口径（内部转置+pad8 空间）；输出 ``h`` 与
+        ``remaining_skips`` 也在该空间，skips 按早期→晚期顺序排列（GPU 后缀
+        ``pop()`` 取最深 skip）。复用同一份已建计划与 BF16/流式权重路径，不新增
+        任何图或编译调用；供 NPU 前缀 + GPU 后缀混合执行使用。
+        """
+        xp = np.ascontiguousarray(xp, dtype=np.float32)
+        if xp.ndim != 4 or xp.shape[0] != 1 or xp.shape[1] != 4:
+            raise ValueError(f"padded latent 形状应为 (1,4,H,W): {xp.shape}")
+        if int(xp.shape[2]) % 8 or int(xp.shape[3]) % 8:
+            raise ValueError(
+                f"padded 空间应为 8 的倍数（避免下/上采样 skip 错位）: {xp.shape}")
+        temb = np.ascontiguousarray(temb, dtype=np.float32)
+        context = np.ascontiguousarray(context, dtype=np.float32)
+        key = (int(xp.shape[2]), int(xp.shape[3]), int(context.shape[1]))
+        with self._ensure_lock():
+            t0 = time.perf_counter()
+            plan, hit = self._get_plan(key)
+            if hit:
+                self._stats["plan_cache_hits"] += 1
+            stop_index, canonical = _resolve_prefix_stop_index(plan.steps, stop_after)
+            h, skips = self._exec_plan(
+                plan, xp, temb, context, zero=True, stop_index=stop_index)
+            dt = time.perf_counter() - t0
+            self._stats["prefix_calls"] += 1
+            self._stats["last_prefix_s"] = round(dt, 4)
+            self._stats["total_prefix_s"] += dt
+            self._stats["last_prefix_stage"] = canonical
+            return h, skips
 
     def forward(self, x: np.ndarray, temb: np.ndarray,
                 context: np.ndarray) -> np.ndarray:

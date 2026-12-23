@@ -170,7 +170,7 @@ SDXL checkpoint/LoRA 生成 `artifacts/blobs/136x240_dyn/index.json`（及 `pack
    默认 1024、`0` 关闭；任意 N 超过阈值时按连续 query 分块，数学等价）。zero 模式下 NPU 分支走
    `ZeroSDXLUNet` 80 分块懒建图（首次采样含建图/预排版约 3–6 分钟，之后每步复用图与计划缓存；
    16×16 f16 裸 bench 稳态约 11.3 s/步，真实 256×256 ComfyUI 8 步稳态约 13.5–16.1 s/步），
-   接受任意 latent 尺寸、自动关闭 `hybrid_positive`；GPU 负向/纯 GPU/热切换仍走 legacy 共享池。
+   接受任意 latent 尺寸；Z30 起 `NPU+GPU` 下 `hybrid_positive` 同样生效：NPU 跑 zero 前缀、GPU 并行负向并由 `_gpu_suffix_from_prefix(..., from_zero=True)` 接续剩余 output_blocks（`zero_hybrid_stop_after` 默认 `input`，1024 稳态单步 52.80→19.17 s、1080 125.04→44.15 s）；GPU 负向/纯 GPU/热切换仍走原生 XPU 模型。
    Z8 已实测 1080×1920（latent 135×240 → 内部 padded 240×136、attention 8160 tokens）f16 分块
    单次前向 753.2 s、有限值、cos 0.999999857 / maxabs 0.004457、峰值工作集 8702 MB，见
    `docs/z8_large_latent_plan.md` 与 `docs/z8_large1080_f16.json`（耗时仍显著慢于 legacy，
