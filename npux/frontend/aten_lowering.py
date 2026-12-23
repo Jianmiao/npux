@@ -129,10 +129,11 @@ def _static_shape(val, what: str = "节点") -> tuple:
         raise LoweringUnsupported(f"{what} 缺少静态 shape")
     out: list[int] = []
     for d in val.shape:
-        try:
-            out.append(int(d))
-        except Exception as exc:
-            raise LoweringUnsupported(f"{what} 是动态 shape {tuple(val.shape)}") from exc
+        if type(d) is not int:
+            raise LoweringUnsupported(
+                f"dynamic_shape_unsupported: {what} 含符号/动态 shape {tuple(val.shape)}"
+            )
+        out.append(int(d))
     return tuple(out)
 
 
@@ -141,9 +142,17 @@ def _is_node(v) -> bool:
 
 
 def _op_key(node) -> str:
-    key = str(node.target)
-    if key.startswith("aten."):
+    tgt = node.target
+    key = str(tgt)
+    if key.startswith('aten.'):
         key = key[5:]
+    elif key.startswith('<'):
+        nm = getattr(tgt, '__name__', None)
+        if not nm:
+            parts = key.strip('<>').split()
+            nm = parts[1] if len(parts) >= 2 else None
+        if nm:
+            key = nm
     return key
 
 
@@ -161,9 +170,12 @@ class _Builder:
         self.node = node
         self.node_name = node.name
         self.weight_arrays = weight_arrays
-        val = node.meta.get("val") if hasattr(node, "meta") else None
+        meta = getattr(node, "meta", {}) or {}
+        val = meta.get("val")
         if out_shape is not None:
             self.out_shape = tuple(int(v) for v in out_shape)
+        elif meta.get("npux_vmap_shape") is not None:
+            self.out_shape = tuple(int(v) for v in meta["npux_vmap_shape"])
         else:
             self.out_shape = _static_shape(val, f"节点 {node.name}")
         self.out_dtype = _dtype_name(val)
@@ -317,7 +329,10 @@ def _tensor_node(v, what: str):
 
 def _arg_shape(v, what: str = "输入") -> tuple:
     if _is_node(v):
-        val = v.meta.get("val") if hasattr(v, "meta") else None
+        meta = getattr(v, "meta", {}) or {}
+        if meta.get("npux_vmap_shape") is not None:
+            return tuple(int(d) for d in meta["npux_vmap_shape"])
+        val = meta.get("val")
         return _static_shape(val, f"{what} {v.name}")
     if hasattr(v, "shape"):
         return tuple(int(d) for d in v.shape)
@@ -1965,28 +1980,14 @@ def _lower_pad(node, weights):
 
 @register("_to_copy.default", "to.dtype")
 def _lower_cast(node, weights):
-    b = _Builder(node, weights)
-    args = node.args
-    x_val = _arg(args, node.kwargs, 0, "self")
-    x = _operand(b, x_val, "x")
-    x_val_node = _tensor_node(x_val, "cast 输入")
-    in_val = x_val_node.meta.get("val") if hasattr(x_val_node, "meta") else None
-    in_dt = _dtype_name(in_val)
-    if in_dt == b.out_dtype:
-        # 同精度 cast 等价于恒等；用 Reshape 同 shape 走已校准的 IR 路径。
-        b.op("Reshape", [x], attrs={"shape": list(b.out_shape)})
-        return b.finish()
-    # 整数常量/索引链转浮点（如位置 id / arange 进入 full_attention 的浮点掩码链）；
-    # IR 在 f16 编译时会把输出浮点 Cast 统一到 weight dtype。
-    if (in_dt, b.out_dtype) not in {
-        ("float32", "float16"), ("float16", "float32"),
-        ("int64", "float32"), ("int64", "float16"),
-        ("int32", "float32"), ("int32", "float16"),
-    }:
-        raise LoweringUnsupported(f"cast {in_dt}->{b.out_dtype} 暂不展开")
-    # torch ScalarType：1=float32、10=float16
-    b.op("Cast", [x], attrs={"to": 10 if b.out_dtype == "float16" else 1})
-    return b.finish()
+    """`_to_copy` / `to(dtype=...)` 统一走 `_lower_to_layout` 的 dtype 规则。
+
+    Z24：strict=False 导出图里 `gt.to(int64)` / 浮点位置链 `.to(int64)` 会保留成
+    `aten._to_copy.default`（strict=True 则是 `aten.to.dtype`），两者语义等价。
+    之前这里只允许浮点/整数→浮点 cast，bool→整数与 float→整数的相对位置掩码链
+    被迫回退；复用更完整的 `_lower_to_layout` 可覆盖这些形态且避免两套 cast 规则漂移。
+    """
+    return _lower_to_layout(node, weights)
 
 
 def _lower_const_fill(node, weights, fill) -> LoweredNode:
@@ -2736,7 +2737,7 @@ def _lower_lift_fresh_copy(node, weights):
 
 
 def _lower_like_fill(node, weights, fill: float) -> LoweredNode:
-    """zeros_like/ones_like：常量 (1,) + Expand，不按元素数内联权重。"""
+    """zeros_like/ones_like/full_like：常量 (1,) + Expand，不按元素数内联权重。"""
     b = _Builder(node, weights)
     v = b.const(float(fill), "fill")
     shape = b.const(np.asarray(list(b.out_shape), dtype=np.int64), "shape", dtype=np.int64)
@@ -2760,6 +2761,12 @@ def _lower_empty(node, weights):
     shape = b.const(np.asarray(list(b.out_shape), dtype=np.int64), "shape", dtype=np.int64)
     b.op("Expand", [v, shape])
     return b.finish()
+
+
+@register("empty_like.default", "empty_like")
+def _lower_empty_like(node, weights):
+    """empty_like：内容未定义，统一产出全零（整数 buffer 走 i32 常量）。"""
+    return _lower_empty(node, weights)
 
 
 @register("ones_like.default", "ones_like")
@@ -9127,4 +9134,146 @@ def _lower_fake_quant_per_channel(node, weights):
     sres = b.const(sarr.reshape(bshape), "scale_ch")
     zres = b.const(zarr.reshape(bshape), "zp_ch")
     _emit_fake_quant(b, x, sres, zres, qmin, qmax)
+    return b.finish()
+
+
+# ---------------------------------------------------------------------------
+# Z24：vmap 批次维原语、grouped_mm_fallback
+# ---------------------------------------------------------------------------
+
+@register("_add_batch_dim")
+def _lower_add_batch_dim(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = args[0]
+    x = _operand(b, x_val, "x")
+    xs = _arg_shape(x_val, "add_batch_dim 输入")
+    nd = len(xs)
+    batch_dim = int(args[1])
+    if batch_dim < 0:
+        batch_dim += nd
+    if not (0 <= batch_dim < nd):
+        raise LoweringUnsupported(f"add_batch_dim batch_dim={batch_dim} 越界 rank={nd}")
+    if batch_dim == 0:
+        b.op("Identity", [x], shape=b.out_shape, dtype=b.out_dtype)
+    else:
+        perm = [batch_dim] + [i for i in range(nd) if i != batch_dim]
+        b.op("Transpose", [x], attrs={"perm": perm}, shape=b.out_shape, dtype=b.out_dtype)
+    return b.finish()
+
+
+@register("_remove_batch_dim")
+def _lower_remove_batch_dim(node, weights):
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = args[0]
+    x = _operand(b, x_val, "x")
+    xs = _arg_shape(x_val, "remove_batch_dim 输入")
+    batch = int(args[2])
+    out_dim = int(args[3])
+    nd = len(xs)
+    if nd == 0 or xs[0] != batch:
+        raise LoweringUnsupported(f"remove_batch_dim 输入显式形状 {xs} 与 batch={batch} 不一致")
+    logical = xs[1:]
+    if out_dim < 0:
+        out_dim += nd
+    if not (0 <= out_dim < nd):
+        raise LoweringUnsupported(f"remove_batch_dim out_dim={out_dim} 越界 rank={nd}")
+    out_shape = logical[:out_dim] + (batch,) + logical[out_dim:]
+    if out_dim == 0:
+        b.op("Identity", [x], shape=out_shape, dtype=b.out_dtype)
+    else:
+        perm = list(range(1, out_dim + 1)) + [0] + list(range(out_dim + 1, nd))
+        b.op("Transpose", [x], attrs={"perm": perm}, shape=out_shape, dtype=b.out_dtype)
+    return b.finish()
+
+
+@register("transformers.grouped_mm_fallback.default", "transformers.grouped_mm_fallback",
+          "grouped_mm_fallback.default", "grouped_mm_fallback")
+def _lower_grouped_mm_fallback(node, weights):
+    """MoE 分组矩阵乘静态展开：每专家 Masked MatMul 再求和。
+
+    input 形状 (S, Din)，weight 形状 (E, Din, Dout)，offs 形状 (E,) 是运行时
+    累计 token 数（int32/int64）。语义为按 offs 边界把 input 的行分给各专家乘
+    对应 weight[e]。不依赖动态切片：对每个专家 e 用行号与 offs[e-1]/offs[e]
+    生成 0/1 行掩码，与 `input @ weight[e]` 相乘后累加，E 由静态权重形状决定。
+    """
+    b = _Builder(node, weights)
+    args = node.args
+    x_val = _arg(args, node.kwargs, 0, "input")
+    w_val = _arg(args, node.kwargs, 1, "weight")
+    off_val = _arg(args, node.kwargs, 2, "offs")
+    x = _operand(b, x_val, "input")
+    w = _operand(b, w_val, "weight")
+    offs = _operand(b, off_val, "offs")
+    xs = _arg_shape(x_val, "grouped_mm input")
+    ws = _arg_shape(w_val, "grouped_mm weight")
+    os_ = _arg_shape(off_val, "grouped_mm offs")
+    if len(xs) != 2 or len(ws) != 3 or len(os_) != 1:
+        raise LoweringUnsupported(f"grouped_mm 形状不支持: x{xs} w{ws} offs{os_}")
+    S, Din = xs
+    E, w_in, Dout = ws
+    if E != os_[0] or w_in != Din or S <= 0 or Dout <= 0:
+        raise LoweringUnsupported(f"grouped_mm 维度不匹配: x{xs} w{ws} offs{os_}")
+    out_dt = b.out_dtype
+    arr_dt = np.float16 if out_dt == "float16" else np.float32
+    cast_to = 10 if out_dt == "float16" else 1
+    off_dt = _dtype_name(getattr(off_val, "meta", {}).get("val")) if _is_node(off_val) else "int32"
+    if off_dt in ("int32", "int64", "int16", "int8", "uint8"):
+        of = b._tmp("ofs_f")
+        b.op("Cast", [offs], output=of, attrs={"to": cast_to}, shape=(E,), dtype=out_dt)
+    else:
+        of = offs
+    row = b.const(np.ascontiguousarray(np.arange(S, dtype=arr_dt).reshape(S, 1)),
+                  "row", dtype=arr_dt)
+    one = b.const(np.asarray(1.0, dtype=arr_dt), "one", dtype=arr_dt)
+    zero = b.const(np.asarray(0.0, dtype=arr_dt), "zero", dtype=arr_dt)
+    contribs = []
+    for e in range(E):
+        sl = b._tmp(f"w{e}")
+        _add_slice_op(b, w, [e], [e + 1], [0], [1], output=sl,
+                      shape=(1, w_in, Dout))
+        we = b._tmp(f"we{e}")
+        b.op("Reshape", [sl], output=we, attrs={"shape": [w_in, Dout]},
+             shape=(w_in, Dout), dtype=out_dt)
+        mm = b._tmp(f"mm{e}")
+        b.op("MatMul", [x, we], output=mm,
+             attrs={"transpose_a": False, "transpose_b": False},
+             shape=(S, Dout), dtype=out_dt)
+        end_sl = b._tmp(f"off{e}")
+        _add_slice_op(b, of, [e], [e + 1], [0], [1], output=end_sl, shape=(1,))
+        end_e = _expand_to(b, end_sl, (1,), (S, 1), out_dt)
+        if e == 0:
+            start_e = _expand_to(b, zero, (1,), (S, 1), out_dt)
+        else:
+            start_sl = b._tmp(f"st{e}")
+            _add_slice_op(b, of, [e - 1], [e], [0], [1], output=start_sl, shape=(1,))
+            start_e = _expand_to(b, start_sl, (1,), (S, 1), out_dt)
+        d1 = b._tmp(f"d1_{e}")
+        b.op("Sub", [row, start_e], output=d1, shape=(S, 1), dtype=out_dt)
+        a1 = b._tmp(f"a1_{e}")
+        b.op("Add", [d1, one], output=a1, shape=(S, 1), dtype=out_dt)
+        m1 = b._tmp(f"m1_{e}")
+        b.op("Clip", [a1], output=m1, attrs={"min": 0.0, "max": 1.0},
+             shape=(S, 1), dtype=out_dt)
+        d2 = b._tmp(f"d2_{e}")
+        b.op("Sub", [end_e, row], output=d2, shape=(S, 1), dtype=out_dt)
+        m2 = b._tmp(f"m2_{e}")
+        b.op("Clip", [d2], output=m2, attrs={"min": 0.0, "max": 1.0},
+             shape=(S, 1), dtype=out_dt)
+        mask = b._tmp(f"mask{e}")
+        b.op("Mul", [m1, m2], output=mask, shape=(S, 1), dtype=out_dt)
+        mask_e = _expand_to(b, mask, (S, 1), (S, Dout), out_dt)
+        contrib = b._tmp(f"contrib{e}")
+        b.op("Mul", [mm, mask_e], output=contrib, shape=(S, Dout), dtype=out_dt)
+        contribs.append(contrib)
+    acc = contribs[0]
+    if len(contribs) == 1:
+        b.op("Identity", [acc], output=b.node_name, shape=b.out_shape, dtype=out_dt)
+    else:
+        for i, c in enumerate(contribs[1:]):
+            last = i == len(contribs) - 2
+            outn = b.node_name if last else b._tmp(f"acc{i}")
+            b.op("Add", [acc, c], output=outn, shape=b.out_shape, dtype=out_dt)
+            acc = outn
     return b.finish()

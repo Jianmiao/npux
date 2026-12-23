@@ -37,16 +37,19 @@ def test_zero_coverage_corpus_static_manifest():
 
 
 def test_zero_coverage_corpus_known_gap_classification():
-    """已知缺口在审计结果中有明确失败阶段，不用泛化错误糊过去。"""
+    """Z24 后 LSTM/GRU/Mixtral/Mamba 已静态全覆盖；动态 nonzero 仍归 dynamic_output。"""
     from bench.zero_coverage_audit import audit_model
     from bench.zero_coverage_corpus import get_cases
 
     by_id = {c.id: c for c in get_cases()}
-    lstm = audit_model(by_id["t2_lstm_small"], run=False)
-    assert lstm["export_ok"] is True
-    assert lstm["fallback_nodes"] > 0
-    assert lstm["failure_stage"] == "lowering_unsupported"
-    assert "aten.lstm.input" in lstm["unsupported_at_en"]
+    for cid in ("t2_lstm_small", "t2_gru_small", "t2_mixtral_moe_l1", "t2_mamba_l1"):
+        r = audit_model(by_id[cid], run=False)
+        assert r["export_ok"] is True, cid
+        assert r["fallback_nodes"] == 0, (cid, r.get("unsupported_at_en"))
+        assert r["status"] == "covered", (cid, r.get("failure_stage"))
+        assert r["node_coverage"] == 1.0
+        assert r["ir_coverage"] == 1.0
+        assert r["npu_nodes"] > 0
 
     dyn = audit_model(by_id["t2_dynamic_nonzero"], run=False)
     assert dyn["export_ok"] is False

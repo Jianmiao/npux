@@ -152,17 +152,20 @@ def _dtype_name(val) -> str:
 
 
 def _shape_of_node(node) -> tuple:
-    val = node.meta.get("val") if hasattr(node, "meta") else None
+    meta = getattr(node, "meta", None) or {}
+    if meta.get("npux_vmap_shape") is not None:
+        return tuple(int(d) for d in meta["npux_vmap_shape"])
+    val = meta.get("val")
     if val is None or not hasattr(val, "shape"):
         raise TorchExportError(f"节点 {node.name} 缺少 meta['val']")
     out = []
     for d in val.shape:
-        try:
-            out.append(int(d))
-        except Exception as exc:  # SymInt 动态 shape
+        if type(d) is not int:
             raise TorchExportError(
-                f"节点 {node.name} 是动态 shape {tuple(val.shape)}；PoC 只支持静态 shape"
-            ) from exc
+                f"dynamic_shape_unsupported: 节点 {node.name} 含符号/动态 shape {tuple(val.shape)}；"
+                "Z24 静态 IR 只支持静态 shape（边界见 docs/zero_unsupported_boundaries.md）"
+            )
+        out.append(int(d))
     return tuple(out)
 
 
@@ -1087,6 +1090,28 @@ def partition_exported(
         from ..backends.npu import NpuBackend
         backend = NpuBackend()
 
+    # Z24-1：动态输入 shape（torch.export dynamic_shapes 或外部符号维）落成
+    # placeholder 上的 SymInt。NPU IR 的形状属性是静态整数列表，明确报
+    # dynamic_shape_unsupported，由 from_module 决定严格抛错或整体 eager fallback，
+    # 禁止把输入符号维静默冻结成 example shape。
+    # 注意：nonzero/unique/动态长度 repeat_interleave 等数据依赖输出会在中间节点
+    # 留下未绑定符号 u0，这是 X57 的 `dynamic_output_shape` 显式回退诊断通道，
+    # 不在这里一刀切；仍由 lowering 逐节点分类并在 plan 中显式列出。
+    for _node in ep.graph.nodes:
+        if _node.op != "placeholder":
+            continue
+        _meta = getattr(_node, "meta", None) or {}
+        _val = _meta.get("val")
+        if _val is not None and hasattr(_val, "shape"):
+            _shape = tuple(_val.shape)
+            if any(type(_d) is not int for _d in _shape):
+                raise TorchExportError(
+                    f"dynamic_shape_unsupported: 输入节点 {_node.name} 含符号/动态 shape {_shape}；"
+                    "静态 IR 不支持 SymInt/dynamic_shapes，边界见 docs/zero_unsupported_boundaries.md"
+                )
+
+    from .vmap_batch import apply_vmap_batch_rewrite
+    apply_vmap_batch_rewrite(ep)
     _annotate_inplace_mask(ep)
     user_inputs, params, weight_arrays, weight_stats = _collect_placeholders(ep, with_stats=True)
     tensor_shapes: dict[str, tuple] = {}
@@ -1347,6 +1372,8 @@ def export_module_graph(module, example_inputs, name: str = "torch_export"):
     if not isinstance(example_inputs, (tuple, list)):
         example_inputs = (example_inputs,)
     ep = torch.export.export(module, tuple(example_inputs))
+    from .vmap_batch import apply_vmap_batch_rewrite
+    apply_vmap_batch_rewrite(ep)
     user_inputs, _params, weight_arrays = _collect_placeholders(ep)
     gb = GraphBuilder(name)
     added_weights: set[str] = set()
@@ -2211,6 +2238,7 @@ class TorchExportRunner:
         except Exception:
             pass
         strict = bool(kwargs.get("strict", False))
+        dynamic_shapes = kwargs.pop("dynamic_shapes", None)
         ep = None
         export_err = None
         with _EXPORT_GLOBAL_CLEANUP_LOCK:
@@ -2223,7 +2251,10 @@ class TorchExportRunner:
                 with _force_no_vmap_masks(), _adaptive_gated_delta_chunk(module):
                     for export_strict in (True, False):
                         try:
-                            ep = torch.export.export(module, example_inputs, strict=export_strict)
+                            export_kwargs = {"strict": export_strict}
+                            if dynamic_shapes is not None:
+                                export_kwargs["dynamic_shapes"] = dynamic_shapes
+                            ep = torch.export.export(module, example_inputs, **export_kwargs)
                             break
                         except Exception as exc:
                             export_err = exc
@@ -2233,11 +2264,31 @@ class TorchExportRunner:
                 if _before_globals is not None:
                     _cleanup_dynamo_export_globals(_before_globals)
         if ep is None:
-            msg = f"torch.export 失败: {type(export_err).__name__}: {export_err}"
+            raw = f"torch.export 失败: {type(export_err).__name__}: {export_err}"
+            err_text = f"{type(export_err).__name__}: {export_err}".lower()
+            guard_on_data = (
+                "guardondatadependentsymnode" in err_text
+                or "could not guard on data-dependent" in err_text
+            )
+            # 数据依赖「输出尺寸」算子（nonzero/unique/masked_select/bincount/动态长度
+            # repeat_interleave）会留下 size-like 未绑定符号 u0；而普通数据依赖分支
+            # （if x.sum() > 0）是「Size-like symbols: none」的控制流 guard，仍归 export_failed。
+            size_like = ("size-like symbols:" in err_text
+                         and "size-like symbols: none" not in err_text)
+            if guard_on_data and size_like:
+                msg = (
+                    "dynamic_output: 数据依赖动态输出（如 nonzero/unique/动态长度 repeat_interleave）"
+                    "无法表达为静态 NPU IR，边界见 docs/zero_unsupported_boundaries.md；" + raw
+                )
+                if strict:
+                    raise TorchExportError(msg) from export_err
+                return cls._make_eager_runner(
+                    module, example_inputs, kwargs, reason=msg
+                )
             if strict:
-                raise TorchExportError(msg) from export_err
+                raise TorchExportError(raw) from export_err
             return cls._make_eager_runner(
-                module, example_inputs, kwargs, reason=f"export_failed: {msg}"
+                module, example_inputs, kwargs, reason=f"export_failed: {raw}"
             )
         # @torch.no_grad() / with torch.no_grad() 会被导出成 wrap_with_set_grad_enabled
         # higher-order 节点；推理场景 grad 开关无意义，先内联回普通 ATen 图，再做控制流检测。
@@ -2270,6 +2321,12 @@ class TorchExportRunner:
             _downgrade_scalar_f64_ops(ep)
         except Exception:
             pass
+        # Z24：aten.lstm.input / aten.gru.input 通用时间步分解到现有 ATen/IR 算子。
+        try:
+            from .rnn_decomp import apply_rnn_decomposition
+            ep = apply_rnn_decomposition(ep)
+        except Exception:
+            pass
         # X32：Qwen3-Next GatedDeltaNet 等导出图会对视图做 copy_ 原地写
         # （`attn[..., i, :i] = row`、`core_attn_out[:, :, i] = ...`）。这些 copy_
         # 没有 FX 数据流消费者，后续死代码清理会误删并丢掉整个分支；先借 torch 的
@@ -2296,7 +2353,16 @@ class TorchExportRunner:
         kwargs["module"] = module
         kwargs["module_inputs"] = example_inputs
         kwargs["keep_effectful"] = _has_gated_delta_module(module)
-        return cls(ep, **kwargs)
+        try:
+            return cls(ep, **kwargs)
+        except TorchExportError as exc:
+            if str(exc).startswith("dynamic_shape_unsupported:"):
+                if strict:
+                    raise
+                return cls._make_eager_runner(
+                    module, example_inputs, kwargs, reason=str(exc)
+                )
+            raise
 
     @classmethod
     def _make_eager_runner(cls, module, example_inputs, kwargs, reason: str):

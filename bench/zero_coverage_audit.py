@@ -436,14 +436,25 @@ def render_markdown(report: dict) -> str:
     out.append("## 结论与下一阶段优先级\n")
     tier0_1 = [r for r in rows if r["tier"] in (0, 1)]
     t01_ok = sum(1 for r in tier0_1 if r.get("runtime", {}).get("ok"))
-    out.append(
-        f"- **Z 路径主覆盖成立**：顶层 IR 算子实例覆盖 {agg['ir_coverage']:.2%}；"
-        f"T0/T1 共 {len(tier0_1)} 个模型静态与实跑全绿（{t01_ok}/{len(tier0_1)}）。"
-        "剩余缺口不在 IR 算子本身，而在前端 ATen lowering、参数语义边界与数据依赖动态输出。"
-    )
     zero_rows = [r for r in rows if r.get("failure_stage") == "zero_unsupported"]
     lower_rows = [r for r in rows if r.get("failure_stage") == "lowering_unsupported"]
     dyn_rows = [r for r in rows if r.get("failure_stage") == "dynamic_output"]
+    tail = (
+        "剩余缺口不在 IR 算子本身，而在前端 ATen lowering、参数语义边界与数据依赖动态输出。"
+        if (zero_rows or lower_rows)
+        else (
+            "语料内可导出模型已全部静态全 NPU + 零编译实跑通过；仅剩数据依赖动态输出"
+            "（已按 `docs/zero_unsupported_boundaries.md` 显式登记）。"
+            if dyn_rows
+            else "语料内可导出模型已全部静态全 NPU + 零编译实跑通过，无动态输出例外。"
+        )
+    )
+    out.append(
+        f"- **Z 路径主覆盖成立**：顶层 IR 算子实例覆盖 {agg['ir_coverage']:.2%}；"
+        f"T0/T1 共 {len(tier0_1)} 个模型静态与实跑全绿（{t01_ok}/{len(tier0_1)}）。" + tail
+    )
+    if not (zero_rows or lower_rows or dyn_rows):
+        out.append("- **前端与语义缺口清零**：Z23 参数语义边界与 Z24 前端 lowering 均已收口，语料内无 lowering/zero/dynamic 失败。")
     if zero_rows:
         detail = "；".join(
             f"`{r['id']}`（{_reason_short(str(r.get('error', '')), 110)}）"
@@ -461,12 +472,19 @@ def render_markdown(report: dict) -> str:
             f"`{r['id']}`（{_reason_short(str(r.get('error', '')), 130)}）"
             for r in dyn_rows
         )
-        out.append(f"- **Z26 动态输出边界**：{detail}。")
-    out.append(
-        "- **推进顺序**：Z23 先放开 LeakyRelu/Elu 等同类参数化算子的任意 alpha 语义；"
-        "Z24 补 LSTM/GRU、Mamba batch-dim 辅助算子与 Mixtral grouped_mm/empty_like；"
-        "Z26 为数据依赖输出建立显式 guard/拒绝边界。"
-    )
+        out.append(f"- **动态输出显式边界（Z24-1，见 `docs/zero_unsupported_boundaries.md`）**：{detail}。")
+    if zero_rows or lower_rows:
+        out.append(
+            "- **推进顺序**：先清剩余 Z23 参数语义与 Z24 前端 ATen lowering 缺口，"
+            "再进入 Z25/Z26/Z27。"
+        )
+    else:
+        out.append(
+            "- **推进顺序**：Z23/Z24 已收口；动态 shape（SymInt/dynamic_shapes）与数据依赖动态输出"
+            "（nonzero/unique 动态长度）已按 `docs/zero_unsupported_boundaries.md` 显式报错/回退。"
+            "下一阶段进入 Z25 缺失 IR 算子族与长尾、Z26 任意形状/dtype/动态 shape 压力矩阵、"
+            "Z27 真实模型全链路验收与长期门禁。"
+        )
     out.append(
         "- **回归门禁**：每次修复后复跑本审计，`runtime_ok` 须逐项回升，"
         "且 `compile_calls==0`、`vcl_loaded==False`、无 fallback 保持不变；"
