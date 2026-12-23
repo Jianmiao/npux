@@ -697,6 +697,9 @@ class ZeroSDXLUNet:
         self._f32_arena_slots = (_F32ArenaSlot(), _F32ArenaSlot())
         self._lock = threading.RLock()
         self._plans: "OrderedDict[tuple[int, int, int], _ShapePlan]" = OrderedDict()
+        # Z33：hybrid 前缀模式只构建/缓存实际会执行的前缀分块计划，
+        # 避免首步冷启动把 GPU 接手的后 76 块（80 块中）也导出建图。
+        self._prefix_plans: "OrderedDict[tuple, _ShapePlan]" = OrderedDict()
 
         self._stats = {
             "plans_built": 0,
@@ -705,6 +708,7 @@ class ZeroSDXLUNet:
             "forward_calls": 0,
             "last_forward_s": 0.0,
             "prefix_calls": 0,
+            "prefix_plans_built": 0,
             "last_prefix_s": 0.0,
             "total_prefix_s": 0.0,
             "last_build_s": 0.0,
@@ -843,27 +847,36 @@ class ZeroSDXLUNet:
             arr = arr.contiguous()
         return arr.numpy()
 
-    def _load_f16_all(self):
-        """f16 模式：一次读齐全部所需权重，按 checkpoint 相对键存（跨块唯一）。"""
+    def _load_f16_all(self, items=None):
+        """f16/bf16 模式：按需读权重，按 checkpoint 相对键缓存到 ``_weights_f16``。
+
+        ``items`` 缺省为全部 topo 块；Z33 前缀模式只传前缀块，冷启动只读
+        实际会用到的少量权重（input_blocks.3 前缀仅 24 个张量，约占全模型
+        权重 0.2%），后续若需完整前向再次调用会自动补齐缺失张量。LoRA 在
+        每个张量首次载入时合并，全部 topo 权重齐备后才释放 LoRA 集。
+        """
         assert self._weights_f16 is not None
         from safetensors import safe_open
+        items = self._topo if items is None else items
         t0 = time.perf_counter()
-        seen: set[str] = set()
+        before = len(self._weights_f16)
         with safe_open(self.ckpt_path, framework="pt", device="cpu") as f:
             keys = set(f.keys())
-            for item in self._topo:
+            for item in items:
                 for _local, rel in item.spec.pairs:
                     full = PREFIX + rel
                     if full not in keys:
                         raise KeyError(f"checkpoint 缺少 {full}")
-                    if rel not in seen:
+                    if rel not in self._weights_f16:
                         self._weights_f16[rel] = self._weight_f16(rel, f)
-                        seen.add(rel)
-        # LoRA 已全部合并进常驻权重；释放 mmap 句柄，避免 LoRA 文件映射在
-        # 稳态阶段继续占系统文件缓存/地址空间。
-        self._loras = None
+        all_rels = {rel for item in self._topo for _local, rel in item.spec.pairs}
+        if all_rels.issubset(self._weights_f16):
+            # LoRA 已全部合并进常驻权重；释放 mmap 句柄，避免 LoRA 文件映射在
+            # 稳态阶段继续占系统文件缓存/地址空间。
+            self._loras = None
         self.log(f"ZeroSDXLUNet 载入权重 f16 完成: "
-                 f"{len(self._weights_f16)} 个张量，{time.perf_counter() - t0:.2f}s")
+                 f"{len(self._weights_f16)} 个张量（本次新增 {len(self._weights_f16) - before}），"
+                 f"{time.perf_counter() - t0:.2f}s")
 
     def _local_weights_for_build(self, spec: _ChunkSpec, f=None,
                                 for_export: bool = False):
@@ -1071,11 +1084,20 @@ class ZeroSDXLUNet:
             _prune_dead_f32_cache(self._zr)
         return step
 
-    def _build_plan(self, key: tuple[int, int, int]) -> _ShapePlan:
+    def _build_plan(self, key: tuple[int, int, int],
+                    stop_index: int | None = None) -> _ShapePlan:
+        """构建形状计划；``stop_index`` 给定时只构建到该分块（含）的前缀计划。
+
+        Z33：hybrid 前缀模式只执行到 GPU 接手边界，没必要把后续分块也做
+        torch.export/零编译绑定。前缀计划与完整计划共用同一套模拟/编译/
+        预排版路径，分块代码、权重布局与数值完全一致，只是截断在边界。
+        """
         hp, wp, ctx_len = key
-        if self.weight_mode in ("f16", "bf16") and self._weights_f16 is not None \
-                and not self._weights_f16:
-            self._load_f16_all()
+        if stop_index is not None and not 0 <= int(stop_index) < len(self._topo):
+            raise ValueError(f"stop_index 越界: {stop_index} / {len(self._topo)}")
+        items = self._topo if stop_index is None else self._topo[:int(stop_index) + 1]
+        if self.weight_mode in ("f16", "bf16") and self._weights_f16 is not None:
+            self._load_f16_all(items)
 
         from safetensors import safe_open
         t0 = time.perf_counter()
@@ -1086,12 +1108,12 @@ class ZeroSDXLUNet:
         steps: list[_PlanStep] = []
         sum_export = 0.0
         sum_bind = 0.0
-        log_every = max(1, len(self._topo) // 8)
+        log_every = max(1, len(items) // 8)
 
         fh = safe_open(self.ckpt_path, framework="pt", device="cpu") \
             if self.weight_mode == "f32" else None
         try:
-            for idx, item in enumerate(self._topo):
+            for idx, item in enumerate(items):
                 arg_shapes, out_shape, residual_shape = self._simulate_shape(
                     item, cur_shape, skips_shapes, residual_shape)
                 step = self._compile_step(item, arg_shapes, out_shape, fh)
@@ -1101,29 +1123,37 @@ class ZeroSDXLUNet:
                 cur_shape = out_shape
                 if item.push_skip:
                     skips_shapes.append(out_shape)
-                if (idx + 1) % log_every == 0 or idx + 1 == len(self._topo):
+                if (idx + 1) % log_every == 0 or idx + 1 == len(items):
                     self.log(
-                        f"ZeroSDXLUNet 建图 {idx + 1}/{len(self._topo)} "
+                        f"ZeroSDXLUNet 建图 {idx + 1}/{len(items)} "
                         f"({item.spec.name}) shape={hp}x{wp} ctx={ctx_len} "
-                        f"build={time.perf_counter() - t0:.1f}s")
+                        f"build={time.perf_counter() - t0:.1f}s"
+                        + (f" prefix_stop={stop_index}" if stop_index is not None else "")
+                    )
                 # 避免 FakeTensor/Python 元数据跨块累积：每块回收一次循环引用，每 4 块
                 # trim 一次工作集即可（Z10-4：原每块 2 次 gc + 1 次 trim + sleep 占建图近半）；
                 # 末尾补一次，保证计划返回前临时元数据已释放。
-                if (idx + 1) % 2 == 0 or idx + 1 == len(self._topo):
+                if (idx + 1) % 2 == 0 or idx + 1 == len(items):
                     gc.collect()
-                if (idx + 1) % 4 == 0 or idx + 1 == len(self._topo):
+                if (idx + 1) % 4 == 0 or idx + 1 == len(items):
                     _trim_working_set()
         finally:
             if fh is not None:
                 fh.__exit__(None, None, None)
-        if skips_shapes:
-            raise RuntimeError(f"建图结束 skip 栈未清空: {len(skips_shapes)}")
-        if tuple(cur_shape) != (1, 4, int(hp), int(wp)):
-            raise RuntimeError(f"建图输出形状异常: {cur_shape} != {(1, 4, hp, wp)}")
+        if stop_index is None:
+            if skips_shapes:
+                raise RuntimeError(f"建图结束 skip 栈未清空: {len(skips_shapes)}")
+            if tuple(cur_shape) != (1, 4, int(hp), int(wp)):
+                raise RuntimeError(f"建图输出形状异常: {cur_shape} != {(1, 4, hp, wp)}")
+        elif len(steps) != int(stop_index) + 1:
+            raise RuntimeError(
+                f"前缀建图块数异常: {len(steps)} != {int(stop_index) + 1}")
         build_s = time.perf_counter() - t0
         if self.weight_mode in ("f16", "bf16") and self._weights_f16 is not None:
             self._apply_f16_prelayout(steps)
         self._stats["plans_built"] += 1
+        if stop_index is not None:
+            self._stats["prefix_plans_built"] += 1
         self._stats["chunks_built"] += len(steps)
         self._stats["last_build_s"] = round(build_s, 4)
         self._stats["total_build_s"] += build_s
@@ -1285,6 +1315,53 @@ class ZeroSDXLUNet:
             self.log(f"ZeroSDXLUNet 淘汰形状计划 {old_key} "
                      f"({len(old_plan.steps)} 块)")
         return plan, False
+
+    def _resolve_topo_stop(self, stop_after: str) -> tuple[int, str]:
+        """不建图先按 topo 块名解析前缀停止下标（与完整计划的下标一致）。"""
+        from types import SimpleNamespace
+        shim = [SimpleNamespace(chunk=SimpleNamespace(name=it.spec.name))
+                for it in self._topo]
+        return _resolve_prefix_stop_index(shim, stop_after)
+
+    def _get_prefix_plan(self, key: tuple[int, int, int], stop_after: str
+                         ) -> tuple[_ShapePlan, bool, int, str]:
+        """取前缀计划：只构建/缓存到 ``stop_after`` 边界的前缀分块（Z33）。
+
+        返回 ``(plan, hit, stop_index, canonical_stage)``。优先级：
+        1. 已有完整计划（例如同实例先跑过 NPU-only 全图）→ 直接截断复用；
+        2. 已缓存同形状同边界的前缀计划 → 命中复用；
+        3. 否则只建前缀计划（权重也只补该前缀块所需张量）。
+        测试里用 ``__new__`` 手工构造且未挂 ``_prefix_plans`` 时保持旧路径。
+        """
+        plans = getattr(self, "_prefix_plans", None)
+        if plans is None:
+            plan, hit = self._get_plan(key)
+            stop_index, canonical = _resolve_prefix_stop_index(plan.steps, stop_after)
+            return plan, hit, stop_index, canonical
+        full = self._plans.get(key)
+        if full is not None:
+            if hasattr(self._plans, "move_to_end"):
+                self._plans.move_to_end(key)
+            stop_index, canonical = _resolve_prefix_stop_index(full.steps, stop_after)
+            return full, True, stop_index, canonical
+        stop_index, canonical = self._resolve_topo_stop(stop_after)
+        ckey = (key, canonical)
+        plan = plans.get(ckey)
+        if plan is not None:
+            plans.move_to_end(ckey)
+            return plan, True, stop_index, canonical
+        self.log(
+            f"ZeroSDXLUNet 首次前缀建图 shape={key[0]}x{key[1]} ctx={key[2]} "
+            f"stop={canonical} chunks={stop_index + 1}/{len(self._topo)} "
+            f"mode={self.weight_mode}"
+        )
+        plan = self._build_plan(key, stop_index=stop_index)
+        plans[ckey] = plan
+        while len(plans) > self.max_plans:
+            old_key, old_plan = plans.popitem(last=False)
+            self.log(f"ZeroSDXLUNet 淘汰前缀计划 {old_key} "
+                     f"({len(old_plan.steps)} 块)")
+        return plan, False, stop_index, canonical
 
     def _exec_plan(self, plan: _ShapePlan, xp: np.ndarray, temb: np.ndarray,
                    context: np.ndarray, *, zero: bool,
@@ -1492,10 +1569,9 @@ class ZeroSDXLUNet:
         key = (int(xp.shape[2]), int(xp.shape[3]), int(context.shape[1]))
         with self._ensure_lock():
             t0 = time.perf_counter()
-            plan, hit = self._get_plan(key)
+            plan, hit, stop_index, canonical = self._get_prefix_plan(key, stop_after)
             if hit:
                 self._stats["plan_cache_hits"] += 1
-            stop_index, canonical = _resolve_prefix_stop_index(plan.steps, stop_after)
             h, skips = self._exec_plan(
                 plan, xp, temb, context, zero=True, stop_index=stop_index)
             dt = time.perf_counter() - t0

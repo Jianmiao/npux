@@ -568,6 +568,140 @@ def test_z30_forward_prefix_padded_reuses_plan_and_updates_stats():
             np.zeros((1, 77, 2048), np.float32))
 
 
+def test_z33_prefix_plan_only_builds_prefix_and_reuses_cache():
+    """Z33：hybrid 前缀只建到停止边界的少量分块，命中缓存不重建。"""
+    from collections import OrderedDict
+    from types import SimpleNamespace
+
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj._prefix_plans = OrderedDict()
+    obj._plans = {}
+    obj.max_plans = 2
+    obj.weight_mode = "bf16"
+    obj.log = lambda _m: None
+    obj._stats = {"prefix_plans_built": 0}
+    obj._topo = build_sdxl_topology()
+    builds = []
+
+    def fake_build(key, stop_index=None):
+        builds.append((key, stop_index))
+        steps = [SimpleNamespace(chunk=SimpleNamespace(name=it.spec.name))
+                 for it in obj._topo[:int(stop_index) + 1]]
+        return _ShapePlan(key=key, steps=steps, build_s=0.0, export_s=0.0,
+                          bind_s=0.0, built_at=0.0)
+
+    obj._build_plan = fake_build
+    key = (136, 240, 77)
+    assert obj._resolve_topo_stop("input_blocks.3") == (3, "input_blocks.3")
+    plan, hit, stop_index, canonical = obj._get_prefix_plan(key, "input_blocks.3")
+    assert hit is False and stop_index == 3 and canonical == "input_blocks.3"
+    assert builds == [(key, 3)]
+    assert len(plan.steps) == 4 and plan.steps[-1].chunk.name == \
+        "input_blocks.3.down"
+    plan2, hit2, stop2, canon2 = obj._get_prefix_plan(key, "input_blocks.3")
+    assert hit2 is True and plan2 is plan and stop2 == 3
+    assert canon2 == "input_blocks.3" and builds == [(key, 3)]
+
+    # 不同边界是独立前缀计划；LRU 上限沿用 max_plans
+    obj._get_prefix_plan(key, "middle")
+    obj._get_prefix_plan(key, "out0")
+    assert builds == [(key, 3), (key, 37), (key, 45)]
+    assert len(obj._prefix_plans) == 2
+    # 已有完整计划时直接截断复用，不再建前缀计划
+    full_steps = [SimpleNamespace(chunk=SimpleNamespace(name=it.spec.name))
+                  for it in obj._topo]
+    full = _ShapePlan(key=key, steps=full_steps, build_s=0.0, export_s=0.0,
+                      bind_s=0.0, built_at=0.0)
+    obj._plans[key] = full
+    got, hit3, stop3, canon3 = obj._get_prefix_plan(key, "input")
+    assert hit3 is True and got is full and stop3 == 28 and canon3 == "input"
+    assert len(builds) == 3
+
+
+def test_z33_load_f16_all_loads_prefix_subset_then_fills_missing(tmp_path):
+    """Z33：前缀只载入前缀权重，LoRA 保留；后续全量加载补齐并释放 LoRA。"""
+    import torch
+    from types import SimpleNamespace
+    from safetensors.torch import save_file
+    from npux.diffusion.zero_sdxl_unet import PREFIX
+
+    p = tmp_path / "tiny_prefix.safetensors"
+    save_file({
+        PREFIX + "a.weight": torch.zeros(1),
+        PREFIX + "b.weight": torch.zeros(1),
+        PREFIX + "c.weight": torch.zeros(1),
+    }, str(p))
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj.ckpt_path = str(p)
+    obj._weights_f16 = {}
+    obj._loras = object()
+    obj._topo = [
+        SimpleNamespace(spec=SimpleNamespace(pairs=[("a", "a.weight"), ("b", "b.weight")])),
+        SimpleNamespace(spec=SimpleNamespace(pairs=[("b", "b.weight"), ("c", "c.weight")])),
+    ]
+    loaded = []
+    obj._weight_f16 = lambda rel, f: (loaded.append(rel), np.zeros((1,), np.float32))[1]
+    obj.log = lambda _m: None
+    obj._load_f16_all(items=obj._topo[:1])
+    assert loaded == ["a.weight", "b.weight"]
+    assert set(obj._weights_f16) == {"a.weight", "b.weight"}
+    assert obj._loras is not None
+    loaded.clear()
+    obj._load_f16_all()
+    assert loaded == ["c.weight"]
+    assert set(obj._weights_f16) == {"a.weight", "b.weight", "c.weight"}
+    assert obj._loras is None
+
+
+def test_z33_build_plan_prefix_stop_compiles_only_prefix_items(tmp_path):
+    """Z33：_build_plan(stop_index) 只模拟/编译前缀块，不要求 skip 栈清空。"""
+    import torch
+    from types import SimpleNamespace
+    from safetensors.torch import save_file
+
+    p = tmp_path / "empty.safetensors"
+    save_file({"dummy": torch.zeros(1)}, str(p))
+    obj = ZeroSDXLUNet.__new__(ZeroSDXLUNet)
+    obj.weight_mode = "f32"
+    obj._weights_f32 = {}
+    obj.ckpt_path = str(p)
+    obj._topo = []
+    for name in ("input_blocks.0.conv_in", "input_blocks.1.res",
+                 "input_blocks.2.res", "input_blocks.3.down",
+                 "input_blocks.4.res", "input_blocks.5.res"):
+        obj._topo.append(SimpleNamespace(
+            spec=SimpleNamespace(name=name),
+            push_skip=(name != "input_blocks.0.conv_in"),
+        ))
+    obj._stats = {"plans_built": 0, "prefix_plans_built": 0, "chunks_built": 0,
+                  "last_build_s": 0.0, "total_build_s": 0.0}
+    obj._ctx_shape = None
+    obj.log = lambda _m: None
+    compiled = []
+
+    def fake_simulate(item, cur_shape, skips_shapes, residual_shape):
+        return {"x": cur_shape}, cur_shape, None
+
+    def fake_compile(item, arg_shapes, out_shape, f=None):
+        compiled.append(item.spec.name)
+        return _PlanStep(
+            chunk=item.spec, cg=SimpleNamespace(graph=SimpleNamespace(weights={})),
+            cg_inputs=("x",), source_names=("x",), out_slot="x",
+            save_residual=False, push_skip=item.push_skip,
+            exported_to_local=(), local_to_rel=(), out_name="y",
+            input_shapes=[list(out_shape)], output_shape=list(out_shape),
+            export_s=0.0, bind_s=0.0, prewarm=None,
+        )
+
+    obj._simulate_shape = fake_simulate
+    obj._compile_step = fake_compile
+    plan = obj._build_plan((136, 240, 77), stop_index=3)
+    assert compiled == [it.spec.name for it in obj._topo[:4]]
+    assert len(plan.steps) == 4
+    assert obj._stats["prefix_plans_built"] == 1
+    assert obj._stats["chunks_built"] == 4
+
+
 def _load_plugin_runtime():
     pdir = os.path.join(ROOT, "comfy_plugin", "ComfyUI-NPUX")
     if pdir not in sys.path:
