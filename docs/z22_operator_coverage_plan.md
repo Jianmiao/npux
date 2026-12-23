@@ -1,0 +1,131 @@
+# NPUX 算子覆盖长线计划（Z22–Z27，2026-12-23）
+
+> 主线仍是「任意、通用、0 编译」。Z21 已把任意 H/W 的 VAE 编码补齐；从 Z22 起转向算子覆盖与通用性，不再继续打磨 VAE 编码性能。本计划是 Z22 之后的执行队列，每轮按 `docs/goal.md` 的推进协议执行并更新实测数据。
+
+## 一、目标与硬约束
+
+**总目标**：对任意可由 `torch.export` 导出的 PyTorch 模型，在 Z 零编译路径做到「前端可导出 → IR 可覆盖 → NPU 可执行 → 数值达标」，且用户侧 `compile_calls=0`、`vcl_loaded=false`、数学计算不偷偷回退 CPU。
+
+四条硬约束：
+
+1. **任意形状**：覆盖任意 H/W、非 2 的幂、奇数尺寸、0/1 维、batch 1/3、非连续/负步长、动态 SymInt；固定 shape 桶只能作为加速，未命中必须回退到通用组合，不能拿桶冒充覆盖。
+2. **通用算子**：优先用形状无关的通用分解/分块补齐；不按模型名、层名或单一分辨率打补丁；同类参数必须完整支持，不能只支持默认值。
+3. **0 编译**：新增能力默认走 Z 零编译运行时；不恢复 X 路径整图模板扩建，不引入运行期编译器。
+4. **不静默回退**：未覆盖算子显式抛 `UnsupportedOpError`；数据依赖动态输出（如非零元素个数）若无法静态下沉，登记为显式边界并报错，不做「看着能用」的隐式 CPU 数学回退。
+
+**覆盖的分母**不是「注册了多少 ATen key」，而是 `可复现模型语料 × 参数/形状/dtype 语义用例`：一个算子只有在参数边界、非规则形状和真实模型链路都实跑并数值达标，才算真正覆盖。
+
+## 二、当前基线（Z21 收尾）
+
+- **Z 路径已支持顶层 IR 算子 68 个**（`npux/zero_runtime.py::SUPPORTED_OPS`，实测 68），入口已有 `diagnose_graph(graph)` 可静态统计 total/supported/unsupported 与 coverage（不初始化 NPU、不编译），未覆盖显式抛 `UnsupportedOpError`。
+- **前端现状**：`docs/z2_op_inventory.json` 记录 ATen 注册表 521 键、lowering 函数 238 个、IR 算子总数 69；X60 四目标编译侧能力 67/68（唯一失败 `ReduceL2`，四目标一致）。
+- **Z 路径已验证范围**：SDXL UNet/CLIP-L/CLIP-G/VAE Decoder、任意尺寸 VAE 编码（900×900→112×112、1920×1080→135×240）、真实 ComfyUI 文生图与 img2img；全部 `compile_calls=0`，cos ≥ 0.999。
+- **初步已知缺口（待 Z22 实测确认优先级）**：
+  - 顶层 IR 算子名已接近齐全，缺口更可能集中在 **ATen lowering 未注册项、已有算子参数/形状/dtype 语义边界、动态 shape/控制流与数值稳定性**，而不是「缺 IR 名字」；
+  - 代码中已有显式限制示例：`LeakyRelu alpha` 只支持 0.01、`Elu alpha` 只支持 1.0、`Selu` 只支持标准 alpha/gamma（`npux/zero_runtime.py:1738-1748`）；
+  - 尚未建立覆盖非 SDXL 模型族（Transformer 编解码器、视觉/音频/OCR/MoE 等）的 Z 路径覆盖审计与长期回归矩阵。
+
+## 三、指标与验收口径
+
+每轮报告同时记录以下指标，禁止只报「算子数增加」：
+
+| 指标 | 定义 | 通过口径 |
+|---|---|---|
+| `E_export` | 语料中 `torch.export` + NPUX IR 导出成功的模型占比 | 失败项按阶段归类并列出原因 |
+| `C_ir` | 导出后 IR 中 `diagnose_graph` 覆盖占比（按算子实例加权 + 整模型全支持占比） | 目标模型必须整模型 `all_supported=true` |
+| `R_exec` | Z 零编译运行时实跑成功的模型占比 | `compile_calls=0`、`vcl_loaded=false`、无 `UnsupportedOpError`、无隐式 CPU 数学回退 |
+| `A_acc` | 与 PyTorch 参考输出对拍 | `cos ≥ 0.999`、全部 finite，记录 `maxabs`/`rel_l2`/`q99`/`q999`；小输出用 maxabs 辅助判定 |
+| `S_sem` | 参数/形状/dtype 语义矩阵通过率 | 68 个已支持算子的参数边界 + 非规则形状 + 空张量/广播/负索引/dtype 用例全部通过 |
+| `P_guard` | 既有 SDXL/CLIP/VAE 基准回归护栏 | 稳态耗时退化不超过 5%，否则定位或回滚；新增算子不得引入 host 数学计算回退 |
+
+**长期目标（Z27 收口）**：
+
+- Tier 1 语料（见下）**100%** 满足「导出成功 + 整模型 IR 全覆盖 + Z 路径零编译实跑 + 数值达标」；
+- Tier 2 语料 ≥ 90% 达标，其余全部登记为**显式边界**（附报错与原因，不静默回退）；
+- 任意形状/dtype 压力矩阵全部通过，所有路径 `compile_calls=0`；
+- 既有 SDXL/CLIP/VAE 与 ComfyUI 回归不退化，`bench/selfcheck.py --full` 保持 ALL GREEN。
+
+## 四、分阶段路线图
+
+### Z22 覆盖审计基建与基线（1 轮）
+
+**目的**：先把「哪里缺、缺在哪一层、占多少」量出来，避免盲目加算子。
+
+- **Z22-0 审计工具**：
+  - 新增 `bench/zero_coverage_corpus.py`：定义可复现小配置语料，固定随机种子、输入形状与构造方式：
+    - **Tier 0 回归锚点**：SDXL UNet/CLIP-L/CLIP-G/VAE Decoder、任意尺寸 VAE 编码（复用现有基准入口）；
+    - **Tier 1 通用架构**：Llama/Qwen/Mistral/Gemma/Phi 系列 decoder、BERT/RoBERTa/CLIP 文本编码器、ViT/Swin/DeiT/ConvNeXt/ResNet、Whisper encoder、基础 MoE；
+    - **Tier 2 长尾**：音频/OCR/视频/3D 卷积、成对视觉编码-解码、RNN/GRU/LSTM、SSM/Mamba、动态输出算子模型；
+    - 模型规格优先复用现有 X 系列 sweep 的小配置定义，避免引入新依赖与大权重。
+  - 新增 `bench/zero_coverage_audit.py`：依次记录 export → NPUX IR 导出 → `diagnose_graph` →（可选 `--run`）Z 零编译实跑；失败归类为 `export_unsupported` / `lowering_unsupported` / `zero_unsupported` / `shape_dtype_error` / `runtime_error` / `numeric_error`；输出 JSON 与 Markdown，按加权出现次数输出 Top unsupported 清单。
+- **Z22-1 基线报告与快速门禁**：
+  - 生成 `docs/z22_coverage_audit_baseline.md` + `docs/z22_coverage_audit_baseline.json`，记录 `E_export`/`C_ir`/`R_exec` 基线与 Top 20 缺口。
+  - 新增轻量测试 `tests/test_zero_coverage_manifest.py`：只做静态导出/diagnose 的小样本，无 NPU 依赖，防止覆盖基线回退。
+- **验收**：审计脚本可一键复现；基线数字与失败阶段齐全；不引入新算子实现；现有测试全绿。
+
+### Z23 已有 68 个 IR 算子的语义完整化（2 轮）
+
+**目的**：先把「名字支持但参数/边界不支持」的坑补掉，这是零新增内核、收益最大的通用性工作。
+
+- **Z23-0 参数边界补齐**：建立 68 个算子的参数清单，逐项补齐并给显式校验；首批明确项包括：
+  - 激活：`LeakyRelu` 任意 negative_slope、`Elu` 任意 alpha、`Selu` 任意 alpha/gamma、其余激活的 beta/threshold 组合；
+  - 归约：多轴 `dim`、`keepdims`、空轴/零尺寸、`ArgMax` tie-breaking、`TopK` largest/sorted；
+  - 归一化：`LayerNorm`/`GroupNorm`/`BatchNormalization` 任意 groups、eps、affine 开关、广播 scale/bias；
+  - 卷积/池化：`Conv`/`ConvTranspose` 的 groups/dilation/stride/padding（含非对称 padding）、`AveragePool`/`MaxPool` 的 ceil_mode/count_include_pad；
+  - 形状/索引：`Pad` 各模式（constant/reflect/replicate/wrap）、`Resize` 各坐标模式与 align_corners、`Gather`/`GatherElements`/`Slice` 负索引与步长、`ScatterND` reduction、`Trilu` diagonal、`MatMul`/`Gemm` 批广播；
+  - dtype：f32/f16/bf16（严格 RNE 与动态范围兜底）、int32/int64/bool 的索引/掩码/Cast 矩阵。
+- **Z23-1 语义矩阵测试**：新增 `tests/test_zero_semantics_matrix.py`，参数化覆盖 `算子 × 非规则形状 × 参数边界`，每个用例断言 `compile_calls=0`、数值对拍达标。
+- **验收**：语义矩阵全绿；Z22 基线中因参数/形状/dtype 导致的失败清零或显著下降；现有 SDXL/CLIP/VAE 基准退化 ≤ 5%。
+
+### Z24 前端 ATen lowering 缺口补齐（2 轮，按 Z22 基线驱动）
+
+**目的**：补 `torch.export` 后 ATen → 自研 IR 这一层的未注册/未分解算子，优先用通用分解落到现有 68 个 IR 算子上。
+
+- **Z24-0**：清理 521 个注册键之外、语料实际触发的未 lowering 项；每个新 lowering 先确认能否分解为已有 IR 算子，并保持形状无关。
+- **Z24-1**：补动态 shape / SymInt 输入下的导出与 lowering 边界；对数据依赖动态输出算子（如 `nonzero`/`unique`/`repeat_interleave` 动态长度）给出显式报错与边界文档。
+- **验收**：Tier 1 语料 `E_export=100%`；所有新增 lowering 带参数化/任意形状单测；无模型专属分支。
+
+### Z25 缺失 IR 算子族与长尾补齐（2–3 轮，按加权频率推进）
+
+**目的**：对 Z22 审计中高频且无法靠现有 68 算子分解的缺口，补通用 IR 算子能力。
+
+- **Z25-A Transformer/注意力/归一化**：按语料需要补 `Where`/`CumSum`/`Sin`/`Cos`（RoPE）/`GLU`/`RMSNorm`/L2 Norm/attention 分解等；优先组合已有通用内核，必要时新增**形状无关**的通用内核（不建 shape 桶）。
+- **Z25-B 卷积/池化/3D/RNN/SSM**：Conv1d/3d、ConvTranspose 变体、adaptive pooling、3D pool、RNN/GRU/LSTM、SSM scan 等，按「模型阻断频次 × 出现次数」排序。
+- **Z25-C 索引/scatter/动态算子**：索引读写、masked_fill、index_put、scatter/gather 长尾；数据依赖动态输出若不能在 0 编译约束内下沉，明确登记到 `docs/zero_unsupported_boundaries.md`。
+- **验收**：每批完成后刷新覆盖报告；新增算子必须有通用分块/分解实现、任意形状用例、`compile_calls=0` 断言；禁止只对单模型有效。
+
+### Z26 任意形状 / dtype / 动态 shape 压力矩阵（2 轮）
+
+**目的**：把「任意、通用、0 编译」从声明变成可回归压力测试。
+
+- **形状矩阵**：rank 0–5、height/width 含 1/7/31/47/113/900 等非规则值、零尺寸与空张量、batch 1/3、广播、非连续与负步长、torch.export `dynamic_shapes` 多组 SymInt。
+- **dtype 矩阵**：f32 / f16 / bf16（严格语义）以及 int32/int64/bool 的 Cast/索引/掩码路径；记录 BF16 动态范围兜底触发情况。
+- **数值稳健性**：softmax 长尾、LayerNorm/GroupNorm 大除数、归约溢出/下溢、重复运行确定性（同输入 `maxabs=0`）。
+- **验收**：压力矩阵全绿；固定内核只加速、未命中自动走通用路径且数值达标；记录峰值内存与耗时，不要求性能优化。
+
+### Z27 真实模型全链路验收与长期维护机制（1 轮 + 持续）
+
+**目的**：把覆盖能力固化进仓库门禁，而不是一次性报告。
+
+- **端到端验收**：Tier 1 语料整模型 Z 零编译实跑（小配置），逐模型记录 `C_ir`、`R_exec`、`A_acc`、耗时、内存；Tier 2 形成边界清单。
+- **仓库门禁**：
+  - `tests/test_zero_coverage_manifest.py` 纳入日常 pytest；
+  - 新增 `bench/coverage_gate.py --quick/--full`：quick 为静态/小样本，full 为整模型实跑，独立于 `bench/selfcheck.py --full`，按里程碑执行；
+  - 自动生成 `docs/zero_coverage_matrix.md`（模型族 × 形状档 × 支持状态）。
+- **维护规则（长期）**：
+  - 用户遇到的每个新模型/新算子都进入语料；
+  - 新增算子必须同时提交：通用实现 + 参数边界测试 + 任意形状测试 + `compile_calls=0` 断言 + 覆盖矩阵更新；
+  - 不建形状白名单、不以模型数刷指标；无法支持的明确写边界，不静默回退。
+
+## 五、明确不做 / 非目标
+
+- 不继续打磨 VAE 编码性能（仅保留多尺寸 encode runner LRU、batch 合并作为低优先级备选，暂不排期）。
+- 不枚举分辨率或 shape 桶充当覆盖；固定桶只用于加速，未命中必须通用回退。
+- 不扩建 X 路径 VCL 整图模板；新增覆盖以 Z 零编译路径为准。
+- 不追求「看起来支持」的静默 CPU/GPU 回退；不支持就显式报错并登记边界。
+- 不以 ATen 注册键数量或「跑通模型个数」单独作为验收，全部以语料 × 语义用例的实测矩阵为准。
+
+## 六、执行节奏与下一轮入口
+
+- 每个 Z 子阶段按 `docs/goal.md` 协议推进：基线 → 实现 → 单测/任意形状矩阵 → 整模型对拍 → 更新 `docs/roadmap.md` 与 `docs/goal.md` → 提交推送 `main`。
+- **下一轮从 Z22 开始**：先搭 `bench/zero_coverage_corpus.py` 与 `bench/zero_coverage_audit.py`，产出第一份基线报告，再依据 Top 缺口决定 Z23/Z24/Z25 的具体批次排序。
