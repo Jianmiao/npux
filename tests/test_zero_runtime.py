@@ -614,14 +614,23 @@ def test_basic_elementwise_reductions_shape_ops_zero_compile():
                             attrs={"to": 6}, out_shape=(3,))
         assert y.dtype == np.int32 and np.array_equal(y, np.array([2, 0, 4]))
 
-        # 参数化激活超出预编译标准形态时显式拒绝
-        bad = GraphBuilder("leaky_bad")
-        bad.add_input("x", (1, 64), "float32")
-        bad.set_shape("y", (1, 64), "float32")
-        bad.add_op("LeakyRelu", ["x"], ["y"], alpha=0.2)
-        bad.add_output("y", (1, 64), "float32")
-        with pytest.raises(UnsupportedOpError):
-            rt.execute(bad.build(), {"x": np.zeros((1, 64), np.float32)})
+        # 参数化激活非标准参数走已有零编译算子通用分解，不再显式拒绝
+        xs = _f32(rng.standard_normal((2, 3, 70)) * 1.5)
+        param_cases = [
+            ("LeakyRelu", {"alpha": 0.2},
+             np.where(xs > 0, xs, 0.2 * xs)),
+            ("Elu", {"alpha": 0.5},
+             np.where(xs > 0, xs, 0.5 * np.expm1(xs))),
+            ("Selu", {"alpha": 1.2, "gamma": 1.3},
+             1.3 * np.where(xs > 0, xs, 1.2 * np.expm1(xs))),
+            ("HardSigmoid", {"alpha": 0.2, "beta": 0.3},
+             np.clip(xs * 0.2 + 0.3, 0.0, 1.0)),
+        ]
+        for op, attrs, ref in param_cases:
+            y = _exec_single_op(rt, op, {"x": xs}, attrs=attrs)
+            assert y.shape == xs.shape, (op, attrs)
+            assert np.all(np.isfinite(y)), (op, attrs)
+            assert float(np.abs(y - ref).max()) < 5e-3, (op, attrs)
 
         st = rt.stats()
         assert st["compile_calls"] == 0

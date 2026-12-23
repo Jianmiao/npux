@@ -4113,3 +4113,15 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 | Z22-1 基线 | 命令 `python bench/zero_coverage_audit.py --run --json docs/z22_coverage_audit_baseline.json --md docs/z22_coverage_audit_baseline.md`，日志 `artifacts/_z22_coverage_audit.log` | 37 模型：静态导出 36、全 NPU 32、静态覆盖 32；节点 **1965/1996 = 98.4469%**；IR 实例 **2809/2809 = 100%**；运行尝试 32/通过 30、`compile_calls=0` 32、`vcl_loaded=false` 32；T0 4/4、T1 17/17（cos≥0.9999977、maxabs≤0.01077）、T2 9/16 实跑通过 |
 | 缺口定位 | 失败阶段：`lowering_unsupported` 4（LSTM/GRU/Mixtral/Mamba）、`zero_unsupported` 2（LeakyRelu/Elu 非默认 alpha）、`dynamic_output` 1（`nonzero`） | Top ATen：`_add_batch_dim`×17、`_remove_batch_dim`×7、`getitem`×2、`grouped_mm_fallback`×2、`aten.lstm.input`/`aten.gru.input`/`aten.empty_like` 各 1；下一阶段 Z23 先补参数语义 |
 | Z22-2 回归与收口 | 全量 pytest + `bench/selfcheck.py --full`；文档与提交 | 全量 `pytest tests` 收集 1006 项 **1005 passed / 1 skipped / 0 failed**（exit=0）；`bench/selfcheck.py --full` **ALL GREEN 3 项 814.9 s**（单测 798.9 s exit=0、torch.export PoC 8.5 s exit=0、IR→VCL→NPU 最小闭环 7.5 s exit=0，`artifacts/_z22_selfcheck_full.log`、`bench/selfcheck.json`）；`docs/z22_coverage_audit_baseline.md`、`docs/z22_operator_coverage_plan.md`、`docs/goal.md`、`docs/roadmap.md` 更新；commit/push main |
+
+## Z23 已有 IR 算子语义完整化（进行中，批次 1：2026-12-23）
+
+> 目标：零新增内核，把「名字支持但参数/边界不支持」的语义坑补掉；每个用例断言 `compile_calls=0`。
+
+| 项目 | 内容 | 实测结果 |
+|---|---|---|
+| 参数化激活 | `LeakyRelu` 任意 alpha、`Elu` 任意 alpha、`Selu` 任意 alpha/gamma、`HardSigmoid` 任意 alpha/beta：标准值仍走预编译融合内核，非标准值用 `max/min/mul/add/exp/sub/clip` 已有算子通用分解 | 语义矩阵 4 op × 3 非规则形状通过 |
+| 形状/索引/矩阵 | `Slice` 任意正/负 step（含 ONNX 哨兵 start/end）；`Pad` constant/reflect/replicate/edge/wrap/symmetric；`Gemm` 任意 alpha/beta（含 beta=0 语义） | 用例全部通过，`compile_calls=0` |
+| 语义矩阵测试 | 新增 `tests/test_zero_semantics_matrix.py`：21 例参数化（激活 12 + Slice 3 + Pad 5 + Gemm 1），逐例 NumPy 对拍 + `compile_calls=0` | **21 passed**；Z 路径测试集 88 passed（21 + `test_zero_runtime` 64 + manifest 3） |
+| 审计复跑 | `bench/zero_coverage_audit.py --run` 输出临时基线 `artifacts/_z23_activation_audit.{json,md,log}`（不覆盖 Z22 冻结基线） | 运行尝试 32、通过 **32/32**（原 30/32）；`compile_calls=0` 32、`vcl_loaded=false` 32；`zero_unsupported` 2→0；仍剩 lowering 4 + dynamic_output 1 |
+| 待办（批次 2） | 归约/归一化/卷积池化参数、dtype 矩阵、其余长尾边界 | — |

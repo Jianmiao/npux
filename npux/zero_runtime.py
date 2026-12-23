@@ -1725,27 +1725,47 @@ class ZeroCompileRuntime:
         return out.reshape(x.shape)
 
     # ------------------------------------------------------------ 归约/形状/索引原语
-    def _check_unary_attrs(self, t: str, attrs: dict):
+    def _elu_alpha(self, x: np.ndarray, alpha: float) -> np.ndarray:
+        """任意 alpha 的 ELU 分解：max(x,0) + alpha*(exp(min(x,0))-1)。"""
+        x0 = _f32(x)
+        zero = np.float32(0.0)
+        pos = self._binary("max", x0, zero)
+        neg = self._binary("min", x0, zero)
+        expm1 = self._binary("sub", self._unary("exp", neg), np.float32(1.0))
+        return self._binary("add", pos, self._binary("mul", expm1, np.float32(alpha)))
+
+    def _param_unary(self, t: str, x: np.ndarray, attrs: dict) -> np.ndarray:
+        """参数化激活：标准参数走融合内核，任意参数用已有零编译算子通用分解。"""
         if t == "HardSigmoid":
             alpha = float(attrs.get("alpha", 1.0 / 6.0))
             beta = float(attrs.get("beta", 0.5))
-            if abs(alpha - 1.0 / 6.0) > 1e-6 or abs(beta - 0.5) > 1e-6:
-                raise UnsupportedOpError(
-                    f"HardSigmoid alpha/beta 当前只支持 1/6, 0.5，得到 {alpha}/{beta}")
-        elif t == "LeakyRelu":
+            if abs(alpha - 1.0 / 6.0) <= 1e-6 and abs(beta - 0.5) <= 1e-6:
+                return self._unary("hardsigmoid", x)
+            y = self._binary("mul", _f32(x), np.float32(alpha))
+            y = self._binary("add", y, np.float32(beta))
+            return self._clip(y, {"min": 0.0, "max": 1.0})
+        if t == "LeakyRelu":
             alpha = float(attrs.get("alpha", 0.01))
-            if abs(alpha - 0.01) > 1e-6:
-                raise UnsupportedOpError(f"LeakyRelu alpha 当前只支持 0.01，得到 {alpha}")
-        elif t == "Elu":
+            if abs(alpha - 0.01) <= 1e-6:
+                return self._unary("leakyrelu", x)
+            x0 = _f32(x)
+            zero = np.float32(0.0)
+            pos = self._binary("max", x0, zero)
+            neg = self._binary("min", x0, zero)
+            return self._binary("add", pos, self._binary("mul", neg, np.float32(alpha)))
+        if t == "Elu":
             alpha = float(attrs.get("alpha", 1.0))
-            if abs(alpha - 1.0) > 1e-6:
-                raise UnsupportedOpError(f"Elu alpha 当前只支持 1.0，得到 {alpha}")
-        elif t == "Selu":
+            if abs(alpha - 1.0) <= 1e-6:
+                return self._unary("elu", x)
+            return self._elu_alpha(x, alpha)
+        if t == "Selu":
             alpha = float(attrs.get("alpha", 1.6732632423543772))
             gamma = float(attrs.get("gamma", 1.0507009873554805))
-            if (abs(alpha - 1.6732632423543772) > 1e-5
-                    or abs(gamma - 1.0507009873554805) > 1e-5):
-                raise UnsupportedOpError(f"Selu alpha/gamma 非标准值：{alpha}/{gamma}")
+            if (abs(alpha - 1.6732632423543772) <= 1e-5
+                    and abs(gamma - 1.0507009873554805) <= 1e-5):
+                return self._unary("selu", x)
+            return self._binary("mul", self._elu_alpha(x, alpha), np.float32(gamma))
+        return self._unary(_UNARY_KINDS[t], x)
 
     def _clip(self, x: np.ndarray, attrs: dict) -> np.ndarray:
         y = _f32(x)
@@ -2096,19 +2116,15 @@ class ZeroCompileRuntime:
             if axis < 0 or axis >= x.ndim:
                 raise UnsupportedOpError(f"Slice axis 越界：{axis}, ndim={x.ndim}")
             step = int(step)
-            if step <= 0:
-                raise UnsupportedOpError(f"Slice 当前只支持正 step，得到 {step}")
             dim = x.shape[axis]
-            start, end = int(start), int(end)
-            if start < 0:
-                start += dim
-            if end < 0:
-                end += dim
-            start = max(0, min(start, dim))
-            end = max(0, min(end, dim))
-            if end < start:
-                end = start
-            sl[axis] = slice(start, end, step)
+            try:
+                s0, s1, s2 = slice(int(start), int(end), step).indices(dim)
+            except ValueError as exc:
+                raise UnsupportedOpError(
+                    f"Slice step 非法：{step}（axis={axis}, dim={dim}）") from exc
+            if s2 < 0 and s1 == -1:
+                s1 = None  # indices() 用 -1 表示逆序切片越过下界，直接放进 slice 会被当成末元素
+            sl[axis] = slice(s0, s1, s2)
         return np.asarray(x)[tuple(sl)]
 
     def _expand(self, x: np.ndarray, shape) -> np.ndarray:
@@ -2143,9 +2159,14 @@ class ZeroCompileRuntime:
         if pads_raw is None:
             raise UnsupportedOpError("Pad 缺少 pads")
         pads = _as_int_list(pads_raw)
-        mode = str(attrs.get("mode", "constant"))
-        if mode != "constant":
-            raise UnsupportedOpError(f"Pad mode={mode!r} 当前只支持 constant")
+        mode = str(attrs.get("mode", "constant")).lower()
+        pad_modes = {
+            "constant": "constant", "reflect": "reflect",
+            "replicate": "edge", "edge": "edge", "wrap": "wrap",
+            "symmetric": "symmetric",
+        }
+        if mode not in pad_modes:
+            raise UnsupportedOpError(f"Pad mode={mode!r} 暂不支持")
         if len(pads) != 2 * x.ndim:
             raise UnsupportedOpError(f"Pad pads 长度应为 {2 * x.ndim}，得到 {len(pads)}")
         val_raw = attrs.get("value", None)
@@ -2169,8 +2190,14 @@ class ZeroCompileRuntime:
             pos_beg.append(max(b, 0))
             pos_end.append(max(e, 0))
         y = np.asarray(x)[tuple(crop)]
-        return np.pad(y, tuple(zip(pos_beg, pos_end)), mode="constant",
-                      constant_values=val)
+        try:
+            if mode == "constant":
+                return np.pad(y, tuple(zip(pos_beg, pos_end)), mode="constant",
+                              constant_values=val)
+            return np.pad(y, tuple(zip(pos_beg, pos_end)), mode=pad_modes[mode])
+        except ValueError as exc:
+            raise UnsupportedOpError(
+                f"Pad mode={mode!r} 参数非法：shape={y.shape}, pads={pads_raw}") from exc
 
     def _linear_weight_c(self, w: np.ndarray) -> np.ndarray:
         """非 C 连续 2D linear 权重的 C 连续副本热缓存。
@@ -3421,15 +3448,22 @@ class ZeroCompileRuntime:
             if t == "Gemm":
                 alpha = float(attrs.get("alpha", 1.0))
                 beta = float(attrs.get("beta", 1.0))
-                if alpha != 1.0 or beta != 1.0:
-                    raise UnsupportedOpError(
-                        f"Gemm alpha/beta 当前只支持 1.0，得到 {alpha}/{beta}")
             x, w = args[0], args[1]
             if int(attrs.get("transA", 0) or 0) and x.ndim >= 2:
                 x = np.swapaxes(x, -2, -1)
             if int(attrs.get("transB", 0) or 0) and w.ndim >= 2:
                 w = np.swapaxes(w, -2, -1)
             bias = args[2] if len(args) >= 3 else None
+            if t == "Gemm" and (alpha != 1.0 or beta != 1.0):
+                out = self._matmul(x, w, None, _pre_scale=_pre_scale)
+                if alpha != 1.0:
+                    out = self._binary("mul", out, np.float32(alpha))
+                if bias is not None and beta != 0.0:
+                    b = bias if beta == 1.0 else self._binary("mul", _f32(bias), np.float32(beta))
+                    out = self._binary("add", out, b)
+                if residual is not None:
+                    out = self._binary("add", out, residual)
+                return out
             return self._matmul(x, w, bias, acc=residual, _pre_scale=_pre_scale)
         if t == "Mod":
             return self._mod(args, attrs)
@@ -3440,8 +3474,7 @@ class ZeroCompileRuntime:
         if t in _UNARY_KINDS:
             if len(args) != 1:
                 raise UnsupportedOpError(f"{t} 需要 1 个输入，得到 {len(args)}")
-            self._check_unary_attrs(t, attrs)
-            return self._unary(_UNARY_KINDS[t], args[0])
+            return self._param_unary(t, args[0], attrs)
         if t == "Clip":
             if len(args) != 1:
                 raise UnsupportedOpError(f"Clip 需要 1 个输入，得到 {len(args)}")

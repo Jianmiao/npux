@@ -77,6 +77,7 @@
   - dtype：f32/f16/bf16（严格 RNE 与动态范围兜底）、int32/int64/bool 的索引/掩码/Cast 矩阵。
 - **Z23-1 语义矩阵测试**：新增 `tests/test_zero_semantics_matrix.py`，参数化覆盖 `算子 × 非规则形状 × 参数边界`，每个用例断言 `compile_calls=0`、数值对拍达标。
 - **验收**：语义矩阵全绿；Z22 基线中因参数/形状/dtype 导致的失败清零或显著下降；现有 SDXL/CLIP/VAE 基准退化 ≤ 5%。
+- **Z23-0 批次 1 进展（2026-12-23，进行中）**：新增 `tests/test_zero_semantics_matrix.py`（21 例，全部 `compile_calls=0`）并通过；`LeakyRelu/Elu/Selu/HardSigmoid` 任意参数走已有算子通用分解；`Slice` 任意正/负 step 与 ONNX 哨兵边界；`Pad` constant/reflect/replicate/edge/wrap/symmetric；`Gemm` 任意 alpha/beta。Z22 语料复跑：`zero_unsupported` 2→0，运行通过 30→32/32（`compile_calls=0`、`vcl_loaded=false` 保持）。剩余待补：归约/归一化/卷积池化参数、dtype 矩阵与其余长尾边界。
 
 ### Z24 前端 ATen lowering 缺口补齐（2 轮，按 Z22 基线驱动）
 
