@@ -1813,9 +1813,24 @@ class ZeroCompileRuntime:
                           mode: str) -> np.ndarray:
         x = _f32(x)
         ndim = x.ndim
+        axes = sorted(set(axes))
         if not axes:
             # 标量 / 无归约轴：恒等（ReduceMean count=1）
             return x.copy()
+        axis_set = set(axes)
+        out_shape = (tuple(1 if i in axis_set else x.shape[i] for i in range(ndim))
+                     if keepdims else
+                     tuple(x.shape[i] for i in range(ndim) if i not in axis_set))
+        if x.size == 0:
+            red_size = int(np.prod([x.shape[i] for i in axes]))
+            if red_size == 0:
+                if mode == "sum":
+                    return np.zeros(out_shape, np.float32)
+                if mode == "prod":
+                    return np.ones(out_shape, np.float32)
+                raise UnsupportedOpError(
+                    f"{mode} 归约空轴暂不支持：shape={x.shape}, axes={axes}")
+            return np.empty(out_shape, np.float32)
         kept = [i for i in range(ndim) if i not in set(axes)]
         perm = kept + list(axes)
         work = x if perm == list(range(ndim)) else np.transpose(x, perm)
@@ -1958,6 +1973,9 @@ class ZeroCompileRuntime:
     def _reduce_op(self, t: str, x: np.ndarray, attrs: dict) -> np.ndarray:
         x = _f32(x)
         raw_axes = attrs.get("axes", attrs.get("axis", None))
+        if (raw_axes is not None and not _as_int_list(raw_axes)
+                and int(attrs.get("noop_with_empty_axes", 0) or 0)):
+            return x.copy()
         axes = _resolve_axes(raw_axes, x.ndim)
         keep = int(attrs.get("keepdims", attrs.get("keepdim", 1)))
         if t == "ReduceSum":
@@ -1969,13 +1987,21 @@ class ZeroCompileRuntime:
         if t == "ReduceProd":
             return self._reduce_with_axes(x, axes, keep, "prod")
         if t == "ReduceMean":
-            y = self._reduce_with_axes(x, axes, keep, "sum")
             count = int(np.prod([x.shape[i] for i in axes])) if axes else 1
+            if count == 0:
+                y = self._reduce_with_axes(x, axes, keep, "sum")
+                return np.full(y.shape, np.nan, np.float32)
+            y = self._reduce_with_axes(x, axes, keep, "sum")
+            if y.size == 0:
+                return y
             return self._binary("div", y, np.full(y.shape, float(count), np.float32))
         if t == "ReduceL2":
+            if x.size == 0:
+                y = self._reduce_with_axes(x, axes, keep, "sum")
+                return self._unary("sqrt", y) if y.size else y
             sq = self._binary("mul", x, x)
             y = self._reduce_with_axes(sq, axes, keep, "sum")
-            return self._unary("sqrt", y)
+            return y if y.size == 0 else self._unary("sqrt", y)
         raise UnsupportedOpError(f"未知归约算子 {t}")
 
     def _reshape(self, x: np.ndarray, shape) -> np.ndarray:
@@ -2291,8 +2317,6 @@ class ZeroCompileRuntime:
         if x.ndim != 4 or w.ndim != 4:
             raise UnsupportedOpError(f"Conv 当前只支持 4D NCHW/OIHW：x={x.shape}, w={w.shape}")
         auto_pad = str(attrs.get("auto_pad", "NOTSET") or "NOTSET")
-        if auto_pad not in ("NOTSET", ""):
-            raise UnsupportedOpError(f"Conv auto_pad={auto_pad} 暂不支持")
         strides = _as_int_list(attrs.get("strides", [1, 1]))
         dilations = _as_int_list(attrs.get("dilations", [1, 1]))
         pads_raw = _as_int_list(attrs.get("pads", [0, 0, 0, 0]))
@@ -2304,7 +2328,7 @@ class ZeroCompileRuntime:
             raise UnsupportedOpError(f"Conv strides/dilations 非 2 元：{strides}/{dilations}")
         if len(pads_raw) == 2:
             pads_raw = [pads_raw[0], pads_raw[1], pads_raw[0], pads_raw[1]]
-        if len(pads_raw) != 4:
+        if len(pads_raw) != 4 and auto_pad not in ("SAME_UPPER", "SAME_LOWER"):
             raise UnsupportedOpError(f"Conv pads 应为 4 元，得到 {pads_raw}")
         group = int(attrs.get("group", 1) or 1)
         if group < 1:
@@ -2318,9 +2342,24 @@ class ZeroCompileRuntime:
         dh, dw = dilations
         if sh <= 0 or sw <= 0 or dh <= 0 or dw <= 0:
             raise UnsupportedOpError(f"Conv strides/dilations 必须 >0：{strides}/{dilations}")
-        pt, pl, pb, pr = (int(v) for v in pads_raw)
         eff_h = (kH - 1) * dh + 1
         eff_w = (kW - 1) * dw + 1
+        if auto_pad in ("SAME_UPPER", "SAME_LOWER"):
+            out_h_same = (H + sh - 1) // sh
+            out_w_same = (W + sw - 1) // sw
+            pad_h = max((out_h_same - 1) * sh + eff_h - H, 0)
+            pad_w = max((out_w_same - 1) * sw + eff_w - W, 0)
+            if auto_pad == "SAME_UPPER":
+                pt, pb = pad_h // 2, pad_h - pad_h // 2
+                pl, pr = pad_w // 2, pad_w - pad_w // 2
+            else:
+                pb, pt = pad_h // 2, pad_h - pad_h // 2
+                pr, pl = pad_w // 2, pad_w - pad_w // 2
+            pads_raw = [pt, pl, pb, pr]
+        elif auto_pad in ("NOTSET", ""):
+            pt, pl, pb, pr = (int(v) for v in pads_raw)
+        else:
+            raise UnsupportedOpError(f"Conv auto_pad={auto_pad} 暂不支持")
         if bias is not None:
             if bias.ndim == 0 or bias.size == 1:
                 bias = np.full(O, float(bias.reshape(-1)[0]), np.float32)
@@ -2647,9 +2686,6 @@ class ZeroCompileRuntime:
         x = _f32(args[0])
         if x.ndim != 4:
             raise UnsupportedOpError(f"{mode} 当前只支持 4D NCHW，得到 {x.shape}")
-        auto_pad = str(attrs.get("auto_pad", "NOTSET") or "NOTSET")
-        if auto_pad not in ("NOTSET", ""):
-            raise UnsupportedOpError(f"{mode} auto_pad={auto_pad} 暂不支持")
         kernel = _as_int_list(attrs.get("kernel_shape", attrs.get("kernel_size", [])))
         if len(kernel) != 2 or min(kernel) <= 0:
             raise UnsupportedOpError(f"{mode} kernel_shape 非法：{kernel}")
@@ -2661,16 +2697,6 @@ class ZeroCompileRuntime:
         if len(strides) != 2 or min(strides) <= 0:
             raise UnsupportedOpError(f"{mode} strides 非法：{strides_raw}")
         sh, sw = int(strides[0]), int(strides[1])
-        pads_raw = _as_int_list(attrs.get("pads", attrs.get("padding", [0, 0, 0, 0])))
-        if len(pads_raw) == 0:
-            pads_raw = [0, 0, 0, 0]
-        if len(pads_raw) == 2:
-            pads_raw = [pads_raw[0], pads_raw[1], pads_raw[0], pads_raw[1]]
-        if len(pads_raw) != 4:
-            raise UnsupportedOpError(f"{mode} pads 应为 4 元，得到 {pads_raw}")
-        if any(int(p) < 0 for p in pads_raw):
-            raise UnsupportedOpError(f"{mode} 负 padding 暂不支持：{pads_raw}")
-        pt, pl, pb, pr = (int(v) for v in pads_raw)
         dil_raw = attrs.get("dilations", attrs.get("dilation", [1, 1]))
         dilations = _as_int_list(dil_raw)
         if len(dilations) == 1:
@@ -2683,6 +2709,34 @@ class ZeroCompileRuntime:
         if mode == "AveragePool" and (dh != 1 or dw != 1):
             raise UnsupportedOpError(f"AveragePool dilation={dilations} 暂不支持")
         N, C, H, W = x.shape
+        auto_pad = str(attrs.get("auto_pad", "NOTSET") or "NOTSET")
+        if auto_pad in ("SAME_UPPER", "SAME_LOWER"):
+            eff_h = (kh - 1) * dh + 1
+            eff_w = (kw - 1) * dw + 1
+            out_h_same = (H + sh - 1) // sh
+            out_w_same = (W + sw - 1) // sw
+            pad_h = max((out_h_same - 1) * sh + eff_h - H, 0)
+            pad_w = max((out_w_same - 1) * sw + eff_w - W, 0)
+            if auto_pad == "SAME_UPPER":
+                pt, pb = pad_h // 2, pad_h - pad_h // 2
+                pl, pr = pad_w // 2, pad_w - pad_w // 2
+            else:
+                pb, pt = pad_h // 2, pad_h - pad_h // 2
+                pr, pl = pad_w // 2, pad_w - pad_w // 2
+            pads_raw = [pt, pl, pb, pr]
+        elif auto_pad in ("NOTSET", ""):
+            pads_raw = _as_int_list(attrs.get("pads", attrs.get("padding", [0, 0, 0, 0])))
+            if len(pads_raw) == 0:
+                pads_raw = [0, 0, 0, 0]
+            if len(pads_raw) == 2:
+                pads_raw = [pads_raw[0], pads_raw[1], pads_raw[0], pads_raw[1]]
+            if len(pads_raw) != 4:
+                raise UnsupportedOpError(f"{mode} pads 应为 4 元，得到 {pads_raw}")
+            if any(int(p) < 0 for p in pads_raw):
+                raise UnsupportedOpError(f"{mode} 负 padding 暂不支持：{pads_raw}")
+            pt, pl, pb, pr = (int(v) for v in pads_raw)
+        else:
+            raise UnsupportedOpError(f"{mode} auto_pad={auto_pad} 暂不支持")
         if pt + pb >= H + 1 or pl + pr >= W + 1:
             raise UnsupportedOpError(
                 f"{mode} padding 过大：x={x.shape}, pads={pads_raw}")
@@ -2698,8 +2752,20 @@ class ZeroCompileRuntime:
         if Hp < eff_h or Wp < eff_w:
             raise UnsupportedOpError(
                 f"{mode} 输入尺寸不足：Hp={Hp}, Wp={Wp}, kernel=({kh},{kw}), dilation=({dh},{dw})")
-        out_h = (Hp - eff_h) // sh + 1
-        out_w = (Wp - eff_w) // sw + 1
+        ceil_mode = int(attrs.get("ceil_mode", 0) or 0)
+        extra_b = extra_r = 0
+        if ceil_mode:
+            out_h = (Hp - eff_h + sh - 1) // sh + 1
+            out_w = (Wp - eff_w + sw - 1) // sw + 1
+            extra_b = max(0, (out_h - 1) * sh + eff_h - Hp)
+            extra_r = max(0, (out_w - 1) * sw + eff_w - Wp)
+            if extra_b or extra_r:
+                xp = np.pad(xp, ((0, 0), (0, 0), (0, extra_b), (0, extra_r)),
+                            mode="constant", constant_values=fill)
+                Hp, Wp = xp.shape[2], xp.shape[3]
+        else:
+            out_h = (Hp - eff_h) // sh + 1
+            out_w = (Wp - eff_w) // sw + 1
         # 窗口展开：cols[n,c,kh,kw,oh,ow] → rows=(N,C,oh,ow)，每行 kh*kw 个元素
         cols = np.empty((N, C, kh, kw, out_h, out_w), np.float32)
         for i in range(kh):
@@ -2717,15 +2783,11 @@ class ZeroCompileRuntime:
         # AveragePool：求和后除以 count_include_pad 对应的分母
         summed = self._reduce_with_axes(rows, [1], 0, "sum")
         count_include_pad = int(attrs.get("count_include_pad", 0) or 0)
-        if count_include_pad or not (pt or pl or pb or pr):
+        if count_include_pad or not (pt or pl or pb or pr or extra_b or extra_r):
             denom = np.full(summed.shape, float(kh * kw), np.float32)
         else:
-            mask = np.ones((1, 1, Hp, Wp), np.float32)
-            if pt or pl or pb or pr:
-                mask[:, :, :pt, :] = 0.0
-                mask[:, :, Hp - pb:, :] = 0.0
-                mask[:, :, :, :pl] = 0.0
-                mask[:, :, :, Wp - pr:] = 0.0
+            mask = np.zeros((1, 1, Hp, Wp), np.float32)
+            mask[:, :, pt:pt + H, pl:pl + W] = 1.0
             mcols = np.empty((1, 1, kh, kw, out_h, out_w), np.float32)
             for i in range(kh):
                 hs = i * dh
@@ -2854,6 +2916,16 @@ class ZeroCompileRuntime:
                 f"ScatterND indices 最后一维应为 1..rank={x.ndim}，得到 {idx.shape}")
         out = x.copy()
         k = int(idx.shape[-1])
+        reduction = str(attrs.get("reduction", "none") or "none").lower()
+        if reduction not in ("none", "add", "mul", "max", "min"):
+            raise UnsupportedOpError(f"ScatterND reduction={reduction!r} 暂不支持")
+
+        def _put(c, new):
+            if reduction == "none":
+                out[c] = new
+            else:
+                out[c] = self._binary(reduction, out[c], new)
+
         prefix = idx.shape[:-1]
         coords = idx.reshape(-1, k).astype(np.int64)
         tail = x.shape[k:]
@@ -2864,7 +2936,7 @@ class ZeroCompileRuntime:
             for i in range(coords.shape[0]):
                 c = tuple(int(v) if v >= 0 else int(v) + x.shape[d]
                           for d, v in enumerate(coords[i]))
-                out[c] = uf[i]
+                _put(c, uf[i])
         else:
             if upd.ndim == 0:
                 vals = np.full(prefix, float(upd), np.float32).reshape(-1)
@@ -2873,7 +2945,7 @@ class ZeroCompileRuntime:
             for i in range(coords.shape[0]):
                 c = tuple(int(v) if v >= 0 else int(v) + x.shape[d]
                           for d, v in enumerate(coords[i]))
-                out[c] = vals[i]
+                _put(c, vals[i])
         return out
 
     def _div_scalar_safe(self, x: np.ndarray, denom: float) -> np.ndarray:
@@ -3516,10 +3588,12 @@ class ZeroCompileRuntime:
                 raise UnsupportedOpError(f"Softmax 需要 1 个输入，得到 {len(args)}")
             return self._softmax(args[0], int(attrs.get("axis", -1)))
         if t == "LayerNormalization":
-            if len(args) != 3:
+            if len(args) < 1 or len(args) > 3:
                 raise UnsupportedOpError(
-                    f"LayerNormalization 需要 x/scale/bias 三个输入，得到 {len(args)}")
-            return self._layernorm(args[0], args[1], args[2],
+                    f"LayerNormalization 需要 x[/scale[/bias]]，得到 {len(args)} 个输入")
+            scale = args[1] if len(args) >= 2 else 1.0
+            bias = args[2] if len(args) >= 3 else 0.0
+            return self._layernorm(args[0], scale, bias,
                                    int(attrs.get("axis", -1)),
                                    float(attrs.get("epsilon", 1e-5)))
         if t in ("ReduceSum", "ReduceMean", "ReduceMax", "ReduceMin",

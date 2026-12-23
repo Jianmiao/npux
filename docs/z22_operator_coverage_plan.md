@@ -64,7 +64,7 @@
 - **验收**：审计脚本可一键复现；基线数字与失败阶段齐全；不引入新算子实现；现有测试全绿。
 - **Z22-2 实测收口（2026-12-23）**：语料 37 个（T0 4 / T1 17 / T2 16）；静态导出 36、全 NPU 32、静态覆盖 32；节点覆盖 1965/1996=98.4469%，IR 实例覆盖 2809/2809=100%；`--run` 尝试 32、通过 30，全部 `compile_calls=0`、`vcl_loaded=false`；T0/T1 21/21 全绿。剩余缺口：`LeakyRelu alpha`/`Elu alpha` 语义（Z23）、LSTM/GRU/Mamba/Mixtral 前端 lowering（Z24）、`nonzero` 数据依赖输出（Z26）。
 
-### Z23 已有 68 个 IR 算子的语义完整化（2 轮）
+### Z23 已有 68 个 IR 算子的语义完整化（2 轮，已完成；2026-12-23）
 
 **目的**：先把「名字支持但参数/边界不支持」的坑补掉，这是零新增内核、收益最大的通用性工作。
 
@@ -77,7 +77,8 @@
   - dtype：f32/f16/bf16（严格 RNE 与动态范围兜底）、int32/int64/bool 的索引/掩码/Cast 矩阵。
 - **Z23-1 语义矩阵测试**：新增 `tests/test_zero_semantics_matrix.py`，参数化覆盖 `算子 × 非规则形状 × 参数边界`，每个用例断言 `compile_calls=0`、数值对拍达标。
 - **验收**：语义矩阵全绿；Z22 基线中因参数/形状/dtype 导致的失败清零或显著下降；现有 SDXL/CLIP/VAE 基准退化 ≤ 5%。
-- **Z23-0 批次 1 进展（2026-12-23，进行中）**：新增 `tests/test_zero_semantics_matrix.py`（21 例，全部 `compile_calls=0`）并通过；`LeakyRelu/Elu/Selu/HardSigmoid` 任意参数走已有算子通用分解；`Slice` 任意正/负 step 与 ONNX 哨兵边界；`Pad` constant/reflect/replicate/edge/wrap/symmetric；`Gemm` 任意 alpha/beta。Z22 语料复跑：`zero_unsupported` 2→0，运行通过 30→32/32（`compile_calls=0`、`vcl_loaded=false` 保持）。剩余待补：归约/归一化/卷积池化参数、dtype 矩阵与其余长尾边界。
+- **Z23-0 批次 1 进展（2026-12-23）**：新增 `tests/test_zero_semantics_matrix.py`（首版 21 例，全部 `compile_calls=0`）并通过；`LeakyRelu/Elu/Selu/HardSigmoid` 任意参数走已有算子通用分解；`Slice` 任意正/负 step 与 ONNX 哨兵边界；`Pad` constant/reflect/replicate/edge/wrap/symmetric；`Gemm` 任意 alpha/beta。Z22 语料复跑：`zero_unsupported` 2→0，运行通过 30→32/32（`compile_calls=0`、`vcl_loaded=false` 保持）。
+- **Z23-0/1 批次 2 收口（2026-12-23）**：池化支持 `auto_pad=SAME_UPPER/SAME_LOWER` 与 `ceil_mode`（修正 AveragePool 有效元素分母掩码，显式 padding 与 ceil 尾部 padding 均按 `count_include_pad` 计）；`Conv` 支持 `auto_pad=SAME_*`；`ScatterND` 支持 reduction none/add/mul/max/min；归约支持空轴 Sum=0 / Prod=1 / Mean=NaN、非归约轴零尺寸返回空张量、`noop_with_empty_axes=1` 空 axes 恒等，Max/Min 空轴显式报错；`LayerNormalization` 支持无 affine（1 输入）与仅 scale（2 输入）。语义矩阵扩至 **41 例全部通过**（均断言 `compile_calls=0`）；Z 路径测试集 **108 passed**（41 语义 + 64 zero_runtime + 3 manifest）；`tests/test_xpu_x56_conv_pool_longtail.py` 23 passed；Z22 语料复跑运行 **32/32** 通过（`compile_calls=0`、`vcl_loaded=false`，`artifacts/_z23_batch2_audit.*`）。全量回归：全量 `pytest tests` 收集 1047 项 **1046 passed / 1 skipped / 0 failed**（exit=0）。
 
 ### Z24 前端 ATen lowering 缺口补齐（2 轮，按 Z22 基线驱动）
 
