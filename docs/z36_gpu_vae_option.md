@@ -12,7 +12,7 @@
 ## Z36-1 插件 VAE 后端可配置
 
 - `comfy_plugin/ComfyUI-NPUX/npux_plugin_runtime.py::load_config`：`hybrid_vae_backend` 默认 `npu`，`gpu/xpu` 归一为 `gpu`，非法值报 `ValueError`。
-- `comfy_plugin/ComfyUI-NPUX/npux_plugin_nodes.py`：`NPUXDeviceSwitch.apply` 在 `enable_npu` 路径读取运行配置；仅 `mode == "NPU+GPU"` 且 `hybrid_vae_backend == "gpu"` 时跳过 `enable_npu_vae`（VAE 保持 ComfyUI 原生 XPU 实现），日志显示 `vae=GPU`；其余情况（默认 `npu`、`GPU only`、`NPU only`）保持原行为，`NPU only` 永远使用 NPU VAE。
+- `comfy_plugin/ComfyUI-NPUX/npux_plugin_nodes.py`：`NPUXDeviceSwitch.apply` 在 `enable_npu` 路径读取运行配置；仅 `mode == "NPU+GPU"` 且 `hybrid_vae_backend == "gpu"` 时跳过 `enable_npu_vae`（VAE 阶段整个交给 ComfyUI 原生 XPU 实现，NPU 在该阶段空闲），日志显示 `vae=GPU-only (NPU idle)`（仅指 VAE 阶段；采样阶段仍为 NPU 正向前缀 + GPU 负向/后缀并行）；其余情况（默认 `npu`、`GPU only`、`NPU only`）保持原行为，`NPU only` 永远使用 NPU VAE。
 - `comfy_plugin/ComfyUI-NPUX/npux_config.example.json` 新增 `"hybrid_vae_backend": "npu"`。
 - `tests/test_z6_zero_unet.py` 增加默认值/归一/非法值校验及 `NPUXDeviceSwitch` 三分支行为测试。
 

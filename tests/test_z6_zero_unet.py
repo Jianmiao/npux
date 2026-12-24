@@ -1688,7 +1688,7 @@ def test_z36_device_switch_hybrid_vae_backend_config(monkeypatch):
     assert out[1] == ("clip_npu", "c")
     assert out[2] == "v"
     assert calls == [("clip", "NPU+GPU")]
-    assert any("vae=GPU" in msg for msg in logs)
+    assert any("vae=GPU-only (NPU idle)" in msg for msg in logs)
 
     calls.clear()
     logs.clear()

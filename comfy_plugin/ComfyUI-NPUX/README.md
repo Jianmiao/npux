@@ -43,7 +43,7 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
 - `hybrid_first_stop_after`：`out0`（配合 `warmup_gpu=true`，首步 NPU 只跑到 out0，让 GPU 冷启动后的尾段更短）
 - `zero_hybrid_stop_after`：`input_blocks.3`（仅 zero 后端 hybrid 生效；可选 `input` / `input_blocks.<0..8>` / `middle` / `output_blocks.<k>` / `out`。`input_blocks.<k>` 表示 NPU 停在 input_blocks.k 之后，GPU 先续跑剩余 input_blocks k+1..8 并补 skip 栈，再跑 middle+output；`input` 表示 NPU 跑完整个 input_blocks、middle 与全部 output_blocks 交给 GPU。Z31 实测 1080×1920 稳态单步：`input` 44.15 s → `input_blocks.3` **13.91 s**（NPUprefix 2.99 s 被 GPUneg 6.89 s 完全掩盖，GPUsuffix 7.01 s），1024×1024 19.17→**5.75 s**，故默认 `input_blocks.3`）
 - `zero_hybrid_first_stop_after`（可选）：zero 首步切分点覆盖；缺省沿用 `zero_hybrid_stop_after`
-- `hybrid_vae_backend`（可选）：`npu`（默认）/ `gpu`（`xpu` 归一为 `gpu`）。仅 `NPU+GPU` 模式生效：`npu` 时 VAE 走 NPU 零编译解码（默认路径，1080×1920 8 步暖机与 Z35 逐位一致）；`gpu` 时跳过 NPU VAE，VAE 保持 ComfyUI 原生 XPU 解码（1080×1920 8 步暖机 API wall 160.56→**126.51 s**，−21.2%，冷启动 222.44→**194.02 s**；GPU-VAE 输出 vs NPU-VAE 参考 PSNR 49.608 dB / cos 0.99997813，非逐位）；`NPU only` 永远使用 NPU VAE
+- `hybrid_vae_backend`（可选）：`npu`（默认）/ `gpu`（`xpu` 归一为 `gpu`）。仅 `NPU+GPU` 模式生效，且是 VAE 阶段的后端二选一（不是把 VAE tile 分给两端并行）：`npu` 时 VAE 走 NPU 零编译解码（默认路径，1080×1920 8 步暖机与 Z35 逐位一致）；`gpu` 时跳过 NPU VAE，VAE 阶段整个交给 ComfyUI 原生 XPU 解码，日志显示 `vae=GPU-only (NPU idle)`（仅该阶段 NPU 空闲；采样阶段仍 NPU 前缀 + GPU 负向/后缀并行）（1080×1920 8 步暖机 API wall 160.56→**126.51 s**，−21.2%，冷启动 222.44→**194.02 s**；GPU-VAE 输出 vs NPU-VAE 参考 PSNR 49.608 dB / cos 0.99997813，非逐位）；`NPU only` 永远使用 NPU VAE
 - `warmup_gpu`：true（加载器返回后后台线程先跑一遍完整 UNet 预热 GPU 内核；与后续 CLIP 编码重叠，
   采样 hook/纯 GPU 前向前会 join，确保不与共享 staging 争用）
 - `log_file`：启动与采样日志

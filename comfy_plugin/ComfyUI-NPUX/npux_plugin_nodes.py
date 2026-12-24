@@ -224,11 +224,17 @@ class NPUXDeviceSwitch:
                     except Exception:
                         pass
 
+        clip_backend = "NPU" if enable_npu and clip_out is not clip else "GPU"
+        if enable_npu and vae_out is not vae:
+            vae_backend = "NPU"
+        elif enable_npu:
+            vae_backend = "GPU-only (NPU idle)"
+        else:
+            vae_backend = "GPU"
         npr.plugin_log(
             f"NPUXDeviceSwitch: device={mode} "
             f"(enable_npu={enable_npu}, parallel={parallel}, "
-            f"clip={'NPU' if enable_npu and clip_out is not clip else 'GPU'}, "
-            f"vae={'NPU' if enable_npu and vae_out is not vae else 'GPU'})"
+            f"clip={clip_backend}, vae={vae_backend})"
         )
         return (patched, clip_out, vae_out)
 
