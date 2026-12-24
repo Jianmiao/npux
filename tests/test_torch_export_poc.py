@@ -93,6 +93,35 @@ class _DummyBackend:
         return self._real.supports(op)
 
 
+class _ChunkFFN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc1 = nn.Linear(8, 32)
+        self.fc2 = nn.Linear(16, 8)
+
+    def forward(self, x):
+        p = self.fc1(x)
+        val, gate = p.chunk(2, dim=-1)
+        return self.fc2(val * torch.nn.functional.gelu(gate))
+
+
+def test_linear_chunk_does_not_export_projection_as_graph_output():
+    """线性输出后直接 chunk 时，投影结果只供切片消费，不应成为段输出。
+
+    否则 LN+FFN 超级内核会被 ``p in out_names`` 挡住，融合退化为拆开的
+    LayerNorm + GEGLU + 两次线性（1080 单步 32s 退化到 45s 的根因）。
+    """
+    model = _ChunkFFN().eval()
+    x = torch.randn(1, 7, 8)
+    ep = torch.export.export(model, (x,))
+    plan = partition_exported(ep, backend=_DummyBackend())
+    npu_segs = [s for s in plan.segments if s.kind == "npu"]
+    assert len(npu_segs) == 1
+    seg = npu_segs[0]
+    assert len(seg.outputs) == 1
+    assert [o.name for o in seg.graph.outputs] == seg.outputs
+
+
 def test_hybrid_runner_cpu_fallback_matches_torch():
     from npux.backends.npu import NpuBackend
 

@@ -613,6 +613,14 @@ _SPLIT_TARGETS = {
     "aten.chunk.default",
     "aten.unbind.int",
 }
+# 线性层输出后立刻 chunk/split 时，线性输出只是给下游切片用；把它当段输出
+# 会让运行时把 Gemm 结果额外拷出，也会阻止 LN+FFN 超级内核把 chunk 吞掉。
+# 只对线性/矩阵乘产物启用虚拟吸收，其他 split 保持原有边界行为（避免改变
+# MoE 等图的输出集合触发 VCL 编译器问题）。
+_SPLIT_VIRTUAL_PRODUCERS = {
+    "aten.linear.default", "aten.mm.default", "aten.addmm.default",
+    "aten.bmm.default", "aten.matmul.default",
+}
 # 导出器插入的「形状断言」节点：运行期不产出张量，吸收后不参与切分
 _ASSERT_OPS = {
     "aten._assert_tensor_metadata.default",
@@ -1336,6 +1344,20 @@ def partition_exported(
             idx = end
 
     by_name = {n.name: n for n in ep.graph.nodes}
+
+    def _split_is_virtual(nm: str) -> bool:
+        node = by_name_all[nm]
+        tgt = str(node.target)
+        if tgt == "aten.max.dim":
+            return True
+        if tgt not in _SPLIT_TARGETS or not node.args:
+            return False
+        src = node.args[0]
+        src_nm = getattr(src, "name", None)
+        src_node = by_name_all.get(src_nm) if src_nm else None
+        return (src_node is not None
+                and str(src_node.target) in _SPLIT_VIRTUAL_PRODUCERS)
+
     segments: list[TorchSegment] = []
     i = 0
     while i < len(decisions):
@@ -1349,8 +1371,7 @@ def partition_exported(
                                      weight_arrays, tensor_shapes, tensor_dtypes,
                                      graph_outputs, consumers,
                                      ignored_nodes,
-                                     {n for n in absorbed
-                                      if str(by_name_all[n].target) == "aten.max.dim"})
+                                     {n for n in absorbed if _split_is_virtual(n)})
             segments.append(seg)
         else:
             node_names = [n.name for n, _, _, _ in group]

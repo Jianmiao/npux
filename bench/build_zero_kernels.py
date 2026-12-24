@@ -56,12 +56,14 @@ def _linear_mtile(gb):
     gb.add_output("y", (M_TILE, VEC), "float32")
 
 
-def _linear_tile(m, kt, nt, relu=False):
+def _linear_tile(m, kt, nt, relu=False, bias_vec=False):
     """固定 (m, kt, nt) tile 的多行 linear 内核；权重/偏置/输入都是运行期端口。"""
     def build(gb):
         gb.add_input("x", (m, kt), "float32")
         gb.add_input("w", (kt, nt), "float32")
-        gb.add_input("b", (m, nt), "float32")
+        # Z41-15：f16 档用 (1, nt) 向量偏置，内核内广播 Add，避免每次调用
+        # 在 host 侧铺开并搬运 mt×nt 的整块偏置矩阵。
+        gb.add_input("b", (1, nt) if bias_vec else (m, nt), "float32")
         gb.set_shape("h", (m, nt), "float32")
         gb.add_op("MatMul", ["x", "w"], ["h"])
         if relu:
@@ -322,14 +324,14 @@ def _layernorm_rows(width, rows=LAYERNORM_ROW_TILE):
 # Z41-2：子块级超级内核（LayerNorm+Linear / LayerNorm+QKV / LayerNorm+FFN GEGLU）。
 # 均为通用算子组合，运行期按图模式与 manifest 档位匹配；未命中档位自动回退普通算子链，
 # 不新增编译、不绑定具体分辨率。
-def _layernorm_gemm_kernel(m, k, n):
+def _layernorm_gemm_kernel(m, k, n, bias_vec=False):
     """LN(x) -> h @ w + b，单输出线性投影融合内核。"""
     def build(gb):
         gb.add_input("x", (m, k), "float32")
         gb.add_input("ln_s", (k,), "float32")
         gb.add_input("ln_b", (k,), "float32")
         gb.add_input("w", (k, n), "float32")
-        gb.add_input("b", (m, n), "float32")
+        gb.add_input("b", (1, n) if bias_vec else (m, n), "float32")
         gb.set_shape("hn", (m, k), "float32")
         gb.add_op("LayerNormalization", ["x", "ln_s", "ln_b"], ["hn"],
                   axis=-1, epsilon=1e-5)
@@ -341,7 +343,7 @@ def _layernorm_gemm_kernel(m, k, n):
     return build
 
 
-def _layernorm_qkv_kernel(m, k, n):
+def _layernorm_qkv_kernel(m, k, n, bias_vec=False):
     """LN(x) 共享归一化结果后接 q/k/v 三路线性投影（单次内核三次 GEMM）。"""
     def build(gb):
         gb.add_input("x", (m, k), "float32")
@@ -352,7 +354,7 @@ def _layernorm_qkv_kernel(m, k, n):
                   axis=-1, epsilon=1e-5)
         for tag in ("q", "k", "v"):
             gb.add_input(f"w{tag}", (k, n), "float32")
-            gb.add_input(f"b{tag}", (m, n), "float32")
+            gb.add_input(f"b{tag}", (1, n) if bias_vec else (m, n), "float32")
             gb.set_shape(f"mm{tag}", (m, n), "float32")
             gb.add_op("MatMul", ["hn", f"w{tag}"], [f"mm{tag}"])
             gb.set_shape(f"y{tag}", (m, n), "float32")
@@ -404,7 +406,7 @@ def _layernorm_ffn_kernel(m, c, h):
 
 # Z41-3b：单次 proj MatMul(c->2h) + Slice(val/gate) + GEGLU + down MatMul，
 # 直接消费线性层预排版的 (c,2h)/(h,c) 权重（零 transpose），且支持 c1280 m=512/1024。
-def _layernorm_ffn2_kernel(m, c, h):
+def _layernorm_ffn2_kernel(m, c, h, residual=False, bias_vec=False):
     def build(gb):
         gb.add_input("x", (m, c), "float32")
         gb.add_input("ln_s", (c,), "float32")
@@ -413,7 +415,7 @@ def _layernorm_ffn2_kernel(m, c, h):
         gb.add_op("LayerNormalization", ["x", "ln_s", "ln_b"], ["hn"],
                   axis=-1, epsilon=1e-5)
         gb.add_input("w_p", (c, 2 * h), "float32")
-        gb.add_input("b_p", (m, 2 * h), "float32")
+        gb.add_input("b_p", (1, 2 * h) if bias_vec else (m, 2 * h), "float32")
         gb.set_shape("mm", (m, 2 * h), "float32")
         gb.add_op("MatMul", ["hn", "w_p"], ["mm"])
         gb.set_shape("proj", (m, 2 * h), "float32")
@@ -442,11 +444,19 @@ def _layernorm_ffn2_kernel(m, c, h):
         gb.set_shape("act", (m, h), "float32")
         gb.add_op("Mul", ["pv", "t5"], ["act"])
         gb.add_input("w_d", (h, c), "float32")
-        gb.add_input("b_d", (m, c), "float32")
+        gb.add_input("b_d", (1, c) if bias_vec else (m, c), "float32")
         gb.set_shape("mmd", (m, c), "float32")
         gb.add_op("MatMul", ["act", "w_d"], ["mmd"])
-        gb.set_shape("y", (m, c), "float32")
-        gb.add_op("Add", ["mmd", "b_d"], ["y"])
+        if residual:
+            # Z41-14：FFN2 残差 Add 折入超核，省掉每层一次整张量 Add 内核。
+            gb.set_shape("y0", (m, c), "float32")
+            gb.add_op("Add", ["mmd", "b_d"], ["y0"])
+            gb.add_input("r", (m, c), "float32")
+            gb.set_shape("y", (m, c), "float32")
+            gb.add_op("Add", ["y0", "r"], ["y"])
+        else:
+            gb.set_shape("y", (m, c), "float32")
+            gb.add_op("Add", ["mmd", "b_d"], ["y"])
         gb.add_output("y", (m, c), "float32")
     return build
 
@@ -941,7 +951,10 @@ def _flash_attn_sm_kernel(b, mq, nk, d=64):
 _FLASH_ATTN_SM_TILES = [
     # c640 self-attn（10 头，1080P tok=8160 -> nk8192；mq512 避免大 score 编译挂起）
     (10, 512, 8192, 64),
-    # c640/c1280 cross-attn（ctx=77 -> nk128；大 mq 减少 query 调用次数）
+    # c640/c1280 cross-attn（ctx=77 -> nk80，避免补齐到128的37.5%无效计算）
+    (10, 1024, 80, 64),
+    (20, 1024, 80, 64),
+    # c640/c1280 cross-attn（ctx=77 -> nk128；保留给更长 context 作最近档）
     (10, 1024, 128, 64),
     # c1280 self-attn（20 头，1080P tok=2040 -> nk2048；mq1024 吞吐 309 GFLOPS）
     (20, 1024, 2048, 64),
@@ -1532,24 +1545,25 @@ _AFFINE_SILU_CONV_HOT = {
 }
 
 
-def _affine_silu_conv2d_fixed_kernel(xs, ws, ys, strides, pads, residual=False):
+def _affine_silu_conv2d_fixed_kernel(xs, ws, ys, strides, pads, residual=False,
+                                     dtype="float32"):
     def build(gb):
         n, c, h, w = xs
         kh, kw = ws[2], ws[3]
-        gb.add_input("x", tuple(xs), "float32")
-        gb.add_input("scale", (1, c, 1, 1), "float32")
-        gb.add_input("bias", (1, c, 1, 1), "float32")
-        gb.add_input("w", tuple(ws), "float32")
-        gb.add_input("b", (1, ws[0], 1, 1), "float32")
+        gb.add_input("x", tuple(xs), dtype)
+        gb.add_input("scale", (1, c, 1, 1), dtype)
+        gb.add_input("bias", (1, c, 1, 1), dtype)
+        gb.add_input("w", tuple(ws), dtype)
+        gb.add_input("b", (1, ws[0], 1, 1), dtype)
         if residual:
-            gb.add_input("r", tuple(ys), "float32")
-        gb.set_shape("m", tuple(xs), "float32")
+            gb.add_input("r", tuple(ys), dtype)
+        gb.set_shape("m", tuple(xs), dtype)
         gb.add_op("Mul", ["x", "scale"], ["m"])
-        gb.set_shape("a0", tuple(xs), "float32")
+        gb.set_shape("a0", tuple(xs), dtype)
         gb.add_op("Add", ["m", "bias"], ["a0"])
-        gb.set_shape("s", tuple(xs), "float32")
+        gb.set_shape("s", tuple(xs), dtype)
         gb.add_op("Silu", ["a0"], ["s"])
-        gb.set_shape("c", tuple(ys), "float32")
+        gb.set_shape("c", tuple(ys), dtype)
         gb.add_op(
             "Conv", ["s", "w"], ["c"],
             strides=[int(strides[0]), int(strides[1])],
@@ -1558,14 +1572,14 @@ def _affine_silu_conv2d_fixed_kernel(xs, ws, ys, strides, pads, residual=False):
             kernel_shape=[int(kh), int(kw)], auto_pad="NOTSET",
         )
         if residual:
-            gb.set_shape("a", tuple(ys), "float32")
+            gb.set_shape("a", tuple(ys), dtype)
             gb.add_op("Add", ["c", "b"], ["a"])
-            gb.set_shape("y", tuple(ys), "float32")
+            gb.set_shape("y", tuple(ys), dtype)
             gb.add_op("Add", ["a", "r"], ["y"])
         else:
-            gb.set_shape("y", tuple(ys), "float32")
+            gb.set_shape("y", tuple(ys), dtype)
             gb.add_op("Add", ["c", "b"], ["y"])
-        gb.add_output("y", tuple(ys), "float32")
+        gb.add_output("y", tuple(ys), dtype)
     return build
 
 
@@ -1628,10 +1642,76 @@ KERNEL_DTYPES = {}
 for _k in _F16_TWIN_KEYS:
     _kind, _fn, _ins, _outs = KERNELS[_k]
     _k16 = _k.replace("_f32_", "_f16_")
-    KERNELS[_k16] = (_kind + "_f16", _fn, _ins, _outs)
+    _ins16 = dict(_ins)
+    if _k.startswith("layernorm_gemm_"):
+        _m, _kdim = _ins16["x"]; _n = _ins16["w"][1]
+        _fn16 = _layernorm_gemm_kernel(_m, _kdim, _n, bias_vec=True)
+        _ins16["b"] = [1, _n]
+    elif _k.startswith("layernorm_qkv_"):
+        _m, _kdim = _ins16["x"]; _n = _ins16["wq"][1]
+        _fn16 = _layernorm_qkv_kernel(_m, _kdim, _n, bias_vec=True)
+        for _tag in ("q", "k", "v"):
+            _ins16[f"b{_tag}"] = [1, _n]
+    elif _k.startswith("layernorm_ffn2_"):
+        _m, _c = _ins16["x"]; _h = _ins16["w_p"][1] // 2
+        _fn16 = _layernorm_ffn2_kernel(_m, _c, _h, bias_vec=True)
+        _ins16["b_p"] = [1, 2 * _h]
+        _ins16["b_d"] = [1, _c]
+    elif _k.startswith("linear_mtile_"):
+        _m, _kt = _ins16["x"]; _nt = _ins16["w"][1]
+        _fn16 = _linear_tile(_m, _kt, _nt, relu=False, bias_vec=True)
+        _ins16["b"] = [1, _nt]
+    else:
+        _fn16 = _fn
+    KERNELS[_k16] = (_kind + "_f16", _fn16, _ins16, _outs)
     KERNEL_DTYPES[_k16] = "float16"
+
+# Z41-14：FFN2 f16 超核的残差融合变体（输入多一个 f16 残差 r，输出已含残差
+# Add）。通用行 tile 档位覆盖全部 f16 FFN2 形状，未命中仍走独立 Add。
+_LN_FFN2_RES_KEYS = []
+for _m, _c, _h in _LN_FFN2_TILES:
+    _kr = f"layernorm_ffn2_f16_res_m{_m}_c{_c}_h{_h}"
+    KERNELS[_kr] = (
+        f"layernorm_ffn2_m{_m}_c{_c}_h{_h}_f16_res",
+        _layernorm_ffn2_kernel(_m, _c, _h, residual=True, bias_vec=True),
+        {"x": [_m, _c], "ln_s": [_c], "ln_b": [_c],
+         "w_p": [_c, 2 * _h], "b_p": [1, 2 * _h],
+         "w_d": [_h, _c], "b_d": [1, _c], "r": [_m, _c]},
+        {"y": [_m, _c]},
+    )
+    KERNEL_DTYPES[_kr] = "float16"
+    _LN_FFN2_RES_KEYS.append(_kr)
 for _k in [k for k in KERNELS if k.startswith("conv2d_f16_")]:
     KERNEL_DTYPES[_k] = "float16"
+
+# Z41-14：f16 GN 折叠仿射+SiLU+3×3 卷积融合档。复用通用 S=64 空间 tile 与
+# UNet 全部 Conv 通道对，x/scale/bias/w/b 全为运行期 f16 端口（任意权重零重编）。
+# 作用是把 GroupNorm 统计之后的整张 affine+SiLU 全张量读写并进 Conv，省掉
+# `_wide_affine` 全张量内核与 host 广播填充；未命中通道对自动回退通用路径。
+_AFFINE_SILU_CONV_F16_PAIRS = sorted(set(_CONV2D_F16_PAIRS))
+for _c, _o in _AFFINE_SILU_CONV_F16_PAIRS:
+    _xs = (1, _c, _CONV2D_F16_S, _CONV2D_F16_S)
+    _ws = (_o, _c, 3, 3)
+    _ys = (1, _o, _CONV2D_F16_S, _CONV2D_F16_S)
+    _kind = (f"affine_silu_conv2d_f16_n1_c{_c}_h{_CONV2D_F16_S}_w{_CONV2D_F16_S}"
+             f"_o{_o}_k3x3_s1x1_p1")
+    _key = _kind
+    KERNELS[_key] = (
+        _kind,
+        _affine_silu_conv2d_fixed_kernel(
+            _xs, _ws, _ys, (1, 1), (1, 1, 1, 1), residual=False,
+            dtype="float16"),
+        {"x": list(_xs), "scale": [1, _c, 1, 1], "bias": [1, _c, 1, 1],
+         "w": list(_ws), "b": [1, _o, 1, 1]},
+        {"y": list(_ys)},
+    )
+    KERNEL_DTYPES[_key] = "float16"
+    _AFFINE_SILU_CONV_META[_key] = {
+        "affine_conv": {
+            "x": list(_xs), "w": list(_ws), "y": list(_ys),
+            "strides": [1, 1], "pads": [1, 1, 1, 1], "residual": False,
+        }
+    }
 
 # 额外精确 f16 线性档位：FF proj K=640/N=512（5120 整除 512）与 FF down
 # K=2560/N=640（单 K tile 避免多 K 链；f32 多 K 路径保持原样）。
@@ -1642,10 +1722,18 @@ for _m, _kt, _nt, _kkey, _kname in (
      "linear_mtile_k1280_n640_f16"),
     (1024, 2560, 640, "linear_mtile_f16_m1024_k2560_n640",
      "linear_mtile_k2560_n640_f16"),
+    # Z41-11：更大 M=2048 档，减少同一权重块的 M tile 调用次数（任意 M
+    # 仍按 tail 补零通用处理，不绑定分辨率）。
+    (2048, 640, 640, "linear_mtile_f16_m2048_k640_n640",
+     "linear_mtile_m2048_k640_n640_f16"),
+    (2048, 1280, 640, "linear_mtile_f16_m2048_k1280_n640",
+     "linear_mtile_m2048_k1280_n640_f16"),
+    (2048, 2560, 640, "linear_mtile_f16_m2048_k2560_n640",
+     "linear_mtile_m2048_k2560_n640_f16"),
 ):
     KERNELS[_kkey] = (
-        _kname, _linear_tile(_m, _kt, _nt, relu=False),
-        {"x": [_m, _kt], "w": [_kt, _nt], "b": [_m, _nt]},
+        _kname, _linear_tile(_m, _kt, _nt, relu=False, bias_vec=True),
+        {"x": [_m, _kt], "w": [_kt, _nt], "b": [1, _nt]},
         {"y": [_m, _nt]},
     )
     KERNEL_DTYPES[_kkey] = "float16"

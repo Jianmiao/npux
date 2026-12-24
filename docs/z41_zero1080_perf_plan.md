@@ -250,3 +250,31 @@ Z41-1 已完成：峰值首测数据见上，正确性护栏 `artifacts/_z41_com
 - 完整 64×64 latent 整网 f16 快路径 vs `NPUX_ZERO_F16=0` f32 回退路径（`_z41_9_acc64_*.log`，`_z41_compare.py`）：`cos=0.99999573`、`rel_peak=0.004587`（<1e-2，pass）、`maxabs=0.015625`（>1e-2，绝对值在阈值边缘；按相对峰值口径 pass）。f32 回退前向 24.81 s、f16 快路径 12.57 s（同 64×64）。
 - `tests/test_zero_runtime.py`：**67 passed**（manifest 573 内核含 4 个 `flash_attn_sm_*`、LN/FFN 超核断言全绿；日志 `artifacts/_z41_8_pytest_runtime.log`）。
 - 尚待补：1080×1920 整图 f16 vs f32 输出对拍未跑（仅 64×64 整网 + 真实 c640/c1280 chunk）；ComfyUI 实机 8 步验收与全量 pytest 另行补跑。
+
+## 13. Z41-10 ～ Z41-16 落地结果（2026-12-25，零编译 1080 稳态进入 28 s 档）
+
+### 13.1 实现要点
+
+- **Z41-10 ～ Z41-13**：f16 路径补齐 2048 行线性 tile、向量化 bias f16 超核与线性核；`torch_export.py` 修复 `chunk` split 虚拟吸收问题；f16 常驻权重预排版与混合布局注意力在真实 1080 流程中收口。
+- **Z41-14**：f16 affine+SiLU+3×3 Conv 融合档（12 组通道对，运行期 f16 端口）；f16 权重不再每 chunk 转 f32；后续保存的 FFN2 残差融合超核经实测改为**默认不启用**（见 13.2 精度根因）。
+- **Z41-15**：`_bias_vec16` 以 `(1, nt)` 向量偏置端口替代 `mt×nt` 偏置矩阵展开；cross-attn 增加 `nk=80` 档（ctx=77 不再补到 128）；Flash Q 缩放与 Q 拷贝合并为单趟乘法；f16 线性层 `x` 的 f32→f16 转换跨 N tile 复用；FFN2 超核宿主直写 USM `x` 端口。
+- **Z41-16**：宿主快路径收口——大张量纯 Add 走 host torch `add(out)`、非激活逐通道仿射（GN 归约后的 affine）走 host torch `mul/add_`、大张量 GroupNorm 均值/有偏方差走 host torch `mean/var`；三者均为任意形状通用路径，不绑定分辨率。另修复 `_wide_affine` 中误写 `tm.add_` 导致回退的问题。
+- **精度根因与修复（Z41-16）**：`_exec_ln_ffn2_fused_f16` 的残差融合分支把 `x` 写入了非残差 `fgraph` 的 `input_array("x")`，却以 `_prefilled=("x",)` 调用独立的残差 `rgraph`（其 `x` 端口从未填充），导致整网 f16 在 FFN2 处严重失真（64×64 对 f32 `cos=0.951`）。修复为使用 `rgraph.input_array("x")`；同时关闭 FFN2 残差折入（保留独立 Add 与逐算子 BF16 RNE 舍入语义），最终 f16/f32 整网对齐。
+
+### 13.2 性能（1080×1920、136×240 latent、BF16、Hyper@0.8、`compile_calls=0`）
+
+| 里程碑 | 稳态前向耗时 | 说明 |
+|---|---:|---|
+| Z41-15 基线 | 30.363 s | `_z41_15_1080.log` |
+| Z41-16d（host Add/affine/GN 快路径） | 29.072 s | `_z41_16d_1080.log`，run2 |
+| Z41-16e（修复 FFN2 残差缓冲 + 关闭残差折入） | **28.893 s** | `_z41_16e_1080.log`，run2；run1 32.180 s，chunk 合计 28.841 s |
+
+- Z41-16e 分段：`transformer_layers 23.339 s`、`resblock_conv 4.537 s`、`inout_conv 0.537 s`、`proj_linear 0.428 s`；`compile_calls=0`，`kernel_calls=4628`。
+- 同一口径 f32 回退 1080 前向 62.539 s（`_z41_16e_acc_f32.json`）。
+
+### 13.3 数值与回归验证
+
+- 64×64 latent 整网 f16 vs 当前 f32：`cos=0.99999642`、`rel_peak=0.00340`、`maxabs=0.01172`，pass（`_z41_16_acc64_f16_fix1.npy` 对 `_z41_16_acc64_f32.npy`）。
+- **1080×1920 整网 f16 vs 当前 f32**：`cos=0.99999703`、`maxabs=0.01171875`、`rel_peak=0.002907`，**pass**（`_z41_16e_acc_f32.npy` vs `_z41_16e_acc_f16.npy`，`_z41_16e_acc_compare.json`）。
+- `tests/test_zero_runtime.py` + `tests/test_z6_zero_unet.py` + `tests/test_torch_export_poc.py`：**115 passed**（`_z41_16_pytest_final.log`）；全量 pytest 另见 `_z41_16_pytest_all.log`。
+- 历史 Z41-9 参考（`_z41_9_acc64_*.npy`）与当前版本存在约 `cos=0.99956 / rel_peak=0.055` 的漂移，已定位与本轮 f16 残差缓冲故障无关，属于 Z41-9 之后共享路径的数值口径变化；当前版本自身的 f16/f32 整网对拍满足验收阈值。

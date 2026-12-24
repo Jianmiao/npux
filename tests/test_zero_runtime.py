@@ -170,7 +170,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 573
+    assert len(doc["kernels"]) == 597
     assert {
         "flash_attn_sm_b10_m512_n8192_d64",
         "flash_attn_sm_b10_m1024_n128_d64",
@@ -4110,8 +4110,9 @@ def test_z34_usm_direct_hot_paths_and_resize(monkeypatch):
         assert _cos(y, ref) > 0.9999
         assert float(np.abs(y - ref).max()) < 5e-3
 
-        # 2) wide affine 广播路径：scale/bias 直写 USM。
-        xw = _f32(rng.standard_normal((1, 2, 300, 300)) * 0.4)
+        # 2) wide affine 小张量（<65536）仍走广播内核 scale/bias 直写 USM；
+        #    大张量（>=65536）Z41-16 起走 host torch 精确快路径，不再触发 NPU Graph。
+        xw = _f32(rng.standard_normal((1, 2, 64, 64)) * 0.4)
         sw = _f32(rng.standard_normal((1, 2, 1, 1)) * 0.3 + 1.0)
         bw = _f32(rng.standard_normal((1, 1, 1, 1)) * 0.1)
         n0 = len(prefilled_calls)
@@ -4124,6 +4125,15 @@ def test_z34_usm_direct_hot_paths_and_resize(monkeypatch):
         assert _cos(yw, refw) > 0.9999
         assert float(np.abs(yw - refw).max()) < 5e-3
 
+        xl = _f32(rng.standard_normal((1, 2, 300, 300)) * 0.4)
+        n1 = len(prefilled_calls)
+        yl = rt._wide_affine(xl, sw, bw)
+        assert yl.shape == xl.shape
+        assert len(prefilled_calls) == n1
+        refl = xl * sw + bw
+        assert _cos(yl, refl) > 0.999999
+        assert float(np.abs(yl - refl).max()) < 1e-5
+
         # 3) GroupNorm 统计：gn_sum/gn_stats 两趟均直写 USM（含非整块尾块）。
         n0 = len(prefilled_calls)
         work = _f32(rng.standard_normal((1, 2, 64)) * 0.8 + 0.15)
@@ -4135,6 +4145,14 @@ def test_z34_usm_direct_hot_paths_and_resize(monkeypatch):
         # 内核返回反缩放后的原始均值/方差：与直接对 work 统计对齐。
         assert np.allclose(mean_raw, work.mean(axis=2), rtol=5e-3, atol=5e-3)
         assert np.allclose(var_raw, work.var(axis=2), rtol=1e-2, atol=1e-2)
+
+        # 3b) 大张量 GN 统计走 host torch 快路径（>=65536），不进 NPU Graph。
+        work_l = _f32(rng.standard_normal((1, 2, 40000)) * 0.8 + 0.15)
+        n2 = len(prefilled_calls)
+        mean_l, var_l = rt._gn_stats_mrow(work_l, inv_gn)
+        assert len(prefilled_calls) == n2
+        assert np.allclose(mean_l, work_l.mean(axis=2), rtol=1e-5, atol=1e-5)
+        assert np.allclose(var_l, work_l.var(axis=2), rtol=1e-5, atol=1e-5)
 
         # 4) tiled Conv 带残差：画布直接使用 USM 输入端口（32×33 小图按代价模型选单桶覆盖，至少 1 次 USM 预填）。
         xc = _f32(rng.standard_normal((1, 512, 32, 33)) * 0.1)

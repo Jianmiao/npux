@@ -371,7 +371,7 @@ class ZeroCompileRuntime:
         self._ln_ffn_opts = []
         self._ln_ffn2_opts = []
         for kind, (_key, rec) in self._by_kind.items():
-            if kind.endswith("_f16"):
+            if kind.endswith("_f16") or kind.endswith("_f16_res"):
                 continue
             ins = rec.get("inputs") or {}
             if kind.startswith("layernorm_gemm_"):
@@ -541,7 +541,9 @@ class ZeroCompileRuntime:
                 _v.sort(key=lambda t: t[0])
         # Z38：affine+SiLU 融合进 tiled Conv 的内核索引，同 (C,O,kH,kW,pad,res)
         # 键；仅覆盖 manifest 已预编译的热 tile 形状，未命中自动走旧三算子链。
+        # Z41-14：f16 权重融合档按 dtype 分表，避免 f32 路径误选 f16 内核。
         self._affine_conv_tile_opts = {}
+        self._affine_conv_tile_opts16 = {}
         for kind, (_key, rec) in self._by_kind.items():
             cm = rec.get("affine_conv")
             if not isinstance(cm, dict):
@@ -563,11 +565,15 @@ class ZeroCompileRuntime:
                        int(pd[0]), bool(nres))
                 cms = rec.get("conv_ms")
                 cms = float(cms) if isinstance(cms, (int, float)) and cms > 0 else None
-                self._affine_conv_tile_opts.setdefault(key, []).append(
-                    (S, kind, cms))
+                dst = (self._affine_conv_tile_opts16
+                       if str(rec.get("dtype", "")).lower() in ("float16", "f16")
+                       else self._affine_conv_tile_opts)
+                dst.setdefault(key, []).append((S, kind, cms))
             except Exception:
                 continue
         for _k, _v in self._affine_conv_tile_opts.items():
+            _v.sort(key=lambda t: t[0])
+        for _k, _v in self._affine_conv_tile_opts16.items():
             _v.sort(key=lambda t: t[0])
         # Z4-28：GN+SiLU+Conv2D[+residual] 融合桶（x/scale/bias/w/cb[/r] 运行期端口）
         self._gn_silu_conv_native = {}
@@ -848,6 +854,35 @@ class ZeroCompileRuntime:
                 f"融合内核 bias 形状不支持：{b.shape} vs n={n}")
         return buf
 
+    def _bias_vec16(self, key, bias, nt: int, nw=None) -> np.ndarray:
+        """Z41-15：f16 融合内核的 (1, nt) 向量偏置端口，内核内广播 Add。
+
+        只填一行 f16（约 1–20 KB），替代原先每次调用铺开并馈送 mt×nt 整块
+        偏置矩阵；nw < nt 时把尾部补零以保持内核固定端口形状。
+        """
+        nw = nt if nw is None else int(nw)
+        buf = self._scratch_buf16(key, (1, nt))
+        if bias is None:
+            buf.fill(0.0)
+            return buf
+        b = _f32(bias).reshape(-1)
+        slot = buf[:, :nw]
+        if b.size == 1:
+            slot.fill(float(b[0]))
+        elif b.size == nw:
+            try:
+                t = _torch_mod()
+                srcb = b if b.flags.writeable else b.copy()
+                t.from_numpy(slot).copy_(t.from_numpy(srcb).reshape(1, nw))
+            except Exception:  # noqa: BLE001
+                slot[:] = b
+        else:
+            raise UnsupportedOpError(
+                f"融合内核 bias 形状不支持：{b.shape} vs nw={nw}")
+        if nw < nt:
+            buf[:, nw:].fill(0.0)
+        return buf
+
     @staticmethod
     def _write_f16_to_f32(dst: np.ndarray, src: np.ndarray) -> None:
         """f16 源写入 f32 目标切片（大块走 torch cast copy）。"""
@@ -981,18 +1016,35 @@ class ZeroCompileRuntime:
             w_c = np.ascontiguousarray(w_c)
         call_id = plan["call_id"]
         bias = None if plan["b"] is None else vals[plan["b"]]
-        b_buf = self._fused_bias_buf16(("ln_gemm_b16", call_id, kind16), bias, mt, n)
+        b_buf = self._bias_vec16(("ln_gemm_b16", call_id, kind16), bias, n)
         out = _alloc_f32((rows, n))
-        xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16), (mt, c))
+        fgraph, frec = self._kernel_graph(kind16, 0)
+        xbuf = fgraph.input_array("x")
+        if tuple(xbuf.shape) == (mt, c):
+            xt = None
+        else:
+            xbuf = None
+            xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16),
+                                     (mt, c))
         for r0 in range(0, rows, mt):
             rr = min(mt, rows - r0)
-            if rr == mt:
-                self._write_f32_to_f16(xt, x2[r0:r0 + mt])
+            if xbuf is not None:
+                if rr == mt:
+                    self._write_f32_to_f16(xbuf, x2[r0:r0 + mt])
+                else:
+                    xbuf[rr:].fill(0.0)
+                    self._write_f32_to_f16(xbuf[:rr], x2[r0:r0 + rr])
+                y = self._call(kind16, _graph=(fgraph, frec),
+                               _prefilled=("x",), _static=("w",), _stable=True,
+                               ln_s=ln_s, ln_b=ln_b, w=w_c, b=b_buf)
             else:
-                xt[:rr].fill(0.0); xt[rr:].fill(0.0)
-                self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
-            y = self._call(kind16, _static=("w",), _stable=True,
-                           x=xt, ln_s=ln_s, ln_b=ln_b, w=w_c, b=b_buf)
+                if rr == mt:
+                    self._write_f32_to_f16(xt, x2[r0:r0 + mt])
+                else:
+                    xt[:rr].fill(0.0); xt[rr:].fill(0.0)
+                    self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
+                y = self._call(kind16, _static=("w",), _stable=True,
+                               x=xt, ln_s=ln_s, ln_b=ln_b, w=w_c, b=b_buf)
             self._write_f16_to_f32(out[r0:r0 + rr], y[:rr])
         return out.reshape(tuple(plan["out_shape"]))
 
@@ -1072,25 +1124,40 @@ class ZeroCompileRuntime:
                 w_c = np.ascontiguousarray(w_c)
             ws.append(w_c)
             bias = None if gm["b"] is None else vals[gm["b"]]
-            bs.append(self._fused_bias_buf16(
-                ("ln_qkv_b16", call_id, ti, kind16), bias, mt, n))
+            bs.append(self._bias_vec16(
+                ("ln_qkv_b16", call_id, ti, kind16), bias, n))
         outs = [_alloc_f32(rows * n) for _ in plan["gemms"]]
-        xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16), (mt, c))
+        fgraph, _frec = self._kernel_graph(kind16, 0)
+        xbuf = fgraph.input_array("x")
+        if tuple(xbuf.shape) == (mt, c):
+            xt = None
+        else:
+            xbuf = None
+            xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16), (mt, c))
         wnames = ("wq", "wk", "wv")
         bnames = ("bq", "bk", "bv")
         for r0 in range(0, rows, mt):
             rr = min(mt, rows - r0)
-            if rr == mt:
+            if xbuf is not None:
+                if rr == mt:
+                    self._write_f32_to_f16(xbuf, x2[r0:r0 + mt])
+                else:
+                    xbuf[rr:].fill(0.0)
+                    self._write_f32_to_f16(xbuf[:rr], x2[r0:r0 + rr])
+            elif rr == mt:
                 self._write_f32_to_f16(xt, x2[r0:r0 + mt])
             else:
                 xt[:rr].fill(0.0); xt[rr:].fill(0.0)
                 self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
-            feeds = {"x": xt, "ln_s": ln_s, "ln_b": ln_b}
+            feeds = {"ln_s": ln_s, "ln_b": ln_b}
+            if xbuf is None:
+                feeds["x"] = xt
             for ti in range(3):
                 feeds[wnames[ti]] = ws[ti]
                 feeds[bnames[ti]] = bs[ti]
             ys = self._call_multi(
-                kind16, _static=("wq", "wk", "wv"), _stable=True, **feeds)
+                kind16, _static=("wq", "wk", "wv"), _stable=True,
+                _prefilled=(("x",) if xbuf is not None else None), **feeds)
             for ti, y in enumerate(ys):
                 o2 = outs[ti].reshape(rows, n)
                 self._write_f16_to_f32(o2[r0:r0 + rr], y[:rr])
@@ -1205,6 +1272,12 @@ class ZeroCompileRuntime:
                 _fast_copy(out[r0:r0 + rr], y[:rr])
             else:
                 out[r0:r0 + rr] = y[:rr]
+        res_name = plan.get("residual")
+        if res_name is not None:
+            r = _f32(vals[res_name])
+            if not r.flags["C_CONTIGUOUS"]:
+                r = np.ascontiguousarray(r, dtype=np.float32)
+            out += r.reshape(rows, c)
         return out.reshape(tuple(plan["out_shape"]))
 
     def _exec_ln_ffn2_fused_f16(self, plan: dict, vals: dict, kind16: str) -> np.ndarray:
@@ -1239,25 +1312,93 @@ class ZeroCompileRuntime:
             if bp.size != 2 * h:
                 raise UnsupportedOpError(
                     f"FFN2 融合 proj bias 形状不支持：{bp.shape} vs 2h={2 * h}")
-        bp_buf = self._fused_bias_buf16(
-            ("ln_ffn2_bp16", call_id, kind16), bp, mt, 2 * h)
+        bp_buf = self._bias_vec16(
+            ("ln_ffn2_bp16", call_id, kind16), bp, 2 * h)
         b_down = plan.get("b_down")
-        bd_buf = self._fused_bias_buf16(
+        bd_buf = self._bias_vec16(
             ("ln_ffn2_bd16", call_id, kind16),
-            None if b_down is None else vals[b_down], mt, c)
+            None if b_down is None else vals[b_down], c)
         out = _alloc_f32((rows, c))
-        xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16), (mt, c))
+        # Z41-15：宿主直接按 f32→f16 写入内核图 x 输入端口的 USM 缓冲并
+        # prefilled 执行，省掉「写 scratch → Graph.run 再拷进 USM」的重复搬运。
+        fgraph, frec = self._kernel_graph(kind16, 0)
+        xbuf = fgraph.input_array("x")
+        if tuple(xbuf.shape) != (mt, c):
+            fgraph = None
+            xbuf = None
+        res_name = plan.get("residual")
+        kind16_res = kind16 + "_res"
+        use_res = (res_name is not None and res_name in vals
+                   and kind16_res in self._by_kind)
+        r2 = rgraph = rrec = rbuf = None
+        if use_res:
+            r = _f32(vals[res_name])
+            if not r.flags["C_CONTIGUOUS"]:
+                r = np.ascontiguousarray(r, dtype=np.float32)
+            r2 = r.reshape(rows, c)
+            rgraph, rrec = self._kernel_graph(kind16_res, 0)
+            rbuf = rgraph.input_array("r")
+            rxbuf = rgraph.input_array("x")
+            if (tuple(rbuf.shape) != (mt, c)
+                    or tuple(rxbuf.shape) != (mt, c)):
+                use_res = False
+            else:
+                # 残差内核是独立图实例，x 端口缓冲也属于 rgraph；不能沿用
+                # 非残差 fgraph 的 xbuf，否则 prefilled 的 x 写错缓冲。
+                xbuf = rxbuf
         for r0 in range(0, rows, mt):
             rr = min(mt, rows - r0)
-            if rr == mt:
-                self._write_f32_to_f16(xt, x2[r0:r0 + mt])
+            if xbuf is not None:
+                if rr == mt:
+                    self._write_f32_to_f16(xbuf, x2[r0:r0 + mt])
+                else:
+                    xbuf[rr:].fill(0.0)
+                    self._write_f32_to_f16(xbuf[:rr], x2[r0:r0 + rr])
             else:
-                xt[:rr].fill(0.0); xt[rr:].fill(0.0)
-                self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
-            y = self._call(
-                kind16, _static=("w_p", "w_d"), _stable=True,
-                x=xt, ln_s=ln_s, ln_b=ln_b, w_p=w_p, b_p=bp_buf,
-                w_d=w_d, b_d=bd_buf)
+                xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16),
+                                         (mt, c))
+                if rr == mt:
+                    self._write_f32_to_f16(xt, x2[r0:r0 + mt])
+                else:
+                    xt[:rr].fill(0.0); xt[rr:].fill(0.0)
+                    self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
+            if use_res:
+                if xbuf is not None:
+                    if rr == mt:
+                        self._write_f32_to_f16(rbuf, r2[r0:r0 + mt])
+                    else:
+                        rbuf[rr:].fill(0.0)
+                        self._write_f32_to_f16(rbuf[:rr], r2[r0:r0 + rr])
+                    y = self._call(
+                        kind16_res, _graph=(rgraph, rrec),
+                        _prefilled=("x", "r"),
+                        _static=("w_p", "w_d"), _stable=True,
+                        ln_s=ln_s, ln_b=ln_b, w_p=w_p, b_p=bp_buf,
+                        w_d=w_d, b_d=bd_buf)
+                else:
+                    rt = self._scratch_buf16(
+                        ("ln_fused_rt16", call_id, kind16_res), (mt, c))
+                    if rr == mt:
+                        self._write_f32_to_f16(rt, r2[r0:r0 + mt])
+                    else:
+                        rt[:rr].fill(0.0); rt[rr:].fill(0.0)
+                        self._write_f32_to_f16(rt[:rr], r2[r0:r0 + rr])
+                    y = self._call(
+                        kind16_res, _static=("w_p", "w_d"), _stable=True,
+                        x=xt, ln_s=ln_s, ln_b=ln_b, w_p=w_p, b_p=bp_buf,
+                        w_d=w_d, b_d=bd_buf, r=rt)
+            else:
+                if xbuf is not None:
+                    y = self._call(
+                        kind16, _graph=(fgraph, frec), _prefilled=("x",),
+                        _static=("w_p", "w_d"), _stable=True,
+                        ln_s=ln_s, ln_b=ln_b, w_p=w_p, b_p=bp_buf,
+                        w_d=w_d, b_d=bd_buf)
+                else:
+                    y = self._call(
+                        kind16, _static=("w_p", "w_d"), _stable=True,
+                        x=xt, ln_s=ln_s, ln_b=ln_b, w_p=w_p, b_p=bp_buf,
+                        w_d=w_d, b_d=bd_buf)
             self._write_f16_to_f32(out[r0:r0 + rr], y[:rr])
         return out.reshape(tuple(plan["out_shape"]))
 
@@ -1388,12 +1529,22 @@ class ZeroCompileRuntime:
             for m0 in range(0, m, mq):
                 mm = min(mq, m - m0)
                 if mm == mq:
-                    _fast_copy(qbuf, q[0, :, m0:m0 + mq, :])
+                    if sc != 1.0:
+                        # 复制 Q 与乘注意力缩放合并成单趟 f32 乘法，省一遍 qbuf 读写。
+                        src = q[0, :, m0:m0 + mq, :]
+                        try:
+                            t = _torch_mod()
+                            t.mul(t.from_numpy(src), float(np.float32(sc)),
+                                  out=t.from_numpy(qbuf))
+                        except Exception:  # noqa: BLE001
+                            np.multiply(src, np.float32(sc), out=qbuf)
+                    else:
+                        _fast_copy(qbuf, q[0, :, m0:m0 + mq, :])
                 else:
                     qbuf[:, :mm, :] = q[0, :, m0:m0 + mm, :]
                     qbuf[:, mm:, :] = 0.0
-                if sc != 1.0:
-                    qbuf *= np.float32(sc)
+                    if sc != 1.0:
+                        qbuf *= np.float32(sc)
                 y = self._call(kind, _prefilled=pref)
                 ya = np.asarray(y, np.float32)
                 _fast_copy(out_tm[0, m0:m0 + mm], ya[0, :mm])
@@ -1753,6 +1904,19 @@ class ZeroCompileRuntime:
     def _binary_raw(self, kind: str, a0: np.ndarray, b0: np.ndarray) -> np.ndarray:
         shape = np.broadcast_shapes(a0.shape, b0.shape)
         n = int(np.prod(shape)) if shape else 1
+        # Z41-16：同形连续张量的纯 Add 是带宽受限残差加法。走 host torch 并行
+        # add 避免「a/b 拷入 USM + 内核 + 读回」的整张量往返，数值为精确 f32
+        # Add（逐算子 BF16 RNE 仍由外层统一执行）。小张量/广播/非连续保持内核路径。
+        if kind == "add" and a0.ndim > 0 and n >= 65536:
+            try:
+                tm = _torch_mod()
+                at, bt = _np_to_torch(a0), _np_to_torch(b0)
+                if at is not None and bt is not None:
+                    out = _alloc_f32(shape)
+                    tm.add(at, bt, out=tm.from_numpy(out))
+                    return out
+            except Exception:  # noqa: BLE001
+                pass
         kind_b, vec = self._elem_kernel(kind, n)
         pa = _bcast_chunk_plan(a0, shape)
         pb = _bcast_chunk_plan(b0, shape)
@@ -1908,6 +2072,22 @@ class ZeroCompileRuntime:
             if fast is not None:
                 return fast
         fx = x.reshape(-1)
+        n_aff = int(fx.size)
+        # Z41-16：非激活的纯逐通道仿射（proj_in 等 GroupNorm 归约后的 affine）
+        # 是带宽受限逐元素运算，host torch 广播乘加避免 USM 往返（实测 1080
+        # latent 10M 元素 66ms -> 6.6ms）；精确 f32 乘加，外层 BF16 RNE 不变。
+        if not silu and not relu and n_aff >= 65536:
+            try:
+                tm = _torch_mod()
+                xt, st, bt = _np_to_torch(x), _np_to_torch(s0), _np_to_torch(b0)
+                if xt is not None and st is not None and bt is not None:
+                    out = _alloc_f32(shape)
+                    ot = tm.from_numpy(out)
+                    tm.mul(xt, st, out=ot)
+                    ot.add_(bt)
+                    return out
+            except Exception:  # noqa: BLE001
+                pass
         use_silu = bool(silu) and "affine_silu" in self._by_kind
         use_relu = (not use_silu) and bool(relu) and "affine_relu" in self._by_kind
         kind = ("affine_silu" if use_silu
@@ -2051,13 +2231,24 @@ class ZeroCompileRuntime:
             out = ob.reshape(m_rows, n)
         else:
             out = _alloc_f32((m_rows, n))
-        xt = self._scratch_buf16(("lin16_xt", kind, mt, kt), (mt, kt))
         if not wa.flags["C_CONTIGUOUS"]:
             wa = np.ascontiguousarray(wa)
+        # Z41-15：x 的 f32→f16 转换按行 tile 只做一次，跨 N tile 复用，
+        # 避免 N>nt 的线性层（如 1280→1280）对同一块 x 重复转换。
+        mt_all = ((m_rows + mt - 1) // mt) * mt
+        xtall = self._scratch_buf16(("lin16_xall", kind, kt), (mt_all, kt))
+        for r0 in range(0, m_rows, mt):
+            rows0 = min(mt, m_rows - r0)
+            if rows0 == mt and k == kt:
+                self._write_f32_to_f16(xtall[r0:r0 + mt], x2[r0:r0 + mt])
+            else:
+                xtall[r0:r0 + mt].fill(0.0)
+                self._write_f32_to_f16(xtall[r0:r0 + rows0, :k],
+                                       x2[r0:r0 + rows0])
         zero_b = None
-        if bias_rows is None and acc_rows is None:
+        if bias_rows is None:
             zkey = ("lin16_zero", mt, nt)
-            zero_b = self._scratch_buf16(zkey, (mt, nt))
+            zero_b = self._scratch_buf16(zkey, (1, nt))
             # 零 bias 缓冲只需首次清零：scratch 不会被写入，后续调用直接复用。
             zin = getattr(self, "_zero_b16_inited", None)
             if zin is None:
@@ -2077,37 +2268,28 @@ class ZeroCompileRuntime:
                 wv[:k, :nw] = wa[:, n0:n0 + nw]
             for r0 in range(0, m_rows, mt):
                 rows = min(mt, m_rows - r0)
-                if rows == mt and k == kt:
-                    self._write_f32_to_f16(xt, x2[r0:r0 + mt])
-                else:
-                    xt.fill(0.0)
-                    self._write_f32_to_f16(xt[:rows, :k], x2[r0:r0 + rows])
+                xv = xtall[r0:r0 + mt]
                 static_names = ["w"] if w_static else []
                 if zero_b is not None:
                     b16 = zero_b
                     static_names.append("b")
                 else:
-                    act = self._scratch_buf(("lin16_acc", kind, mt, nt), (mt, nt))
-                    # 满 tile 时下面 add2/copy 会写满整块；只有尾块/非整 N
-                    # 才需要把读出范围之外的 padding 清零。
-                    if rows < mt or nw < nt:
-                        act.fill(0.0)
-                    sub = act[:rows, :nw]
-                    if bias_rows is not None and acc_rows is not None:
-                        _fast_add2(sub, bias_rows[r0:r0 + rows, n0:n0 + nw],
-                                   acc_rows[r0:r0 + rows, n0:n0 + nw])
-                    elif bias_rows is not None:
-                        _fast_copy(sub, bias_rows[r0:r0 + rows, n0:n0 + nw])
-                    else:
-                        _fast_copy(sub, acc_rows[r0:r0 + rows, n0:n0 + nw])
-                    b16 = self._scratch_buf16(
-                        ("lin16_b", kind, mt, nt), (mt, nt))
-                    self._write_f32_to_f16(b16, act)
+                    # Z41-15：f16 内核统一走 (1, nt) 向量偏置端口；带残差
+                    # acc 时先算 MatMul+bias，再在 f32 输出上追加残差。
+                    b16 = self._bias_vec16(
+                        ("lin16_bvec", kind, nt),
+                        bias_rows[0:1, n0:n0 + nw], nt, nw)
                 y = self._call(kind, _static=(tuple(static_names) or None),
                                _stable=bool(static_names),
-                               x=xt, w=wv, b=b16)
+                               x=xv, w=wv, b=b16)
                 self._write_f16_to_f32(
                     out[r0:r0 + rows, n0:n0 + nw], y[:rows, :nw])
+        if acc_rows is not None:
+            try:
+                t = _torch_mod()
+                t.from_numpy(out).add_(t.from_numpy(acc_rows))
+            except Exception:  # noqa: BLE001
+                out += acc_rows
         res = out.reshape(lead + (n,))
         if relu:
             res = self._unary("relu", res)
@@ -3526,8 +3708,14 @@ class ZeroCompileRuntime:
         if axis < 0 or axis >= x0.ndim:
             raise UnsupportedOpError(f"Concat axis 越界：axis={axis}")
         try:
-            return np.concatenate([np.asarray(a) for a in args], axis=axis)
-        except ValueError as exc:
+            arrs = [np.asarray(a) for a in args]
+            if sum(int(a.size) for a in arrs) >= 262144:
+                t = _torch_mod()
+                ts = [_np_to_torch(a) for a in arrs]
+                if all(x is not None for x in ts):
+                    return t.cat(ts, dim=axis).numpy()
+            return np.concatenate(arrs, axis=axis)
+        except (ValueError, RuntimeError) as exc:
             raise UnsupportedOpError(f"Concat 输入形状不兼容：{[np.asarray(a).shape for a in args]}，axis={axis}") from exc
 
     def _slice(self, x: np.ndarray, args: list, attrs: dict) -> np.ndarray:
@@ -3933,13 +4121,14 @@ class ZeroCompileRuntime:
         """
         H, W = int(x.shape[2]), int(x.shape[3])
         w_is_f16 = isinstance(w, np.ndarray) and w.dtype == np.float16
-        if w_is_f16 and affine is not None:
-            return None
         esz = 2.0 if w_is_f16 else 4.0
         res_flags = (True, False) if residual is not None else (False, True)
-        tile_opts_map = ((self._conv_tile_opts16 if w_is_f16
-                          else self._conv_tile_opts)
-                         if affine is None else self._affine_conv_tile_opts)
+        if affine is not None:
+            tile_opts_map = (self._affine_conv_tile_opts16 if w_is_f16
+                             else self._affine_conv_tile_opts)
+        else:
+            tile_opts_map = (self._conv_tile_opts16 if w_is_f16
+                             else self._conv_tile_opts)
         chosen = None
         for use_res in res_flags:
             opts = tile_opts_map.get(
@@ -4026,10 +4215,11 @@ class ZeroCompileRuntime:
                 np.asarray(bias, wdtype).reshape(1, O, 1, 1))
         scale4 = bias_a4 = None
         if affine is not None:
+            aff_dtype = np.float16 if w_is_f16 else np.float32
             scale4 = np.ascontiguousarray(
-                np.asarray(affine[0], np.float32).reshape(1, C, 1, 1))
+                np.asarray(affine[0], aff_dtype).reshape(1, C, 1, 1))
             bias_a4 = np.ascontiguousarray(
-                np.asarray(affine[1], np.float32).reshape(1, C, 1, 1))
+                np.asarray(affine[1], aff_dtype).reshape(1, C, 1, 1))
         # Z34：优先把输入画布直接建在 NPU 图的 USM 输入端口上，省掉每 tile
         # 先填 host canvas 再由 Graph.run 整块拷贝到 USM 的冗余搬运；图不可用
         # 或端口形状不符时保持旧 host canvas 路径（任意形状零编译回退）。
@@ -4839,6 +5029,25 @@ class ZeroCompileRuntime:
         rg = n * groups
         if not opts or inner <= 0 or rg <= 0:
             return None
+        # Z41-16：大张量 GroupNorm 统计改走 host torch var_mean(无偏=False)。原
+        # gn_sum+gn_stats 两趟内核需把整组激活两次拷入 USM 并在 host 侧分块归并，
+        # 实测 1080 常见形状 9–43ms vs torch 0.8–17ms；数学等价于全组均值和
+        # 有偏方差（inv_gn 的 2^k 缩放仅用于内核防溢出，数学上约掉）。返回非有限
+        # 值时回退原内核路径，保留动态范围兜底语义。
+        if int(work.size) >= 65536:
+            try:
+                _torch_mod()
+                wt = _np_to_torch(work.reshape(rg, inner))
+                if wt is not None:
+                    mm = wt.mean(dim=1)
+                    d = wt.sub(mm[:, None])
+                    vv = d.mul(d).mean(dim=1)
+                    mean_np = np.asarray(mm, np.float64).reshape(n, groups)
+                    var_np = np.asarray(vv, np.float64).reshape(n, groups)
+                    if np.isfinite(mean_np).all() and np.isfinite(var_np).all():
+                        return mean_np, var_np
+            except Exception:  # noqa: BLE001
+                pass
         vec = self.vec
         nch = (inner + vec - 1) // vec
         total_rows = rg * nch
@@ -6343,6 +6552,9 @@ class ZeroCompileRuntime:
                             or dshape[-1] != width or dg["n"] != width):
                         return False
                     kind, mt = chosen[0], chosen[1]
+                    # Z41-16：FFN2 后的残差 Add 不折入超核——逐算子 BF16 RNE
+                    # 语义要求 FFN2 输出先舍入再与残差相加；保留独立 Add 以保证
+                    # 与逐算子参考路径一致（整网 1080 对拍 cos≥0.99999）。
                     involved = [li, pi, val_si, gate_si,
                                 c0, c1, c2, c3, c4, c5, di]
                     if len(set(involved)) != len(involved):
@@ -6355,8 +6567,10 @@ class ZeroCompileRuntime:
                         "x": info["x"], "ln_s": info["ln_s"], "ln_b": info["ln_b"],
                         "w_proj": pg["w"], "b_proj": pg["b"],
                         "w_down": dg["w"], "b_down": dg["b"],
-                        "out_name": dg["out"], "out_shape": dshape,
+                        "out_name": dg["out"],
+                        "out_shape": dshape,
                         "in_shape": hs, "call_id": li,
+                        "residual": None,
                     }
                     skip_idx.update(ix for ix in involved if ix != li)
                     return True
@@ -6900,8 +7114,11 @@ class ZeroCompileRuntime:
                     if (C * int(xs[2]) * int(xs[3]) < self.elem_vec
                             or not (self._gn_stat_opts or [])):
                         continue
-                    if not self._affine_conv_tile_opts.get(
-                            (C, O, keH, keW, pad, False)):
+                    w_is_f16 = (isinstance(w_arr, np.ndarray)
+                                and w_arr.dtype == np.float16)
+                    aff_opts = (self._affine_conv_tile_opts16 if w_is_f16
+                                else self._affine_conv_tile_opts)
+                    if not aff_opts.get((C, O, keH, keW, pad, False)):
                         continue
                     res_name = None
                     add_out = None
@@ -6925,7 +7142,7 @@ class ZeroCompileRuntime:
                                 rs = as_ = None
                             if (rn != cout and rs == ys and as_ == ys
                                     and producer_idx.get(rn, -1) < i
-                                    and self._affine_conv_tile_opts.get(
+                                    and aff_opts.get(
                                         (C, O, keH, keW, pad, True))):
                                 res_name = rn
                                 add_out = aout
@@ -7497,20 +7714,29 @@ class ZeroCompileRuntime:
                 w_raw = vals[wname]
                 rf = _f32(vals[res_name]) if res_name is not None else None
                 fused = None
-                # Z41-7：BF16 模式下权重常驻 f16；旧的 affine conv 融合只收 f32
-                # 权重，会每 chunk 把 f16 权重转成新 f32 数组，既触发 f32 conv
-                # 又让权重的静态 feed 缓存永远 miss。这里跳过该融合，改走
-                # GN+SiLU 后接 f16 tiled Conv + 残差 Add 的通用快路径。
-                if not (isinstance(w_raw, np.ndarray)
-                        and w_raw.dtype == np.float16):
+                pads = _as_int_list((getattr(conv_op, "attrs", None) or {}).get(
+                    "pads", [0, 0, 0, 0]))
+                if len(pads) == 2:
+                    pads = [pads[0], pads[1], pads[0], pads[1]]
+                pad = int(pads[0])
+                w_is_f16 = (isinstance(w_raw, np.ndarray)
+                            and w_raw.dtype == np.float16)
+                if w_is_f16:
+                    # Z41-14：f16 权重走预编译 affine+SiLU+Conv 融合档；统计仍由
+                    # `_group_norm_affine_params` 复用，整张 affine 全张量内核省掉。
+                    w = w_raw
+                    cb = np.asarray(vals[cbname], np.float16).reshape(1, w.shape[0], 1, 1)
+                    params = self._group_norm_affine_params(
+                        gn_args, getattr(op, "attrs", None) or {})
+                    if params is not None:
+                        xr, eff, badj = params
+                        fused = self._conv2d_tiled_native(
+                            xr, w, cb, rf, int(ws[0]), int(xs[1]),
+                            int(ws[2]), int(ws[3]), pad, affine=(eff, badj))
+                else:
                     w = _f32(w_raw)
                     cb = _f32(vals[cbname]).reshape(1, w.shape[0], 1, 1)
                     rf = _f32(vals[res_name]) if res_name is not None else None
-                    pads = _as_int_list((getattr(conv_op, "attrs", None) or {}).get(
-                        "pads", [0, 0, 0, 0]))
-                    if len(pads) == 2:
-                        pads = [pads[0], pads[1], pads[0], pads[1]]
-                    pad = int(pads[0])
                     params = self._group_norm_affine_params(
                         gn_args, getattr(op, "attrs", None) or {})
                     if params is not None:
