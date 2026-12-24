@@ -197,7 +197,7 @@ def test_z7_f16_prelayout_views_convert_to_runtime_contiguous_layouts():
     before = sum(int(a.nbytes) for a in obj._weights_f16.values())
     ZeroSDXLUNet._apply_f16_prelayout(obj, [_fake_prelayout_step()])
 
-    assert obj._f16_layouts == {"lin": "linear_f", "conv": "conv_ohwi_nhwc"}
+    assert obj._f16_layouts == {"lin": "linear_f", "conv": "conv_oihw_f16"}
     assert obj._stats["prelayout_linear"] == 1
     assert obj._stats["prelayout_conv"] == 1
     assert sum(int(a.nbytes) for a in obj._weights_f16.values()) == before
@@ -206,15 +206,16 @@ def test_z7_f16_prelayout_views_convert_to_runtime_contiguous_layouts():
     np.testing.assert_array_equal(lin_v, orig_lin)
     np.testing.assert_array_equal(conv_v, orig_conv)
     assert lin_v.flags["F_CONTIGUOUS"]
-    assert conv_v.transpose(2, 3, 1, 0).flags["C_CONTIGUOUS"]
+    # Z41-6：Conv 保持 OIHW C 连续（原生 f16 tiled Conv 直接消费），不再重排 OHWI
+    assert conv_v.flags["C_CONTIGUOUS"]
 
-    # f16→f32 保持布局：linear transB 后直接 C 连续；conv transpose 后直接 C 连续
+    # f16→f32 保持布局：linear transB 后直接 C 连续；conv 保持 C 连续 OIHW
     lin32 = ZeroSDXLUNet._f16_weight_f32(obj, "lin")
     conv32 = ZeroSDXLUNet._f16_weight_f32(obj, "conv")
     assert lin32.flags["F_CONTIGUOUS"]
     assert np.swapaxes(lin32, -2, -1).flags["C_CONTIGUOUS"]
     assert np.array_equal(lin32, orig_lin.astype(np.float32))
-    assert conv32.transpose(2, 3, 1, 0).flags["C_CONTIGUOUS"]
+    assert conv32.flags["C_CONTIGUOUS"]
     assert np.array_equal(conv32, orig_conv.astype(np.float32))
 
     # 幂等 + 冲突记录：同一布局不重复计数，新需求不同布局只记冲突不改视图
@@ -242,10 +243,10 @@ def test_z7_runtime_keeps_prelaid_f32_views_zero_copy():
     lin_t = np.swapaxes(lin32, -2, -1)
     assert lin_t.flags["C_CONTIGUOUS"]
     assert np.ascontiguousarray(lin_t) is lin_t
-    # Conv OIHW→(K,O) 直接得到 C 连续视图且共享内存（不二次拷贝）
+    # Conv OIHW→(K,O) 的普通 f32 回退仍得到 C 连续权重且数值正确
+    # （Z41-6 起预排版 Conv 为 OIHW，不再提供 OHWI 零拷贝视图）。
     wk = ZeroCompileRuntime._conv_weight_ohwi(rt, conv32)
     assert wk.flags["C_CONTIGUOUS"]
-    assert np.shares_memory(wk, conv32)
     np.testing.assert_array_equal(wk, np.ascontiguousarray(
         obj._weights_f16["conv"].astype(np.float32).transpose(2, 3, 1, 0)
     ).reshape(3 * 3 * 4, 6))
