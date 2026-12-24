@@ -4360,3 +4360,16 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 | 结论（否决） | 慢工人决定同步节拍：NPU 1 个 head 已慢于 GPU 全 10-head；GPU 9h 最多只省 8.3% attn1；逐层同步+搬运+冷启动建图均放大成本 | 同一 UNet block 内按 head 拆分**负收益 2.9–3.3×，不做**。NPU 实质参与转向粗粒度、低同步的独立数据块分工：跨图流水线（GPU 采样当前图 / NPU 解码上一张 VAE 或编码下一张 CLIP）、VAE spatial tile 分工、并行分支/多图 batch、其他场景（LLM/TTS/RVC）异构分工。证据 `artifacts/_z40_split_concurrent_probe.log`、`docs/z40_sampling_profile_and_rebalance.md` 第六节 |
 | Z40-1b 95/5 细粒度复核 | 用户质疑 9:1 只给了 NPU 10% 不是 5%；改为 head9 内按 query 行切分，测 5.0%（Q=4080）、理论平衡点 3.4%（Q=2774）、1.7%（Q=1360），`_z40_split_fine_probe.py/.log` | GPU full 139.5 ms；并发端到端 5.0% **215.8 ms（+54.7%）**、3.4% **157.9 ms（+13.2%）**、1.7% **151.2 ms（+8.4%）**，全部慢于纯 GPU；GPU 自身拆成 9h + head9 剩余行也只用 137.6–141.7 ms（固定开销抵消省下的 1 head）；搬运 4.4–5.1 ms + 回传 0.4–0.8 ms + 同步 ~10–15 ms。**95/5 细切同样否决** |
 
+## Z41-0 零编译 1080 单步性能攻坚：fresh 剖析与大重构方案（已完成，2026-12-24）
+
+> 目标：用户明确表示零编译 1080×1920 BF16 稳态 114 s/步不可接受；先用 fresh 全前向剖析把耗时拆到 chunk/算子/host-kernel 三层，再定 114 s → 60 s → 35 s → 20–30 s 的大重构路线，避免继续边角微调。
+
+| 项目 | 内容 | 结果 |
+|---|---|---|
+| Z41-0 fresh 全前向剖析 | 新脚本 `artifacts/_z41_zero1080_profile.py`（独立进程；`ZeroRuntime` 先于 torch；ZeroSDXLUNet `weight_mode=bf16, prefetch=True, attn_chunk_tokens=1024, Hyper@0.8`；136×240×77 单 plan；无代码改动） | init 1.77 s；建 plan 374.31 s（其中权重 f16 载入 275.96 s 为本次磁盘冷/抖动异常，建图 90.15 s、预排版 8.19 s 正常）；**run1 112.42 s**（无 cProfile）；**run2 106.57 s**（cProfile，chunk 累计 106.08 s）；`compile_calls=0`，`vcl_loaded=false`，`compiler_backend_loaded=false`，输出 finite；产物 `_z41_zero1080_profile.json/.log/.pstats` |
+| Z41-0 耗时结构 | 80 个 chunk 按类别汇总 | **transformer_layers 89.53 s（84.4%）**；resblock_conv 13.39 s（12.6%）；inout_conv 1.66 s；proj_linear 1.49 s；out 0.28 s。阶段：input_blocks 37.11 s / middle_block 10.26 s / output_blocks 58.42 s / out 0.28 s。高分辨率 640 通道 5 个 `layers_0_2` 各 6.57–6.92 s，合计 33.64 s；1280 通道 30 个 layers 块各 1.75–2.10 s，合计约 55.9 s |
+| Z41-0 host/kernel 剖分 | cProfile run2（106.566 s） | NPU 内核提交/同步/执行（`Graph.run` tottime）**50.25 s（47.2%）**，31,444 次调用均值 1.598 ms；host 总 **56.32 s（52.8%）**：`copy_` 合计 26.55 s（BF16 舍入 9.24 / Graph feed 6.36 / `_fast_copy` 5.49 / `_matmul` 5.47）、`execute` host 循环 10.28 s、host softmax 约 5.04 s、其余约 14.4 s |
+| Z41-0 内核调用数 | runtime per-kind / 2（单次前向） | 共 **31,444 次**：线性族 17,983（57.2%；其中 `linear_mtile_k640_n640` 8,460、`k1024_n640` 3,000、`k2048_n64` 2,400、`k4096_n64` 1,600、`k1024_n512` 1,400、`m256_k640_n640` 1,060）；注意力 bmm 6,580（20.9%）；LayerNorm 4,800（15.3%；w640 1,920 + w1280 2,880）；attention softmax 1,280（4.1%）；其余 GN/affine/SiLU/Add/GEGLU 约 800（2.5%） |
+| Z41-0 根因与目标测算 | 结合既有 microbench 与模型结构粗算 | 三根因：① 31,444 次同步小内核 ×~0.5 ms 底噪≈15.7 s；② 注意力得分矩阵在 host 物化（10×1024×8160×4 B≈334 MB/query-chunk，QK^T→host softmax→PV 三趟往返）；③ 每算子输出 host BF16 RNE+再拷回（copy_ 26.55 s）。粗算 SDXL 1080×1920 前向约 10–11 TFLOP；当前内核有效吞吐 ~220 GFLOPS，现有最快 f32 tile `(1024,640,640)`=2.263 ms=370 GFLOPS，20 s 目标需平均 ~550 GFLOPS → 必须超级内核融合 + 零拷贝 + 评估 f16 矩阵路径 |
+| Z41 大重构方案 | 报告 `docs/z41_zero1080_perf_plan.md` | Z41-1 硬件 f32/f16 大 tile 峰值与固定开销标定 + 正确性护栏；Z41-2 大 M tile（2048/4096）+ `layernorm_linear` + `ffn_geglu` 超级内核；Z41-3 Flash-style 融合注意力（head_dim=64 热路径，通用回退）；Z41-4 零拷贝链 / BF16 RNE 收口 / execute 热循环瘦身；Z41-5 f16 输入+f32 累加硬件路径评估（精度门禁不过则否决）。里程碑：M1 <60 s、M2 <35 s、M3 20–30 s；全程保持任意形状/任意权重/用户侧 `compile_calls=0`，不按分辨率建桶 |
+
