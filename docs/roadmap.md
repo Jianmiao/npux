@@ -4338,3 +4338,12 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 | Z39-1 默认后端收敛 | `npux_plugin_nodes.py`：`_hybrid_clip_backend` / `_hybrid_vae_backend` 默认 `gpu`（显式 `npu` 保留；`NPU only` 不受影响）；`npux_plugin_runtime.py`：`load_config` 默认 `gpu` 与校验、`_should_offload_native_clip_for_sampling` 默认仅显式 `npu` 时释放；`npux_config.example.json`、插件 README、`docs/usage.md` 同步 | 三种模式语义固化：GPU only 全 GPU / NPU only 全 NPU / NPU+GPU 采样 hybrid + CLIP/VAE 原生 XPU |
 | Z39-2 测试与实机验收 | `tests/test_z6_zero_unet.py` 更新默认/归一/非法值断言、设备切换（默认 GPU、显式 NPU、NPU only 全 NPU、GPU only 透传）与 offload 策略；真实 ComfyUI（Z39 默认配置去掉两后端键，zero BF16+Hyper@0.8，1080×1920 8 步冷/暖；另跑 NPU only 512×512 2 步） | 插件测试文件 **43 passed**；gate quick PASS；默认路径日志 `clip=GPU-only (NPU idle), vae=GPU-only (NPU idle)`，冷 213.87 s / 暖 142.86 s（本轮机器 step 15.5–15.93 s vs Z37b 13.9 s 时序漂移，不作绝对性能结论），冷/暖及与 Z37b 冷/暖参考均 **maxdiff=0**；NPU only 实机 success（wall 285.33 s，首次导出/建图主导），日志 `clip=NPU, vae=NPU`、CLIP/VAE compile_calls=0；E/D 插件 SHA256 同步、D 正式配置恢复、ComfyUI 停 8188 无监听 |
 
+## Z40-0 SDXL 采样剖面与 NPU+GPU 再平衡评估（已完成，待拍板，2026-12-24）
+
+> 目标：回答 Z39 默认 `NPU+GPU` 采样（NPU prefix input_blocks.3 + GPU 负向/后缀）相比纯 GPU 到底有没有净收益；若无，不在切分点/流水线上继续伪优化。
+
+| 项目 | 内容 | 结果 |
+|---|---|---|
+| Z40-0 同窗口 A/B | `_npux_config_z40_gpuonly.json` / `_npux_config_z40_hybrid.json`（Z39 默认只改 log_file）；真实 ComfyUI 1080×1920 8 步 BF16 zero+Hyper@0.8，同 prompt/seed，14:53–15:06 连续测 GPU only 冷/暖 与 NPU+GPU hybrid 冷/暖 | **GPU only：冷 178.17 s / 暖 141.39 s，KSampler 15.64 s/it，冷/暖 maxdiff=0**；**hybrid：冷 189.35 s / 暖 143.98 s，稳态 15.74–15.95 s/步（NPUprefix 2.37–2.62 隐藏于 GPUneg 7.73–7.99，GPUsuffix 7.78–7.94）**；hybrid 暖慢 2.59 s（+1.8%）、冷慢 11.18 s（+6.3%）；hybrid 暖与 Z39 参考 maxdiff=0；GPU only vs hybrid 因后端不同 PSNR 25.19 dB（非逐位预期） |
+| Z40-0 根因/结论 | Z31 前缀块耗时（0..3≈2.32 s，4:7.67、5:7.35、7:9.72、8:9.71 s）与 Z36 原生 XPU 全块 6.68 s：hybrid 只挪走 GPU ~0.4 s 的头部，GPU 仍跑 ~2×整网；首步另付建图 ~12 s | 报告 `docs/z40_sampling_profile_and_rebalance.md`；**建议 A：NPU+GPU 采样默认纯 GPU**（暖 −1.8%/冷 −6.3%），NPU 保留 NPU only 与显式 hybrid 演示；B 保留现状；C 需 NPU attention 降一个数量级或多图流水线吞吐。现场已停 ComfyUI、恢复 D 配置（SHA256 一致）、8188 无监听 |
+
