@@ -276,5 +276,11 @@ Z41-1 已完成：峰值首测数据见上，正确性护栏 `artifacts/_z41_com
 
 - 64×64 latent 整网 f16 vs 当前 f32：`cos=0.99999642`、`rel_peak=0.00340`、`maxabs=0.01172`，pass（`_z41_16_acc64_f16_fix1.npy` 对 `_z41_16_acc64_f32.npy`）。
 - **1080×1920 整网 f16 vs 当前 f32**：`cos=0.99999703`、`maxabs=0.01171875`、`rel_peak=0.002907`，**pass**（`_z41_16e_acc_f32.npy` vs `_z41_16e_acc_f16.npy`，`_z41_16e_acc_compare.json`）。
-- `tests/test_zero_runtime.py` + `tests/test_z6_zero_unet.py` + `tests/test_torch_export_poc.py`：**115 passed**（`_z41_16_pytest_final.log`）；全量 pytest 另见 `_z41_16_pytest_all.log`。
+- `tests/test_zero_runtime.py` + `tests/test_z6_zero_unet.py` + `tests/test_torch_export_poc.py`：**115 passed**（`_z41_16_pytest_final.log`）；全量 `pytest -q` 已完成，退出码 0（`_z41_16_pytest_all.log`）。
 - 历史 Z41-9 参考（`_z41_9_acc64_*.npy`）与当前版本存在约 `cos=0.99956 / rel_peak=0.055` 的漂移，已定位与本轮 f16 残差缓冲故障无关，属于 Z41-9 之后共享路径的数值口径变化；当前版本自身的 f16/f32 整网对拍满足验收阈值。
+
+### 13.4 ComfyUI 零编译实机 8 步验收（1080×1920，BF16，Hyper@0.8）
+
+- 用独立配置 `artifacts/_npux_config_z41_zero.json`（`npu_unet_backend=zero`、`zero_unet_weight_mode=bf16`、`zero_hybrid_stop_after=input_blocks.3`）经 `NPUX_PLUGIN_CONFIG` 启动 ComfyUI；正式部署的 `npux_config.json` 未改动。prestartup 日志确认 `backend=zero`、zero-only（无 legacy 池/VCL 图），`pool=0.0MB resident=0`。
+- NPU+GPU、`clip=GPU-only / vae=GPU-only`（按 Z39 默认分工）：首次 8 步 `wall=182.14 s`（含权重装载与 4 个前缀 chunk 的懒建图），暖机复跑（增加一个 `RepeatLatentBatch(amount=1)` 直通节点改变图签名避免 KSampler 缓存命中）`wall=129.62 s`；采样稳态 `14.1–14.6 s/步`，其中 `NPUprefix 0.72–0.80 s`、`GPUneg 7.1–7.3 s`、`GPUsuffix 7.1–7.3 s`。输出 `1080×1920` 图像质量正常（`artifacts/_z41_16e_comfy_zero_1080_bf16_8step.png` / `..._warm.png`，日志 `_z41_16e_comfy_zero_cold.log` / `_z41_16e_comfy_zero_warm.log`、`artifacts/layout/_comfy_plugin_z41_zero.log`）。
+- 对照：正式部署配置未写 `npu_unet_backend`，按默认走 `legacy`（VCL 预编译图 + 共享池）；同机同 workflow 实测首次 `143.79 s`、暖机 `111.73 s`（8 步约 12 s/步，采样 `NPU prefix(out1)+GPU suffix`）。zero 路径当前 hybrid 切分只让 NPU 承担 4 个轻量卷积前缀（GPU 承担全部 transformer），因此端到端仍比 legacy 慢约 16%，但保持了零 VCL/零编译、任意尺寸和任意权重；后续若继续压缩，需要让 NPU 分担更多 transformer 子块（不能靠枚举分辨率桶）。
