@@ -731,12 +731,15 @@ def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
     assert cfg["zero_attn_chunk_tokens"] == 1024
     assert cfg["zero_hybrid_stop_after"] == "input_blocks.3"
     assert cfg["zero_hybrid_first_stop_after"] == ""
-    assert cfg["hybrid_vae_backend"] == "npu"
-    assert cfg["hybrid_clip_backend"] == "npu"
+    assert cfg["hybrid_vae_backend"] == "gpu"
+    assert cfg["hybrid_clip_backend"] == "gpu"
 
     p_clip_gpu = tmp_path / "gpu_clip.json"
     p_clip_gpu.write_text(json.dumps({**base, "hybrid_clip_backend": "XPU"}), encoding="utf-8")
     assert npr.load_config(str(p_clip_gpu))["hybrid_clip_backend"] == "gpu"
+    p_clip_npu = tmp_path / "npu_clip.json"
+    p_clip_npu.write_text(json.dumps({**base, "hybrid_clip_backend": "npu"}), encoding="utf-8")
+    assert npr.load_config(str(p_clip_npu))["hybrid_clip_backend"] == "npu"
     p_clip_bad = tmp_path / "bad_clip.json"
     p_clip_bad.write_text(json.dumps({**base, "hybrid_clip_backend": "tpu"}), encoding="utf-8")
     try:
@@ -749,6 +752,9 @@ def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
     p3 = tmp_path / "gpu_vae.json"
     p3.write_text(json.dumps({**base, "hybrid_vae_backend": "XPU"}), encoding="utf-8")
     assert npr.load_config(str(p3))["hybrid_vae_backend"] == "gpu"
+    p3n = tmp_path / "npu_vae.json"
+    p3n.write_text(json.dumps({**base, "hybrid_vae_backend": "npu"}), encoding="utf-8")
+    assert npr.load_config(str(p3n))["hybrid_vae_backend"] == "npu"
     p4 = tmp_path / "bad_vae.json"
     p4.write_text(json.dumps({**base, "hybrid_vae_backend": "tpu"}), encoding="utf-8")
     try:
@@ -1665,7 +1671,7 @@ def test_z31_gpu_suffix_from_input_blocks_k_runs_remaining_input_blocks(monkeypa
 
 
 def test_z36_device_switch_hybrid_vae_backend_config(monkeypatch):
-    """Z36：NPU+GPU 可按 hybrid_vae_backend 选择 NPU/GPU VAE，默认保持 NPU。"""
+    """Z39：NPU+GPU 默认 VAE 走 GPU；显式 npu 可切回 NPU；NPU only 永远 NPU。"""
     import types
 
     pdir = os.path.join(ROOT, "comfy_plugin", "ComfyUI-NPUX")
@@ -1673,7 +1679,7 @@ def test_z36_device_switch_hybrid_vae_backend_config(monkeypatch):
         sys.path.insert(0, pdir)
 
     logs = []
-    state = {"config": {"hybrid_vae_backend": "gpu"}}
+    state = {"config": {}}
     fake_npr = types.ModuleType("npux_plugin_runtime")
     fake_npr.get_state = lambda: state
     fake_npr.plugin_log = lambda msg, config=None: logs.append(str(msg))
@@ -1696,30 +1702,32 @@ def test_z36_device_switch_hybrid_vae_backend_config(monkeypatch):
     spec.loader.exec_module(mod)
     sw = mod.NPUXDeviceSwitch()
 
+    # 默认（未配置）：NPU+GPU 下 CLIP/VAE 都保持原生 GPU
     out = sw.apply("m", device="NPU+GPU", clip="c", vae="v")
     assert out[0] == ("patched", True, True)
-    assert out[1] == ("clip_npu", "c")
-    assert out[2] == "v"
-    assert calls == [("clip", "NPU+GPU")]
-    assert any("vae=GPU-only (NPU idle)" in msg for msg in logs)
+    assert out[1] == "c" and out[2] == "v"
+    assert calls == []
+    assert any("clip=GPU-only (NPU idle), vae=GPU-only (NPU idle)" in msg for msg in logs)
 
-    calls.clear()
-    logs.clear()
+    # 显式 VAE 走 NPU（CLIP 仍默认 GPU）
+    calls.clear(); logs.clear()
     state["config"] = {"hybrid_vae_backend": "npu"}
     out2 = sw.apply("m", device="NPU+GPU", clip="c", vae="v")
+    assert out2[1] == "c"
     assert out2[2] == ("vae_npu", "v")
-    assert calls == [("clip", "NPU+GPU"), ("vae", "NPU+GPU")]
-    assert any("vae=NPU" in msg for msg in logs)
+    assert calls == [("vae", "NPU+GPU")]
+    assert any("clip=GPU-only (NPU idle), vae=NPU" in msg for msg in logs)
 
-    calls.clear()
+    # NPU only 永远 NPU（即使配置 gpu）
+    calls.clear(); logs.clear()
     state["config"] = {"hybrid_vae_backend": "gpu"}
     out3 = sw.apply("m", device="NPU only", clip="c", vae="v")
-    assert out3[2] == ("vae_npu", "v")
+    assert out3[1] == ("clip_npu", "c") and out3[2] == ("vae_npu", "v")
     assert calls == [("clip", "NPU only"), ("vae", "NPU only")]
 
 
 def test_z37_device_switch_hybrid_clip_backend_config(monkeypatch):
-    """Z37：NPU+GPU 可按 hybrid_clip_backend 选择 NPU/GPU CLIP；NPU only 永远 NPU。"""
+    """Z39：NPU+GPU 默认 CLIP/VAE 走 GPU；显式 npu 可切回；NPU only/GPU only 语义不变。"""
     import types
 
     pdir = os.path.join(ROOT, "comfy_plugin", "ComfyUI-NPUX")
@@ -1757,43 +1765,43 @@ def test_z37_device_switch_hybrid_clip_backend_config(monkeypatch):
     spec.loader.exec_module(mod)
     sw = mod.NPUXDeviceSwitch()
 
-    # 默认（未配置）：CLIP/VAE 都走 NPU
+    # 默认（未配置）：CLIP/VAE 都走原生 GPU
     c0, v0 = Obj("clip"), Obj("vae")
     o0 = sw.apply("m", device="NPU+GPU", clip=c0, vae=v0)
-    assert o0[1].name == "clip_npu" and o0[2].name == "vae_npu"
+    assert o0[1] is c0 and o0[2] is v0
+    assert calls == []
+    assert getattr(c0, "_npux_device_mode") == "GPU only"
+    assert getattr(v0, "_npux_device_mode") == "GPU only"
+    assert any("clip=GPU-only (NPU idle), vae=GPU-only (NPU idle)" in msg for msg in logs)
+
+    # 显式两者都 NPU
+    calls.clear(); logs.clear()
+    state["config"] = {"hybrid_clip_backend": "npu", "hybrid_vae_backend": "npu"}
+    c1, v1 = Obj("clip"), Obj("vae")
+    o1 = sw.apply("m", device="NPU+GPU", clip=c1, vae=v1)
+    assert o1[1].name == "clip_npu" and o1[2].name == "vae_npu"
     assert calls == [("clip", "NPU+GPU"), ("vae", "NPU+GPU")]
     assert any("clip=NPU, vae=NPU" in msg for msg in logs)
 
-    # 两者都 GPU：跳过 NPU 接管，标记 GPU only，日志明确 NPU idle
-    calls.clear(); logs.clear()
-    state["config"] = {"hybrid_clip_backend": "gpu", "hybrid_vae_backend": "gpu"}
-    c1, v1 = Obj("clip"), Obj("vae")
-    o1 = sw.apply("m", device="NPU+GPU", clip=c1, vae=v1)
-    assert o1[1] is c1 and o1[2] is v1
-    assert calls == []
-    assert getattr(c1, "_npux_device_mode") == "GPU only"
-    assert getattr(v1, "_npux_device_mode") == "GPU only"
-    assert any("clip=GPU-only (NPU idle), vae=GPU-only (NPU idle)" in msg for msg in logs)
-
-    # 仅 CLIP GPU，VAE 保持 NPU
-    calls.clear(); logs.clear()
-    state["config"] = {"hybrid_clip_backend": "xpu", "hybrid_vae_backend": "npu"}
-    c2, v2 = Obj("clip"), Obj("vae")
-    o2 = sw.apply("m", device="NPU+GPU", clip=c2, vae=v2)
-    assert o2[1] is c2 and o2[2].name == "vae_npu"
-    assert calls == [("vae", "NPU+GPU")]
-    assert getattr(c2, "_npux_device_mode") == "GPU only"
-    assert any("clip=GPU-only (NPU idle), vae=NPU" in msg for msg in logs)
-
-    # 仅 VAE GPU，CLIP 保持 NPU
+    # 仅 CLIP NPU，VAE 保持默认 GPU
     calls.clear(); logs.clear()
     state["config"] = {"hybrid_clip_backend": "npu", "hybrid_vae_backend": "gpu"}
+    c2, v2 = Obj("clip"), Obj("vae")
+    o2 = sw.apply("m", device="NPU+GPU", clip=c2, vae=v2)
+    assert o2[1].name == "clip_npu" and o2[2] is v2
+    assert calls == [("clip", "NPU+GPU")]
+    assert getattr(v2, "_npux_device_mode") == "GPU only"
+    assert any("clip=NPU, vae=GPU-only (NPU idle)" in msg for msg in logs)
+
+    # 仅 VAE NPU，CLIP 保持默认 GPU
+    calls.clear(); logs.clear()
+    state["config"] = {"hybrid_clip_backend": "xpu", "hybrid_vae_backend": "npu"}
     c3, v3 = Obj("clip"), Obj("vae")
     o3 = sw.apply("m", device="NPU+GPU", clip=c3, vae=v3)
-    assert o3[1].name == "clip_npu" and o3[2] is v3
-    assert calls == [("clip", "NPU+GPU")]
-    assert getattr(v3, "_npux_device_mode") == "GPU only"
-    assert any("clip=NPU, vae=GPU-only (NPU idle)" in msg for msg in logs)
+    assert o3[1] is c3 and o3[2].name == "vae_npu"
+    assert calls == [("vae", "NPU+GPU")]
+    assert getattr(c3, "_npux_device_mode") == "GPU only"
+    assert any("clip=GPU-only (NPU idle), vae=NPU" in msg for msg in logs)
 
     # NPU only 永远 NPU（即使配置 gpu）
     calls.clear(); logs.clear()
@@ -1822,10 +1830,10 @@ def test_z37_offload_native_clip_policy():
     import npux_plugin_runtime as npr
 
     f = npr._should_offload_native_clip_for_sampling
-    assert f({}, 0) is True
+    assert f({}, 0) is False
     assert f({"hybrid_clip_backend": "npu"}, 0) is True
     assert f({"hybrid_clip_backend": "gpu"}, 0) is False
     assert f({"hybrid_clip_backend": "gpu", "offload_native_clip_for_sampling": True}, 0) is True
     assert f({"hybrid_clip_backend": "npu", "offload_native_clip_for_sampling": False}, 0) is False
     assert f({}, 1) is False
-    assert f({"hybrid_clip_backend": "gpu"}, 1) is False
+    assert f({"hybrid_clip_backend": "npu"}, 1) is False

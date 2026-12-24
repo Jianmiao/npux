@@ -162,19 +162,19 @@ def load_config(path=None):
     # 4..8+middle+output）。原来的 input 会留在 NPU 跑昂贵的 4/5/7/8 attention。
     cfg.setdefault("zero_hybrid_stop_after", "input_blocks.3")
     cfg.setdefault("zero_hybrid_first_stop_after", "")
-    # Z36：NPU+GPU 模式下 VAE 编解码后端：npu（默认，保持既有 NPU VAE 输出）
-    # 或 gpu/xpu（改用 ComfyUI 原生 XPU VAE；1080×1920 decode 约 11.8s vs 43.1s）。
-    vae_be = str(cfg.get("hybrid_vae_backend", "npu") or "npu").strip().lower()
+    # Z39：NPU+GPU 模式下 VAE 编解码后端默认 gpu：用 ComfyUI 原生 XPU VAE
+    # （1080×1920 decode 约 11.8s vs NPU 约 38–43s）；显式 npu 走 NPU 零编译 VAE。
+    vae_be = str(cfg.get("hybrid_vae_backend", "gpu") or "gpu").strip().lower()
     if vae_be in ("gpu", "xpu"):
         vae_be = "gpu"
     elif vae_be != "npu":
         raise ValueError(
             f"hybrid_vae_backend 只能是 npu 或 gpu，得到 {vae_be!r}")
     cfg["hybrid_vae_backend"] = vae_be
-    # Z37：NPU+GPU 模式下 CLIP 文本编码后端：npu（默认，保持既有 NPU CLIP 输出）
-    # 或 gpu/xpu（改用 ComfyUI 原生 XPU CLIP；省去 NPU 图导出/绑定约 18s 与
-    # 每次冷提示词 NPU 编码约 14s，原生 XPU 稳态每次编码约 0.3s）。
-    clip_be = str(cfg.get("hybrid_clip_backend", "npu") or "npu").strip().lower()
+    # Z39：NPU+GPU 模式下 CLIP 文本编码后端默认 gpu：用 ComfyUI 原生 XPU CLIP
+    # （省去 NPU 图导出/绑定约 18s 与每次冷提示词 NPU 编码约 14s，原生稳态约 0.3s）；
+    # 显式 npu 走 NPU 零编译 CLIP。
+    clip_be = str(cfg.get("hybrid_clip_backend", "gpu") or "gpu").strip().lower()
     if clip_be in ("gpu", "xpu"):
         clip_be = "gpu"
     elif clip_be != "npu":
@@ -1225,14 +1225,15 @@ def _install_native_clip_lazy_reload(clip, log=None):
 def _should_offload_native_clip_for_sampling(cfg, step):
     """采样首步前是否释放原生 CLIP。
 
-    hybrid_clip_backend=gpu 默认不释放：CLIP 常驻 XPU（~1.6GB）可避免换提示词
-    时 4s 级重载；显式配置 offload_native_clip_for_sampling 时以显式值为准。
+    Z39 默认 hybrid_clip_backend=gpu 不释放：CLIP 常驻 XPU（~1.6GB）可避免换提示词
+    时 4s 级重载；仅显式 npu 时默认采样前释放。显式配置
+    offload_native_clip_for_sampling 时以显式值为准。
     """
     if int(step) != 0:
         return False
     v = cfg.get("offload_native_clip_for_sampling", None)
     if v is None:
-        v = str(cfg.get("hybrid_clip_backend", "npu")) != "gpu"
+        v = str(cfg.get("hybrid_clip_backend", "gpu")) == "npu"
     return bool(v)
 
 

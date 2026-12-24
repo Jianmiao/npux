@@ -4327,3 +4327,14 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 | Z38-3 独立 VAE 与插件回归 | `_z34_vae_bench.py --h 135 --w 240 --runs 2`（BF16）；`_z34_vae_bench.py --h 240 --w 135 --runs 1`；真实 ComfyUI 1080×1920 8 步默认 NPU 路径 `_npux_config_z38_default.json`（冷/暖） | 独立 1080 VAE 基线 **43.042 s** → 融合 **38.095/38.150 s 均值 38.123 s（−4.919 s / −11.4%）**；插件方向 240×135 融合稳态 **41.357 s**；ComfyUI 冷跑 `z38_npu_path_1080_bf16_8step.png` 268.95 s（含首次 12 融合内核图加载，不作性能对比）、暖机 `_warm.png` 209.92 s（本次机器时序波动大，采样 step 由 14.2 漂到 17.4 s）；冷/暖 PNG **逐位一致**（maxdiff=0）；vs Z37 默认参考 maxdiff=5/255、meanabs=0.019、仅 0.0096% 像素差>3，视觉一致；测试后已停 ComfyUI、恢复 D 盘原配置 |
 | Z38-4 测试、门禁与文档 | `tests/test_zero_runtime.py::test_z38_affine_silu_conv_tiled_usm_and_boundary`、manifest 515 断言；`docs/z38_affine_silu_conv.md`、`docs/goal.md`、`docs/roadmap.md`、`docs/usage.md`；gate quick/full；selfcheck --full | 专项 4 文件 **116 passed**；gate quick PASS；gate full PASS（52 模型导出 51、全 NPU 51/51、节点 4598/4598、IR 10381/10381、R_exec 51/51、compile0 51、vcl_unloaded 51，唯一 `t2_dynamic_nonzero` dynamic_output，min cos 0.99999814 / max maxabs 0.01391077，峰值 RSS 1515.2 MB，`docs/zero_coverage_matrix.md` 已刷新）；selfcheck --full **ALL GREEN 3 项 995.2 s**（单测 985.3 s / torch.export PoC 6.6 s / IR→VCL→NPU 3.3 s，均 exit=0，`artifacts/_z38_selfcheck_full.log`、`bench/selfcheck.json` 已刷新） |
 
+
+## Z39 多场景路线复盘与三模式默认后端收敛（已完成，2026-12-24）
+
+> 目标：先复盘「NPUX 不止 ComfyUI/SDXL」并固化三跑道与场景地图（LLM 部署 / TTS / RVC / ASR / 其他）；再按用户拍板把三种设备模式的默认后端定死并实机验证：`GPU only` 全 GPU、`NPU only` 全 NPU、`NPU+GPU` 采样 hybrid + CLIP/VAE 默认 GPU（显式 npu 可回退）。
+
+| 项目 | 内容 | 结果 |
+|---|---|---|
+| Z39-0 复盘与场景地图 | 把 Z1–Z38 按「可用性 / 通用边界 / 覆盖门禁 / 单一场景性能」归类，定位混乱根因（默认值未定、性能叙事被 SDXL 占满、守门与进攻混排）；固化三跑道与反漂移纪律（一次一个场景一个主瓶颈；每场景真实权重端到端基线）；给出 LLM（prefill/decode/KV cache）、TTS（VITS/HiFi-GAN/流式）、RVC（HuBERT/RMVPE/解码器/声码器）、ASR/Whisper、其他音频/视觉维护的场景地图与 DoD；报告 `docs/z39_scenario_review_and_defaults.md` | 后续队列：Z40 SDXL 性能剖面/采样再平衡 → Z41 LLM 真实模型 prefill/decode 基线 → Z42 TTS/RVC 音频场景基线 |
+| Z39-1 默认后端收敛 | `npux_plugin_nodes.py`：`_hybrid_clip_backend` / `_hybrid_vae_backend` 默认 `gpu`（显式 `npu` 保留；`NPU only` 不受影响）；`npux_plugin_runtime.py`：`load_config` 默认 `gpu` 与校验、`_should_offload_native_clip_for_sampling` 默认仅显式 `npu` 时释放；`npux_config.example.json`、插件 README、`docs/usage.md` 同步 | 三种模式语义固化：GPU only 全 GPU / NPU only 全 NPU / NPU+GPU 采样 hybrid + CLIP/VAE 原生 XPU |
+| Z39-2 测试与实机验收 | `tests/test_z6_zero_unet.py` 更新默认/归一/非法值断言、设备切换（默认 GPU、显式 NPU、NPU only 全 NPU、GPU only 透传）与 offload 策略；真实 ComfyUI（Z39 默认配置去掉两后端键，zero BF16+Hyper@0.8，1080×1920 8 步冷/暖；另跑 NPU only 512×512 2 步） | 插件测试文件 **43 passed**；gate quick PASS；默认路径日志 `clip=GPU-only (NPU idle), vae=GPU-only (NPU idle)`，冷 213.87 s / 暖 142.86 s（本轮机器 step 15.5–15.93 s vs Z37b 13.9 s 时序漂移，不作绝对性能结论），冷/暖及与 Z37b 冷/暖参考均 **maxdiff=0**；NPU only 实机 success（wall 285.33 s，首次导出/建图主导），日志 `clip=NPU, vae=NPU`、CLIP/VAE compile_calls=0；E/D 插件 SHA256 同步、D 正式配置恢复、ComfyUI 停 8188 无监听 |
+

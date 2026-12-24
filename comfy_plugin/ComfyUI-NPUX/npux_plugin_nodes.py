@@ -27,25 +27,26 @@ DEVICE_CHOICES = ("GPU only", "NPU only", "NPU+GPU")
 
 
 def _hybrid_vae_backend(cfg) -> str:
-    """Z36：NPU+GPU 模式的 VAE 后端选择（配置 hybrid_vae_backend）。
+    """Z39：NPU+GPU 模式的 VAE 后端选择（配置 hybrid_vae_backend）。
 
-    默认 "npu"（保持既有逐位输出与 NPU VAE 覆盖）；设为 "gpu"/"xpu" 时
-    CLIP 仍走 NPU、采样仍为 NPU 前缀 + GPU 尾段 hybrid，VAE 编解码交给
-    ComfyUI 原生 XPU VAE（1080×1920 decode 实测约 11.8s vs NPU 43.1s）。
+    用户拍板默认 "gpu"：NPU+GPU 模式下 VAE 交给 ComfyUI 原生 XPU VAE
+    （1080×1920 decode 约 11.8s vs NPU 约 38–43s）；显式设 "npu" 时走
+    NPU 零编译 VAE（用于纯 NPU 验证或逐位/高精度复现）。NPU only 永远 NPU。
     """
-    v = str((cfg or {}).get("hybrid_vae_backend", "npu") or "npu").strip().lower()
-    return "gpu" if v in ("gpu", "xpu") else "npu"
+    v = str((cfg or {}).get("hybrid_vae_backend", "gpu") or "gpu").strip().lower()
+    return "npu" if v == "npu" else "gpu"
 
 
 def _hybrid_clip_backend(cfg) -> str:
-    """Z37：NPU+GPU 模式的 CLIP 文本编码后端选择（配置 hybrid_clip_backend）。
+    """Z39：NPU+GPU 模式的 CLIP 文本编码后端选择（配置 hybrid_clip_backend）。
 
-    默认 "npu"（保持既有 NPU CLIP 输出与逐位一致）；设为 "gpu"/"xpu" 时
-    跳过 NPU CLIP 接管，文本编码交给 ComfyUI 原生 XPU CLIP（省去冷启动
-    导出/绑定约 18s 与每次新提示词 NPU 编码约 14s；原生稳态约 0.3s/次）。
+    用户拍板默认 "gpu"：NPU+GPU 模式下跳过 NPU CLIP 接管，文本编码交给
+    ComfyUI 原生 XPU CLIP（省去冷启动导出/绑定约 18s 与每次新提示词 NPU
+    编码约 14s；原生稳态约 0.3s/次）；显式设 "npu" 时走 NPU 零编译 CLIP。
+    NPU only 永远 NPU。
     """
-    v = str((cfg or {}).get("hybrid_clip_backend", "npu") or "npu").strip().lower()
-    return "gpu" if v in ("gpu", "xpu") else "npu"
+    v = str((cfg or {}).get("hybrid_clip_backend", "gpu") or "gpu").strip().lower()
+    return "npu" if v == "npu" else "gpu"
 
 
 def _checkpoint_choices():
@@ -125,8 +126,8 @@ class NPUXDeviceSwitch:
     设备选项：
       - GPU only：纯 GPU（共享池 staging），CLIP/VAE 原样透传
       - NPU only：CLIP 文本编码、UNet 采样（正负 CFG 分支顺序）、VAE 编解码全走 NPU
-      - NPU+GPU：默认 CLIP/VAE 走 NPU，UNet 采样正向 NPU 前缀 + GPU 尾段、负向 GPU，并行执行；
-        配置 hybrid_clip_backend/hybrid_vae_backend="gpu" 可把 CLIP/VAE 后端切到原生 XPU
+      - NPU+GPU：采样为正向 NPU 前缀 + GPU 尾段、负向 GPU 并行；CLIP/VAE 默认走原生 XPU
+        （最快路径）；配置 hybrid_clip_backend/hybrid_vae_backend="npu" 可显式切回 NPU
     """
 
     @classmethod
@@ -161,17 +162,17 @@ class NPUXDeviceSwitch:
     RETURN_NAMES = ("MODEL", "CLIP", "VAE")
     OUTPUT_TOOLTIPS = (
         "已按所选设备模式配置的 MODEL。",
-        "已按所选设备模式配置的 CLIP：NPU 模式下文本编码走 NPU，GPU only 原样透传。",
-        "已按所选设备模式配置的 VAE：NPU 模式下编解码走 NPU，GPU only 原样透传。",
+        "已按所选设备模式配置的 CLIP：NPU only 走 NPU，NPU+GPU 默认 GPU（可配 npu），GPU only 原样透传。",
+        "已按所选设备模式配置的 VAE：NPU only 走 NPU，NPU+GPU 默认 GPU（可配 npu），GPU only 原样透传。",
     )
     FUNCTION = "apply"
     CATEGORY = "NPUX"
     DESCRIPTION = (
         "唯一的 NPUX 推理设备选择节点：接在模型加载链之后，选择 GPU only / NPU only / "
         "NPU+GPU；下游用 ComfyUI 原生 CLIPTextEncode、KSampler、VAEDecode/VAEEncode 即可。"
-        "GPU only=全原生 GPU；NPU only=CLIP/采样/VAE 全走 NPU；NPU+GPU=默认 CLIP/VAE 走 NPU，"
-        "采样 NPU+GPU 并行。配置 hybrid_clip_backend=\"gpu\" / hybrid_vae_backend=\"gpu\" "
-        "可让 NPU+GPU 的 CLIP / VAE 改走原生 XPU（各自默认 npu，保持既有输出）。"
+        "GPU only=全原生 GPU；NPU only=CLIP/采样/VAE 全走 NPU；NPU+GPU=采样 NPU+GPU 并行，"
+        "CLIP/VAE 默认走原生 XPU。配置 hybrid_clip_backend=\"npu\" / hybrid_vae_backend=\"npu\" "
+        "可让 NPU+GPU 的 CLIP / VAE 改走 NPU 零编译（各自默认 gpu）。"
     )
 
     def apply(self, model, device="NPU+GPU", clip=None, vae=None):
