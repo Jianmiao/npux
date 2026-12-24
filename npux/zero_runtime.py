@@ -34,6 +34,7 @@ import hashlib
 import bisect
 import itertools
 import json
+import weakref
 import math
 import os
 import threading
@@ -146,6 +147,12 @@ def _array_span(a: np.ndarray):
     return lo, hi + int(a.itemsize)
 
 
+_BF16_VALUE_PRESERVING_OPS = frozenset({
+    "Identity", "Reshape", "Transpose", "Squeeze", "Unsqueeze", "Flatten",
+    "Concat",
+})
+
+
 class _ProtectedVals(dict):
     """Z18：执行期 vals + 活跃数组地址区间表，判断算子输出能否安全原地舍入。
 
@@ -154,12 +161,13 @@ class _ProtectedVals(dict):
     视图/复用输入缓冲仍走拷贝路径，保持原语义。
     """
 
-    __slots__ = ("starts", "ends")
+    __slots__ = ("starts", "ends", "_dirty")
 
     def __init__(self):
         super().__init__()
         self.starts: list[int] = []
         self.ends: list[int] = []
+        self._dirty = False
 
     def _protect(self, value):
         if isinstance(value, np.ndarray):
@@ -169,6 +177,13 @@ class _ProtectedVals(dict):
         elif isinstance(value, (tuple, list)):
             for v in value:
                 self._protect(v)
+
+    def _rebuild_spans(self):
+        self.starts = []
+        self.ends = []
+        for value in dict.values(self):
+            self._protect(value)
+        self._dirty = False
 
     def _add_span(self, lo: int, hi: int):
         starts = self.starts
@@ -188,12 +203,25 @@ class _ProtectedVals(dict):
         dict.__setitem__(self, key, value)
         self._protect(value)
 
+    def __delitem__(self, key):
+        dict.__delitem__(self, key)
+        self._dirty = True
+
+    def pop(self, key, *default):
+        had = key in self
+        value = dict.pop(self, key, *default)
+        if had:
+            self._dirty = True
+        return value
+
     def update(self, *args, **kwargs):
         other = dict(*args, **kwargs)
         dict.update(self, other)
         self._protect(list(other.values()))
 
     def allows_inplace(self, a) -> bool:
+        if self._dirty:
+            self._rebuild_spans()
         if (not isinstance(a, np.ndarray) or a.dtype != np.float32
                 or a.size == 0 or not a.flags["C_CONTIGUOUS"]
                 or not a.flags["WRITEABLE"]):
@@ -284,7 +312,8 @@ class ZeroCompileRuntime:
         # 运行期按 ceil(M/mt)*ceil(K/kt)*ceil(N/nt)*cost 选预计总耗时最低的档位。
         self._linear_opts = []
         for kind, (_key, rec) in self._by_kind.items():
-            if not kind.startswith("linear_mtile") or kind.endswith("_relu"):
+            if (not kind.startswith("linear_mtile") or kind.endswith("_relu")
+                    or kind.endswith("_f16")):
                 continue
             ins = rec.get("inputs") or {}
             xs, ws = ins.get("x"), ins.get("w")
@@ -304,6 +333,145 @@ class ZeroCompileRuntime:
                     relu_kind = rk
             self._linear_opts.append(
                 (kind, km, kk, kn, _linear_kernel_cost_ms(km, kk, kn), relu_kind))
+        # Z41-5：f16 线性档位（kind 以 _f16 结尾，输入/权重 dtype 由内核决定）。
+        self._linear_f16_opts = []
+        for kind, (_key, rec) in self._by_kind.items():
+            if not kind.startswith("linear_mtile") or not kind.endswith("_f16"):
+                continue
+            ins = rec.get("inputs") or {}
+            xs, ws = ins.get("x"), ins.get("w")
+            if not (isinstance(xs, (list, tuple)) and len(xs) == 2
+                    and isinstance(ws, (list, tuple)) and len(ws) == 2):
+                continue
+            km, kk = int(xs[0]), int(xs[1])
+            wk, kn = int(ws[0]), int(ws[1])
+            if kk != wk or km <= 0 or kk <= 0 or kn <= 0:
+                continue
+            self._linear_f16_opts.append(
+                (kind, km, kk, kn, _linear_kernel_cost_ms(km, kk, kn) / 1.8))
+        self._linear_f16_opts.sort(key=lambda t: t[1])
+        # Z41-2：收集 LayerNorm 子块超级内核档位（LN+Gemm / LN+QKV / LN+FFN），
+        # 缺少任一档位时对应融合计划自动不启用，保持旧算子链与零编译回退。
+        _ln_fused_cost = {
+            "layernorm_gemm_m1024_k640_n640": 3.8,
+            "layernorm_gemm_m512_k1280_n1280": 5.9,
+            "layernorm_qkv_m1024_k640_n640": 6.4,
+            "layernorm_qkv_m512_k1280_n1280": 9.5,
+            "layernorm_ffn_m1024_c640_h2560": 13.9,
+            "layernorm_ffn_m512_c640_h2560": 11.2,
+            "layernorm_ffn_m256_c1280_h5120": 22.9,
+            "layernorm_ffn2_m512_c640_h2560": 9.5,
+            "layernorm_ffn2_m1024_c640_h2560": 14.0,
+            "layernorm_ffn2_m256_c1280_h5120": 22.5,
+            "layernorm_ffn2_m512_c1280_h5120": 27.1,
+            "layernorm_ffn2_m1024_c1280_h5120": 41.5,
+        }
+        self._ln_gemm_opts = []
+        self._ln_qkv_opts = []
+        self._ln_ffn_opts = []
+        self._ln_ffn2_opts = []
+        for kind, (_key, rec) in self._by_kind.items():
+            if kind.endswith("_f16"):
+                continue
+            ins = rec.get("inputs") or {}
+            if kind.startswith("layernorm_gemm_"):
+                xs, ws = ins.get("x"), ins.get("w")
+                if not (isinstance(xs, (list, tuple)) and len(xs) == 2
+                        and isinstance(ws, (list, tuple)) and len(ws) == 2):
+                    continue
+                mt, kk = int(xs[0]), int(xs[1])
+                wk, n = int(ws[0]), int(ws[1])
+                if mt > 0 and kk > 0 and n > 0 and wk == kk:
+                    self._ln_gemm_opts.append(
+                        (kind, mt, kk, n, _ln_fused_cost.get(kind, 5.0)))
+            elif kind.startswith("layernorm_qkv_"):
+                xs, ws = ins.get("x"), ins.get("wq")
+                if not (isinstance(xs, (list, tuple)) and len(xs) == 2
+                        and isinstance(ws, (list, tuple)) and len(ws) == 2):
+                    continue
+                mt, kk = int(xs[0]), int(xs[1])
+                wk, n = int(ws[0]), int(ws[1])
+                if mt > 0 and kk > 0 and n > 0 and wk == kk:
+                    self._ln_qkv_opts.append(
+                        (kind, mt, kk, n, _ln_fused_cost.get(kind, 8.0)))
+            elif kind.startswith("layernorm_ffn_"):
+                xs = ins.get("x")
+                wvs, wds = ins.get("wv"), ins.get("wd")
+                if not (isinstance(xs, (list, tuple)) and len(xs) == 2
+                        and isinstance(wvs, (list, tuple)) and len(wvs) == 2
+                        and isinstance(wds, (list, tuple)) and len(wds) == 2):
+                    continue
+                mt, cc = int(xs[0]), int(xs[1])
+                wvc, hh = int(wvs[0]), int(wvs[1])
+                wdh, wdc = int(wds[0]), int(wds[1])
+                if (mt > 0 and cc > 0 and hh > 0 and wvc == cc
+                        and wdh == hh and wdc == cc):
+                    self._ln_ffn_opts.append(
+                        (kind, mt, cc, hh, _ln_fused_cost.get(kind, 15.0)))
+            elif kind.startswith("layernorm_ffn2_"):
+                xs = ins.get("x")
+                wps, wds = ins.get("w_p"), ins.get("w_d")
+                if not (isinstance(xs, (list, tuple)) and len(xs) == 2
+                        and isinstance(wps, (list, tuple)) and len(wps) == 2
+                        and isinstance(wds, (list, tuple)) and len(wds) == 2):
+                    continue
+                mt, cc = int(xs[0]), int(xs[1])
+                wpc, hh2 = int(wps[0]), int(wps[1])
+                wdh, wdc = int(wds[0]), int(wds[1])
+                if (mt > 0 and cc > 0 and hh2 > 0 and hh2 % 2 == 0
+                        and wpc == cc and hh2 // 2 == wdh and wdc == cc):
+                    self._ln_ffn2_opts.append(
+                        (kind, mt, cc, hh2 // 2,
+                         _ln_fused_cost.get(kind, 20.0)))
+        # Z41-3：收集 Flash-style 融合注意力 tile 档位（(heads, head_dim) -> (kind, mq, nk)）。
+        self._flash_attn_opts = {}
+        self._flash_sm_opts = {}
+        for kind, (_key, rec) in self._by_kind.items():
+            if kind.startswith("flash_attn_sm_"):
+                ins = rec.get("inputs") or {}
+                qs, ks, vs = ins.get("q"), ins.get("k"), ins.get("v")
+                ms = ins.get("mask")
+                if isinstance(qs, (list, tuple)) and len(qs) == 3 and isinstance(ks, (list, tuple)) and len(ks) == 4:
+                    # Z41-7：混合布局——Q head-major `(h, mq, d)`，K/V token-major
+                    # `(1, nk, h, d)`，内核输出 token-major `(1, mq, h, d)`。
+                    if not (ks[0] == 1 and isinstance(vs, (list, tuple))
+                            and len(vs) == 4 and vs[0] == 1):
+                        continue
+                    hb, mq, d = (int(v) for v in qs)
+                    _, nk, kh, kd = (int(v) for v in ks)
+                    _, vn, vh, vd = (int(v) for v in vs)
+                    if (hb > 0 and hb == kh == vh and d > 0 and d == kd == vd
+                            and mq > 0 and nk > 0 and vn == nk
+                            and isinstance(ms, (list, tuple)) and len(ms) == 4):
+                        self._flash_sm_opts.setdefault((hb, d), {})[nk] = (kind, mq)
+                    continue
+                kts = ins.get("kt")
+                if not (isinstance(qs, (list, tuple)) and len(qs) == 3
+                        and isinstance(kts, (list, tuple)) and len(kts) == 3
+                        and isinstance(vs, (list, tuple)) and len(vs) == 3):
+                    continue
+                hb, mq, d = (int(v) for v in qs)
+                kh, kd, nk = (int(v) for v in kts)
+                vh, vn, vd = (int(v) for v in vs)
+                if (hb > 0 and hb == kh == vh and d > 0 and d == kd == vd
+                        and mq > 0 and nk > 0 and vn == nk):
+                    self._flash_sm_opts.setdefault((hb, d), {})[nk] = (kind, mq)
+            if not kind.startswith("flash_attn_"):
+                continue
+            if kind.startswith("flash_attn_sm_"):
+                continue
+            ins = rec.get("inputs") or {}
+            qs, kts, vs = ins.get("q"), ins.get("kt"), ins.get("v")
+            if not (isinstance(qs, (list, tuple)) and len(qs) == 3
+                    and isinstance(kts, (list, tuple)) and len(kts) == 3
+                    and isinstance(vs, (list, tuple)) and len(vs) == 3):
+                continue
+            hb, mq, d = (int(v) for v in qs)
+            kh, kd, nk = (int(v) for v in kts)
+            vh, vn, vd = (int(v) for v in vs)
+            if (hb > 0 and hb == kh == vh and d > 0 and d == kd == vd
+                    and mq > 0 and nk > 0 and vn == nk):
+                self._flash_attn_opts[(hb, d)] = (kind, mq, nk)
         # Z4-3：收集 batched MatMul 档位（固定 batch/m/k/n tile，运行期端口无权重）。
         self._bmm_opts = []
         for kind, (_key, rec) in self._by_kind.items():
@@ -322,6 +490,7 @@ class ZeroCompileRuntime:
         # Z4-26：原生 Conv2D 桶（固定 x/w/b[/r] 运行期端口）；未命中的任意卷积形状
         # 继续走下面的 im2col + linear 组合，因此任意架构仍保持零编译。
         self._conv_native = {}
+        self._conv_native16 = {}
         for kind, (_key, rec) in self._by_kind.items():
             cm = rec.get("conv")
             if not isinstance(cm, dict):
@@ -335,34 +504,41 @@ class ZeroCompileRuntime:
                 nres = bool(cm.get("residual", False))
             except Exception:
                 continue
-            self._conv_native[(nx, nw, st, pd, nres, ny)] = kind
+            _dst = (self._conv_native16
+                    if str(rec.get("dtype", "")).lower() in ("float16", "f16")
+                    else self._conv_native)
+            _dst[(nx, nw, st, pd, nres, ny)] = kind
         # Z4-34：把原生 Conv2D 桶按 (C,O,kH,kW,pad,residual) 建空间 tile 索引。
         # 任意 H/W（不要求等于桶的 S×S）时用带 halo 的固定 S×S 图分块跑，
         # 只取内部 S-2p 的精确有效区，边界用零画布补齐；从而任意分辨率都
         # 复用已有原生卷积内核、零编译且与整图卷积数学等价。
         self._conv_tile_opts = {}
-        for (nx, nw, st, pd, nres, ny), kind in self._conv_native.items():
-            try:
-                if (nx[0] != 1 or nx[2] != nx[3] or ny[2] != ny[3]
-                        or ny[2] != nx[2] or ny[3] != nx[3]):
+        self._conv_tile_opts16 = {}
+        for _src_native, _dst_opts in (
+                (self._conv_native, self._conv_tile_opts),
+                (self._conv_native16, self._conv_tile_opts16)):
+            for (nx, nw, st, pd, nres, ny), kind in _src_native.items():
+                try:
+                    if (nx[0] != 1 or nx[2] != nx[3] or ny[2] != ny[3]
+                            or ny[2] != nx[2] or ny[3] != nx[3]):
+                        continue
+                    if st != (1, 1) or len(pd) != 4 or len(set(pd)) != 1:
+                        continue
+                    S = int(nx[2])
+                    if S <= 0:
+                        continue
+                    key = (int(nx[1]), int(nw[0]), int(nw[2]), int(nw[3]),
+                           int(pd[0]), bool(nres))
+                    # Z32：manifest 带 conv_ms（由 bench/calibrate_conv_costs.py 标定）时
+                    # 优先按实测单次耗时选桶；缺失时 None，运行时用字节量感知代价模型。
+                    rec = self._by_kind.get(kind, (None, {}))[1]
+                    cms = rec.get("conv_ms")
+                    cms = float(cms) if isinstance(cms, (int, float)) and cms > 0 else None
+                    _dst_opts.setdefault(key, []).append((S, kind, cms))
+                except Exception:
                     continue
-                if st != (1, 1) or len(pd) != 4 or len(set(pd)) != 1:
-                    continue
-                S = int(nx[2])
-                if S <= 0:
-                    continue
-                key = (int(nx[1]), int(nw[0]), int(nw[2]), int(nw[3]),
-                       int(pd[0]), bool(nres))
-                # Z32：manifest 带 conv_ms（由 bench/calibrate_conv_costs.py 标定）时
-                # 优先按实测单次耗时选桶；缺失时 None，运行时用字节量感知代价模型。
-                rec = self._by_kind.get(kind, (None, {}))[1]
-                cms = rec.get("conv_ms")
-                cms = float(cms) if isinstance(cms, (int, float)) and cms > 0 else None
-                self._conv_tile_opts.setdefault(key, []).append((S, kind, cms))
-            except Exception:
-                continue
-        for _k, _v in self._conv_tile_opts.items():
-            _v.sort(key=lambda t: t[0])
+            for _k, _v in _dst_opts.items():
+                _v.sort(key=lambda t: t[0])
         # Z38：affine+SiLU 融合进 tiled Conv 的内核索引，同 (C,O,kH,kW,pad,res)
         # 键；仅覆盖 manifest 已预编译的热 tile 形状，未命中自动走旧三算子链。
         self._affine_conv_tile_opts = {}
@@ -558,7 +734,7 @@ class ZeroCompileRuntime:
 
     def _call(self, kind: str, *, _static=None, _slot: int = 0,
               _no_b: bool = False, _b_prev=None, _graph=None,
-              _prefilled=None, **feeds) -> np.ndarray:
+              _prefilled=None, _stable: bool = False, **feeds) -> np.ndarray:
         if _graph is None:
             graph, rec = self._kernel_graph(kind, _slot, bind_prev=_b_prev)
         else:
@@ -572,7 +748,10 @@ class ZeroCompileRuntime:
         # execute 会话内同源指针/shape/strides 重复 feed 跳过 host→USM 拷贝。
         if _no_b:
             feeds.pop("b", None)
-        session = self.__dict__.get("_feed_session")
+        session = self.__dict__.get(
+            "_stable_feed_session" if _stable else "_feed_session")
+        if _stable and session is None:
+            self._stable_feed_session = session = object()
         if _static is not None and session is not None:
             out = graph.run(feeds, copy=False, static_feeds=_static,
                             feed_session=session, prefilled=_prefilled)
@@ -581,10 +760,767 @@ class ZeroCompileRuntime:
         out_port = (rec.get("port_out") or ["y"])[0]
         if out_port not in out:
             out_port = next(iter(out))
-        arr = np.asarray(out[out_port], dtype=np.float32)
+        arr = np.asarray(out[out_port])
+        self._remember_usm_span(arr)
         self._stats["kernel_calls"] += 1
         self._stats["per_kind"][kind] = self._stats["per_kind"].get(kind, 0) + 1
         return arr
+
+    def _remember_usm_span(self, arr) -> None:
+        """记录内核输出 USM 视图地址区间，BF16 原地舍入时禁止写这些共享缓冲。"""
+        span = _array_span(arr)
+        if span is None:
+            return
+        spans = self.__dict__.get("_usm_spans")
+        if spans is None:
+            self._usm_spans = spans = {}
+        spans.setdefault(span[0], span[1])
+
+    def _is_usm_span(self, arr) -> bool:
+        spans = self.__dict__.get("_usm_spans")
+        if not spans:
+            return False
+        span = _array_span(arr)
+        if span is None:
+            return False
+        lo, hi = span
+        for s0, s1 in spans.items():
+            if s0 < hi and lo < s1:
+                return True
+        return False
+
+    def _call_multi(self, kind: str, *, _static=None, _prefilled=None,
+                    _stable: bool = False, **feeds) -> list:
+        """调用多输出超级内核，按 manifest 的 port_out 顺序返回输出数组列表。"""
+        graph, rec = self._kernel_graph(kind, 0)
+        self._graph_lru[kind] = self._graph_lru.get(kind, 0.0) + 1.0
+        session = self.__dict__.get(
+            "_stable_feed_session" if _stable else "_feed_session")
+        if _stable and session is None:
+            self._stable_feed_session = session = object()
+        if _static is not None and session is not None:
+            out = graph.run(feeds, copy=False, static_feeds=_static,
+                            feed_session=session, prefilled=_prefilled)
+        else:
+            out = graph.run(feeds, copy=False, prefilled=_prefilled)
+        names = rec.get("port_out") or list(out.keys())
+        res = [np.asarray(out[nm]) for nm in names if nm in out]
+        if not res:
+            res = [np.asarray(v) for v in out.values()]
+        for r0 in res:
+            self._remember_usm_span(r0)
+        self._stats["kernel_calls"] += 1
+        self._stats["per_kind"][kind] = self._stats["per_kind"].get(kind, 0) + 1
+        return res
+
+    def _fused_bias_buf(self, key, bias, mt: int, n: int) -> np.ndarray:
+        buf = self._scratch_buf(key, (mt, n))
+        if bias is None:
+            buf.fill(0.0)
+            return buf
+        b = _f32(bias).reshape(-1)
+        if b.size == 1:
+            buf.fill(float(b[0]))
+        elif b.size == n:
+            buf[:] = b[None, :]
+        else:
+            raise UnsupportedOpError(
+                f"融合内核 bias 形状不支持：{b.shape} vs n={n}")
+        return buf
+
+    def _fused_bias_buf16(self, key, bias, mt: int, n: int) -> np.ndarray:
+        """Z41-5：f16 超级内核的 bias 广播缓冲（直接 f32→f16 写入）。"""
+        buf = self._scratch_buf16(key, (mt, n))
+        if bias is None:
+            buf.fill(0.0)
+            return buf
+        b = _f32(bias).reshape(-1)
+        if b.size == 1:
+            buf.fill(float(b[0]))
+        elif b.size == n:
+            try:
+                t = _torch_mod()
+                t.from_numpy(buf).copy_(t.from_numpy(b).reshape(1, n))
+            except Exception:  # noqa: BLE001
+                buf[:] = b
+        else:
+            raise UnsupportedOpError(
+                f"融合内核 bias 形状不支持：{b.shape} vs n={n}")
+        return buf
+
+    @staticmethod
+    def _write_f16_to_f32(dst: np.ndarray, src: np.ndarray) -> None:
+        """f16 源写入 f32 目标切片（大块走 torch cast copy）。"""
+        if dst.size >= 65536:
+            try:
+                t = _torch_mod()
+                t.from_numpy(dst).copy_(t.from_numpy(src))
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        dst[...] = src
+
+    @staticmethod
+    def _write_f32_to_f16(dst: np.ndarray, src: np.ndarray) -> None:
+        """f32 源写入 f16 目标切片（大块走 torch cast copy）。"""
+        if dst.size >= 65536:
+            try:
+                t = _torch_mod()
+                t.from_numpy(dst).copy_(t.from_numpy(src))
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        dst[...] = src
+
+    @staticmethod
+    def _transpose_contig(a):
+        """2D f32 转置并保证 C 连续：torch 分块转置比 numpy 快约 3–4×。"""
+        a = np.asarray(a, dtype=np.float32)
+        if a.size == 0:
+            return a
+        try:
+            import torch
+            return torch.from_numpy(a).transpose(-2, -1).contiguous().numpy()
+        except Exception:  # noqa: BLE001
+            return np.ascontiguousarray(np.swapaxes(a, -2, -1), dtype=np.float32)
+
+    def _ln_ffn_weights(self, wp, wd, c: int, h: int):
+        """FFN 超级内核权重准备：原 proj 权重 [2h,c] 拆成 val/gate 两个 [c,h]，
+        down 权重 [c,h] 转 [h,c]；按底层数组身份缓存，换权重自动重建（零编译）。"""
+        cache = getattr(self, "_ln_ffn_weight_cache", None)
+        if cache is None:
+            self._ln_ffn_weight_cache = cache = {}
+        wp_a = np.asarray(wp)
+        wd_a = np.asarray(wd)
+        wp_ptr = int(wp_a.__array_interface__["data"][0])
+        wd_ptr = int(wd_a.__array_interface__["data"][0])
+        # 流式 f16→f32 时权重是复用 arena 上的临时视图（地址在各块间相同），
+        # 不能只按裸地址缓存，否则会把上一块的排版权重误用到当前块；按视图
+        # 对象身份 + 弱引用校验，单次 execute 内多 tile 复用仍命中。
+        key = (id(wp_a), wp_ptr, tuple(wp_a.shape), tuple(wp_a.strides),
+               id(wd_a), wd_ptr, tuple(wd_a.shape), tuple(wd_a.strides), c, h)
+        ent = cache.get(key)
+        if ent is not None and ent[0]() is wp_a and ent[1]() is wd_a:
+            return ent[2]
+        wp_f = _f32(wp_a)
+        wd_f = _f32(wd_a)
+        wv = self._transpose_contig(wp_f[:h])
+        wg = self._transpose_contig(wp_f[h:2 * h])
+        wdc = self._transpose_contig(wd_f)
+        # 保证连续布局供 Graph.run 静态 feed 快路径使用。
+        wv = np.ascontiguousarray(wv, dtype=np.float32)
+        wg = np.ascontiguousarray(wg, dtype=np.float32)
+        wdc = np.ascontiguousarray(wdc, dtype=np.float32)
+        holder = [None]
+        def _evict(_ref, _key=key, _cache=cache, _holder=holder):
+            if _cache.get(_key) is _holder[0]:
+                _cache.pop(_key, None)
+        try:
+            r_wp = weakref.ref(wp_a, _evict)
+            r_wd = weakref.ref(wd_a, _evict)
+        except TypeError:
+            return wv, wg, wdc
+        entry = (r_wp, r_wd, (wv, wg, wdc))
+        holder[0] = entry
+        cache[key] = entry
+        return wv, wg, wdc
+
+    def _exec_ln_gemm_fused(self, plan: dict, vals: dict) -> np.ndarray:
+        kind = plan["kind"]; mt = int(plan["mt"])
+        _wraw = vals[plan["w"]]
+        if (isinstance(_wraw, np.ndarray) and _wraw.dtype == np.float16
+                and (kind + "_f16") in self._by_kind):
+            return self._exec_ln_gemm_fused_f16(plan, vals, kind + "_f16")
+        x = _f32(vals[plan["x"]])
+        c = int(plan["c"]); n = int(plan["n"])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        if not x.flags["C_CONTIGUOUS"]:
+            x = np.ascontiguousarray(x, dtype=np.float32)
+        x2 = x.reshape(rows, c)
+        ln_s = np.ascontiguousarray(_f32(vals[plan["ln_s"]]).reshape(c))
+        ln_b = np.ascontiguousarray(_f32(vals[plan["ln_b"]]).reshape(c))
+        w = _f32(vals[plan["w"]])
+        w_c = self._linear_weight_c(np.swapaxes(w, -2, -1))
+        call_id = plan["call_id"]
+        bias = None if plan["b"] is None else vals[plan["b"]]
+        b_buf = self._fused_bias_buf(("ln_gemm_b", call_id, kind), bias, mt, n)
+        out = _alloc_f32((rows, n))
+        xt = self._scratch_buf(("ln_fused_xt", call_id, kind), (mt, c))
+        for r0 in range(0, rows, mt):
+            rr = min(mt, rows - r0)
+            if rr == mt:
+                xv = x2[r0:r0 + mt]
+            else:
+                _fast_copy(xt[:rr], x2[r0:r0 + rr])
+                xt[rr:] = 0.0
+                xv = xt
+            y = self._call(kind, _static=("ln_s", "ln_b", "w", "b"),
+                           x=xv, ln_s=ln_s, ln_b=ln_b, w=w_c, b=b_buf)
+            if rr * n >= 65536:
+                _fast_copy(out[r0:r0 + rr], y[:rr])
+            else:
+                out[r0:r0 + rr] = y[:rr]
+        return out.reshape(tuple(plan["out_shape"]))
+
+    def _exec_ln_gemm_fused_f16(self, plan: dict, vals: dict, kind16: str) -> np.ndarray:
+        mt = int(plan["mt"])
+        x = _f32(vals[plan["x"]])
+        c = int(plan["c"]); n = int(plan["n"])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        if not x.flags["C_CONTIGUOUS"]:
+            x = np.ascontiguousarray(x, dtype=np.float32)
+        x2 = x.reshape(rows, c)
+        ln_s = _f32(vals[plan["ln_s"]]).reshape(c).astype(np.float16)
+        ln_b = _f32(vals[plan["ln_b"]]).reshape(c).astype(np.float16)
+        ln_s = np.ascontiguousarray(ln_s); ln_b = np.ascontiguousarray(ln_b)
+        w_c = np.swapaxes(vals[plan["w"]], -2, -1)
+        if tuple(w_c.shape) != (c, n):
+            raise UnsupportedOpError(
+                f"LN+GEMM f16 权重形状不支持：{w_c.shape} vs {(c, n)}")
+        if not w_c.flags["C_CONTIGUOUS"]:
+            w_c = np.ascontiguousarray(w_c)
+        call_id = plan["call_id"]
+        bias = None if plan["b"] is None else vals[plan["b"]]
+        b_buf = self._fused_bias_buf16(("ln_gemm_b16", call_id, kind16), bias, mt, n)
+        out = _alloc_f32((rows, n))
+        xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16), (mt, c))
+        for r0 in range(0, rows, mt):
+            rr = min(mt, rows - r0)
+            if rr == mt:
+                self._write_f32_to_f16(xt, x2[r0:r0 + mt])
+            else:
+                xt[:rr].fill(0.0); xt[rr:].fill(0.0)
+                self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
+            y = self._call(kind16, _static=("w",), _stable=True,
+                           x=xt, ln_s=ln_s, ln_b=ln_b, w=w_c, b=b_buf)
+            self._write_f16_to_f32(out[r0:r0 + rr], y[:rr])
+        return out.reshape(tuple(plan["out_shape"]))
+
+    def _exec_ln_qkv_fused(self, plan: dict, vals: dict) -> list:
+        kind = plan["kind"]; mt = int(plan["mt"])
+        _wraw = vals[plan["gemms"][0]["w"]]
+        if (isinstance(_wraw, np.ndarray) and _wraw.dtype == np.float16
+                and (kind + "_f16") in self._by_kind):
+            return self._exec_ln_qkv_fused_f16(plan, vals, kind + "_f16")
+        x = _f32(vals[plan["x"]])
+        c = int(plan["c"]); n = int(plan["n"])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        if not x.flags["C_CONTIGUOUS"]:
+            x = np.ascontiguousarray(x, dtype=np.float32)
+        x2 = x.reshape(rows, c)
+        ln_s = np.ascontiguousarray(_f32(vals[plan["ln_s"]]).reshape(c))
+        ln_b = np.ascontiguousarray(_f32(vals[plan["ln_b"]]).reshape(c))
+        ws = []
+        bs = []
+        call_id = plan["call_id"]
+        for ti, gm in enumerate(plan["gemms"]):
+            w = _f32(vals[gm["w"]])
+            ws.append(self._linear_weight_c(np.swapaxes(w, -2, -1)))
+            bias = None if gm["b"] is None else vals[gm["b"]]
+            bs.append(self._fused_bias_buf(
+                ("ln_qkv_b", call_id, ti, kind), bias, mt, n))
+        outs = [_alloc_f32(rows * n) for _ in plan["gemms"]]
+        xt = self._scratch_buf(("ln_fused_xt", call_id, kind), (mt, c))
+        feeds_base = {"ln_s": ln_s, "ln_b": ln_b}
+        wnames = ("wq", "wk", "wv")
+        bnames = ("bq", "bk", "bv")
+        for r0 in range(0, rows, mt):
+            rr = min(mt, rows - r0)
+            if rr == mt:
+                xv = x2[r0:r0 + mt]
+            else:
+                _fast_copy(xt[:rr], x2[r0:r0 + rr])
+                xt[rr:] = 0.0
+                xv = xt
+            feeds = dict(feeds_base)
+            feeds["x"] = xv
+            for ti in range(3):
+                feeds[wnames[ti]] = ws[ti]
+                feeds[bnames[ti]] = bs[ti]
+            ys = self._call_multi(
+                kind, _static=("ln_s", "ln_b", "wq", "wk", "wv", "bq", "bk", "bv"),
+                **feeds)
+            for ti, y in enumerate(ys):
+                o2 = outs[ti].reshape(rows, n)
+                if rr * n >= 65536:
+                    _fast_copy(o2[r0:r0 + rr], y[:rr])
+                else:
+                    o2[r0:r0 + rr] = y[:rr]
+        return [outs[ti].reshape(tuple(gm["out_shape"]))
+                for ti, gm in enumerate(plan["gemms"])]
+
+    def _exec_ln_qkv_fused_f16(self, plan: dict, vals: dict, kind16: str) -> list:
+        mt = int(plan["mt"])
+        x = _f32(vals[plan["x"]])
+        c = int(plan["c"]); n = int(plan["n"])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        if not x.flags["C_CONTIGUOUS"]:
+            x = np.ascontiguousarray(x, dtype=np.float32)
+        x2 = x.reshape(rows, c)
+        ln_s = np.ascontiguousarray(
+            _f32(vals[plan["ln_s"]]).reshape(c).astype(np.float16))
+        ln_b = np.ascontiguousarray(
+            _f32(vals[plan["ln_b"]]).reshape(c).astype(np.float16))
+        ws = []; bs = []
+        call_id = plan["call_id"]
+        for ti, gm in enumerate(plan["gemms"]):
+            w_c = np.swapaxes(vals[gm["w"]], -2, -1)
+            if tuple(w_c.shape) != (c, n):
+                raise UnsupportedOpError(
+                    f"LN+QKV f16 权重形状不支持：{w_c.shape} vs {(c, n)}")
+            if not w_c.flags["C_CONTIGUOUS"]:
+                w_c = np.ascontiguousarray(w_c)
+            ws.append(w_c)
+            bias = None if gm["b"] is None else vals[gm["b"]]
+            bs.append(self._fused_bias_buf16(
+                ("ln_qkv_b16", call_id, ti, kind16), bias, mt, n))
+        outs = [_alloc_f32(rows * n) for _ in plan["gemms"]]
+        xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16), (mt, c))
+        wnames = ("wq", "wk", "wv")
+        bnames = ("bq", "bk", "bv")
+        for r0 in range(0, rows, mt):
+            rr = min(mt, rows - r0)
+            if rr == mt:
+                self._write_f32_to_f16(xt, x2[r0:r0 + mt])
+            else:
+                xt[:rr].fill(0.0); xt[rr:].fill(0.0)
+                self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
+            feeds = {"x": xt, "ln_s": ln_s, "ln_b": ln_b}
+            for ti in range(3):
+                feeds[wnames[ti]] = ws[ti]
+                feeds[bnames[ti]] = bs[ti]
+            ys = self._call_multi(
+                kind16, _static=("wq", "wk", "wv"), _stable=True, **feeds)
+            for ti, y in enumerate(ys):
+                o2 = outs[ti].reshape(rows, n)
+                self._write_f16_to_f32(o2[r0:r0 + rr], y[:rr])
+        return [outs[ti].reshape(tuple(gm["out_shape"]))
+                for ti, gm in enumerate(plan["gemms"])]
+
+    def _exec_ln_ffn_fused(self, plan: dict, vals: dict) -> np.ndarray:
+        kind = plan["kind"]; mt = int(plan["mt"])
+        c = int(plan["c"]); h = int(plan["h"])
+        x = _f32(vals[plan["x"]])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        if not x.flags["C_CONTIGUOUS"]:
+            x = np.ascontiguousarray(x, dtype=np.float32)
+        x2 = x.reshape(rows, c)
+        ln_s = np.ascontiguousarray(_f32(vals[plan["ln_s"]]).reshape(c))
+        ln_b = np.ascontiguousarray(_f32(vals[plan["ln_b"]]).reshape(c))
+        wv, wg, wd = self._ln_ffn_weights(vals[plan["w_proj"]], vals[plan["w_down"]], c, h)
+        call_id = plan["call_id"]
+        b_proj = plan.get("b_proj")
+        if b_proj is None:
+            bv_buf = self._fused_bias_buf(("ln_ffn_bv", call_id, kind), None, mt, h)
+            bg_buf = self._fused_bias_buf(("ln_ffn_bg", call_id, kind), None, mt, h)
+        else:
+            bp = _f32(vals[b_proj]).reshape(-1)
+            if bp.size != 2 * h:
+                raise UnsupportedOpError(
+                    f"FFN 融合 proj bias 形状不支持：{bp.shape} vs 2h={2*h}")
+            bv_buf = self._fused_bias_buf(("ln_ffn_bv", call_id, kind), bp[:h], mt, h)
+            bg_buf = self._fused_bias_buf(("ln_ffn_bg", call_id, kind), bp[h:2 * h], mt, h)
+        b_down = plan.get("b_down")
+        bd_buf = self._fused_bias_buf(
+            ("ln_ffn_bd", call_id, kind),
+            None if b_down is None else vals[b_down], mt, c)
+        out = _alloc_f32((rows, c))
+        xt = self._scratch_buf(("ln_fused_xt", call_id, kind), (mt, c))
+        for r0 in range(0, rows, mt):
+            rr = min(mt, rows - r0)
+            if rr == mt:
+                xv = x2[r0:r0 + mt]
+            else:
+                _fast_copy(xt[:rr], x2[r0:r0 + rr])
+                xt[rr:] = 0.0
+                xv = xt
+            y = self._call(
+                kind,
+                _static=("ln_s", "ln_b", "wv", "wg", "wd", "bv", "bg", "bd"),
+                x=xv, ln_s=ln_s, ln_b=ln_b, wv=wv, wg=wg, wd=wd,
+                bv=bv_buf, bg=bg_buf, bd=bd_buf)
+            if rr * c >= 65536:
+                _fast_copy(out[r0:r0 + rr], y[:rr])
+            else:
+                out[r0:r0 + rr] = y[:rr]
+        return out.reshape(tuple(plan["out_shape"]))
+
+    def _exec_ln_ffn2_fused(self, plan: dict, vals: dict) -> np.ndarray:
+        """Z41-3b：单 MatMul+Slice FFN 超核；权重直接消费线性层预排版布局
+        （w_proj 逻辑 F 连续 / w_down 逻辑 C 连续，均由 f16 预排版保证），
+        正常全量路径下 swapaxes 后零拷贝、零 transpose。"""
+        kind = plan["kind"]; mt = int(plan["mt"])
+        c = int(plan["c"]); h = int(plan["h"])
+        _wpraw = vals[plan["w_proj"]]
+        if (isinstance(_wpraw, np.ndarray) and _wpraw.dtype == np.float16
+                and (kind + "_f16") in self._by_kind):
+            return self._exec_ln_ffn2_fused_f16(plan, vals, kind + "_f16")
+        x = _f32(vals[plan["x"]])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        if not x.flags["C_CONTIGUOUS"]:
+            x = np.ascontiguousarray(x, dtype=np.float32)
+        x2 = x.reshape(rows, c)
+        ln_s = np.ascontiguousarray(_f32(vals[plan["ln_s"]]).reshape(c))
+        ln_b = np.ascontiguousarray(_f32(vals[plan["ln_b"]]).reshape(c))
+        wp = _f32(vals[plan["w_proj"]])
+        w_p = self._linear_weight_c(np.swapaxes(wp, -2, -1))
+        if tuple(w_p.shape) != (c, 2 * h):
+            raise UnsupportedOpError(
+                f"FFN2 proj 权重形状不支持：{w_p.shape} vs {(c, 2 * h)}")
+        wd = _f32(vals[plan["w_down"]])
+        w_d = self._linear_weight_c(np.swapaxes(wd, -2, -1))
+        if tuple(w_d.shape) != (h, c):
+            raise UnsupportedOpError(
+                f"FFN2 down 权重形状不支持：{w_d.shape} vs {(h, c)}")
+        call_id = plan["call_id"]
+        b_proj = plan.get("b_proj")
+        bp = None
+        if b_proj is not None:
+            bp = _f32(vals[b_proj]).reshape(-1)
+            if bp.size != 2 * h:
+                raise UnsupportedOpError(
+                    f"FFN2 融合 proj bias 形状不支持：{bp.shape} vs 2h={2 * h}")
+        bp_buf = self._fused_bias_buf(
+            ("ln_ffn2_bp", call_id, kind), bp, mt, 2 * h)
+        b_down = plan.get("b_down")
+        bd_buf = self._fused_bias_buf(
+            ("ln_ffn2_bd", call_id, kind),
+            None if b_down is None else vals[b_down], mt, c)
+        out = _alloc_f32((rows, c))
+        xt = self._scratch_buf(("ln_fused_xt", call_id, kind), (mt, c))
+        for r0 in range(0, rows, mt):
+            rr = min(mt, rows - r0)
+            if rr == mt:
+                xv = x2[r0:r0 + mt]
+            else:
+                _fast_copy(xt[:rr], x2[r0:r0 + rr])
+                xt[rr:] = 0.0
+                xv = xt
+            y = self._call(
+                kind,
+                _static=("ln_s", "ln_b", "w_p", "b_p", "w_d", "b_d"),
+                x=xv, ln_s=ln_s, ln_b=ln_b, w_p=w_p, b_p=bp_buf,
+                w_d=w_d, b_d=bd_buf)
+            if rr * c >= 65536:
+                _fast_copy(out[r0:r0 + rr], y[:rr])
+            else:
+                out[r0:r0 + rr] = y[:rr]
+        return out.reshape(tuple(plan["out_shape"]))
+
+    def _exec_ln_ffn2_fused_f16(self, plan: dict, vals: dict, kind16: str) -> np.ndarray:
+        mt = int(plan["mt"])
+        c = int(plan["c"]); h = int(plan["h"])
+        x = _f32(vals[plan["x"]])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        if not x.flags["C_CONTIGUOUS"]:
+            x = np.ascontiguousarray(x, dtype=np.float32)
+        x2 = x.reshape(rows, c)
+        ln_s = np.ascontiguousarray(
+            _f32(vals[plan["ln_s"]]).reshape(c).astype(np.float16))
+        ln_b = np.ascontiguousarray(
+            _f32(vals[plan["ln_b"]]).reshape(c).astype(np.float16))
+        w_p = np.swapaxes(vals[plan["w_proj"]], -2, -1)
+        if tuple(w_p.shape) != (c, 2 * h):
+            raise UnsupportedOpError(
+                f"FFN2 f16 proj 权重形状不支持：{w_p.shape} vs {(c, 2 * h)}")
+        if not w_p.flags["C_CONTIGUOUS"]:
+            w_p = np.ascontiguousarray(w_p)
+        w_d = np.swapaxes(vals[plan["w_down"]], -2, -1)
+        if tuple(w_d.shape) != (h, c):
+            raise UnsupportedOpError(
+                f"FFN2 f16 down 权重形状不支持：{w_d.shape} vs {(h, c)}")
+        if not w_d.flags["C_CONTIGUOUS"]:
+            w_d = np.ascontiguousarray(w_d)
+        call_id = plan["call_id"]
+        b_proj = plan.get("b_proj")
+        bp = None
+        if b_proj is not None:
+            bp = _f32(vals[b_proj]).reshape(-1)
+            if bp.size != 2 * h:
+                raise UnsupportedOpError(
+                    f"FFN2 融合 proj bias 形状不支持：{bp.shape} vs 2h={2 * h}")
+        bp_buf = self._fused_bias_buf16(
+            ("ln_ffn2_bp16", call_id, kind16), bp, mt, 2 * h)
+        b_down = plan.get("b_down")
+        bd_buf = self._fused_bias_buf16(
+            ("ln_ffn2_bd16", call_id, kind16),
+            None if b_down is None else vals[b_down], mt, c)
+        out = _alloc_f32((rows, c))
+        xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16), (mt, c))
+        for r0 in range(0, rows, mt):
+            rr = min(mt, rows - r0)
+            if rr == mt:
+                self._write_f32_to_f16(xt, x2[r0:r0 + mt])
+            else:
+                xt[:rr].fill(0.0); xt[rr:].fill(0.0)
+                self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
+            y = self._call(
+                kind16, _static=("w_p", "w_d"), _stable=True,
+                x=xt, ln_s=ln_s, ln_b=ln_b, w_p=w_p, b_p=bp_buf,
+                w_d=w_d, b_d=bd_buf)
+            self._write_f16_to_f32(out[r0:r0 + rr], y[:rr])
+        return out.reshape(tuple(plan["out_shape"]))
+
+    def _flash_key_tiles(self, k_arr, v_arr, nk: int, h: int, d: int):
+        """按 nk 切分 K/V 为连续的 batched tile（尾部补零 + additive mask），
+        同一 execute 内跨 query chunk 复用（键按底层数组地址/形状/步长）。"""
+        cache = self.__dict__.get("_flash_tile_cache")
+        if cache is None:
+            self._flash_tile_cache = cache = {}
+        ka = np.asarray(k_arr)
+        va = np.asarray(v_arr)
+        try:
+            key = (int(ka.__array_interface__["data"][0]), tuple(ka.shape),
+                   tuple(ka.strides), int(va.__array_interface__["data"][0]),
+                   tuple(va.shape), tuple(va.strides), int(nk))
+        except Exception:
+            key = None
+        if key is not None:
+            hit = cache.get(key)
+            if hit is not None:
+                return hit
+        if ka.ndim != 4 or va.ndim != 4 or ka.shape[0] != 1 or va.shape[0] != 1:
+            raise UnsupportedOpError(
+                f"Flash 注意力 K/V 需要 [1,H,*,*]，得到 {ka.shape} / {va.shape}")
+        if va.shape[1] != h or va.shape[3] != d:
+            raise UnsupportedOpError(f"Flash 注意力 V 形状不支持：{va.shape}")
+        n = int(va.shape[2])
+        if ka.shape[1] == h and ka.shape[2] == d and ka.shape[3] == n:
+            kt_all = ka[0]  # 已是 [H,D,N]（K^T 视图）
+        elif ka.shape[1] == h and ka.shape[2] == n and ka.shape[3] == d:
+            kt_all = np.swapaxes(ka[0], -2, -1)
+        else:
+            raise UnsupportedOpError(
+                f"Flash 注意力 K 形状不支持：{ka.shape} vs H={h} D={d} N={n}")
+        v_all = va[0]
+        tiles = []
+        for k0 in range(0, n, nk):
+            nn = min(nk, n - k0)
+            if nn == nk and kt_all.flags["C_CONTIGUOUS"] and v_all.flags["C_CONTIGUOUS"]:
+                tiles.append((kt_all[:, :, k0:k0 + nn].copy(),
+                              v_all[:, k0:k0 + nn, :].copy(),
+                              np.zeros((1, 1, nk), np.float32)))
+                continue
+            kt_t = np.zeros((h, d, nk), np.float32)
+            v_t = np.zeros((h, nk, d), np.float32)
+            _fast_copy(kt_t[:, :, :nn], kt_all[:, :, k0:k0 + nn])
+            _fast_copy(v_t[:, :nn, :], v_all[:, k0:k0 + nn, :])
+            mask = np.zeros((1, 1, nk), np.float32)
+            if nn < nk:
+                mask[0, 0, nn:] = -1e30
+            tiles.append((kt_t, v_t, mask))
+        res = (tiles, n)
+        if key is not None:
+            cache[key] = res
+        return res
+
+    def _exec_flash_attention(self, plan: dict, vals: dict) -> np.ndarray:
+        kind = plan["kind"]
+        mq = int(plan["mq"]); nk = int(plan["nk"])
+        q = np.asarray(vals[plan["q"]], dtype=np.float32)
+        k = np.asarray(vals[plan["kt"]], dtype=np.float32)
+        v = np.asarray(vals[plan["v"]], dtype=np.float32)
+        sc = 1.0
+        if plan.get("scale_name") is not None:
+            sc = float(np.asarray(vals[plan["scale_name"]], np.float32).reshape(-1)[0])
+        if q.ndim != 4 or q.shape[0] != 1:
+            raise UnsupportedOpError(f"Flash 注意力 Q 形状不支持：{q.shape}")
+        h, m, d = int(q.shape[1]), int(q.shape[2]), int(q.shape[3])
+        # Z41-4：q 端口同一 USM 缓冲跨所有 key tile 复用；每个 query tile 直接
+        # 写入 graph 输入 USM 后以 prefilled 执行，省掉每次 kernel 调用 1.3MB
+        # 级 host→USM 重复拷贝（c640 单 chunk 256 次调用可省约 0.4s）。
+        fgraph, _frec = self._kernel_graph(kind, 0)
+        qbuf = fgraph.input_array("q")
+        out_shape = tuple(plan["out_shape"])
+        if plan.get("sm"):
+            # Z41-7：token-major 布局融合路径。内核输入/输出均为 `(1, len, h, d)`
+            # 连续内存，图内 Transpose 由 VCL 融合；host 逐 tile 拷贝全部是整块
+            # 连续内存，不再需要转置视图或逐 tile 跨步拷贝。
+            if v.ndim != 4 or v.shape[0] != 1 or v.shape[1] != h or v.shape[3] != d:
+                raise UnsupportedOpError(f"Flash 注意力 V 形状不支持：{v.shape}")
+            n = int(v.shape[2])
+            if n <= 0:
+                raise UnsupportedOpError("Flash 注意力 key 长度为 0")
+            if n > nk:
+                raise UnsupportedOpError(
+                    f"Softmax 融合注意力需要单 key tile n={n} > nk={nk}")
+            if k.ndim != 4 or k.shape[0] != 1:
+                raise UnsupportedOpError(f"Flash 注意力 K 形状不支持：{k.shape}")
+            if k.shape[1] == h and k.shape[2] == d and k.shape[3] == n:
+                k_tm = k.transpose(0, 3, 1, 2)          # (1, n, h, d)
+            elif k.shape[1] == h and k.shape[2] == n and k.shape[3] == d:
+                k_tm = np.swapaxes(k, 1, 2)             # (1, n, h, d)
+            else:
+                raise UnsupportedOpError(
+                    f"Flash 注意力 K 形状不支持：{k.shape} vs H={h} D={d} N={n}")
+            q_tm = None
+            if not q.flags["C_CONTIGUOUS"]:
+                q = _fast_ascontiguous(q)
+            v_tm = np.swapaxes(v, 1, 2)                 # (1, n, h, d)
+            if not k_tm.flags["C_CONTIGUOUS"]:
+                k_tm = np.ascontiguousarray(k_tm)
+            if not v_tm.flags["C_CONTIGUOUS"]:
+                v_tm = np.ascontiguousarray(v_tm)
+            if q.shape != (1, h, m, d):
+                raise UnsupportedOpError(f"Flash 注意力 Q 布局无法还原：{q.shape}")
+            kt_buf = fgraph.input_array("k")
+            v_buf = fgraph.input_array("v")
+            qbuf = fgraph.input_array("q")
+            mask_buf = fgraph.input_array("mask")
+            if (tuple(qbuf.shape) != (h, mq, d)
+                    or tuple(kt_buf.shape) != (1, nk, h, d)
+                    or tuple(v_buf.shape) != (1, nk, h, d)
+                    or int(mask_buf.size) != nk):
+                raise UnsupportedOpError(
+                    f"Softmax 注意力混合布局端口形状不匹配："
+                    f"{qbuf.shape} {kt_buf.shape} {v_buf.shape} {mask_buf.shape}")
+            _fast_copy(kt_buf[:, :n], k_tm[:, :n])
+            _fast_copy(v_buf[:, :n], v_tm[:, :n])
+            if n < nk:
+                kt_buf[:, n:].fill(0.0)
+                v_buf[:, n:].fill(0.0)
+                mask_buf[...] = 0.0
+                mask_buf[..., n:] = -1e30
+            else:
+                mask_buf[...] = 0.0
+            pref = ("q", "k", "v", "mask")
+            out_tm = _alloc_f32((1, m, h, d))
+            for m0 in range(0, m, mq):
+                mm = min(mq, m - m0)
+                if mm == mq:
+                    _fast_copy(qbuf, q[0, :, m0:m0 + mq, :])
+                else:
+                    qbuf[:, :mm, :] = q[0, :, m0:m0 + mm, :]
+                    qbuf[:, mm:, :] = 0.0
+                if sc != 1.0:
+                    qbuf *= np.float32(sc)
+                y = self._call(kind, _prefilled=pref)
+                ya = np.asarray(y, np.float32)
+                _fast_copy(out_tm[0, m0:m0 + mm], ya[0, :mm])
+            # 返回 head-major 逻辑视图；底层仍是连续 token-major，舍入与下游
+            # 转置都可在原布局上完成（execute 对非连续结果做保布局舍入）。
+            return np.swapaxes(out_tm, 1, 2)
+        if not q.flags["C_CONTIGUOUS"]:
+            q = _fast_ascontiguous(q)
+        if not k.flags["C_CONTIGUOUS"]:
+            k = _fast_ascontiguous(k)
+        if not v.flags["C_CONTIGUOUS"]:
+            v = _fast_ascontiguous(v)
+        out_full = _alloc_f32(out_shape)
+        tiles, n = self._flash_key_tiles(k, v, nk, h, d)
+        if not tiles:
+            raise UnsupportedOpError("Flash 注意力 key 长度为 0")
+        for m0 in range(0, m, mq):
+            mm = min(mq, m - m0)
+            if mm == mq:
+                _fast_copy(qbuf, q[0, :, m0:m0 + mq, :])
+            else:
+                qbuf[:, :mm, :] = q[0, :, m0:m0 + mm, :]
+                qbuf[:, mm:, :] = 0.0
+            if sc != 1.0:
+                qbuf *= np.float32(sc)
+            o_run = None
+            m_run = None
+            l_run = None
+            for kt_t, v_t, mask in tiles:
+                ys = self._call_multi(
+                    kind, _static=("kt", "v", "mask"), _prefilled=("q",),
+                    kt=kt_t, v=v_t, mask=mask)
+                acc_t, m_t, l_t = ys[0], ys[1], ys[2]
+                if o_run is None:
+                    o_run = acc_t.copy()
+                    m_run = m_t.copy()
+                    l_run = l_t.copy()
+                else:
+                    m_new = np.maximum(m_run, m_t)
+                    a = np.exp(m_run - m_new)
+                    b = np.exp(m_t - m_new)
+                    l_run = a * l_run + b * l_t
+                    o_run = a * o_run + b * acc_t
+                    m_run = m_new
+            out = o_run / l_run
+            out_full[0, :, m0:m0 + mm, :] = out[:, :mm, :]
+        return out_full
+
+    def _flash_attn_match(self, graph, ops, producer_idx, consumers_ops,
+                          out_names, vals, fuse_idxs, anchor, score_name,
+                          scale_name, v_name, y_name, skip_idx):
+        """尝试把自注意力长 key 链（QK MatMul + 缩放 Mul + 整条 softmax 链
+        + PV MatMul + Div）折叠为 Flash-style tiled 融合内核计划。"""
+        opts = getattr(self, "_flash_attn_opts", None)
+        if not opts:
+            return None
+        qk_pi = producer_idx.get(score_name, -1)
+        if (qk_pi < 0 or qk_pi >= anchor or qk_pi in skip_idx
+                or qk_pi in fuse_idxs):
+            return None
+        qk_op = ops[qk_pi]
+        if (getattr(qk_op, "type", None) != "MatMul"
+                or len(qk_op.inputs) != 2 or len(qk_op.outputs) != 1
+                or qk_op.outputs[0] != score_name
+                or score_name in out_names):
+            return None
+        cons = set(consumers_ops.get(score_name, ()))
+        if not cons or not cons <= (set(fuse_idxs) | {anchor}):
+            return None
+        q_name, k_name = qk_op.inputs
+        try:
+            qs = tuple(int(v) for v in graph.shape_of(q_name))
+            ks = tuple(int(v) for v in graph.shape_of(k_name))
+            vs = tuple(int(v) for v in graph.shape_of(v_name))
+            ys = tuple(int(v) for v in graph.shape_of(y_name))
+        except Exception:  # noqa: BLE001
+            return None
+        if (len(qs) != 4 or qs[0] != 1 or len(ks) != 4 or ks[0] != 1
+                or len(vs) != 4 or vs[0] != 1):
+            return None
+        h, m, d = qs[1], qs[2], qs[3]
+        if h <= 0 or m <= 0 or d <= 0:
+            return None
+        if vs[1] != h or vs[3] != d:
+            return None
+        n = vs[2]
+        if n <= 0 or ys != (1, h, m, d):
+            return None
+        kt_layout = (ks[1] == h and ks[2] == d and ks[3] == n)
+        k_layout = (ks[1] == h and ks[2] == n and ks[3] == d)
+        if not (kt_layout or k_layout):
+            return None
+        # Z41-6：优先选 Softmax 原语单 tile 内核（覆盖 n <= nk 的任意长度，
+        # 包括 cross attention 的短 context）；更长序列回退 online Flash 分解。
+        sm_sel = None
+        sm_by_nk = (getattr(self, "_flash_sm_opts", None) or {}).get((h, d))
+        if sm_by_nk:
+            fits = [(nk0, sm_by_nk[nk0]) for nk0 in sm_by_nk if n <= nk0]
+            if fits:
+                nk0, (kind0, mq0) = min(fits, key=lambda t: t[0])
+                sm_sel = (kind0, mq0, nk0)
+        if sm_sel is None:
+            # 短 key 且无 Softmax 融合档时保持现有逐算子/融合链。
+            if n < 512:
+                return None
+            opt = opts.get((h, d))
+            if opt is None:
+                return None
+            kind, mq, nk = opt
+            use_sm = False
+        else:
+            kind, mq, nk = sm_sel
+            use_sm = True
+        if scale_name is not None:
+            if scale_name not in vals:
+                return None
+            try:
+                if np.asarray(vals[scale_name]).size != 1:
+                    return None
+            except Exception:  # noqa: BLE001
+                return None
+        return {
+            "kind": kind, "heads": h, "mq": mq, "nk": nk, "sm": use_sm,
+            "q": q_name, "kt": k_name, "v": v_name,
+            "scale_name": scale_name, "out_name": y_name,
+            "out_shape": ys,
+        }
 
     def warmup(self):
         """加载全部内核 blob（只加载，不执行）。"""
@@ -620,6 +1556,18 @@ class ZeroCompileRuntime:
         buf = sc.get(skey)
         if buf is None:
             buf = np.zeros(shape, np.float32)
+            sc[skey] = buf
+        return buf
+
+    def _scratch_buf16(self, key, shape) -> np.ndarray:
+        """Z41-5：f16 临时缓冲池（与 f32 scratch 分开，避免 dtype 混用）。"""
+        sc = getattr(self, "_elem_scratch16", None)
+        if sc is None:
+            self._elem_scratch16 = sc = {}
+        skey = (key, tuple(shape))
+        buf = sc.get(skey)
+        if buf is None:
+            buf = np.zeros(shape, np.float16)
             sc[skey] = buf
         return buf
 
@@ -1033,6 +1981,138 @@ class ZeroCompileRuntime:
             res = self._unary("silu", res)
         return res
 
+    def _linear_f16(self, x: np.ndarray, w: np.ndarray, bias=None, acc=None,
+                    relu: bool = False, out=None) -> np.ndarray:
+        """Z41-5：f16 常驻权重线性路径（单 K tile，K<=kk 尾部补零；无匹配档回退 f32）。"""
+        x = np.asarray(x, dtype=np.float32)
+        wa = np.asarray(w)
+        if wa.ndim != 2:
+            raise UnsupportedOpError(f"linear 权重必须是 2D，得到 {wa.shape}")
+        if wa.dtype != np.float16:
+            return self._linear(x, wa, bias=bias, relu=relu, acc=acc, out=out)
+        if x.ndim == 0:
+            raise UnsupportedOpError("linear 输入不能是标量")
+        if x.ndim == 1:
+            lead = ()
+            x2 = x.reshape(1, -1)
+        else:
+            lead = x.shape[:-1]
+            x2 = x.reshape(-1, x.shape[-1])
+        k, n = wa.shape
+        if x2.shape[1] != k:
+            raise UnsupportedOpError(f"linear K 不匹配：x {x.shape} vs w {wa.shape}")
+        m_rows = x2.shape[0]
+        pick = None
+        for (kind, km, kk, kn, cost) in getattr(self, "_linear_f16_opts", ()):
+            if kk < k:
+                continue
+            tiles = ((m_rows + km - 1) // km) * ((n + kn - 1) // kn)
+            est = tiles * cost * max(1.0, kk / max(k, 1))
+            if pick is None or est < pick[0]:
+                pick = (est, kind, km, kk, kn)
+        if pick is None:
+            return self._linear(x, wa, bias=bias, relu=relu, acc=acc, out=out)
+        _est, kind, mt, kt, nt = pick
+        if m_rows < 4 and mt > 256:
+            return self._linear(x, wa, bias=bias, relu=relu, acc=acc, out=out)
+        if bias is None:
+            bias_rows = None
+        else:
+            bb = _f32(bias)
+            if bb.ndim == 0:
+                bias_rows = np.broadcast_to(bb.reshape(1, 1), (m_rows, n))
+            elif bb.shape == (n,):
+                bias_rows = np.broadcast_to(bb, (m_rows, n))
+            elif bb.size == m_rows * n:
+                bias_rows = bb.reshape(m_rows, n)
+            else:
+                raise UnsupportedOpError(
+                    f"linear bias 形状不支持：bias {bb.shape}, x {x.shape}, out N={n}")
+        acc_rows = None
+        if acc is not None:
+            ar = _f32(acc)
+            target = lead + (n,)
+            if tuple(ar.shape) != target:
+                try:
+                    ar = np.broadcast_to(ar, target)
+                except ValueError as exc:
+                    raise UnsupportedOpError(
+                        f"linear residual 形状不支持：{ar.shape} vs {target}") from exc
+            acc_rows = np.ascontiguousarray(ar).reshape(m_rows, n)
+        if out is not None:
+            ob = np.asarray(out)
+            target = lead + (n,)
+            if ob.shape != target:
+                raise UnsupportedOpError(
+                    f"linear out 形状不支持：out {ob.shape} vs {target}")
+            if ob.dtype != np.float32 or not ob.flags.writeable:
+                raise UnsupportedOpError(
+                    f"linear out 必须是可写 float32，得到 dtype={ob.dtype}")
+            out = ob.reshape(m_rows, n)
+        else:
+            out = _alloc_f32((m_rows, n))
+        xt = self._scratch_buf16(("lin16_xt", kind, mt, kt), (mt, kt))
+        if not wa.flags["C_CONTIGUOUS"]:
+            wa = np.ascontiguousarray(wa)
+        zero_b = None
+        if bias_rows is None and acc_rows is None:
+            zkey = ("lin16_zero", mt, nt)
+            zero_b = self._scratch_buf16(zkey, (mt, nt))
+            # 零 bias 缓冲只需首次清零：scratch 不会被写入，后续调用直接复用。
+            zin = getattr(self, "_zero_b16_inited", None)
+            if zin is None:
+                self._zero_b16_inited = zin = set()
+            if zkey not in zin:
+                zero_b.fill(0.0)
+                zin.add(zkey)
+        for n0 in range(0, n, nt):
+            nw = min(nt, n - n0)
+            if k == kt and nw == nt:
+                wv = wa[:, n0:n0 + nt]
+                w_static = True
+            else:
+                w_static = False
+                wv = self._scratch_buf16(("lin16_wt", kind, kt, nt), (kt, nt))
+                wv.fill(0.0)
+                wv[:k, :nw] = wa[:, n0:n0 + nw]
+            for r0 in range(0, m_rows, mt):
+                rows = min(mt, m_rows - r0)
+                if rows == mt and k == kt:
+                    self._write_f32_to_f16(xt, x2[r0:r0 + mt])
+                else:
+                    xt.fill(0.0)
+                    self._write_f32_to_f16(xt[:rows, :k], x2[r0:r0 + rows])
+                static_names = ["w"] if w_static else []
+                if zero_b is not None:
+                    b16 = zero_b
+                    static_names.append("b")
+                else:
+                    act = self._scratch_buf(("lin16_acc", kind, mt, nt), (mt, nt))
+                    # 满 tile 时下面 add2/copy 会写满整块；只有尾块/非整 N
+                    # 才需要把读出范围之外的 padding 清零。
+                    if rows < mt or nw < nt:
+                        act.fill(0.0)
+                    sub = act[:rows, :nw]
+                    if bias_rows is not None and acc_rows is not None:
+                        _fast_add2(sub, bias_rows[r0:r0 + rows, n0:n0 + nw],
+                                   acc_rows[r0:r0 + rows, n0:n0 + nw])
+                    elif bias_rows is not None:
+                        _fast_copy(sub, bias_rows[r0:r0 + rows, n0:n0 + nw])
+                    else:
+                        _fast_copy(sub, acc_rows[r0:r0 + rows, n0:n0 + nw])
+                    b16 = self._scratch_buf16(
+                        ("lin16_b", kind, mt, nt), (mt, nt))
+                    self._write_f32_to_f16(b16, act)
+                y = self._call(kind, _static=(tuple(static_names) or None),
+                               _stable=bool(static_names),
+                               x=xt, w=wv, b=b16)
+                self._write_f16_to_f32(
+                    out[r0:r0 + rows, n0:n0 + nw], y[:rows, :nw])
+        res = out.reshape(lead + (n,))
+        if relu:
+            res = self._unary("relu", res)
+        return res
+
     def _linear(self, x: np.ndarray, w: np.ndarray, bias=None, relu: bool = False,
                 acc=None, out=None) -> np.ndarray:
         # 权重/激活保持原布局（可含转置视图）：tile 切片本身无需连续，
@@ -1372,6 +2452,55 @@ class ZeroCompileRuntime:
             cache[key] = (arr, c)
             self._b_contig_bytes = used + nb
         return c
+
+    def _matmul_f16(self, a: np.ndarray, b: np.ndarray, bias=None, acc=None,
+                    _pre_scale: float = 1.0) -> np.ndarray:
+        """Z41-5：f16 2D 权重 MatMul/Gemm（激活仍 f32，按线性 f16 核计算）。"""
+        a = np.asarray(a, dtype=np.float32)
+        if _pre_scale != 1.0 and np.isfinite(_pre_scale):
+            a = a * np.float32(_pre_scale)
+        if b.ndim != 2:
+            return self._matmul(a, b, bias, acc=acc)
+        if a.ndim == 1:
+            if a.shape[0] != b.shape[0]:
+                return self._matmul(a, b.astype(np.float32), bias, acc=acc)
+            res = self._linear_f16(a.reshape(1, -1), b, bias=bias, acc=acc)
+            return res.reshape(b.shape[1])
+        if a.shape[-1] != b.shape[0]:
+            return self._matmul(a, b.astype(np.float32), bias, acc=acc)
+        if a.ndim == 2:
+            return self._linear_f16(a, b, bias=bias, acc=acc)
+        lead = a.shape[:-1]
+        rows = int(np.prod(lead))
+        k = int(a.shape[-1])
+        n = int(b.shape[1])
+        bias2 = bias
+        if bias is not None:
+            bias = _f32(bias)
+            if bias.ndim == 0 or bias.size == 1:
+                bias2 = bias.reshape(())
+            elif bias.shape == (n,) or bias.size == rows * n:
+                bias2 = bias
+            else:
+                try:
+                    bias2 = np.broadcast_to(bias, lead + (n,))
+                except ValueError as exc:
+                    raise UnsupportedOpError(
+                        f"matmul bias 形状不支持：bias={bias.shape}, "
+                        f"out={lead + (n,)}") from exc
+        acc2 = None
+        if acc is not None:
+            ar = _f32(acc)
+            target = lead + (n,)
+            if tuple(ar.shape) != target:
+                try:
+                    ar = np.broadcast_to(ar, target)
+                except ValueError as exc:
+                    raise UnsupportedOpError(
+                        f"matmul residual 形状不支持：{ar.shape} vs {target}") from exc
+            acc2 = np.ascontiguousarray(ar).reshape(rows, n)
+        res = self._linear_f16(a.reshape(rows, k), b, bias=bias2, acc=acc2)
+        return res.reshape(lead + (n,))
 
     def _matmul(self, a: np.ndarray, b: np.ndarray, bias=None, acc=None,
                 _auto_scale: bool = True, _pre_scale: float = 1.0) -> np.ndarray:
@@ -2535,12 +3664,15 @@ class ZeroCompileRuntime:
             while isinstance(getattr(base, "base", None), np.ndarray):
                 base = base.base
             if w.flags["F_CONTIGUOUS"] and w.shape[1] > 128:
-                # 2D F→C 转置按列块拷贝：每次搬 128 列连续源数据，
-                # 比 numpy 通用 ascontiguousarray 快约 2×（纯 numpy，无额外依赖）。
-                wc = np.empty(w.shape, dtype=w.dtype)
-                for n0 in range(0, w.shape[1], 128):
-                    n1 = min(w.shape[1], n0 + 128)
-                    wc[:, n0:n1] = w[:, n0:n1]
+                # 2D F→C 转置：torch 分块转置比 numpy 列块循环快约 3–4×。
+                try:
+                    import torch
+                    wc = torch.from_numpy(np.asarray(w)).contiguous().numpy()
+                except Exception:  # noqa: BLE001
+                    wc = np.empty(w.shape, dtype=w.dtype)
+                    for n0 in range(0, w.shape[1], 128):
+                        n1 = min(w.shape[1], n0 + 128)
+                        wc[:, n0:n1] = w[:, n0:n1]
             else:
                 wc = np.ascontiguousarray(w)
             holder = [None]
@@ -2600,12 +3732,14 @@ class ZeroCompileRuntime:
         if len(args) < 2:
             raise UnsupportedOpError("Conv 需要 x/weight 两个输入")
         x = _f32(args[0])
-        # 权重保留原布局：预排版视图在 _conv_weight_ohwi 转置后直接成为
-        # C 连续 (K,O)，避免先强制 ascontiguousarray 再重排的双重拷贝。
-        w = np.asarray(args[1], dtype=np.float32)
+        # 权重保留原布局与 dtype：f16 常驻权重直接喂原生 f16 卷积；未命中
+        # 原生 tile 时再在下方回退转换 f32，不提前做无谓的整权重拷贝。
+        w_arr = np.asarray(args[1])
+        w_is_f16 = w_arr.dtype == np.float16
+        w = None
         bias = _f32(args[2]) if len(args) >= 3 and args[2] is not None else None
-        if x.ndim != 4 or w.ndim != 4:
-            raise UnsupportedOpError(f"Conv 当前只支持 4D NCHW/OIHW：x={x.shape}, w={w.shape}")
+        if x.ndim != 4 or w_arr.ndim != 4:
+            raise UnsupportedOpError(f"Conv 当前只支持 4D NCHW/OIHW：x={x.shape}, w={w_arr.shape}")
         auto_pad = str(attrs.get("auto_pad", "NOTSET") or "NOTSET")
         strides = _as_int_list(attrs.get("strides", [1, 1]))
         dilations = _as_int_list(attrs.get("dilations", [1, 1]))
@@ -2624,10 +3758,10 @@ class ZeroCompileRuntime:
         if group < 1:
             raise UnsupportedOpError(f"Conv group 非法：{group}")
         N, C, H, W = x.shape
-        O, Cg, kH, kW = w.shape
+        O, Cg, kH, kW = w_arr.shape
         if C % group != 0 or O % group != 0 or Cg != C // group:
             raise UnsupportedOpError(
-                f"Conv 通道不匹配：x={x.shape}, w={w.shape}, group={group}")
+                f"Conv 通道不匹配：x={x.shape}, w={w_arr.shape}, group={group}")
         sh, sw = strides
         dh, dw = dilations
         if sh <= 0 or sw <= 0 or dh <= 0 or dw <= 0:
@@ -2659,7 +3793,7 @@ class ZeroCompileRuntime:
         # 任意权重零重编）。未命中时继续走下方零编译 im2col + linear 组合。
         native_res = residual is not None
         if (group == 1 and N == 1 and dh == 1 and dw == 1
-                and pretransposed is None and not relu
+                and pretransposed is None and not relu and not w_is_f16
                 and pt >= 0 and pl >= 0 and pb >= 0 and pr >= 0
                 and H + pt + pb >= eff_h and W + pl + pr >= eff_w):
             oh = (H + pt + pb - eff_h) // sh + 1
@@ -2668,6 +3802,7 @@ class ZeroCompileRuntime:
                 ((N, C, H, W), (O, Cg, kH, kW), (sh, sw),
                  (pt, pl, pb, pr), native_res, (N, O, oh, ow)))
             if nk is not None:
+                w = _f32(w_arr)
                 if residual is not None:
                     residual = _f32(residual)
                     if tuple(residual.shape) != (N, O, oh, ow):
@@ -2696,11 +3831,15 @@ class ZeroCompileRuntime:
                 and H + pt + pb >= eff_h and W + pl + pr >= eff_w):
             oh_t = H + pt + pb - eff_h + 1
             ow_t = W + pl + pr - eff_w + 1
-            if oh_t == H and ow_t == W and self._conv_tile_opts:
+            _tile_opts = (self._conv_tile_opts16 if w_is_f16
+                          else self._conv_tile_opts)
+            if oh_t == H and ow_t == W and _tile_opts:
                 tiled = self._conv2d_tiled_native(
-                    x, w, bias, residual, O, C, kH, kW, pt)
+                    x, (w_arr if w_is_f16 else _f32(w_arr)), bias,
+                    residual, O, C, kH, kW, pt)
                 if tiled is not None:
                     return tiled
+        w = _f32(w_arr)
         # 负 padding 先裁剪再补零（与 Pad 运算符一致）
         ht, hb = max(-pt, 0), max(-pb, 0)
         wl, wr = max(-pl, 0), max(-pr, 0)
@@ -2793,9 +3932,14 @@ class ZeroCompileRuntime:
         超过画布的原图边界由零填充覆盖。全局只做一次输出分配，画布复用。
         """
         H, W = int(x.shape[2]), int(x.shape[3])
+        w_is_f16 = isinstance(w, np.ndarray) and w.dtype == np.float16
+        if w_is_f16 and affine is not None:
+            return None
+        esz = 2.0 if w_is_f16 else 4.0
         res_flags = (True, False) if residual is not None else (False, True)
-        tile_opts_map = (self._affine_conv_tile_opts if affine is not None
-                         else self._conv_tile_opts)
+        tile_opts_map = ((self._conv_tile_opts16 if w_is_f16
+                          else self._conv_tile_opts)
+                         if affine is None else self._affine_conv_tile_opts)
         chosen = None
         for use_res in res_flags:
             opts = tile_opts_map.get(
@@ -2809,7 +3953,7 @@ class ZeroCompileRuntime:
                     continue
                 # 画布 bytes 上限约 160 MiB，避免单次 NPU/主机缓冲过大；
                 # 选择预计总耗时最小的桶。
-                if S * S * C * 4 > 160 * 1024 * 1024:
+                if S * S * C * esz > 160 * 1024 * 1024:
                     continue
                 ty = (H + T - 1) // T
                 tx = (W + T - 1) // T
@@ -2839,7 +3983,7 @@ class ZeroCompileRuntime:
                     sum_w += sx1 - sx0
                     if sx0 == ox - pad and sx1 - sx0 == S:
                         full_w += 1
-                in_bytes = 4.0 * C * sum_h * sum_w
+                in_bytes = esz * C * sum_h * sum_w
                 out_bytes = 4.0 * H * W * O
                 if use_res:
                     copy_bytes = in_bytes + 2.0 * out_bytes
@@ -2848,14 +3992,14 @@ class ZeroCompileRuntime:
                 else:
                     copy_bytes = in_bytes + out_bytes
                 boundary_tiles = ntiles - full_h * full_w
-                zero_bytes = float(boundary_tiles) * 4.0 * C * S * S
+                zero_bytes = float(boundary_tiles) * esz * C * S * S
                 copy_ms = copy_bytes / 8.0e6
                 zero_ms = zero_bytes / 30.0e6
                 if conv_ms is not None:
                     cost = (float(ntiles) * float(conv_ms) + copy_ms + zero_ms
                             + 1.0 * ntiles)
                 else:
-                    tile_bytes = 4.0 * (
+                    tile_bytes = esz * (
                         (C + O) * S * S + C * O * kH * kW)
                     # 大 S 超过 128 后实测吞吐回落（256² 缓存压力），
                     # 对 S>128 加一个与 S 平方相关的惩罚项，避免无脑选最大桶。
@@ -2873,11 +4017,13 @@ class ZeroCompileRuntime:
             return None
         use_res, _cost, _ntiles, S, kind, T = chosen
         out = _alloc_f32((1, O, H, W))
+        wdtype = np.float16 if w_is_f16 else np.float32
         wf = _fast_ascontiguous(w)
         if bias is None:
-            b4 = np.zeros((1, O, 1, 1), np.float32)
+            b4 = np.zeros((1, O, 1, 1), wdtype)
         else:
-            b4 = np.ascontiguousarray(bias.reshape(1, O, 1, 1))
+            b4 = np.ascontiguousarray(
+                np.asarray(bias, wdtype).reshape(1, O, 1, 1))
         scale4 = bias_a4 = None
         if affine is not None:
             scale4 = np.ascontiguousarray(
@@ -2927,8 +4073,9 @@ class ZeroCompileRuntime:
                 # 每次整块覆盖，之后各 tile 无需再清 r 边缘。
                 _fast_zero(rcanvas)
         else:
-            canvas = np.zeros((1, C, S, S), np.float32)
-            rcanvas = np.zeros((1, O, S, S), np.float32) if use_res else None
+            canvas = np.zeros((1, C, S, S), wdtype)
+            rcanvas = (np.zeros((1, O, S, S), np.float32)
+                       if use_res else None)
             prefilled = None
         rf = None
         if residual is not None:
@@ -2980,9 +4127,12 @@ class ZeroCompileRuntime:
                 # 逐元素/通道切片在 S<=192 时仍然有数 MB~数十 MB，按像素面积
                 # 阈值会退回单线程 numpy 切片赋值（实测仅 ~6 GB/s，torch 并行
                 # copy_ ~15 GB/s）。直接交给 _fast_copy 统一判定。
-                _fast_copy(
-                    canvas[:, :, dy0:dy0 + (sy1 - sy0), dx0:dx0 + (sx1 - sx0)],
-                    x[:, :, sy0:sy1, sx0:sx1])
+                dst_in = canvas[:, :, dy0:dy0 + (sy1 - sy0), dx0:dx0 + (sx1 - sx0)]
+                src_in = x[:, :, sy0:sy1, sx0:sx1]
+                if w_is_f16:
+                    self._write_f32_to_f16(dst_in, src_in)
+                else:
+                    _fast_copy(dst_in, src_in)
                 if use_res:
                     # rcanvas 边缘永久为零；有效输出区每次整块覆盖，无需清零。
                     if rf is not None:
@@ -3010,9 +4160,15 @@ class ZeroCompileRuntime:
                     else:
                         y = self._call(kind, x=canvas, w=wf, b=b4,
                                        _static=("w", "b"))
-                ya = np.asarray(y, np.float32)
-                _fast_copy(out[:, :, oy:oy + th, ox:ox + tw],
-                           ya[0, :, pad:pad + th, pad:pad + tw])
+                if w_is_f16:
+                    ya = np.asarray(y)
+                    self._write_f16_to_f32(
+                        out[:, :, oy:oy + th, ox:ox + tw],
+                        ya[0, :, pad:pad + th, pad:pad + tw])
+                else:
+                    ya = np.asarray(y, np.float32)
+                    _fast_copy(out[:, :, oy:oy + th, ox:ox + tw],
+                               ya[0, :, pad:pad + th, pad:pad + tw])
                 if (not use_res) and rf is not None:
                     _fast_add(out[:, :, oy:oy + th, ox:ox + tw],
                               rf[:, :, oy:oy + th, ox:ox + tw])
@@ -4389,6 +5545,16 @@ class ZeroCompileRuntime:
             if int(attrs.get("transB", 0) or 0) and w.ndim >= 2:
                 w = np.swapaxes(w, -2, -1)
             bias = args[2] if len(args) >= 3 else None
+            if (isinstance(w, np.ndarray) and w.dtype == np.float16 and w.ndim == 2
+                    and t == "Gemm" and float(attrs.get("alpha", 1.0)) == 1.0
+                    and float(attrs.get("beta", 1.0)) == 1.0
+                    and x is not None and np.ndim(x) >= 1):
+                return self._matmul_f16(x, w, bias, acc=residual,
+                                        _pre_scale=_pre_scale)
+            if (isinstance(w, np.ndarray) and w.dtype == np.float16 and w.ndim == 2
+                    and t == "MatMul" and np.ndim(x) >= 1):
+                return self._matmul_f16(x, w, bias, acc=residual,
+                                        _pre_scale=_pre_scale)
             if t == "Gemm" and (alpha != 1.0 or beta != 1.0):
                 out = self._matmul(x, w, None, _pre_scale=_pre_scale)
                 if alpha != 1.0:
@@ -4653,7 +5819,8 @@ class ZeroCompileRuntime:
                             for use_res in (False, True):
                                 key = ((N, C, H, W), (O, C, kH, kW), (sh, sw),
                                        (pt, pl, pb, pr), use_res, (N, O, oh, ow))
-                                if key in self._conv_native:
+                                if (key in self._conv_native
+                                        or key in self._conv_native16):
                                     skip_ohwi = True
                                     break
                             if (not skip_ohwi and sh == 1 and sw == 1
@@ -4661,8 +5828,10 @@ class ZeroCompileRuntime:
                                     and H + pt + pb - eff_h + 1 == H
                                     and W + pl + pr - eff_w + 1 == W):
                                 for use_res in (False, True):
-                                    for S, _kind, *_rest in self._conv_tile_opts.get(
-                                            (C, O, kH, kW, pt, use_res), ()):
+                                    _tkey = (C, O, kH, kW, pt, use_res)
+                                    for S, _kind, *_rest in (
+                                            list(self._conv_tile_opts.get(_tkey, ()))
+                                            + list(self._conv_tile_opts16.get(_tkey, ()))):
                                         T = S - 2 * pt
                                         if (T <= 0 or S < max(kH, kW)
                                                 or S * S * C * 4 > 160 * 1024 * 1024):
@@ -4722,11 +5891,39 @@ class ZeroCompileRuntime:
     def _bf16_round_value(self, v, protect=None):
         """对算子输出递归应用 BF16 语义舍入（仅 f32 ndarray；其余原样）。"""
         if isinstance(v, np.ndarray) and v.dtype == np.float32 and v.size:
-            inplace = bool(protect is not None and protect.allows_inplace(v))
-            return _bf16_round_f32(v, inplace=inplace)
+            done = self.__dict__.get("_bf16_done")
+            if done is None:
+                self._bf16_done = done = {}
+            rec = done.get(id(v))
+            if rec is not None and rec() is v:
+                return v
+            inplace = bool(protect is not None and protect.allows_inplace(v)
+                           and not self._is_usm_span(v))
+            out = _bf16_round_f32(v, inplace=inplace)
+            done[id(out)] = weakref.ref(out)
+            return out
         if isinstance(v, (tuple, list)):
             return type(v)(self._bf16_round_value(x, protect) for x in v)
         return v
+
+    def _bf16_is_done(self, v) -> bool:
+        if not isinstance(v, np.ndarray):
+            return False
+        done = self.__dict__.get("_bf16_done")
+        if not done:
+            return False
+        rec = done.get(id(v))
+        return rec is not None and rec() is v
+
+    def _mark_bf16_done(self, v) -> None:
+        if isinstance(v, np.ndarray):
+            done = self.__dict__.get("_bf16_done")
+            if done is None:
+                self._bf16_done = done = {}
+            done[id(v)] = weakref.ref(v)
+        elif isinstance(v, (tuple, list)):
+            for x in v:
+                self._mark_bf16_done(x)
 
     def execute(self, graph, feeds: dict, copy: bool = True, *,
                 bf16_round: bool | None = None) -> dict:
@@ -4739,11 +5936,18 @@ class ZeroCompileRuntime:
         _bf16_round = bool(self.bf16_activation_rounding
                            if bf16_round is None else bf16_round)
         vals = _ProtectedVals()
+        keep_f16 = getattr(graph, "_zero_keep_f16_weights", None)
         for name, w in (getattr(graph, "weights", None) or {}).items():
-            vals[name] = self._weight_f32_cached(w)
+            if (keep_f16 and name in keep_f16 and isinstance(w, np.ndarray)
+                    and w.dtype == np.float16):
+                vals[name] = w
+            else:
+                vals[name] = self._weight_f32_cached(w)
         for name, x in feeds.items():
             vals[name] = _f32(x)
         self._b_contig_cache = {}
+        self._flash_tile_cache = {}
+        self._bf16_done = {}
         self._b_contig_bytes = 0
         self._feed_session = object()
         ops = list(graph.topo())
@@ -4766,13 +5970,21 @@ class ZeroCompileRuntime:
         softmax_scale_plan = {}
         softmax_scale_mask_plan = {}
         decomp_softmax_plan = {}
+        # Z41-2：LayerNorm 子块超级内核计划（均按 LayerNorm 算子索引触发）
+        ln_gemm_plan = {}
+        ln_qkv_plan = {}
+        ln_ffn_plan = {}
+        # Z41-3：Flash-style 融合注意力计划（按 QK MatMul 索引触发）
+        flash_attn_plan = {}
         skip_idx = set()
         plan_hit = self._plan_cache_get(graph, ops, vals) if len(ops) >= 2 else None
         if plan_hit is not None:
             (fuse_plan, conv_fold_plan, add_relu_plan, sub_exp_plan,
              conv_add_plan, matmul_add_plan, gn_silu_plan, gn_silu_conv_plan,
              affine_conv_plan, act_plan, softmax_scale_plan,
-             softmax_scale_mask_plan, decomp_softmax_plan, skip_idx) = plan_hit
+             softmax_scale_mask_plan, decomp_softmax_plan,
+             ln_gemm_plan, ln_qkv_plan, ln_ffn_plan, flash_attn_plan,
+             skip_idx) = plan_hit
         elif len(ops) >= 2:
             consumers = {}
             consumers_ops = {}
@@ -4785,7 +5997,441 @@ class ZeroCompileRuntime:
                 for _oname in op.outputs:
                     producer_idx[_oname] = _i
             out_names = {t.name for t in graph.outputs}
-            # 1) Conv -> BN [-> Relu]
+            # Z41-2：LayerNorm 子块超级内核（LN+Gemm / LN+QKV / LN+FFN）。
+            # 命中档位由 manifest 决定，未命中自动走后续原有融合/普通算子链；
+            # 计划只记录图内张量名，执行时按当前 vals 取权重/偏置，换权重零编译。
+            if self._ln_gemm_opts or self._ln_qkv_opts or self._ln_ffn_opts:
+                def _ln_scalar_val(nm):
+                    if nm not in vals:
+                        return None
+                    try:
+                        arr = np.asarray(vals[nm])
+                        if arr.size == 1:
+                            return float(arr.reshape(-1)[0])
+                    except Exception:  # noqa: BLE001
+                        return None
+                    return None
+
+                def _ln_shape(nm):
+                    try:
+                        return tuple(int(v) for v in graph.shape_of(nm))
+                    except Exception:  # noqa: BLE001
+                        return None
+
+                def _ln_gemm_match(gi):
+                    gop = ops[gi]
+                    if (getattr(gop, "type", None) != "Gemm"
+                            or len(gop.inputs) not in (2, 3)
+                            or len(gop.outputs) != 1):
+                        return None
+                    attrs = getattr(gop, "attrs", None) or {}
+                    if int(attrs.get("transA", 0) or 0) != 0:
+                        return None
+                    if int(attrs.get("transB", 0) or 0) != 1:
+                        return None
+                    if (abs(float(attrs.get("alpha", 1.0)) - 1.0) > 1e-9
+                            or abs(float(attrs.get("beta", 1.0)) - 1.0) > 1e-9):
+                        return None
+                    hn = gop.inputs[0]
+                    wn = gop.inputs[1]
+                    bn = gop.inputs[2] if len(gop.inputs) == 3 else None
+                    if wn not in vals:
+                        return None
+                    if producer_idx.get(wn, -1) >= 0:
+                        return None
+                    if bn is not None:
+                        if bn not in vals or producer_idx.get(bn, -1) >= 0:
+                            return None
+                        bs = _ln_shape(bn)
+                        if bs is None or len(bs) != 1:
+                            return None
+                    else:
+                        bs = None
+                    hs = _ln_shape(hn)
+                    ws = _ln_shape(wn)
+                    os_ = _ln_shape(gop.outputs[0])
+                    if (hs is None or ws is None or os_ is None
+                            or len(hs) < 2 or len(ws) != 2
+                            or len(os_) != len(hs)
+                            or list(hs[:-1]) != list(os_[:-1])):
+                        return None
+                    kk, nn = hs[-1], os_[-1]
+                    if kk <= 0 or nn <= 0 or ws != (nn, kk):
+                        return None
+                    if bs is not None and bs[0] != nn:
+                        return None
+                    return {"idx": gi, "w": wn, "b": bn,
+                            "out": gop.outputs[0], "out_shape": os_,
+                            "n": nn, "k": kk}
+
+                def _ln_info(li):
+                    if li in skip_idx:
+                        return None
+                    lop = ops[li]
+                    if (getattr(lop, "type", None) != "LayerNormalization"
+                            or len(lop.inputs) < 3 or len(lop.outputs) != 1):
+                        return None
+                    attrs = getattr(lop, "attrs", None) or {}
+                    if abs(float(attrs.get("epsilon", 1e-5)) - 1e-5) > 1e-12:
+                        return None
+                    h = lop.outputs[0]
+                    if h in out_names:
+                        return None
+                    hs = _ln_shape(h)
+                    if hs is None or len(hs) < 2:
+                        return None
+                    axis = int(attrs.get("axis", -1))
+                    if axis < 0:
+                        axis += len(hs)
+                    if axis != len(hs) - 1:
+                        return None
+                    width = hs[-1]
+                    rows = 1
+                    for v in hs[:-1]:
+                        rows *= v
+                    if width <= 0 or rows <= 0:
+                        return None
+                    xn, sn, bn = lop.inputs[0], lop.inputs[1], lop.inputs[2]
+                    if sn not in vals or bn not in vals:
+                        return None
+                    if producer_idx.get(sn, -1) >= 0 or producer_idx.get(bn, -1) >= 0:
+                        return None
+                    try:
+                        sa = np.asarray(vals[sn])
+                        ba = np.asarray(vals[bn])
+                    except Exception:  # noqa: BLE001
+                        return None
+                    if tuple(sa.shape) != (width,) or tuple(ba.shape) != (width,):
+                        return None
+                    return {"h": h, "shape": hs, "width": width, "rows": rows,
+                            "x": xn, "ln_s": sn, "ln_b": bn}
+
+                def _pick_tile(opts, match_fn, rows):
+                    best = None
+                    for opt in opts:
+                        if rows < opt[1]:
+                            continue
+                        if not match_fn(opt):
+                            continue
+                        mt = opt[1]
+                        cost = opt[4]
+                        tiles = (rows + mt - 1) // mt
+                        est = tiles * cost
+                        if best is None or est < best[0]:
+                            best = (est, opt)
+                    return None if best is None else best[1]
+
+                def _slice_spec(sop):
+                    attrs = getattr(sop, "attrs", None) or {}
+                    def pick(key, idx):
+                        v = attrs.get(key)
+                        if v is not None:
+                            return v
+                        if len(sop.inputs) > idx:
+                            nm = sop.inputs[idx]
+                            if nm in vals:
+                                return vals[nm]
+                        return None
+                    st = pick("starts", 1); en = pick("ends", 2)
+                    ax = pick("axes", 3); sp = pick("steps", 4)
+                    if st is None or en is None:
+                        return None
+                    try:
+                        st_l = _as_int_list(st); en_l = _as_int_list(en)
+                        ax_l = _as_int_list(ax) if ax is not None else [0]
+                        sp_l = _as_int_list(sp) if sp is not None else [1]
+                    except Exception:  # noqa: BLE001
+                        return None
+                    if not (len(st_l) == len(en_l) == len(ax_l) == len(sp_l) == 1):
+                        return None
+                    return int(st_l[0]), int(en_l[0]), int(ax_l[0]), int(sp_l[0])
+
+                def _try_ln_ffn(li, info):
+                    if not self._ln_ffn_opts:
+                        return False
+                    h = info["h"]; hs = info["shape"]
+                    width = info["width"]; rows = info["rows"]
+                    cs = consumers_ops.get(h, [])
+                    if len(cs) != 1 or consumers.get(h, 0) != 1:
+                        return False
+                    pi = cs[0]
+                    if pi <= li or pi in skip_idx or ops[pi].inputs[0] != h:
+                        return False
+                    pg = _ln_gemm_match(pi)
+                    if pg is None:
+                        return False
+                    pshape = pg["out_shape"]
+                    if (len(pshape) != len(hs) or pshape[-1] % 2 != 0
+                            or list(pshape[:-1]) != list(hs[:-1])):
+                        return False
+                    hdim = pshape[-1] // 2
+                    chosen = _pick_tile(
+                        self._ln_ffn2_opts,
+                        lambda opt: opt[2] == width and opt[3] == hdim,
+                        rows)
+                    ffn2 = chosen is not None
+                    if chosen is None:
+                        chosen = _pick_tile(
+                            self._ln_ffn_opts,
+                            lambda opt: opt[2] == width and opt[3] == hdim,
+                            rows)
+                    if chosen is None:
+                        return False
+                    p = pg["out"]
+                    if p in out_names:
+                        return False
+                    slice_idx = consumers_ops.get(p, [])
+                    if len(slice_idx) != 2 or consumers.get(p, 0) != 2:
+                        return False
+                    val_si = gate_si = None
+                    for si in slice_idx:
+                        if si <= pi or si in skip_idx:
+                            return False
+                        sop = ops[si]
+                        if getattr(sop, "type", None) != "Slice" or len(sop.outputs) != 1:
+                            return False
+                        spec = _slice_spec(sop)
+                        if spec is None:
+                            return False
+                        st, en, ax, stp = spec
+                        if ax < 0:
+                            ax += len(pshape)
+                        if ax != len(pshape) - 1 or stp != 1:
+                            return False
+                        if en - st != hdim or st not in (0, hdim):
+                            return False
+                        osh = _ln_shape(sop.outputs[0])
+                        if osh != pshape[:-1] + (hdim,) or sop.outputs[0] in out_names:
+                            return False
+                        if st == 0:
+                            if val_si is not None:
+                                return False
+                            val_si = si
+                        else:
+                            if gate_si is not None:
+                                return False
+                            gate_si = si
+                    if val_si is None or gate_si is None:
+                        return False
+                    val_nm = ops[val_si].outputs[0]
+                    gate_nm = ops[gate_si].outputs[0]
+                    gc = consumers_ops.get(gate_nm, [])
+                    if len(gc) != 2 or consumers.get(gate_nm, 0) != 2:
+                        return False
+                    c0 = c3 = None
+                    for gi in gc:
+                        if gi <= pi or gi in skip_idx:
+                            return False
+                        gop = ops[gi]
+                        if (getattr(gop, "type", None) != "Mul"
+                                or len(gop.inputs) != 2 or len(gop.outputs) != 1):
+                            return False
+                        if gate_nm not in gop.inputs:
+                            return False
+                        other = (gop.inputs[0] if gop.inputs[1] == gate_nm
+                                 else gop.inputs[1])
+                        if other == gate_nm:
+                            return False
+                        sv = _ln_scalar_val(other)
+                        if sv is not None and abs(sv - 0.7071067811865476) <= 1e-5:
+                            if c0 is not None:
+                                return False
+                            c0 = gi
+                        else:
+                            if c3 is not None:
+                                return False
+                            c3 = gi
+                    if c0 is None or c3 is None or c0 == c3:
+                        return False
+                    # c0: Mul(gate, inv_sqrt2) -> c1: Erf -> c2: Add(1) ->
+                    # c3: Mul(gate, t3) -> c4: Mul(half) -> c5: Mul(val, t5)
+                    t1 = ops[c0].outputs[0]
+                    if t1 in out_names:
+                        return False
+                    nc = consumers_ops.get(t1, [])
+                    if len(nc) != 1 or consumers.get(t1, 0) != 1:
+                        return False
+                    c1 = nc[0]
+                    if c1 <= pi or c1 in skip_idx:
+                        return False
+                    op1 = ops[c1]
+                    if (getattr(op1, "type", None) != "Erf"
+                            or len(op1.inputs) != 1 or list(op1.inputs) != [t1]
+                            or len(op1.outputs) != 1):
+                        return False
+                    t2 = op1.outputs[0]
+                    if t2 in out_names:
+                        return False
+                    nc = consumers_ops.get(t2, [])
+                    if len(nc) != 1 or consumers.get(t2, 0) != 1:
+                        return False
+                    c2 = nc[0]
+                    if c2 <= pi or c2 in skip_idx:
+                        return False
+                    op2 = ops[c2]
+                    if (getattr(op2, "type", None) != "Add"
+                            or len(op2.inputs) != 2 or len(op2.outputs) != 1
+                            or t2 not in op2.inputs):
+                        return False
+                    one_nm = op2.inputs[0] if op2.inputs[1] == t2 else op2.inputs[1]
+                    if one_nm == t2:
+                        return False
+                    ov = _ln_scalar_val(one_nm)
+                    if ov is None or abs(ov - 1.0) > 1e-6:
+                        return False
+                    t3 = op2.outputs[0]
+                    if t3 in out_names:
+                        return False
+                    if (consumers_ops.get(t3, []) != [c3]
+                            or consumers.get(t3, 0) != 1
+                            or list(ops[c3].inputs) not in
+                            ([gate_nm, t3], [t3, gate_nm])):
+                        return False
+                    t4 = ops[c3].outputs[0]
+                    if t4 in out_names:
+                        return False
+                    nc = consumers_ops.get(t4, [])
+                    if len(nc) != 1 or consumers.get(t4, 0) != 1:
+                        return False
+                    c4 = nc[0]
+                    if c4 <= pi or c4 in skip_idx:
+                        return False
+                    op4 = ops[c4]
+                    if (getattr(op4, "type", None) != "Mul"
+                            or len(op4.inputs) != 2 or len(op4.outputs) != 1
+                            or t4 not in op4.inputs):
+                        return False
+                    half_nm = op4.inputs[0] if op4.inputs[1] == t4 else op4.inputs[1]
+                    if half_nm == t4:
+                        return False
+                    hv = _ln_scalar_val(half_nm)
+                    if hv is None or abs(hv - 0.5) > 1e-6:
+                        return False
+                    t5 = op4.outputs[0]
+                    if t5 in out_names:
+                        return False
+                    nc = consumers_ops.get(t5, [])
+                    if len(nc) != 1 or consumers.get(t5, 0) != 1:
+                        return False
+                    c5 = nc[0]
+                    if c5 <= pi or c5 in skip_idx or c5 == c3:
+                        return False
+                    op5 = ops[c5]
+                    if (getattr(op5, "type", None) != "Mul"
+                            or len(op5.inputs) != 2 or len(op5.outputs) != 1
+                            or val_nm not in op5.inputs or t5 not in op5.inputs
+                            or val_nm == t5):
+                        return False
+                    if (consumers_ops.get(val_nm, []) != [c5]
+                            or consumers.get(val_nm, 0) != 1):
+                        return False
+                    act_nm = op5.outputs[0]
+                    if act_nm in out_names:
+                        return False
+                    dc = consumers_ops.get(act_nm, [])
+                    if len(dc) != 1 or consumers.get(act_nm, 0) != 1:
+                        return False
+                    di = dc[0]
+                    if di <= pi or di in skip_idx or ops[di].inputs[0] != act_nm:
+                        return False
+                    dg = _ln_gemm_match(di)
+                    if dg is None:
+                        return False
+                    dshape = dg["out_shape"]
+                    if (len(dshape) != len(hs)
+                            or list(dshape[:-1]) != list(hs[:-1])
+                            or dshape[-1] != width or dg["n"] != width):
+                        return False
+                    kind, mt = chosen[0], chosen[1]
+                    involved = [li, pi, val_si, gate_si,
+                                c0, c1, c2, c3, c4, c5, di]
+                    if len(set(involved)) != len(involved):
+                        return False
+                    if any(ix in skip_idx for ix in involved):
+                        return False
+                    ln_ffn_plan[li] = {
+                        "kind": kind, "mt": mt, "c": width, "h": hdim,
+                        "ffn2": ffn2,
+                        "x": info["x"], "ln_s": info["ln_s"], "ln_b": info["ln_b"],
+                        "w_proj": pg["w"], "b_proj": pg["b"],
+                        "w_down": dg["w"], "b_down": dg["b"],
+                        "out_name": dg["out"], "out_shape": dshape,
+                        "in_shape": hs, "call_id": li,
+                    }
+                    skip_idx.update(ix for ix in involved if ix != li)
+                    return True
+
+                for li in range(len(ops)):
+                    info = _ln_info(li)
+                    if info is None:
+                        continue
+                    if _try_ln_ffn(li, info):
+                        continue
+                    h = info["h"]; width = info["width"]; rows = info["rows"]
+                    hs = info["shape"]
+                    cons = consumers_ops.get(h, [])
+                    if consumers.get(h, 0) == 1 and len(cons) == 1:
+                        gi = cons[0]
+                        if gi <= li or gi in skip_idx or ops[gi].inputs[0] != h:
+                            continue
+                        gm = _ln_gemm_match(gi)
+                        if gm is None:
+                            continue
+                        chosen = _pick_tile(
+                            self._ln_gemm_opts,
+                            lambda opt: opt[2] == width and opt[3] == gm["n"],
+                            rows)
+                        if chosen is None:
+                            continue
+                        ln_gemm_plan[li] = {
+                            "kind": chosen[0], "mt": chosen[1],
+                            "c": width, "n": gm["n"],
+                            "x": info["x"], "ln_s": info["ln_s"], "ln_b": info["ln_b"],
+                            "w": gm["w"], "b": gm["b"],
+                            "out_name": gm["out"], "out_shape": gm["out_shape"],
+                            "in_shape": hs, "call_id": li,
+                        }
+                        skip_idx.add(gi)
+                        continue
+                    if consumers.get(h, 0) == 3 and len(cons) == 3:
+                        if any(gi <= li or gi in skip_idx for gi in cons):
+                            continue
+                        gms = []
+                        ok = True
+                        for gi in cons:
+                            if ops[gi].inputs[0] != h:
+                                ok = False; break
+                            gm = _ln_gemm_match(gi)
+                            if gm is None:
+                                ok = False; break
+                            gms.append(gm)
+                        if not ok or len(gms) != 3:
+                            continue
+                        n0 = gms[0]["n"]; osh0 = gms[0]["out_shape"]
+                        if any(gm["n"] != n0 or gm["out_shape"] != osh0 for gm in gms):
+                            continue
+                        if tuple(osh0) != hs:
+                            continue
+                        chosen = _pick_tile(
+                            self._ln_qkv_opts,
+                            lambda opt: opt[2] == width and opt[3] == n0,
+                            rows)
+                        if chosen is None:
+                            continue
+                        ln_qkv_plan[li] = {
+                            "kind": chosen[0], "mt": chosen[1],
+                            "c": width, "n": n0,
+                            "x": info["x"], "ln_s": info["ln_s"], "ln_b": info["ln_b"],
+                            "gemms": [
+                                {"w": gm["w"], "b": gm["b"],
+                                 "out": gm["out"], "out_shape": gm["out_shape"]}
+                                for gm in gms
+                            ],
+                            "in_shape": hs, "call_id": li,
+                        }
+                        skip_idx.update(cons)
+                        continue
+                # 1) Conv -> BN [-> Relu]
             for i in range(len(ops) - 2):
                 conv, bn, nxt = ops[i], ops[i + 1], ops[i + 2]
                 if (getattr(conv, "type", None) == "Conv"
@@ -4952,8 +6598,108 @@ class ZeroCompileRuntime:
                 if v_pi >= anchor:
                     # V 在 softmax 链之后才产出时不能提前在 anchor 处算 PV，保持原图执行。
                     continue
+                if self._flash_attn_opts:
+                    fa_plan = self._flash_attn_match(
+                        graph, ops, producer_idx, consumers_ops, out_names, vals,
+                        fuse_idxs, anchor, score_name, scale_name, v_name,
+                        y_name, skip_idx)
+                    if fa_plan is not None:
+                        qk_pi = producer_idx[score_name]
+                        flash_attn_plan[qk_pi] = fa_plan
+                        skip_idx.add(qk_pi)
+                        skip_idx.add(anchor)
+                        skip_idx.update(fuse_idxs)
+                        continue
                 decomp_softmax_plan[anchor] = (score_name, scale_name, v_name, y_name)
                 skip_idx.update(j for j in fuse_idxs if j != anchor)
+            # 3a1) Z41-6：直接 Softmax 注意力链（cross attention 等短 key 未展开
+            # 成算后除链）：MatMul(QK) [-> Mul(scalar)] -> Softmax -> MatMul(PV)。
+            # 命中单 tile Softmax 融合内核时，一次内核完成 QK/缩放/Softmax/PV；
+            # 未命中则原样走 softmax_scale + bmm 路径。
+            if self._flash_attn_opts or getattr(self, "_flash_sm_opts", None):
+                for sm_idx in range(len(ops)):
+                    if sm_idx in skip_idx:
+                        continue
+                    sm_op = ops[sm_idx]
+                    if (getattr(sm_op, "type", None) != "Softmax"
+                            or len(sm_op.inputs) != 1 or len(sm_op.outputs) != 1):
+                        continue
+                    s_name = sm_op.inputs[0]
+                    p_name = sm_op.outputs[0]
+                    if p_name in out_names:
+                        continue
+                    p_cons = consumers_ops.get(p_name, [])
+                    if len(p_cons) != 1:
+                        continue
+                    pv_idx = p_cons[0]
+                    if (pv_idx <= sm_idx or pv_idx >= len(ops)
+                            or pv_idx in skip_idx):
+                        continue
+                    pv_op = ops[pv_idx]
+                    if (getattr(pv_op, "type", None) != "MatMul"
+                            or len(pv_op.inputs) != 2 or len(pv_op.outputs) != 1
+                            or list(pv_op.inputs)[0] != p_name):
+                        continue
+                    y_name, v_name = pv_op.outputs[0], pv_op.inputs[1]
+                    try:
+                        sm_shape = tuple(graph.shape_of(p_name))
+                        sm_axis = _norm_axis(
+                            int((getattr(sm_op, "attrs", None) or {}).get("axis", -1)),
+                            len(sm_shape))
+                    except Exception:
+                        continue
+                    if not sm_shape or sm_axis != len(sm_shape) - 1:
+                        continue
+                    prod_i = producer_idx.get(s_name, -1)
+                    if prod_i < 0 or prod_i >= sm_idx or prod_i in skip_idx:
+                        continue
+                    pop = ops[prod_i]
+                    mul_idx = None
+                    score_name = s_name
+                    scale_name = None
+                    qk_pi = prod_i
+                    if (getattr(pop, "type", None) == "Mul"
+                            and len(pop.inputs) == 2 and len(pop.outputs) == 1
+                            and pop.outputs[0] == s_name):
+                        if consumers_ops.get(s_name) != [sm_idx]:
+                            continue
+                        cand_prod = cand_scale = None
+                        for cand in pop.inputs:
+                            pi = producer_idx.get(cand, -1)
+                            if (pi >= 0 and pi < prod_i and pi not in skip_idx
+                                    and getattr(ops[pi], "type", None) == "MatMul"):
+                                if cand_prod is None:
+                                    cand_prod = cand
+                            elif cand in vals and np.asarray(vals[cand]).size == 1:
+                                cand_scale = cand
+                        if cand_prod is None or cand_scale is None:
+                            continue
+                        score_name, scale_name = cand_prod, cand_scale
+                        qk_pi = producer_idx.get(score_name, -1)
+                        mul_idx = prod_i
+                    if qk_pi < 0 or qk_pi >= sm_idx or qk_pi in skip_idx:
+                        continue
+                    qk_op = ops[qk_pi]
+                    if (getattr(qk_op, "type", None) != "MatMul"
+                            or len(qk_op.inputs) != 2 or len(qk_op.outputs) != 1
+                            or qk_op.outputs[0] != score_name
+                            or score_name in out_names):
+                        continue
+                    v_pi = producer_idx.get(v_name, -1)
+                    if v_pi < 0 or v_pi >= qk_pi:
+                        continue
+                    fuse_idxs = {sm_idx, pv_idx}
+                    if mul_idx is not None:
+                        fuse_idxs.add(mul_idx)
+                    fa_plan = self._flash_attn_match(
+                        graph, ops, producer_idx, consumers_ops, out_names, vals,
+                        fuse_idxs, sm_idx, score_name, scale_name, v_name,
+                        y_name, skip_idx)
+                    if fa_plan is not None:
+                        flash_attn_plan[qk_pi] = fa_plan
+                        skip_idx.add(qk_pi)
+                        skip_idx.update(fuse_idxs)
+                        continue
             # 3a) Sub -> Exp（注意力 softmax 的 logits-max -> exp）：合并为
             #     sub_exp 单内核，少一趟全张量读写；未命中内核则保持原样执行。
             if "sub_exp" in self._by_kind:
@@ -5520,7 +7266,9 @@ class ZeroCompileRuntime:
                  conv_add_plan, matmul_add_plan, gn_silu_plan,
                  gn_silu_conv_plan, affine_conv_plan, act_plan,
                  softmax_scale_plan,
-                 softmax_scale_mask_plan, decomp_softmax_plan, skip_idx))
+                 softmax_scale_mask_plan, decomp_softmax_plan,
+                 ln_gemm_plan, ln_qkv_plan, ln_ffn_plan, flash_attn_plan,
+                 skip_idx))
         # Z4-29：按最后使用位置释放中间激活，避免大 tile/长链路把整图所有
         # 中间张量一直留到 execute 结束（只保留 feed/权重/图输出）。
         _persistent = set(feeds) | set(getattr(graph, "weights", None) or {}) | {
@@ -5593,7 +7341,52 @@ class ZeroCompileRuntime:
             if _exp:
                 for _nm in _exp:
                     vals.pop(_nm, None)
+            if idx in flash_attn_plan:
+                plan = flash_attn_plan[idx]
+                res = self._exec_flash_attention(plan, vals)
+                if _bf16_round:
+                    base = res.base if (isinstance(res, np.ndarray)
+                                        and res.dtype == np.float32
+                                        and not res.flags["C_CONTIGUOUS"]) else None
+                    if (isinstance(base, np.ndarray)
+                            and base.dtype == np.float32
+                            and base.flags["C_CONTIGUOUS"]
+                            and base.flags["WRITEABLE"]):
+                        # 保持 token-major 连续底层布局原地 RNE，避免拷贝成
+                        # head-major；下游纯视图转置可继续零拷贝。
+                        _bf16_round_f32(base, inplace=True)
+                        self._mark_bf16_done(base)
+                        self._mark_bf16_done(res)
+                    else:
+                        res = self._bf16_round_value(res, vals)
+                vals[plan["out_name"]] = res
+                continue
             if idx in skip_idx:
+                continue
+            if idx in ln_gemm_plan:
+                plan = ln_gemm_plan[idx]
+                res = self._exec_ln_gemm_fused(plan, vals)
+                if _bf16_round:
+                    res = self._bf16_round_value(res, vals)
+                vals[plan["out_name"]] = res
+                continue
+            if idx in ln_qkv_plan:
+                plan = ln_qkv_plan[idx]
+                ys = self._exec_ln_qkv_fused(plan, vals)
+                for gm, y in zip(plan["gemms"], ys):
+                    if _bf16_round:
+                        y = self._bf16_round_value(y, vals)
+                    vals[gm["out"]] = y
+                continue
+            if idx in ln_ffn_plan:
+                plan = ln_ffn_plan[idx]
+                if plan.get("ffn2"):
+                    res = self._exec_ln_ffn2_fused(plan, vals)
+                else:
+                    res = self._exec_ln_ffn_fused(plan, vals)
+                if _bf16_round:
+                    res = self._bf16_round_value(res, vals)
+                vals[plan["out_name"]] = res
                 continue
             if idx in decomp_softmax_plan:
                 score_name, scale_name, v_name, y_name = decomp_softmax_plan[idx]
@@ -5701,22 +7494,30 @@ class ZeroCompileRuntime:
                     if nm not in vals:
                         raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {nm}")
                 gn_args = [vals[xname], vals[sname], vals[bname]]
-                w = _f32(vals[wname])
-                cb = _f32(vals[cbname]).reshape(1, w.shape[0], 1, 1)
+                w_raw = vals[wname]
                 rf = _f32(vals[res_name]) if res_name is not None else None
-                pads = _as_int_list((getattr(conv_op, "attrs", None) or {}).get(
-                    "pads", [0, 0, 0, 0]))
-                if len(pads) == 2:
-                    pads = [pads[0], pads[1], pads[0], pads[1]]
-                pad = int(pads[0])
                 fused = None
-                params = self._group_norm_affine_params(
-                    gn_args, getattr(op, "attrs", None) or {})
-                if params is not None:
-                    xr, eff, badj = params
-                    fused = self._conv2d_tiled_native(
-                        xr, w, cb, rf, int(ws[0]), int(xs[1]),
-                        int(ws[2]), int(ws[3]), pad, affine=(eff, badj))
+                # Z41-7：BF16 模式下权重常驻 f16；旧的 affine conv 融合只收 f32
+                # 权重，会每 chunk 把 f16 权重转成新 f32 数组，既触发 f32 conv
+                # 又让权重的静态 feed 缓存永远 miss。这里跳过该融合，改走
+                # GN+SiLU 后接 f16 tiled Conv + 残差 Add 的通用快路径。
+                if not (isinstance(w_raw, np.ndarray)
+                        and w_raw.dtype == np.float16):
+                    w = _f32(w_raw)
+                    cb = _f32(vals[cbname]).reshape(1, w.shape[0], 1, 1)
+                    rf = _f32(vals[res_name]) if res_name is not None else None
+                    pads = _as_int_list((getattr(conv_op, "attrs", None) or {}).get(
+                        "pads", [0, 0, 0, 0]))
+                    if len(pads) == 2:
+                        pads = [pads[0], pads[1], pads[0], pads[1]]
+                    pad = int(pads[0])
+                    params = self._group_norm_affine_params(
+                        gn_args, getattr(op, "attrs", None) or {})
+                    if params is not None:
+                        xr, eff, badj = params
+                        fused = self._conv2d_tiled_native(
+                            xr, w, cb, rf, int(ws[0]), int(xs[1]),
+                            int(ws[2]), int(ws[3]), pad, affine=(eff, badj))
                 if fused is None:
                     # 数值超界/端口异常时回退完整 GN+SiLU 与通用 Conv，
                     # 保持任意形状与数值范围下的正确性。
@@ -5870,7 +7671,13 @@ class ZeroCompileRuntime:
             else:
                 res = self._run_op(op, args)
             if _bf16_round:
-                res = self._bf16_round_value(res, vals)
+                if (op.type in _BF16_VALUE_PRESERVING_OPS and args
+                        and all(self._bf16_is_done(a) for a in args)):
+                    # 纯搬运/视图算子不引入新数值：输入已是 BF16 可表示值时
+                    # 输出天然也是 BF16 可表示值，跳过整块 RNE 舍入。
+                    self._mark_bf16_done(res)
+                else:
+                    res = self._bf16_round_value(res, vals)
             if idx in fuse_plan:
                 vals[op.outputs[0]] = res
                 vals[fuse_plan[idx]] = res

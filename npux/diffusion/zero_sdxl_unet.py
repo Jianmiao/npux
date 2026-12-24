@@ -622,6 +622,8 @@ class _PlanStep:
     export_s: float
     bind_s: float
     prewarm: dict | None
+    f16_exported: tuple[tuple[str, str], ...] = ()
+    f16_locals: frozenset = frozenset()
 
 
 @dataclass
@@ -676,6 +678,13 @@ class ZeroSDXLUNet:
             else bool(bf16_activation_rounding))
         self.max_plans = max(1, int(max_plans))
         self.prefetch = bool(prefetch)
+        # 实验开关：bf16→f32 逐块权重转换结果常驻（跨 forward 复用，避免每步重转）。
+        # 默认关闭；开启后常驻 f16 之外再驻留约 10GB f32 预排版权重。
+        self.persist_f32_weights = False
+        self._persist_f32_locals: dict[int, dict[str, np.ndarray]] = {}
+        # Z41-5：f16 线性/超核常驻权重直算（默认开启；NPUX_ZERO_F16=0 回退 f32 流式）。
+        self.f16_linear_weights = os.environ.get("NPUX_ZERO_F16", "1") != "0"
+        self._f16_direct_weights = 0
         self.attn_chunk_tokens = int(attn_chunk_tokens)
         self.loras_spec = list(loras or [])
 
@@ -1044,6 +1053,44 @@ class ZeroSDXLUNet:
         exp_to_local = {exp: local for exp, local in
                         zip(exp_names, spec.local_names)}
         local_to_rel = dict(spec.pairs)
+        # Z41-5：识别可直接以 f16 常驻权重运行且只被 Gemm/MatMul 消费的 2D 权重。
+        f16_bind: list[tuple[str, str]] = []
+        f16_locals: set[str] = set()
+        if (self.weight_mode != "f32" and self.f16_linear_weights
+                and self._weights_f16 is not None):
+            consumers: dict[str, set[str]] = {}
+            for _op in cg.graph.ops:
+                for _nm in getattr(_op, "inputs", ()) or ():
+                    consumers.setdefault(_nm, set()).add(
+                        getattr(_op, "type", ""))
+            _fb = getattr(self, "_bf16_f32_fallback", set())
+            for exp, local in exp_to_local.items():
+                rel = local_to_rel[local]
+                if rel in _fb:
+                    continue
+                arr = self._weights_f16.get(rel)
+                if (not isinstance(arr, np.ndarray)
+                        or arr.dtype != np.float16):
+                    continue
+                try:
+                    sh = tuple(int(v) for v in cg.graph.shape_of(exp))
+                except Exception:  # noqa: BLE001
+                    continue
+                if len(sh) != 2 or sh != tuple(int(v) for v in arr.shape):
+                    cs = consumers.get(exp)
+                    # Z41-6：4D Conv 权重也直接绑定 f16（OIHW C 连续），
+                    # 命中原生 f16 tiled Conv 时零转换；未命中路径仍可自行回退。
+                    if (len(sh) == 4 and sh == tuple(int(v) for v in arr.shape)
+                            and cs and all(t == "Conv" for t in cs)):
+                        f16_bind.append((exp, rel))
+                        f16_locals.add(local)
+                    continue
+                cs = consumers.get(exp)
+                if cs and all(t in ("Gemm", "MatMul") for t in cs):
+                    f16_bind.append((exp, rel))
+                    f16_locals.add(local)
+        if f16_bind:
+            cg.graph._zero_keep_f16_weights = {e for e, _ in f16_bind}
         if self.weight_mode == "f32":
             assert self._weights_f32 is not None
             for exp, local in exp_to_local.items():
@@ -1073,6 +1120,8 @@ class ZeroSDXLUNet:
             output_shape=list(out_shape),
             export_s=round(export_s, 4), bind_s=round(bind_s, 4),
             prewarm=dict(prewarm) if isinstance(prewarm, dict) else None,
+            f16_exported=tuple(f16_bind),
+            f16_locals=frozenset(f16_locals),
         )
         # 释放 module/runner；图只保留 ZeroCompiledGraph / IR graph
         try:
@@ -1192,8 +1241,9 @@ class ZeroSDXLUNet:
                 local = exp_to_local.get(pair[0])
                 if local is None or local not in local_to_rel:
                     continue
-                kind = ("conv_ohwi_nhwc" if str(pair[1]) == "nhwc"
-                        else "conv_ohwi_nchw")
+                # Z41-6：UNet 4D 卷积走原生 f16 tiled Conv（权重需 OIHW 连续），
+                # 不再重排成 OHWI；仅保持 C 连续即可，未命中回退仍可转 f32 重排。
+                kind = "conv_oihw_f16"
                 reqs.setdefault(local_to_rel[local], kind)
 
         n_lin = n_conv = n_bytes = 0
@@ -1229,19 +1279,8 @@ class ZeroSDXLUNet:
             else:
                 if arr.ndim != 4:
                     continue
-                o, c, kh, kw = (int(v) for v in arr.shape)
-                # OHWI 顺序 (kh,kw,c,o) 连续存储；按原逻辑 shape (o,c,kh,kw) 重设 strides
-                backing = torch.from_numpy(
-                    np.ascontiguousarray(arr)).permute(2, 3, 1, 0).contiguous().numpy()
-                strides_el = (1, o, c * o * kw, c * o)
-                view = np.lib.stride_tricks.as_strided(
-                    backing, shape=(o, c, kh, kw),
-                    strides=tuple(s * backing.itemsize for s in strides_el),
-                )
-                self._weights_f16[rel] = view
-                self._f16_view_meta[rel] = (
-                    backing, tuple(int(v) for v in view.shape), tuple(int(v) for v in view.strides),
-                )
+                if not arr.flags["C_CONTIGUOUS"]:
+                    self._weights_f16[rel] = np.ascontiguousarray(arr)
                 self._f16_layouts[rel] = kind
                 n_conv += 1
                 n_bytes += int(arr.nbytes)
@@ -1393,6 +1432,7 @@ class ZeroSDXLUNet:
                  "temb": temb, "context": context}
         skips: list[Any] = []
         use_stream = zero and self.weight_mode in ("f16", "bf16")
+        use_persist = use_stream and bool(getattr(self, "persist_f32_weights", False))
         do_prefetch = use_stream and bool(getattr(self, "prefetch", True))
         arena_slots = (getattr(self, "_f32_arena_slots", None)
                        if use_stream else None)
@@ -1407,9 +1447,13 @@ class ZeroSDXLUNet:
         next_fut = None
         try:
             if pool is not None:
-                next_fut = pool.submit(
-                    self._f16_locals_for_step, plan.steps[0],
-                    arena_slots[0] if arena_slots is not None else None)
+                if use_persist:
+                    next_fut = pool.submit(
+                        self._persist_locals_for_step, plan.steps[0])
+                else:
+                    next_fut = pool.submit(
+                        self._f16_locals_for_step, plan.steps[0],
+                        arena_slots[0] if arena_slots is not None else None)
             for step_idx, step in enumerate(plan.steps):
                 if stop_index is not None and step_idx > stop_index:
                     break
@@ -1429,7 +1473,20 @@ class ZeroSDXLUNet:
 
                 locals_arr = None
                 if zero:
-                    if use_stream:
+                    if use_persist:
+                        if pool is not None:
+                            assert next_fut is not None
+                            locals_arr = next_fut.result()
+                            next_fut = None
+                            if (step_idx + 1 < len(plan.steps)
+                                    and (stop_index is None
+                                         or step_idx < stop_index)):
+                                next_fut = pool.submit(
+                                    self._persist_locals_for_step,
+                                    plan.steps[step_idx + 1])
+                        else:
+                            locals_arr = self._persist_locals_for_step(step)
+                    elif use_stream:
                         # f16 常驻 → 本块临时 f32，绑定到 graph.weights；计划 key 仅看
                         # 字典身份和权重数量，值替换不影响静态计划缓存命中。
                         assert self._weights_f16 is not None
@@ -1451,15 +1508,22 @@ class ZeroSDXLUNet:
                             locals_arr = self._f16_locals_for_step(
                                 step,
                                 arena_slots[0] if arena_slots is not None else None)
+                    if use_persist or use_stream:
+                        f16_bind = dict(getattr(step, "f16_exported", ()) or ())
+                        assert self._weights_f16 is not None
                         for exp, local in step.exported_to_local:
-                            step.cg.graph.weights[exp] = locals_arr[local]
+                            if exp in f16_bind:
+                                step.cg.graph.weights[exp] = (
+                                    self._weights_f16[f16_bind[exp]])
+                            else:
+                                step.cg.graph.weights[exp] = locals_arr[local]
                     try:
                         if bf16_round:
                             out = step.cg.run(feeds, bf16_round=True)
                         else:
                             out = step.cg.run(feeds)
                     finally:
-                        if use_stream:
+                        if use_stream and not use_persist:
                             for exp, _local in step.exported_to_local:
                                 step.cg.graph.weights[exp] = self._placeholder
                             locals_arr = None
@@ -1489,9 +1553,12 @@ class ZeroSDXLUNet:
         """估算一个分块在复用 arena 中所需的 f32 元素数（含 64B 对齐余量）。"""
         assert self._weights_f16 is not None
         rel_of = dict(step.local_to_rel)
+        f16_locals = getattr(step, "f16_locals", None) or frozenset()
         need = 0
         seen = set()
         for local in step.chunk.local_names:
+            if local in f16_locals:
+                continue
             rel = rel_of[local]
             if rel in seen:
                 continue
@@ -1507,6 +1574,17 @@ class ZeroSDXLUNet:
             need += (n + 15) & ~15
         return need
 
+    def _persist_locals_for_step(self, step) -> dict[str, np.ndarray]:
+        """bf16→f32 结果跨 forward 常驻：同一计划块只转一次。"""
+        cache = self._persist_f32_locals
+        key = id(step)
+        ent = cache.get(key)
+        if ent is not None and ent[0] is step:
+            return ent[1]
+        arr = self._f16_locals_for_step(step, None)
+        cache[key] = (step, arr)
+        return arr
+
     def _f16_locals_for_step(self, step, arena: _F32ArenaSlot | None = None) -> dict[str, np.ndarray]:
         """把一个分块的预排版 f16 权重转成临时 f32（可在线程中执行，只读权重）。"""
         assert self._weights_f16 is not None
@@ -1515,7 +1593,10 @@ class ZeroSDXLUNet:
             arena.begin(self._f16_step_arena_elems(step))
         cache: dict[str, np.ndarray] = {}
         out: dict[str, np.ndarray] = {}
+        f16_locals = getattr(step, "f16_locals", None) or frozenset()
         for local in step.chunk.local_names:
+            if local in f16_locals:
+                continue
             rel = rel_of[local]
             arr = cache.get(rel)
             if arr is None:

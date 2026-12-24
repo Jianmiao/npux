@@ -1349,8 +1349,7 @@ def partition_exported(
                                      weight_arrays, tensor_shapes, tensor_dtypes,
                                      graph_outputs, consumers,
                                      ignored_nodes,
-                                     {n for n in absorbed
-                                      if str(by_name_all[n].target) == "aten.max.dim"})
+                                     set(absorbed))
             segments.append(seg)
         else:
             node_names = [n.name for n, _, _, _ in group]

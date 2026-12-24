@@ -170,7 +170,32 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 515
+    assert len(doc["kernels"]) == 573
+    assert {
+        "flash_attn_sm_b10_m512_n8192_d64",
+        "flash_attn_sm_b10_m1024_n128_d64",
+        "flash_attn_sm_b20_m1024_n2048_d64",
+        "flash_attn_sm_b20_m1024_n128_d64",
+        "linear_mtile_k1280_n640_f16",
+        "conv2d_f16_n1_c320_h64_w64_o320_k3x3_s1x1_p1",
+        "conv2d_f16_n1_c640_h64_w64_o640_k3x3_s1x1_p1",
+        "conv2d_f16_n1_c1280_h64_w64_o1280_k3x3_s1x1_p1",
+        "conv2d_f16_n1_c320_h64_w64_o640_k1x1_s1x1_p0",
+    } <= kinds
+    assert {
+        "layernorm_gemm_m1024_k640_n640_f16",
+        "layernorm_gemm_m512_k1280_n1280_f16",
+        "layernorm_qkv_m1024_k640_n640_f16",
+        "layernorm_qkv_m512_k1280_n1280_f16",
+        "layernorm_ffn2_m1024_c640_h2560_f16",
+        "layernorm_ffn2_m1024_c1280_h5120_f16",
+        "linear_mtile_k640_n640_f16",
+        "linear_mtile_m256_k640_n640_f16",
+        "linear_mtile_k1024_n640_f16",
+        "linear_mtile_k1024_n512_f16",
+        "linear_mtile_k640_n512_f16",
+        "linear_mtile_k2560_n640_f16",
+    } <= kinds
     assert {"affine_silu", "affine_silu_w1m", "affine_silu_w4m",
             "affine_silu_conv2d_n1_c512_h64_w64_o512_k3x3_s1x1_p1",
             "affine_silu_conv2d_n1_c512_h64_w64_o512_k3x3_s1x1_p1_res",
@@ -185,6 +210,20 @@ def test_manifest_kernel_library_metadata():
             "mul_w1m", "mul_w4m", "sub_w4m", "reduce_sum_mrow_m65536",
             "gn_sum_mrow_m16384", "gn_sum_mrow_m65536",
             "gn_stats_mrow_m16384", "gn_stats_mrow_m65536",
+            "layernorm_gemm_m1024_k640_n640",
+            "layernorm_gemm_m512_k1280_n1280",
+            "layernorm_qkv_m1024_k640_n640",
+            "layernorm_qkv_m512_k1280_n1280",
+            "layernorm_ffn_m1024_c640_h2560",
+            "layernorm_ffn_m512_c640_h2560",
+            "layernorm_ffn_m256_c1280_h5120",
+            "layernorm_ffn2_m512_c640_h2560",
+            "layernorm_ffn2_m1024_c640_h2560",
+            "layernorm_ffn2_m256_c1280_h5120",
+            "layernorm_ffn2_m512_c1280_h5120",
+            "layernorm_ffn2_m1024_c1280_h5120",
+            "flash_attn_b10_m512_n1024_d64",
+            "flash_attn_b20_m512_n1024_d64",
             "quick_gelu_w1m", "geglu_tanh_w4m"} <= kinds
     assert {
         "conv2d_n1_c4_h32_w32_o4_k1x1_s1x1_p0",

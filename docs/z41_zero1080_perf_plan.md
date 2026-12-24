@@ -176,3 +176,77 @@ Top 单块：
 4. **对 Z41-2 的直接指导（含一次负结果）**：优先新增 M=2048/4096 的 `linear_mtile`（尤其 K=640/N=640、K=640/N=2560、K=1280/N=1280 的热组合），并在超级内核内把同层多个投影/FFN 合并以减少独立 `_call` 次数；权重端口保持运行期可换（现有 `compile_blob` 只是开发期构建预编译通用内核，用户侧仍 `compile_calls=0`）。**Z41-2a 全局自动选大 tile 已试并回退**：把 9 组大 tile（18 内核）合并进 manifest 533 + 更新代价表后，1080 前向 run1 **111.40 s vs 基线 112.42 s（仅 −1.0 s / −0.9%，且 resblock/out 段抖动变慢）**；同时大 K 大 N tile 会被误选进 VAE 2304/1152 等非目标形状，导致 `test_zero_runtime.py` 3 个断言失败。结论：**大 tile 不能全局放开自动挑选**；回退 manifest 到 515、回退代码与测试（`test_zero_runtime.py` 67 passed），后续只在超级内核内部固定/受控使用大 tile。
 
 Z41-1 已完成：峰值首测数据见上，正确性护栏 `artifacts/_z41_compare.py` 已补齐（支持 `.npy/.npz`，输出 cos/maxabs/meanabs/rmse/rel_maxabs 与 pass 判定，自测通过）。下一步进入 Z41-2 内核构建与接入。
+## 11. Z41-2 / Z41-3 落地结果（2026-12-24）
+
+### 11.1 实现与数值
+
+- **Z41-2 超级内核（叠加在旧路径之上，未命中自动回退普通链）**：manifest 由 515 增至 529 内核，新增 12 个通用档位：
+  `layernorm_gemm`（m1024_k640_n640 / m512_k1280_n1280）、`layernorm_qkv`（同两档）、`layernorm_ffn`（m1024_c640_h2560 / m512_c640_h2560 / m256_c1280_h5120）、`layernorm_ffn2`（m1024/m512_c640_h2560 与 m256/m512/m1024_c1280_h5120）。
+- **Z41-3 Flash-style 自注意力**：新增 2 个融合自注意力 tile（b10_m512_n1024_d64、b20_m512_n1024_d64），单内核内完成 QK MatMul → mask Add → ReduceMax → Sub → Exp → ReduceSum → PV MatMul，输出局部 `o/mx/l`，宿主 online softmax 合并 key tiles；任意序列长度由尾部补零 + additive mask 处理，cross attention（n=77）不匹配保持原路径。
+- **正确性对拍**：真实 c640（2 blocks, tok=8160）两层 chunk 输出 cos **0.9999998295**、maxabs **0.009507**；真实 c1280（2 blocks, tok=2040）chunk cos **0.9999997369**、maxabs **0.010720**（相对峰值口径通过）；输出 finite，`compile_calls=0`。
+- **负结果（已清理）**：尝试 IR `Softmax` 单内核 `flash_softmax`（4 档），大 tile 吞吐虽达 211–281 GFLOPS，但同 tile 精度 rel_l2 0.4–1.5%、同尺寸更慢；未接入 runtime，已从构建脚本与 manifest 移除，manifest 回到 529 并通过 `test_zero_runtime.py` 全绿。
+
+### 11.2 性能（1080×1920 前向）
+
+| 版本 | 前向耗时 | 说明 |
+|---|---:|---|
+| Z41-0 fresh 基线 | 112.42 s | 无超级内核/Flash |
+| Z41-2c（LN/FFN 超核） | 100.306 s | 仅 Z41-2 |
+| Z41-3（+ Flash self-attn） | **89.245 s**（profile run1）/ **87.732 s**（sync A/B wall） | transformer 70.397 s、resblock 15.022 s、proj 1.929 s、inout 1.799 s |
+| Z41-4 首刀（Flash q 直写 USM prefilled） | watchdog 通过（chunk probe 4.292 s c640 / 1.186 s c1280） | 省去每次 Flash 调用的 1.3MB 级 q 重复拷贝 |
+
+### 11.3 热点与下一步证据
+
+- **c640 单 chunk 内部**（2 blocks, tok=8160, bf16_round=True，约 4.30 s）：`Graph.run` 2.699 s、`_exec_flash_attention` cumtime 2.865 s（自身 host tottime 0.414 s + `_flash_key_tiles` 0.208 s + `copy_` 约 0.478 s）、12 次 `_matmul` 0.462 s、`_bf16_round_f32` 0.285 s、execute 自有循环 0.145 s。即 Flash 自注意力仍占 chunk 约 2/3，其中 NPU kernel ≈2.2 s、host merge/key tile/copy ≈0.7–1.1 s；cross attention 合计约 0.26 s/chunk（c1280 约 0.14 s/chunk）。
+- **全量 c1280 chunk 慢于独立 probe 的原因已定位**：每轮流式 f32 权重都是新数组，跨 chunk 无法命中 Graph 静态 feed 缓存，需重新把 ~256 MB 权重拷入 USM。chunk probe 加 `--fresh-weights --flip-round` 后：c1280 1.091→1.359 s（+0.23–0.27 s/次），c640 4.431 s（+0.15 s）；全前向 30 个 c1280 + 5 个 c640 chunk 合计约 **8–9 s 纯权重新鲜度开销**。
+- **f16 硬件路径探针（`_z41_f16_hot_probe.py`，未改 manifest）**：真实热超核 f16 对比 f32 单核精度与吞吐：
+
+| 内核 | f32 ms | f16 ms | 加速 | f16 cos（单核） | rel_peak |
+|---|---:|---:|---:|---:|---:|
+| layernorm_gemm m1024 k640 n640 | 3.912 | 2.479 | 1.58× | 0.9999949 | 0.00041 |
+| layernorm_qkv m1024 k640 n640 | 7.536 | 3.907 | 1.93× | 0.9999951 | 0.00039 |
+| layernorm_ffn2 m1024 c640 h2560 | 22.728 | 14.702 | 1.55× | 0.9999948 | 0.00060 |
+| layernorm_ffn2 m512 c1280 h5120 | 41.511 | 22.493 | 1.85× | 0.9999937 | 0.00126 |
+
+  结论：f16 权重 + f16 激活 + f16 输出在单个超级内核上精度余量充足（cos≈0.999994，相对峰值≈1e-3），吞吐 1.55–1.93×。但端到端采用还需处理激活 f32↔f16 转换、f16 权重常驻（可直接复用 5GB f16 预排版权重，消除每 chunk f32 转换与 fresh feed 拷贝）、跨 kernel 误差累积、plain linear 与 conv 的 f16 变体。**下一阶段主线：Z41-5 f16 热路径（超核 + linear + conv）+ Z41-4 host 收口（Flash online merge、权重 freshness 消除）+ Flash no-mask full-tile 内核，向 M1/M2 推进。**
+
+### 11.4 当前测试状态
+
+- `tests/test_zero_runtime.py`：**67 passed**（manifest 529 断言与 Flash/LN 超核路径）。
+- 全量 pytest 日志：`artifacts/_z41_full_pytest.log`（随提交记录最终状态）。
+
+## 12. Z41-5 / Z41-6 / Z41-7 落地结果（2026-12-24，1080 零编译 86.6→32–35 s）
+
+### 12.1 实现要点
+
+- **Z41-5 f16 常驻权重与矩阵/卷积热路径**：ZeroSDXLUNet 首次建图时把线性/卷积权重预排版为 `float16` 常驻（1080 共 4.46 GB，预排版约 6.3 s），激活按逐算子 BF16 RNE 语义在 host f32 承载；线性层走 `linear_mtile_*_f16`，LayerNorm+QKV/FFN/Gemm 走 f16 超级内核，卷积走 24 个 `conv2d_f16_*` 原生 tiled 卷积内核（不再把 f16 权重临时转 f32）。任意形状/任意权重未命中 f16 档位时自动回退原 f32 链，无预编译分辨率桶、用户侧 `compile_calls=0`。
+- **Z41-6 Softmax 原语融合注意力（混合布局）**：4 个 `flash_attn_sm_f32_*` 内核重建为 token-major K/V 输入 `(1,n,b,d)` + head-major Q `(1,b,mq,d)`，图内 `Transpose/Reshape` 由 VCL 融合进 MatMul；输出为 token-major `(1,mq,b,d)`，宿主逐 query tile 拷贝/写回均为整块连续内存，避免非连续 Q/K/V 视图跨步拷贝。
+- **Z41-7 舍入/调度/权重快路径收口**：
+  - 纯视图算符（`Identity/Reshape/Transpose/Squeeze/Unsqueeze/Flatten/Concat`）在输入均已完成 BF16 RNE 时不再重复整块舍入；Flash 输出对底层连续 `out_tm` 做保布局原地 RNE 并标记完成。
+  - 修复 `zero_runtime.py` 缺失的 `import weakref`（`_bf16_done` 弱引用缓存），`execute` 每轮重置完成表；`_ProtectedVals` 过期区间与 USM span 保护生效，避免原地舍入写坏共享内核输出。
+  - `affine_conv_plan` 遇到 f16 权重时跳过只接受 f32 权重的旧融合，改走 GN(+SiLU) → f16 tiled Conv → 残差 Add 的通用快路径，避免每 chunk 复制整块 f32 权重。
+  - `_linear_f16` 的零 bias scratch 只首次清零，满 tile 不再无条件清零 `act` 暂存；Flash 输出写回改走 `_fast_copy`（≥1 MiB 走 torch 并行 copy）。
+  - f16 ffn2 的 LN 参数/偏置/激活只在进入内核前转 f16，权重直接消费预排版视图（零转置/零拷贝）。
+
+### 12.2 性能（1080×1920、136×240 latent、BF16、Hyper@0.8、`compile_calls=0`）
+
+| 里程碑 | 稳态前向耗时 | 相对基线 | 说明 |
+|---|---:|---:|---|
+| Z41-0 fresh 基线 | 112.42 s | 1.00× | 无超级内核 / Flash / f16 权重 |
+| Z41-3 超核 + Flash online | 89.245 s（run1）/ 87.732 s（sync A/B） | −21% | f32 权重 |
+| Z41-5 超核 + SM 融合注意力 + f16 常驻权重 | 86.642 s | −23% | f32 原生 conv 仍在 |
+| Z41-6 f16 原生 tiled Conv | 43.806 s | −61% | transformer 33.67 s、resblock 等约 10 s |
+| Z41-7 混合布局 SM 注意力 + 舍入/宿主收口 | **34.454 s**（首轮）/ **32.920 s**（第二轮 cProfile） | −69% | `_z41_7_1080_res16.log`、`_z41_7_1080_prof2.log` |
+| Z41-7 追加线性 scratch / 输出拷贝优化 | **35.312 s**（首轮）/ **32.129 s**（暖跑） | **−69%～−71%** | `_z41_8_1080_res17.log`（系统波动约 ±1 s；暖跑刷新最好值） |
+
+- 最新完整前向（`_z41_8_1080_res17.log`）：`plan_build 85.58 s`，`run1 35.312 s / run2 32.129 s`，输出 `(1,4,136,240)` `finite=True`，`runtime_stats.compile_calls=0`、`graphs_loaded=51`、`kernel_calls=3362/轮`。
+- 分段（最新 run2）：`transformer_layers 24.805 s`、`resblock_conv 5.773 s`、`proj_linear 0.944 s`、`inout_conv 0.551 s`。
+- cProfile 热点（`_z41_7_1080_prof2.pstats`，run2 32.92 s）：NPU `Graph.run` 主体约 24.3 s；host 主要还剩 `copy_` 4.28 s（Graph feed 0.98、BF16 RNE 1.09、f16↔f32 1.27、`_fast_copy` 0.89）、`execute` 循环 0.69 s、`_exec_flash_attention` host 约 1.1 s、`_wide_affine` broadcast fill/copy 约 0.5 s。
+- **仍未达 30 s 门槛**：当前暖跑 32.13 s，距 30 s 还差约 2.1 s。attention 仍是第一大块（约 11 s，受 d=64、大 score 矩阵带宽/小 K 维限制），其次为 FFN2 超核约 4.2 s、resblock GN+Conv 约 5.8 s、linear 约 3.1 s。
+
+### 12.3 数值与回归验证
+
+- c640 两层 chunk（tok=8160，f16）：runs 1.782–1.834 s，`cos=0.99999513`、`rel_peak=0.0133`、`maxabs=0.078125`，finite；c1280（tok=2040）：runs 0.487–0.494 s，`cos=0.99999505`、`rel_peak=0.01676`、`maxabs=0.09375`，finite。chunk 随机权重下 `rel_peak` 略超 1e-2（1.3–1.7e-2），cos 稳定在 0.999995 级别，是否按相对峰值口径接受作为 f16 路径开放决策点记录。
+- 完整 64×64 latent 整网 f16 快路径 vs `NPUX_ZERO_F16=0` f32 回退路径（`_z41_9_acc64_*.log`，`_z41_compare.py`）：`cos=0.99999573`、`rel_peak=0.004587`（<1e-2，pass）、`maxabs=0.015625`（>1e-2，绝对值在阈值边缘；按相对峰值口径 pass）。f32 回退前向 24.81 s、f16 快路径 12.57 s（同 64×64）。
+- `tests/test_zero_runtime.py`：**67 passed**（manifest 573 内核含 4 个 `flash_attn_sm_*`、LN/FFN 超核断言全绿；日志 `artifacts/_z41_8_pytest_runtime.log`）。
+- 尚待补：1080×1920 整图 f16 vs f32 输出对拍未跑（仅 64×64 整网 + 真实 c640/c1280 chunk）；ComfyUI 实机 8 步验收与全量 pytest 另行补跑。
