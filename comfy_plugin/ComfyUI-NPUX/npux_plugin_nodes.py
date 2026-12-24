@@ -37,6 +37,17 @@ def _hybrid_vae_backend(cfg) -> str:
     return "gpu" if v in ("gpu", "xpu") else "npu"
 
 
+def _hybrid_clip_backend(cfg) -> str:
+    """Z37：NPU+GPU 模式的 CLIP 文本编码后端选择（配置 hybrid_clip_backend）。
+
+    默认 "npu"（保持既有 NPU CLIP 输出与逐位一致）；设为 "gpu"/"xpu" 时
+    跳过 NPU CLIP 接管，文本编码交给 ComfyUI 原生 XPU CLIP（省去冷启动
+    导出/绑定约 18s 与每次新提示词 NPU 编码约 14s；原生稳态约 0.3s/次）。
+    """
+    v = str((cfg or {}).get("hybrid_clip_backend", "npu") or "npu").strip().lower()
+    return "gpu" if v in ("gpu", "xpu") else "npu"
+
+
 def _checkpoint_choices():
     try:
         import folder_paths
@@ -114,7 +125,8 @@ class NPUXDeviceSwitch:
     设备选项：
       - GPU only：纯 GPU（共享池 staging），CLIP/VAE 原样透传
       - NPU only：CLIP 文本编码、UNet 采样（正负 CFG 分支顺序）、VAE 编解码全走 NPU
-      - NPU+GPU：CLIP/VAE 走 NPU，UNet 采样正向 NPU 前缀 + GPU 尾段、负向 GPU，并行执行
+      - NPU+GPU：默认 CLIP/VAE 走 NPU，UNet 采样正向 NPU 前缀 + GPU 尾段、负向 GPU，并行执行；
+        配置 hybrid_clip_backend/hybrid_vae_backend="gpu" 可把 CLIP/VAE 后端切到原生 XPU
     """
 
     @classmethod
@@ -157,9 +169,9 @@ class NPUXDeviceSwitch:
     DESCRIPTION = (
         "唯一的 NPUX 推理设备选择节点：接在模型加载链之后，选择 GPU only / NPU only / "
         "NPU+GPU；下游用 ComfyUI 原生 CLIPTextEncode、KSampler、VAEDecode/VAEEncode 即可。"
-        "GPU only=全原生 GPU；NPU only=CLIP/采样/VAE 全走 NPU；NPU+GPU=CLIP/VAE 走 NPU，"
-        "采样 NPU+GPU 并行。配置 hybrid_vae_backend=\"gpu\" 可让 NPU+GPU 的 VAE 改走原生 "
-        "XPU（CLIP/采样不变，默认 npu 保持既有输出）。"
+        "GPU only=全原生 GPU；NPU only=CLIP/采样/VAE 全走 NPU；NPU+GPU=默认 CLIP/VAE 走 NPU，"
+        "采样 NPU+GPU 并行。配置 hybrid_clip_backend=\"gpu\" / hybrid_vae_backend=\"gpu\" "
+        "可让 NPU+GPU 的 CLIP / VAE 改走原生 XPU（各自默认 npu，保持既有输出）。"
     )
 
     def apply(self, model, device="NPU+GPU", clip=None, vae=None):
@@ -190,16 +202,25 @@ class NPUXDeviceSwitch:
         if enable_npu:
             cfg = npr.get_state().get("config") or {}
             hybrid_vae_backend = _hybrid_vae_backend(cfg)
+            hybrid_clip_backend = _hybrid_clip_backend(cfg)
             use_npu_vae = not (mode == "NPU+GPU" and hybrid_vae_backend == "gpu")
-            try:
-                from npux_npu_clip import enable_npu_clip
-                if clip is not None:
-                    clip_out = enable_npu_clip(clip, ckpt_hint, mode=mode)
-            except Exception as e:
-                if mode == "NPU only":
-                    raise
-                npr.plugin_log(f"NPUXDeviceSwitch: CLIP NPU 接管失败，回退原 CLIP: {e}")
-                clip_out = clip
+            use_npu_clip = not (mode == "NPU+GPU" and hybrid_clip_backend == "gpu")
+            if use_npu_clip:
+                try:
+                    from npux_npu_clip import enable_npu_clip
+                    if clip is not None:
+                        clip_out = enable_npu_clip(clip, ckpt_hint, mode=mode)
+                except Exception as e:
+                    if mode == "NPU only":
+                        raise
+                    npr.plugin_log(f"NPUXDeviceSwitch: CLIP NPU 接管失败，回退原 CLIP: {e}")
+                    clip_out = clip
+            elif clip is not None:
+                # Z37：hybrid_clip_backend=gpu 时 CLIP 保持 ComfyUI 原生 XPU 实现。
+                try:
+                    setattr(clip_out, "_npux_device_mode", "GPU only")
+                except Exception:
+                    pass
             if use_npu_vae:
                 try:
                     from npux_npu_vae import enable_npu_vae
@@ -224,7 +245,12 @@ class NPUXDeviceSwitch:
                     except Exception:
                         pass
 
-        clip_backend = "NPU" if enable_npu and clip_out is not clip else "GPU"
+        if enable_npu and clip_out is not clip:
+            clip_backend = "NPU"
+        elif enable_npu:
+            clip_backend = "GPU-only (NPU idle)"
+        else:
+            clip_backend = "GPU"
         if enable_npu and vae_out is not vae:
             vae_backend = "NPU"
         elif enable_npu:

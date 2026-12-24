@@ -171,6 +171,16 @@ def load_config(path=None):
         raise ValueError(
             f"hybrid_vae_backend 只能是 npu 或 gpu，得到 {vae_be!r}")
     cfg["hybrid_vae_backend"] = vae_be
+    # Z37：NPU+GPU 模式下 CLIP 文本编码后端：npu（默认，保持既有 NPU CLIP 输出）
+    # 或 gpu/xpu（改用 ComfyUI 原生 XPU CLIP；省去 NPU 图导出/绑定约 18s 与
+    # 每次冷提示词 NPU 编码约 14s，原生 XPU 稳态每次编码约 0.3s）。
+    clip_be = str(cfg.get("hybrid_clip_backend", "npu") or "npu").strip().lower()
+    if clip_be in ("gpu", "xpu"):
+        clip_be = "gpu"
+    elif clip_be != "npu":
+        raise ValueError(
+            f"hybrid_clip_backend 只能是 npu 或 gpu，得到 {clip_be!r}")
+    cfg["hybrid_clip_backend"] = clip_be
     cfg.setdefault("warmup_gpu", True)
     cfg.setdefault("prewarm", True)
     cfg.setdefault("latent_height", 240)
@@ -1212,6 +1222,20 @@ def _install_native_clip_lazy_reload(clip, log=None):
             log(f"native CLIP lazy reload 安装失败（保留原行为）: {e!r}")
 
 
+def _should_offload_native_clip_for_sampling(cfg, step):
+    """采样首步前是否释放原生 CLIP。
+
+    hybrid_clip_backend=gpu 默认不释放：CLIP 常驻 XPU（~1.6GB）可避免换提示词
+    时 4s 级重载；显式配置 offload_native_clip_for_sampling 时以显式值为准。
+    """
+    if int(step) != 0:
+        return False
+    v = cfg.get("offload_native_clip_for_sampling", None)
+    if v is None:
+        v = str(cfg.get("hybrid_clip_backend", "npu")) != "gpu"
+    return bool(v)
+
+
 def _offload_native_clip_for_sampling(log=None):
     """采样前彻底释放原生 CLIP 权重（~1.6GB  XPU 共享内存 + 主机副本）。
 
@@ -1512,10 +1536,11 @@ def make_npu_hook(parallel=True, log=None):
         # 确保加载阶段后台发起的 GPU 预热已结束，避免与首步 GPU 负向争用/并发
         _wait_gpu_warmup(log)
 
-        # 采样阶段原生 CLIP 不再使用：默认释放其 XPU/主机权重（原生 CPU 权重可
-        # 由 lazy reload 在下次文本编码时按需重建），给 ZeroSDXLUNet 让出内存。
-        if (zero_enabled and step == 0
-                and bool(cfg.get("offload_native_clip_for_sampling", True))):
+        # 采样阶段原生 CLIP 不再使用：默认（NPU CLIP 模式）释放其 XPU/主机权重
+        # （原生 CPU 权重可由 lazy reload 在下次文本编码时按需重建），给 ZeroSDXLUNet
+        # 让出内存；hybrid_clip_backend=gpu 时默认保留常驻以免换提示词重载。
+        if (zero_enabled
+                and _should_offload_native_clip_for_sampling(cfg, step)):
             if _offload_native_clip_for_sampling(log) > 0.0:
                 zu = _STATE.get("zero_unet")
                 if zu is not None and not getattr(zu, "_weights_f16", None):
