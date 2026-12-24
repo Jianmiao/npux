@@ -4338,12 +4338,24 @@ index_put 仅 1D 张量索引、逐项路径 K ≤ 64、多索引 values 仅 `[K
 | Z39-1 默认后端收敛 | `npux_plugin_nodes.py`：`_hybrid_clip_backend` / `_hybrid_vae_backend` 默认 `gpu`（显式 `npu` 保留；`NPU only` 不受影响）；`npux_plugin_runtime.py`：`load_config` 默认 `gpu` 与校验、`_should_offload_native_clip_for_sampling` 默认仅显式 `npu` 时释放；`npux_config.example.json`、插件 README、`docs/usage.md` 同步 | 三种模式语义固化：GPU only 全 GPU / NPU only 全 NPU / NPU+GPU 采样 hybrid + CLIP/VAE 原生 XPU |
 | Z39-2 测试与实机验收 | `tests/test_z6_zero_unet.py` 更新默认/归一/非法值断言、设备切换（默认 GPU、显式 NPU、NPU only 全 NPU、GPU only 透传）与 offload 策略；真实 ComfyUI（Z39 默认配置去掉两后端键，zero BF16+Hyper@0.8，1080×1920 8 步冷/暖；另跑 NPU only 512×512 2 步） | 插件测试文件 **43 passed**；gate quick PASS；默认路径日志 `clip=GPU-only (NPU idle), vae=GPU-only (NPU idle)`，冷 213.87 s / 暖 142.86 s（本轮机器 step 15.5–15.93 s vs Z37b 13.9 s 时序漂移，不作绝对性能结论），冷/暖及与 Z37b 冷/暖参考均 **maxdiff=0**；NPU only 实机 success（wall 285.33 s，首次导出/建图主导），日志 `clip=NPU, vae=NPU`、CLIP/VAE compile_calls=0；E/D 插件 SHA256 同步、D 正式配置恢复、ComfyUI 停 8188 无监听 |
 
-## Z40-0 SDXL 采样剖面与 NPU+GPU 再平衡评估（已完成，待拍板，2026-12-24）
+## Z40-0 SDXL 采样剖面与 NPU+GPU 再平衡评估（已完成，2026-12-24）
 
 > 目标：回答 Z39 默认 `NPU+GPU` 采样（NPU prefix input_blocks.3 + GPU 负向/后缀）相比纯 GPU 到底有没有净收益；若无，不在切分点/流水线上继续伪优化。
 
 | 项目 | 内容 | 结果 |
 |---|---|---|
 | Z40-0 同窗口 A/B | `_npux_config_z40_gpuonly.json` / `_npux_config_z40_hybrid.json`（Z39 默认只改 log_file）；真实 ComfyUI 1080×1920 8 步 BF16 zero+Hyper@0.8，同 prompt/seed，14:53–15:06 连续测 GPU only 冷/暖 与 NPU+GPU hybrid 冷/暖 | **GPU only：冷 178.17 s / 暖 141.39 s，KSampler 15.64 s/it，冷/暖 maxdiff=0**；**hybrid：冷 189.35 s / 暖 143.98 s，稳态 15.74–15.95 s/步（NPUprefix 2.37–2.62 隐藏于 GPUneg 7.73–7.99，GPUsuffix 7.78–7.94）**；hybrid 暖慢 2.59 s（+1.8%）、冷慢 11.18 s（+6.3%）；hybrid 暖与 Z39 参考 maxdiff=0；GPU only vs hybrid 因后端不同 PSNR 25.19 dB（非逐位预期） |
-| Z40-0 根因/结论 | Z31 前缀块耗时（0..3≈2.32 s，4:7.67、5:7.35、7:9.72、8:9.71 s）与 Z36 原生 XPU 全块 6.68 s：hybrid 只挪走 GPU ~0.4 s 的头部，GPU 仍跑 ~2×整网；首步另付建图 ~12 s | 报告 `docs/z40_sampling_profile_and_rebalance.md`；**建议 A：NPU+GPU 采样默认纯 GPU**（暖 −1.8%/冷 −6.3%），NPU 保留 NPU only 与显式 hybrid 演示；B 保留现状；C 需 NPU attention 降一个数量级或多图流水线吞吐。现场已停 ComfyUI、恢复 D 配置（SHA256 一致）、8188 无监听 |
+| Z40-0 根因/结论 | Z31 前缀块耗时（0..3≈2.32 s，4:7.67、5:7.35、7:9.72、8:9.71 s）与 Z36 原生 XPU 全块 6.68 s：hybrid 只挪走 GPU ~0.4 s 的头部，GPU 仍跑 ~2×整网；首步另付建图 ~12 s | 报告 `docs/z40_sampling_profile_and_rebalance.md`；A 方案（采样默认纯 GPU）**已被用户否决**：NPU+GPU 必须保留 NPU 实质参与，不能退化成 GPU only；默认保持 B（现有 hybrid），接受暖慢 1.8% 作为模式语义代价。现场已停 ComfyUI、恢复 D 配置（SHA256 一致）、8188 无监听 |
+
+## Z40-1 同一 block 内 NPU+GPU 合作验证（已完成，否决，2026-12-24）
+
+> 用户追问：UNet 采样能否让 NPU 与 GPU 像两个工人共同打包同一个 block（按 attention heads 拆分并行）。以 `input_blocks.4.transformer_blocks.0.attn1`（tokens=8160、channels=640、heads=10、head_dim=64）为样本实测。
+
+| 项目 | 内容 | 结果 |
+|---|---|---|
+| GPU 侧子模块明细 | `_z40_gpu_block4_detail.py`：原生 XPU fp16 权重，逐子模块计时 | `input_blocks.4` full 中位 **568.83 ms**；SpatialTransformer 532.04 ms；tb0/tb1 约 261.5/257.7 ms；每块 `attn1` ~210 ms、FF ~28.8 ms、`attn2` ~7.3 ms；ResBlock 21.16 ms；attn1 占 transformer block ~80% |
+| GPU 分 head 基准 | `_z40_gpu_partial_attn.py` + 同进程 `_z40_split_concurrent_probe.py`（权重直接切片 fp16） | 同进程：GPU 全 10-head attn1 **137.81 ms**；9h `[1,10)` **126.43 ms**（仅省 11.4 ms / 8.3%）；1h `[9,10)` **15.93 ms** |
+| NPU 1-head 零编译图 | `_z40_npu_head_attn.py` / `_z40_split_concurrent_probe.py`：自定义 `HeadAttn`（6 参数）经 `TorchExportRunner.from_module(zero_compile=True)`，export 3.59 s、108 ops、compile_calls=0 | 稳态中位 **396.4 ms**（min 388.6 ms，首跑 0.541 s）；是 GPU 全 10-head 的 **2.9×**、GPU 1-head 的 ~25× |
+| 并发端到端 | 同进程线程并发：NPU 跑 1 head，同时 GPU 跑 9 heads，含输出回传与相加合并；另测搬运 | GPU→CPU n1 f32（20.89 MB）**3.84 ms**；CPU→GPU partial out **2.09 ms**；GPU9+NPU1 并发（不含 n1 copy_in）中位 **455.0 ms**（min 406.1 ms）；零拷贝理想下界 max(126.4, 396.4)=**396.4 ms**，含实测搬运 402.3 ms |
+| 结论（否决） | 慢工人决定同步节拍：NPU 1 个 head 已慢于 GPU 全 10-head；GPU 9h 最多只省 8.3% attn1；逐层同步+搬运+冷启动建图均放大成本 | 同一 UNet block 内按 head 拆分**负收益 2.9–3.3×，不做**。NPU 实质参与转向粗粒度、低同步的独立数据块分工：跨图流水线（GPU 采样当前图 / NPU 解码上一张 VAE 或编码下一张 CLIP）、VAE spatial tile 分工、并行分支/多图 batch、其他场景（LLM/TTS/RVC）异构分工。证据 `artifacts/_z40_split_concurrent_probe.log`、`docs/z40_sampling_profile_and_rebalance.md` 第六节 |
 
