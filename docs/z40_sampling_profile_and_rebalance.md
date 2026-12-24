@@ -6,6 +6,8 @@ Z39 已把三模式默认后端定死：`GPU only` 全 GPU；`NPU only` 全 NPU�
 
 统一口径（与 Z39 相同）：真实 ComfyUI 0.19.3，1080×1920、8 步、seed 20261214、euler_ancestral/normal、cfg 1.8、BF16 zero 权重 + Hyper-SDXL-8steps LoRA@0.8，同 prompt（`1girl, solo, white hair, fox ears, white dress, sunset, rooftop...`），配置 `_npux_config_z40_hybrid.json` / `_npux_config_z40_gpuonly.json`（继承 Z39 默认，无 hybrid 后端键）。同一时段（14:53–15:06）同机连续测：先 GPU only 冷/暖，再重启 NPU+GPU hybrid 冷/暖，排除跨时段漂移。
 
+**本机硬件口径**：`REDMIBOOKPRO14`，Intel Core Ultra 5 125H（Meteor Lake），NPU 为 **Intel AI Boost NPU3720**（PCI `8086:7D1D`），GPU 为 Intel Arc iGPU（PCI `8086:7D55`）。此前 N01/X60 文档里的 `B390` / `5010` 是朋友 HONOR XWC-P（Panther Lake，Arc B390 GPU + NPU 5010）那台机器，不是本机；本文所有 Z40/Z40-1 实测数字均来自本机 NPU3720 + Arc iGPU。
+
 ## 二、实测结果（同窗口对比）
 
 | 模式 | 冷启动 API wall | 暖机 API wall | 暖机 KSampler（8 步） | 稳态单步 |
@@ -24,7 +26,7 @@ Z39 已把三模式默认后端定死：`GPU only` 全 GPU；`NPU only` 全 NPU�
 1. **NPU 只切下了最便宜的头部**：Z31 前缀剖析显示 zero NPU 下各 input_blocks 耗时：`0:0.178 / 1:1.062 / 2:0.937 / 3:0.145 / 4:7.667 / 5:7.351 / 6:0.064 / 7:9.717 / 8:9.711 s`。当前切点 `input_blocks.3` 累计 2.32 s，下一块 `input_blocks.4` 单块就 7.67 s（transformer self/cross-attn），到 `input_blocks.5` 已 17.9 s；因此继续往深切已被 Z31/Z36 证明负收益。
 2. **省下的 GPU 工作量微乎其微**：原生 XPU UNet 全块仅约 6.68 s（Z36 基准，本轮机器漂移后约 7.8 s），其中 `input_blocks.0..3` 的 prefix 在 GPU 上只占约 0.4–0.5 s。hybrid 把这 0.4 s 挪给 NPU（2.4 s，藏在 GPUneg 7.9 s 内），但 GPU 仍要跑完整的负向（~7.9 s）+ 几乎完整长度的正向后缀（~7.8 s），合计 ≈ 2×7.8 s，和纯 GPU 两次前向（2×~7.8 s）几乎完全相同；同时还要付出 host→NPU→host 数据搬运、bf16 前缀转标准空间、同步与 Python 调度开销，净收益为负（暖 +1.8%、冷 +6.3%）。
 3. **冷启动额外付出 NPU 建图**：hybrid 首次前缀建图/载权约 12–14 s，而 GPU-only 不需要；冷启动差距 +11.2 s 与此吻合。
-4. **结论**：在 B390 上，SDXL UNet 的算子（尤其 attention transformer 块）NPU 比 GPU 慢 10–15 倍，NPU 在采样阶段没有可承接的“便宜且体量大”的连续段；hybrid 的并行并未改变 GPU 是唯一瓶颈的事实。对 SDXL 单图延迟而言，**当前 NPU+GPU hybrid 采样 ≈ 纯 GPU 采样 + 额外冷启动开销**，继续在切分点/流水线层面调优的空间已被硬件实测封死。
+4. **结论**：在本机 NPU3720（Core Ultra 5 125H，Meteor Lake；不是此前朋友 HONOR XWC-P 的 B390/5010）上，SDXL UNet 的算子（尤其 attention transformer 块）NPU 比 GPU 慢 10–15 倍，NPU 在采样阶段没有可承接的“便宜且体量大”的连续段；hybrid 的并行并未改变 GPU 是唯一瓶颈的事实。对 SDXL 单图延迟而言，**当前 NPU+GPU hybrid 采样 ≈ 纯 GPU 采样 + 额外冷启动开销**，继续在切分点/流水线层面调优的空间已被硬件实测封死。
 
 ## 四、路线决策（2026-12-24 用户拍板 + Z40-1 补测后更新）
 
@@ -59,7 +61,7 @@ Z39 已把三模式默认后端定死：`GPU only` 全 GPU；`NPU only` 全 NPU�
 | **GPU 9h + NPU 1h 并发端到端**（不含 n1 copy_in） | **455.0 ms** | min 406.1 ms；含线程启动、输出回传与相加合并 |
 | 零拷贝理想下界 `max(GPU9, NPU1)` | 396.4 ms | 仍为 GPU 全 10-head 的 **2.88×**；加实测搬运 402.3 ms = 2.92× |
 
-**结论（否决）**：在当前 B390 + SDXL 1080×1920 上，“同一个 block 内 NPU+GPU 按 heads 合作”不可行，负收益约 3.3×（并发 455 ms vs 纯 GPU 137.8 ms）。关键不是调度或 Python 线程，而是：
+**结论（否决）**：在当前本机 NPU3720（Core Ultra 5 125H + Arc iGPU）上，“同一个 block 内 NPU+GPU 按 heads 合作”不可行，负收益约 3.3×（并发 455 ms vs 纯 GPU 137.8 ms）。关键不是调度或 Python 线程，而是：
 - NPU 仅 1 个 head 的独立图稳态就要 396 ms，已经超过 GPU 跑完整 10-head 自注意力（138 ms），更超过 GPU 整个 `input_blocks.4`（569 ms 中 `attn1` 仅 210 ms 量级）；慢工人决定每个同步点的节拍。
 - GPU 拿掉 1 个 head 只从 137.8 ms 降到 126.4 ms（省 11.4 ms），即使 NPU 零开销、零搬运，理论最大收益也只有 8.3%，却要在每层 attention 增加两次跨设备搬运、一次合并同步和一条独立的 NPU 执行/权重加载链路（冷启动还会多出建图与载权）。
 - 一个 `input_blocks.4` 有两个 transformer block，逐个 attention 同步会放大固定开销；沿 `input_blocks` 往下还有 5/7/8 等更大的块，NPU 更不可能跟上。
