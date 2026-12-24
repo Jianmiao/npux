@@ -35,7 +35,7 @@ def main() -> None:
     rt = ZeroCompileRuntime()
     targets = []
     for key, rec in manifest["kernels"].items():
-        cm = rec.get("conv")
+        cm = rec.get("conv") or rec.get("affine_conv")
         kind = rec.get("kind")
         if not isinstance(cm, dict) or not kind:
             continue
@@ -54,7 +54,11 @@ def main() -> None:
         w = rng.standard_normal(ws, dtype=np.float32) * np.float32(0.02)
         b = np.zeros(tuple(int(v) for v in rec.get("inputs", {}).get("b", [1, ys[1], 1, 1])), np.float32)
         feeds = {"x": x, "w": w, "b": b}
-        if cm.get("residual") or "r" in rec.get("inputs", {}):
+        ins = rec.get("inputs", {}) or {}
+        if "scale" in ins:
+            feeds["scale"] = np.ones(tuple(int(v) for v in ins["scale"]), np.float32)
+            feeds["bias"] = np.zeros(tuple(int(v) for v in ins["bias"]), np.float32)
+        if cm.get("residual") or "r" in ins:
             feeds["r"] = np.zeros(ys, np.float32)
         try:
             rt._call(kind, **feeds)

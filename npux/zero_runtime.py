@@ -363,6 +363,36 @@ class ZeroCompileRuntime:
                 continue
         for _k, _v in self._conv_tile_opts.items():
             _v.sort(key=lambda t: t[0])
+        # Z38：affine+SiLU 融合进 tiled Conv 的内核索引，同 (C,O,kH,kW,pad,res)
+        # 键；仅覆盖 manifest 已预编译的热 tile 形状，未命中自动走旧三算子链。
+        self._affine_conv_tile_opts = {}
+        for kind, (_key, rec) in self._by_kind.items():
+            cm = rec.get("affine_conv")
+            if not isinstance(cm, dict):
+                continue
+            try:
+                nx = tuple(int(v) for v in cm["x"])
+                nw = tuple(int(v) for v in cm["w"])
+                ny = tuple(int(v) for v in cm["y"])
+                st = tuple(int(v) for v in cm["strides"])
+                pd = tuple(int(v) for v in cm["pads"])
+                nres = bool(cm.get("residual", False))
+                if (nx[0] != 1 or nx[2] != nx[3] or ny[2] != ny[3]
+                        or ny[2] != nx[2] or ny[3] != nx[3]
+                        or st != (1, 1) or len(pd) != 4
+                        or len(set(pd)) != 1 or nx[2] <= 0):
+                    continue
+                S = int(nx[2])
+                key = (int(nx[1]), int(nw[0]), int(nw[2]), int(nw[3]),
+                       int(pd[0]), bool(nres))
+                cms = rec.get("conv_ms")
+                cms = float(cms) if isinstance(cms, (int, float)) and cms > 0 else None
+                self._affine_conv_tile_opts.setdefault(key, []).append(
+                    (S, kind, cms))
+            except Exception:
+                continue
+        for _k, _v in self._affine_conv_tile_opts.items():
+            _v.sort(key=lambda t: t[0])
         # Z4-28：GN+SiLU+Conv2D[+residual] 融合桶（x/scale/bias/w/cb[/r] 运行期端口）
         self._gn_silu_conv_native = {}
         for kind, (_key, rec) in self._by_kind.items():
@@ -2753,7 +2783,9 @@ class ZeroCompileRuntime:
                              bias: np.ndarray | None,
                              residual: np.ndarray | None,
                              O: int, C: int, kH: int, kW: int,
-                             pad: int) -> np.ndarray | None:
+                             pad: int,
+                             affine: tuple[np.ndarray, np.ndarray] | None = None
+                             ) -> np.ndarray | None:
         """用固定 S×S 原生 Conv 桶拼出任意 H×W 的同形 same-padding 卷积。
 
         对 S×S 画布，原生核内部有效输出区为 [pad:S-pad)（S-2p 个像素），
@@ -2762,9 +2794,11 @@ class ZeroCompileRuntime:
         """
         H, W = int(x.shape[2]), int(x.shape[3])
         res_flags = (True, False) if residual is not None else (False, True)
+        tile_opts_map = (self._affine_conv_tile_opts if affine is not None
+                         else self._conv_tile_opts)
         chosen = None
         for use_res in res_flags:
-            opts = self._conv_tile_opts.get(
+            opts = tile_opts_map.get(
                 (C, O, kH, kW, pad, use_res))
             if not opts:
                 continue
@@ -2844,26 +2878,50 @@ class ZeroCompileRuntime:
             b4 = np.zeros((1, O, 1, 1), np.float32)
         else:
             b4 = np.ascontiguousarray(bias.reshape(1, O, 1, 1))
+        scale4 = bias_a4 = None
+        if affine is not None:
+            scale4 = np.ascontiguousarray(
+                np.asarray(affine[0], np.float32).reshape(1, C, 1, 1))
+            bias_a4 = np.ascontiguousarray(
+                np.asarray(affine[1], np.float32).reshape(1, C, 1, 1))
         # Z34：优先把输入画布直接建在 NPU 图的 USM 输入端口上，省掉每 tile
         # 先填 host canvas 再由 Graph.run 整块拷贝到 USM 的冗余搬运；图不可用
         # 或端口形状不符时保持旧 host canvas 路径（任意形状零编译回退）。
         graph_rec = None
-        x_usm = r_usm = None
+        x_usm = r_usm = s_usm = ba_usm = None
         try:
             g0, rec0 = self._kernel_graph(kind)
             cand_x = g0.input_array("x")
             cand_r = g0.input_array("r") if use_res else None
-            if (tuple(cand_x.shape) == (1, C, S, S)
+            if affine is not None:
+                cand_s = g0.input_array("scale")
+                cand_ba = g0.input_array("bias")
+                ok_shapes = (
+                    tuple(cand_x.shape) == (1, C, S, S)
+                    and tuple(cand_s.shape) == (1, C, 1, 1)
+                    and tuple(cand_ba.shape) == (1, C, 1, 1)
+                    and (not use_res or tuple(cand_r.shape) == (1, O, S, S)))
+                if ok_shapes:
+                    graph_rec = (g0, rec0)
+                    x_usm, r_usm = cand_x, cand_r
+                    s_usm, ba_usm = cand_s, cand_ba
+            elif (tuple(cand_x.shape) == (1, C, S, S)
                     and (not use_res or tuple(cand_r.shape) == (1, O, S, S))):
                 graph_rec = (g0, rec0)
                 x_usm, r_usm = cand_x, cand_r
         except Exception:  # noqa: BLE001
             graph_rec = None
-            x_usm = r_usm = None
+            x_usm = r_usm = s_usm = ba_usm = None
         if x_usm is not None:
             canvas = x_usm
             rcanvas = r_usm
-            prefilled = ("x", "r") if use_res else ("x",)
+            if affine is not None:
+                _fast_copy(s_usm, scale4)
+                _fast_copy(ba_usm, bias_a4)
+                prefilled = (("x", "scale", "bias", "r") if use_res
+                             else ("x", "scale", "bias"))
+            else:
+                prefilled = ("x", "r") if use_res else ("x",)
             if use_res:
                 # USM 缓冲复用时边缘可能残留旧数据，先清零一次；有效输出区
                 # 每次整块覆盖，之后各 tile 无需再清 r 边缘。
@@ -2875,6 +2933,35 @@ class ZeroCompileRuntime:
         rf = None
         if residual is not None:
             rf = _fast_ascontiguous(residual)
+        # Z38：融合 affine+SiLU 在 Conv 之前执行，画布边界缺失的 halo 若按零输入填充，
+        # 激活后会变成 SiLU(bias)≈bias 而不再是卷积要求的零填充，导致边缘/瓦片接缝误差。
+        # 改为把边界画布填成 x=-bias/scale，使激活后恰为 0，与 Conv 隐式零填充等价。
+        pad_val = None
+
+        def _fill_boundary_canvas(dy0, ph, dx0, pw):
+            nonlocal pad_val
+            if affine is None:
+                _fast_zero(canvas)
+                return
+            if pad_val is None:
+                pv = np.zeros((1, C, 1, 1), np.float32)
+                s4 = scale4
+                nz = np.abs(s4) > 1e-12
+                pv[nz] = -(bias_a4[nz] / s4[nz])
+                pad_val = pv
+            else:
+                pv = pad_val
+            # 只填未覆盖的边界条带，不整块重写 S×S 画布。
+            if dy0 > 0:
+                canvas[:, :, :dy0, :] = pv
+            if dy0 + ph < S:
+                canvas[:, :, dy0 + ph:, :] = pv
+            y0, y1 = dy0, dy0 + ph
+            if dx0 > 0:
+                canvas[:, :, y0:y1, :dx0] = pv
+            if dx0 + pw < S:
+                canvas[:, :, y0:y1, dx0 + pw:] = pv
+
         for oy in range(0, H, T):
             th = min(T, H - oy)
             sy0 = max(0, oy - pad)
@@ -2888,7 +2975,7 @@ class ZeroCompileRuntime:
                 full_patch = (sy1 - sy0 == S and sx1 - sx0 == S
                               and dy0 == 0 and dx0 == 0)
                 if not full_patch:
-                    _fast_zero(canvas)
+                    _fill_boundary_canvas(dy0, sy1 - sy0, dx0, sx1 - sx0)
                 # Z35：_fast_copy 内部按字节数决定 torch 并行 copy_ 或 numpy；
                 # 逐元素/通道切片在 S<=192 时仍然有数 MB~数十 MB，按像素面积
                 # 阈值会退回单线程 numpy 切片赋值（实测仅 ~6 GB/s，torch 并行
@@ -2905,6 +2992,10 @@ class ZeroCompileRuntime:
                     if prefilled is not None:
                         y = self._call(kind, w=wf, b=b4, _graph=graph_rec,
                                        _prefilled=prefilled, _static=("w", "b"))
+                    elif affine is not None:
+                        y = self._call(kind, x=canvas, scale=scale4,
+                                       bias=bias_a4, w=wf, b=b4, r=rcanvas,
+                                       _static=("w", "b"))
                     else:
                         y = self._call(kind, x=canvas, w=wf, b=b4, r=rcanvas,
                                        _static=("w", "b"))
@@ -2912,6 +3003,10 @@ class ZeroCompileRuntime:
                     if prefilled is not None:
                         y = self._call(kind, w=wf, b=b4, _graph=graph_rec,
                                        _prefilled=prefilled, _static=("w", "b"))
+                    elif affine is not None:
+                        y = self._call(kind, x=canvas, scale=scale4,
+                                       bias=bias_a4, w=wf, b=b4,
+                                       _static=("w", "b"))
                     else:
                         y = self._call(kind, x=canvas, w=wf, b=b4,
                                        _static=("w", "b"))
@@ -3787,6 +3882,80 @@ class ZeroCompileRuntime:
         var_raw = (var_scaled / (inv64 * inv64)).reshape(n, groups)
         return mean_raw, var_raw
 
+    def _group_norm_affine_params(self, args: list, attrs: dict):
+        """Z38：只算 GroupNorm 统计并折叠成 (eff, bias_adj) 供融合 Conv 使用。
+
+        数学与 _group_norm 的折叠路径一致（按组 2^k 缩放 + 融合统计 + float64
+        归并），但不物化归一化/SiLU 后的整张激活，也无需 weight/bias 之外的
+        中间结果。条件不满足（小张量、无统计内核、数值超界）返回 None，由调用方
+        回退完整的 _group_norm(activate_silu=True)。
+        """
+        try:
+            if len(args) < 3 or os.environ.get("NPUX_ZERO_NO_GN_FOLD"):
+                return None
+            x = _f32(args[0])
+            if x.ndim != 4 or x.size < self.elem_vec:
+                return None
+            n, c, h, w = (int(v) for v in x.shape)
+            groups = int(attrs.get("num_groups", attrs.get("groups", 1)) or 1)
+            if groups < 1 or c % groups != 0:
+                return None
+            inner = (c // groups) * h * w
+            if inner <= 0 or not (getattr(self, "_gn_stat_opts", None) or []):
+                return None
+            eps = float(attrs.get("epsilon", attrs.get("eps", 1e-5)))
+            work = x.reshape(n, groups, inner)
+            if work.size >= 524288:
+                try:
+                    tm = _torch_mod()
+                    wt = tm.from_numpy(work)
+                    wmin_t, wmax_t = tm.aminmax(wt, dim=2, keepdim=True)
+                    wmax = wmax_t.numpy()
+                    wmin = wmin_t.numpy()
+                    gmax = np.maximum(wmax, -wmin).astype(np.float64)
+                except Exception:  # noqa: BLE001
+                    wmax = work.max(axis=2, keepdims=True)
+                    wmin = work.min(axis=2, keepdims=True)
+                    gmax = np.maximum(wmax, -wmin).astype(np.float64)
+            else:
+                wmax = work.max(axis=2, keepdims=True)
+                wmin = work.min(axis=2, keepdims=True)
+                gmax = np.maximum(wmax, -wmin).astype(np.float64)
+            inv_gn = None
+            if np.isfinite(gmax).all() and float(np.max(gmax)) > 1.5:
+                safe = np.where(gmax > 1e-30, gmax, 1.0)
+                exp = np.clip(np.floor(np.log2(safe)), -12, 20)
+                sc = np.exp2(exp).astype(np.float32)
+                sc = np.where(gmax > 0, sc, np.float32(1.0))
+                if np.any(sc != 1.0):
+                    inv_gn = (1.0 / sc).astype(np.float32)
+            if inv_gn is None:
+                inv_gn = np.ones((n, groups, 1), np.float32)
+            got = self._gn_stats_mrow(work, inv_gn)
+            if got is None:
+                return None
+            mean_raw, var_raw = got
+            scale_p = _channel_param(args[1], c, 4)
+            bias_p = _channel_param(args[2], c, 4)
+            inv_root = 1.0 / np.sqrt(np.maximum(var_raw + float(eps), 1e-300))
+            cg = c // groups
+            inv_c = np.repeat(inv_root, cg, axis=1)
+            inv_x = inv_c.reshape(n, c, 1, 1)
+            eff = inv_x * scale_p.astype(np.float64)
+            mean_c = np.repeat(mean_raw, cg, axis=1).reshape(n, c, 1, 1)
+            bias_adj = bias_p.astype(np.float64) - mean_c * eff
+            if (not np.all(np.isfinite(eff))
+                    or not np.all(np.isfinite(bias_adj))
+                    or float(np.max(np.abs(eff))) > 8192.0
+                    or float(np.max(np.abs(bias_adj))) > 8192.0):
+                return None
+            return (x,
+                    np.ascontiguousarray(eff.astype(np.float32).reshape(1, c, 1, 1)),
+                    np.ascontiguousarray(
+                        bias_adj.astype(np.float32).reshape(1, c, 1, 1)))
+        except Exception:  # noqa: BLE001
+            return None
+
     def _group_norm(self, args: list, attrs: dict, instance: bool = False,
                     activate_silu: bool = False) -> np.ndarray:
         if not args:
@@ -4592,6 +4761,7 @@ class ZeroCompileRuntime:
         matmul_add_plan = {}
         gn_silu_plan = {}
         gn_silu_conv_plan = {}
+        affine_conv_plan = {}
         act_plan = {}
         softmax_scale_plan = {}
         softmax_scale_mask_plan = {}
@@ -4601,8 +4771,8 @@ class ZeroCompileRuntime:
         if plan_hit is not None:
             (fuse_plan, conv_fold_plan, add_relu_plan, sub_exp_plan,
              conv_add_plan, matmul_add_plan, gn_silu_plan, gn_silu_conv_plan,
-             act_plan, softmax_scale_plan, softmax_scale_mask_plan,
-             decomp_softmax_plan, skip_idx) = plan_hit
+             affine_conv_plan, act_plan, softmax_scale_plan,
+             softmax_scale_mask_plan, decomp_softmax_plan, skip_idx) = plan_hit
         elif len(ops) >= 2:
             consumers = {}
             consumers_ops = {}
@@ -4906,6 +5076,115 @@ class ZeroCompileRuntime:
                                     res_name = rn
                                     add_out = aout
                     gn_silu_conv_plan[i] = (conv_op, cout, add_out, res_name, kind)
+                    skip_idx.update((i + 1, i + 2, i + 3))
+                    if add_out is not None:
+                        skip_idx.add(i + 4)
+            # 3b0b) Z38 GroupNorm -> SiLU -> Conv2D [-> residual Add] 走
+            #       tiled 融合 Conv：不物化激活张量，直接以 eff/bias_adj 进
+            #       affine_silu_conv2d tile 内核；仅覆盖 manifest 热 tile 形状，
+            #       其余形状/残差无融合桶时保持下面 3b/3c 的旧路径完全不变。
+            if (getattr(self, "_affine_conv_tile_opts", None)
+                    and not os.environ.get("NPUX_ZERO_NO_AFFINE_CONV")):
+                for i in range(len(ops) - 3):
+                    if any(j in skip_idx for j in (i, i + 1, i + 2, i + 3)):
+                        continue
+                    gn_op, sig_op = ops[i], ops[i + 1]
+                    mul_op, conv_op = ops[i + 2], ops[i + 3]
+                    if (getattr(gn_op, "type", None) != "GroupNormalization"
+                            or len(gn_op.inputs) < 3 or len(gn_op.outputs) != 1
+                            or getattr(sig_op, "type", None) != "Sigmoid"
+                            or len(sig_op.inputs) != 1 or len(sig_op.outputs) != 1
+                            or getattr(mul_op, "type", None) != "Mul"
+                            or len(mul_op.inputs) != 2 or len(mul_op.outputs) != 1
+                            or getattr(conv_op, "type", None) != "Conv"
+                            or len(conv_op.inputs) != 3 or len(conv_op.outputs) != 1):
+                        continue
+                    g = gn_op.outputs[0]
+                    sig = sig_op.outputs[0]
+                    mout = mul_op.outputs[0]
+                    cout = conv_op.outputs[0]
+                    if (g in out_names or sig in out_names or mout in out_names
+                            or list(sig_op.inputs) != [g]
+                            or consumers_ops.get(g) != [i + 1, i + 2]
+                            or consumers_ops.get(sig) != [i + 2]
+                            or set(mul_op.inputs) != {g, sig} or g == sig
+                            or list(conv_op.inputs)[0] != mout
+                            or consumers_ops.get(mout) != [i + 3]):
+                        continue
+                    ca = getattr(conv_op, "attrs", None) or {}
+                    if str(ca.get("auto_pad", "NOTSET") or "NOTSET") not in ("NOTSET", ""):
+                        continue
+                    if int(ca.get("group", 1) or 1) != 1:
+                        continue
+                    st = _as_int_list(ca.get("strides", [1, 1]))
+                    if len(st) == 1:
+                        st = st * 2
+                    dil = _as_int_list(ca.get("dilations", [1, 1]))
+                    if len(dil) == 1:
+                        dil = dil * 2
+                    pads = _as_int_list(ca.get("pads", [0, 0, 0, 0]))
+                    if len(pads) == 2:
+                        pads = [pads[0], pads[1], pads[0], pads[1]]
+                    if (len(st) != 2 or len(dil) != 2 or len(pads) != 4
+                            or tuple(st) != (1, 1) or tuple(dil) != (1, 1)
+                            or len(set(pads)) != 1):
+                        continue
+                    pad = int(pads[0])
+                    sname, bname = gn_op.inputs[1], gn_op.inputs[2]
+                    wname, cbname = conv_op.inputs[1], conv_op.inputs[2]
+                    if any(nm not in vals for nm in (sname, bname, wname, cbname)):
+                        continue
+                    try:
+                        xs = tuple(int(v) for v in graph.shape_of(gn_op.inputs[0]))
+                        ys = tuple(int(v) for v in graph.shape_of(cout))
+                    except Exception:
+                        continue
+                    if (len(xs) != 4 or len(ys) != 4 or xs[0] != 1 or ys[0] != 1):
+                        continue
+                    w_arr = np.asarray(vals[wname])
+                    if (w_arr.ndim != 4 or w_arr.shape[0] <= 0
+                            or w_arr.shape[1] != xs[1]):
+                        continue
+                    ws = tuple(int(v) for v in w_arr.shape)
+                    if (np.asarray(vals[sname]).size != xs[1]
+                            or np.asarray(vals[bname]).size != xs[1]):
+                        continue
+                    C, keH, keW = int(xs[1]), int(ws[2]), int(ws[3])
+                    O = int(ws[0])
+                    if (C * int(xs[2]) * int(xs[3]) < self.elem_vec
+                            or not (self._gn_stat_opts or [])):
+                        continue
+                    if not self._affine_conv_tile_opts.get(
+                            (C, O, keH, keW, pad, False)):
+                        continue
+                    res_name = None
+                    add_out = None
+                    if (len(ops) > i + 4 and (i + 4) not in skip_idx
+                            and (i + 4) not in add_relu_plan):
+                        add_op = ops[i + 4]
+                        if (getattr(add_op, "type", None) == "Add"
+                                and len(add_op.inputs) == 2
+                                and len(add_op.outputs) == 1
+                                and cout in add_op.inputs
+                                and cout not in out_names
+                                and consumers.get(cout, 0) == 1
+                                and consumers_ops.get(cout) == [i + 4]):
+                            rn = (add_op.inputs[0] if add_op.inputs[1] == cout
+                                  else add_op.inputs[1])
+                            aout = add_op.outputs[0]
+                            try:
+                                rs = tuple(int(v) for v in graph.shape_of(rn))
+                                as_ = tuple(int(v) for v in graph.shape_of(aout))
+                            except Exception:
+                                rs = as_ = None
+                            if (rn != cout and rs == ys and as_ == ys
+                                    and producer_idx.get(rn, -1) < i
+                                    and self._affine_conv_tile_opts.get(
+                                        (C, O, keH, keW, pad, True))):
+                                res_name = rn
+                                add_out = aout
+                    affine_conv_plan[i] = (
+                        gn_op, conv_op, cout, add_out, res_name, xs, ws)
                     skip_idx.update((i + 1, i + 2, i + 3))
                     if add_out is not None:
                         skip_idx.add(i + 4)
@@ -5239,7 +5518,8 @@ class ZeroCompileRuntime:
                 graph, ops, vals,
                 (fuse_plan, conv_fold_plan, add_relu_plan, sub_exp_plan,
                  conv_add_plan, matmul_add_plan, gn_silu_plan,
-                 gn_silu_conv_plan, act_plan, softmax_scale_plan,
+                 gn_silu_conv_plan, affine_conv_plan, act_plan,
+                 softmax_scale_plan,
                  softmax_scale_mask_plan, decomp_softmax_plan, skip_idx))
         # Z4-29：按最后使用位置释放中间激活，避免大 tile/长链路把整图所有
         # 中间张量一直留到 execute 结束（只保留 feed/权重/图输出）。
@@ -5407,6 +5687,52 @@ class ZeroCompileRuntime:
                 else:
                     res = self._unary(kind, vals[a_name])
                 vals[out_name] = res
+                continue
+            if idx in affine_conv_plan:
+                gn_op, conv_op, conv_out, add_out, res_name, xs, ws = (
+                    affine_conv_plan[idx])
+                xname = op.inputs[0]
+                sname, bname = op.inputs[1], op.inputs[2]
+                wname, cbname = conv_op.inputs[1], conv_op.inputs[2]
+                need = [xname, sname, bname, wname, cbname]
+                if res_name is not None:
+                    need.append(res_name)
+                for nm in need:
+                    if nm not in vals:
+                        raise ZeroRuntimeError(f"算子 {op.name} 缺少输入张量 {nm}")
+                gn_args = [vals[xname], vals[sname], vals[bname]]
+                w = _f32(vals[wname])
+                cb = _f32(vals[cbname]).reshape(1, w.shape[0], 1, 1)
+                rf = _f32(vals[res_name]) if res_name is not None else None
+                pads = _as_int_list((getattr(conv_op, "attrs", None) or {}).get(
+                    "pads", [0, 0, 0, 0]))
+                if len(pads) == 2:
+                    pads = [pads[0], pads[1], pads[0], pads[1]]
+                pad = int(pads[0])
+                fused = None
+                params = self._group_norm_affine_params(
+                    gn_args, getattr(op, "attrs", None) or {})
+                if params is not None:
+                    xr, eff, badj = params
+                    fused = self._conv2d_tiled_native(
+                        xr, w, cb, rf, int(ws[0]), int(xs[1]),
+                        int(ws[2]), int(ws[3]), pad, affine=(eff, badj))
+                if fused is None:
+                    # 数值超界/端口异常时回退完整 GN+SiLU 与通用 Conv，
+                    # 保持任意形状与数值范围下的正确性。
+                    act = self._group_norm(
+                        gn_args, getattr(op, "attrs", None) or {},
+                        activate_silu=True)
+                    fused = self._run_op(
+                        conv_op, [act, vals[wname], vals[cbname]])
+                    if rf is not None:
+                        out_fb = _alloc_f32(fused.shape)
+                        _fast_copy(out_fb, fused)
+                        _fast_add(out_fb, rf)
+                        fused = out_fb
+                vals[conv_out] = fused
+                if add_out is not None:
+                    vals[add_out] = fused
                 continue
             if idx in gn_silu_conv_plan:
                 conv_op, conv_out, add_out, res_name, kind = gn_silu_conv_plan[idx]

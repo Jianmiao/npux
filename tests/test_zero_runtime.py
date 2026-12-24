@@ -170,8 +170,11 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 503
+    assert len(doc["kernels"]) == 515
     assert {"affine_silu", "affine_silu_w1m", "affine_silu_w4m",
+            "affine_silu_conv2d_n1_c512_h64_w64_o512_k3x3_s1x1_p1",
+            "affine_silu_conv2d_n1_c512_h64_w64_o512_k3x3_s1x1_p1_res",
+            "affine_silu_conv2d_n1_c256_h256_w256_o128_k3x3_s1x1_p1",
             "sub_exp", "sub_exp_w1m", "sub_exp_w4m",
             "geglu_exact", "geglu_exact_w1m", "geglu_exact_w4m",
             "bmm_20_m256_k64_n128", "bmm_20_m512_k64_n256",
@@ -4127,6 +4130,67 @@ def test_z34_usm_direct_hot_paths_and_resize(monkeypatch):
         yr2 = rt._resize([xr, _f32([1.0, 1.0, 2.0, 2.0])], attrs)
         monkeypatch.undo()
         assert yr2.shape == refr.shape and np.array_equal(yr2, refr)
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+def test_z38_affine_silu_conv_tiled_usm_and_boundary(monkeypatch):
+    """Z38：GroupNorm 折叠 affine+SiLU 融入 tiled Conv（含/不含残差），边界画布激活后必须等价零填充。"""
+    import torch
+    from npux.zero import Graph
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261238)
+    orig_run = Graph.run
+    prefilled_calls = []
+
+    def spy_run(self, feeds, *args, **kwargs):
+        pf = kwargs.get("prefilled")
+        if pf:
+            prefilled_calls.append(tuple(pf))
+        return orig_run(self, feeds, *args, **kwargs)
+
+    monkeypatch.setattr(Graph, "run", spy_run)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        C = O = 512
+        H, W = 64, 66  # S64/T62 → 2×2 tiles，覆盖上下左右边界条带
+        xs = (1, C, H, W)
+        ys = (1, O, H, W)
+        x = _f32(rng.standard_normal(xs) * 0.5)
+        gamma = _f32(1.0 + rng.standard_normal(C) * 0.2)
+        beta = _f32(rng.standard_normal(C) * 0.15)
+        w = _f32(rng.standard_normal((O, C, 3, 3)) * 0.02)
+        cb = _f32(rng.standard_normal(O) * 0.1 + 0.3)
+        res = _f32(rng.standard_normal(ys) * 0.3)
+        attrs = {"num_groups": 32, "epsilon": 1e-6}
+        _earr, eff, badj = rt._group_norm_affine_params(
+            [x, gamma, beta], attrs)
+        pre = torch.from_numpy(x) * torch.from_numpy(eff) + torch.from_numpy(badj)
+        act = torch.nn.functional.silu(pre)
+        base = torch.nn.functional.conv2d(
+            act, torch.from_numpy(w), torch.from_numpy(cb), padding=1).numpy()
+
+        for use_res in (False, True):
+            n0 = len(prefilled_calls)
+            y = rt._conv2d_tiled_native(
+                x, w, cb, res if use_res else None, O, C, 3, 3, 1,
+                affine=(eff, badj))
+            assert y is not None and y.shape == ys
+            assert len(prefilled_calls) - n0 >= 1
+            exp_pf = ("x", "scale", "bias", "r") if use_res else ("x", "scale", "bias")
+            assert all(pf == exp_pf for pf in prefilled_calls[n0:])
+            ref = base + res if use_res else base
+            assert _cos(y, ref) > 0.9999
+            assert float(np.abs(y - ref).max()) < 0.02
+            assert float(np.abs(y - ref).mean()) < 1e-3
+            # 重点核对边界像素（零填充激活后应保持 0，而非 SiLU(bias)）。
+            edge = np.concatenate([y[:, :, 0, :], y[:, :, -1, :],
+                                   y[:, :, :, 0], y[:, :, :, -1]], axis=2)
+            e_ref = np.concatenate([ref[:, :, 0, :], ref[:, :, -1, :],
+                                    ref[:, :, :, 0], ref[:, :, :, -1]], axis=2)
+            assert _cos(edge, e_ref) > 0.9999
+            assert float(np.abs(edge - e_ref).max()) < 0.02
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()
