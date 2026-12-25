@@ -893,6 +893,22 @@ for _m, _c, _h in _LN_FFN2_TILES:
         {"y": [_m, _c]},
     )
 
+# Z41-19：更大 M 档位（仅 FFN2，无 residual 变体）。1080×1920 的 c1280 层
+# 共 2040 行：旧 m1024 档要跑 2 次，m2048 档补 8 行零后一次完成，实测
+# 快约 17% 且输出逐位一致；小行数仍由代价模型选择 m1024/m512 档。
+_EXTRA_LN_FFN2_TILES = [
+    (2048, 1280, 5120),
+]
+for _m, _c, _h in _EXTRA_LN_FFN2_TILES:
+    _kind = f"layernorm_ffn2_m{_m}_c{_c}_h{_h}"
+    KERNELS[f"layernorm_ffn2_f32_m{_m}_c{_c}_h{_h}"] = (
+        _kind, _layernorm_ffn2_kernel(_m, _c, _h),
+        {"x": [_m, _c], "ln_s": [_c], "ln_b": [_c],
+         "w_p": [_c, 2 * _h], "b_p": [_m, 2 * _h],
+         "w_d": [_h, _c], "b_d": [_m, _c]},
+        {"y": [_m, _c]},
+    )
+
 
 # Z41-3：Flash-style 融合注意力 tile 档位（SDXL c640 10 头 / c1280 20 头，head_dim=64）。
 _FLASH_ATTN_TILES = [
@@ -981,11 +997,13 @@ for _b, _mq, _nk, _d in _FLASH_ATTN_SM_TILES:
 
 # Z41-18：无 mask Add 的 Softmax 注意力大 tile 变体（用 Q/K 额外 1 维承载
 # 补零 key 的 -BIG 掩码；探针实测单核较原带 mask 内核约省 30%+）。
-# 只用于大 key tile（自注意力）；cross-attn 的 80/128 档补零比例小，保留
-# 带 mask 内核。任意 n 仍按 nk 档补齐 K/V 尾部零。
+# 只用于大 key tile（自注意力）与 nk=80 cross-attn；cross-attn 的 128 档
+# 补齐比例较大仍保留带 mask 内核。任意 n 仍按 nk 档补齐 K/V 尾部零。
 _FLASH_ATTN_SML_TILES = [
     (10, 512, 8192, 64),
     (20, 1024, 2048, 64),
+    (10, 1024, 80, 64),
+    (20, 1024, 80, 64),
 ]
 for _b, _mq, _nk, _d in _FLASH_ATTN_SML_TILES:
     _kind = f"flash_attn_sml_b{_b}_m{_mq}_n{_nk}_d{_d}"
@@ -1660,6 +1678,7 @@ _F16_TWIN_KEYS = [
     "layernorm_ffn2_f32_m256_c1280_h5120",
     "layernorm_ffn2_f32_m512_c1280_h5120",
     "layernorm_ffn2_f32_m1024_c1280_h5120",
+    "layernorm_ffn2_f32_m2048_c1280_h5120",
     "linear_mtile_f32_m1024_k640_n640",
     "linear_mtile_f32_m256_k640_n640",
     "linear_mtile_f32_m1024_k1024_n640",

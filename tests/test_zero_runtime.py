@@ -170,7 +170,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 599
+    assert len(doc["kernels"]) == 603
     assert {
         "flash_attn_sm_b10_m512_n8192_d64",
         "flash_attn_sm_b10_m1024_n128_d64",
@@ -178,6 +178,8 @@ def test_manifest_kernel_library_metadata():
         "flash_attn_sm_b20_m1024_n128_d64",
         "flash_attn_sml_b10_m512_n8192_d64",
         "flash_attn_sml_b20_m1024_n2048_d64",
+        "flash_attn_sml_b10_m1024_n80_d64",
+        "flash_attn_sml_b20_m1024_n80_d64",
         "linear_mtile_k1280_n640_f16",
         "conv2d_f16_n1_c320_h64_w64_o320_k3x3_s1x1_p1",
         "conv2d_f16_n1_c640_h64_w64_o640_k3x3_s1x1_p1",
@@ -191,6 +193,7 @@ def test_manifest_kernel_library_metadata():
         "layernorm_qkv_m512_k1280_n1280_f16",
         "layernorm_ffn2_m1024_c640_h2560_f16",
         "layernorm_ffn2_m1024_c1280_h5120_f16",
+        "layernorm_ffn2_m2048_c1280_h5120_f16",
         "linear_mtile_k640_n640_f16",
         "linear_mtile_m256_k640_n640_f16",
         "linear_mtile_k1024_n640_f16",
@@ -224,6 +227,7 @@ def test_manifest_kernel_library_metadata():
             "layernorm_ffn2_m256_c1280_h5120",
             "layernorm_ffn2_m512_c1280_h5120",
             "layernorm_ffn2_m1024_c1280_h5120",
+            "layernorm_ffn2_m2048_c1280_h5120",
             "flash_attn_b10_m512_n1024_d64",
             "flash_attn_b20_m512_n1024_d64",
             "quick_gelu_w1m", "geglu_tanh_w4m"} <= kinds

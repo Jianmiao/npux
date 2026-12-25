@@ -368,6 +368,7 @@ class ZeroCompileRuntime:
             "layernorm_ffn2_m256_c1280_h5120": 22.5,
             "layernorm_ffn2_m512_c1280_h5120": 27.1,
             "layernorm_ffn2_m1024_c1280_h5120": 41.5,
+            "layernorm_ffn2_m2048_c1280_h5120": 69.0,
         }
         self._ln_gemm_opts = []
         self._ln_qkv_opts = []
@@ -926,9 +927,16 @@ class ZeroCompileRuntime:
         """
         try:
             t = _torch_mod()
+            dst_t = t.from_numpy(dst)
+            # Z41-19：torch 的 f16→bf16 直接转换走慢路径（实测约 0.9 ms
+            # /2.6M 元素，比 f32→bf16 慢 6 倍）。先做硬件友好的
+            # f16→f32，再 f32→bf16→f32：对全 65536 个 f16 位型验证与
+            # 直接 f16→bf16→f32 的有限值/Inf 逐位一致、NaN 仍为 NaN，
+            # 整体约快 1.9×。
+            dst_t.copy_(t.from_numpy(src))
             bf = _bf16_cast_scratch(t, int(dst.size)).view(dst.shape)
-            bf.copy_(t.from_numpy(src))
-            t.from_numpy(dst).copy_(bf)
+            bf.copy_(dst_t)
+            dst_t.copy_(bf)
             return
         except Exception:  # noqa: BLE001
             pass
@@ -1553,8 +1561,8 @@ class ZeroCompileRuntime:
             # Z41-7：token-major 布局融合路径。内核输入/输出均为 `(1, len, h, d)`
             # 连续内存，图内 Transpose 由 VCL 融合；host 逐 tile 拷贝全部是整块
             # 连续内存，不再需要转置视图或逐 tile 跨步拷贝。
-            # Z41-18：sm_l=True 时内核无 mask 输入，K/V 尾部补零后由额外输出
-            # l（逐 query 行的真实权重占比）在 host 端做 o/l 归一化校正。
+            # Z41-18：sm_l=True 时内核无 mask 输入，Q/K 各多 1 维承载补零
+            # key 的 -BIG 掩码，输出直接是归一化结果（无宿主除法/校正）。
             sm_l = bool(plan.get("sm_l"))
             if v.ndim != 4 or v.shape[0] != 1 or v.shape[1] != h or v.shape[3] != d:
                 raise UnsupportedOpError(f"Flash 注意力 V 形状不支持：{v.shape}")
@@ -1601,11 +1609,13 @@ class ZeroCompileRuntime:
             if sm_l:
                 # Q/K 多 1 维承载补零 key 掩码：Q 尾维恒为 -BIG；K 真实行
                 # 尾维 0、补零行尾维 1，使补零 score=-BIG 而真实 score 不变。
-                kt_buf[:, :n, :, :d] = k_tm[:, :n]
-                kt_buf[:, :n, :, d] = 0.0
+                # Z41-19：目标切片尾维步长为 d+1，numpy 赋值/乘法会退化成
+                # 逐元素跨步循环；大块统一走 torch copy_/mul（保留精确位）。
+                _fast_copy(kt_buf[:, :n, :, :d], k_tm[:, :n])
+                kt_buf[:, :n, :, d].fill(0.0)
                 if n < nk:
-                    kt_buf[:, n:, :, :] = 0.0
-                    kt_buf[:, n:, :, d] = 1.0
+                    kt_buf[:, n:, :, :].fill(0.0)
+                    kt_buf[:, n:, :, d].fill(1.0)
                 qbuf[..., d] = np.float32(-1e4)
             else:
                 _fast_copy(kt_buf[:, :n], k_tm[:, :n])
@@ -1628,11 +1638,23 @@ class ZeroCompileRuntime:
             for m0 in range(0, m, mq):
                 mm = min(mq, m - m0)
                 if sm_l:
-                    qbuf[:, :mm, :d] = q[0, :, m0:m0 + mm, :]
-                    if mm < mq:
+                    src_q = q[0, :, m0:m0 + mm, :]
+                    if mm == mq:
+                        if sc != 1.0:
+                            _fast_copy_scale(qbuf[:, :, :d], src_q, sc)
+                        else:
+                            _fast_copy(qbuf[:, :, :d], src_q)
+                    else:
+                        _fast_copy(qbuf[:, :mm, :d], src_q)
                         qbuf[:, mm:, :d] = 0.0
-                    if sc != 1.0:
-                        qbuf[:, :mm, :d] *= np.float32(sc)
+                        if sc != 1.0:
+                            try:
+                                t = _torch_mod()
+                                t.mul(t.from_numpy(qbuf[:, :mm, :d]),
+                                      float(np.float32(sc)),
+                                      out=t.from_numpy(qbuf[:, :mm, :d]))
+                            except Exception:  # noqa: BLE001
+                                qbuf[:, :mm, :d] *= np.float32(sc)
                 elif mm == mq:
                     if sc != 1.0:
                         # 复制 Q 与乘注意力缩放合并成单趟 f32 乘法，省一遍 qbuf 读写。
@@ -2426,8 +2448,12 @@ class ZeroCompileRuntime:
         xtall = self._scratch_buf16(("lin16_xall", kind, kt), (mt_all, kt))
         for r0 in range(0, m_rows, mt):
             rows0 = min(mt, m_rows - r0)
-            if rows0 == mt and k == kt:
-                self._write_f32_to_f16(xtall[r0:r0 + mt], x2[r0:r0 + mt])
+            if k == kt:
+                self._write_f32_to_f16(xtall[r0:r0 + rows0],
+                                       x2[r0:r0 + rows0])
+                if rows0 < mt:
+                    # 只清零尾部行，避免每个尾 tile 整块 fill mt×kt
+                    xtall[r0 + rows0:r0 + mt].fill(0.0)
             else:
                 xtall[r0:r0 + mt].fill(0.0)
                 self._write_f32_to_f16(xtall[r0:r0 + rows0, :k],
@@ -2451,8 +2477,16 @@ class ZeroCompileRuntime:
             else:
                 w_static = False
                 wv = self._scratch_buf16(("lin16_wt", kind, kt, nt), (kt, nt))
-                wv.fill(0.0)
-                wv[:k, :nw] = wa[:, n0:n0 + nw]
+                if k == kt:
+                    wv[:, :nw] = wa[:, n0:n0 + nw]
+                    if nw < nt:
+                        wv[:, nw:].fill(0.0)
+                elif nw == nt:
+                    wv[:k, :] = wa[:, n0:n0 + nw]
+                    wv[k:, :].fill(0.0)
+                else:
+                    wv.fill(0.0)
+                    wv[:k, :nw] = wa[:, n0:n0 + nw]
             for r0 in range(0, m_rows, mt):
                 rows = min(mt, m_rows - r0)
                 xv = xtall[r0:r0 + mt]
@@ -6519,11 +6553,15 @@ class ZeroCompileRuntime:
                     return {"h": h, "shape": hs, "width": width, "rows": rows,
                             "x": xn, "ln_s": sn, "ln_b": bn}
 
-                def _pick_tile(opts, match_fn, rows):
+                def _pick_tile(opts, match_fn, rows, allow_pad=False):
                     best = None
                     for opt in opts:
                         if rows < opt[1]:
-                            continue
+                            # Z41-19：允许超过半满的大 tile 做零填充补齐（如
+                            # 2040 行用 m2048 档一次完成）；仅 FFN2 开启，其余
+                            # 超核保持原口径不动。
+                            if not (allow_pad and rows * 2 > opt[1]):
+                                continue
                         if not match_fn(opt):
                             continue
                         mt = opt[1]
@@ -6581,7 +6619,7 @@ class ZeroCompileRuntime:
                     chosen = _pick_tile(
                         self._ln_ffn2_opts,
                         lambda opt: opt[2] == width and opt[3] == hdim,
-                        rows)
+                        rows, allow_pad=True)
                     ffn2 = chosen is not None
                     if chosen is None:
                         chosen = _pick_tile(
@@ -8596,6 +8634,20 @@ def _alloc_f32(shape) -> np.ndarray:
         except Exception:  # noqa: BLE001
             pass
     return np.empty(shape, np.float32)
+
+
+def _fast_copy_scale(dst: np.ndarray, src: np.ndarray, scalar: float) -> None:
+    """dst = src * scalar（可跨步视图）：大块走 torch.mul，小拷贝回退 numpy。"""
+    if src.nbytes >= 1048576:
+        try:
+            t = _torch_mod()
+            st = _np_to_torch(src)
+            if st is not None:
+                t.mul(st, float(np.float32(scalar)), out=t.from_numpy(dst))
+                return
+        except Exception:  # noqa: BLE001
+            pass
+    np.multiply(src, np.float32(scalar), out=dst)
 
 
 def _fast_copy(dst: np.ndarray, src: np.ndarray) -> None:
