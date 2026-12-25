@@ -170,7 +170,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 604
+    assert len(doc["kernels"]) == 605
     assert {
         "flash_attn_sm_b10_m512_n8192_d64",
         "flash_attn_sm_b10_m1024_n128_d64",
@@ -178,6 +178,7 @@ def test_manifest_kernel_library_metadata():
         "flash_attn_sm_b20_m1024_n128_d64",
         "flash_attn_sml_b10_m512_n8192_d64",
         "flash_attn_sml_b20_m1024_n2048_d64",
+        "flash_attn_sml_b20_m2048_n2048_d64",
         "flash_attn_sml_b10_m1024_n80_d64",
         "flash_attn_sml_b20_m1024_n80_d64",
         "flash_attn_sml_b10_m1024_n8192_d64_f16",
@@ -3972,6 +3973,9 @@ def test_bf16_inplace_round_guard_and_protected_vals():
     # 相邻但不重叠的区间允许；vals.update 的数组也会被保护。
     vals.update({"b": base + 1.0, "fresh": fresh})
     assert not vals.allows_inplace(fresh)
+    # Z41-21：删除立即释放区间保护（不再等下次查询整表重建）。
+    vals.pop("fresh")
+    assert vals.allows_inplace(fresh)
     adjacent = np.empty_like(fresh)
     assert vals.allows_inplace(adjacent)
 
@@ -4273,7 +4277,7 @@ def test_z41_18_maskless_qk_bias_attention_matches_mask():
     try:
         kind_mask = "flash_attn_sm_b20_m1024_n2048_d64"
         kind_sml = "flash_attn_sml_b20_m1024_n2048_d64"
-        assert rt._flash_sm_l_opts[(b, d)][nk] == (kind_sml, mq)
+        assert (kind_sml, mq) in rt._flash_sm_l_opts[(b, d)][nk]
         vals = {"q": q, "kt": k, "v": v}
         base = {
             "heads": b, "mq": mq, "nk": nk, "sm": True, "q": "q",
@@ -4310,8 +4314,8 @@ def test_z41_20_f16_attention_large_tile_matches_f32():
         kind32 = "flash_attn_sml_b10_m512_n8192_d64"
         kind16 = "flash_attn_sml_b10_m1024_n8192_d64_f16"
         fb32 = "flash_attn_sm_b10_m512_n8192_d64"
-        assert rt._flash_sm_l_opts[(h, d)][nk] == (kind32, mq_f32)
-        assert rt._flash_sm_l16_opts[(h, d)][nk] == (kind16, mq_f16)
+        assert (kind32, mq_f32) in rt._flash_sm_l_opts[(h, d)][nk]
+        assert (kind16, mq_f16) in rt._flash_sm_l16_opts[(h, d)][nk]
         vals = {"q": q, "kt": k, "v": v}
         base = {
             "heads": h, "nk": nk, "sm": True, "q": "q", "kt": "kt",
@@ -4332,6 +4336,96 @@ def test_z41_20_f16_attention_large_tile_matches_f32():
         assert float(np.abs(a - b).max()) < 2e-3
         pk = rt.stats()["per_kind"]
         assert pk.get(kind16) == 1
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_z41_21_b20_mq2048_matches_mq1024():
+    """Z41-21：b20 长序列 f32 mq2048 单大 tile 与 mq1024 分块输出一致。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261221)
+    h, m, n, d, nk = 20, 1500, 1500, 64, 2048
+    q = _f32(rng.standard_normal((1, h, m, d)) * 0.15)
+    k = _f32(rng.standard_normal((1, h, n, d)) * 0.35)
+    v = _f32(rng.standard_normal((1, h, n, d)) * 0.35)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        kind1 = "flash_attn_sml_b20_m1024_n2048_d64"
+        kind2 = "flash_attn_sml_b20_m2048_n2048_d64"
+        fb = "flash_attn_sm_b20_m1024_n2048_d64"
+        opts = rt._flash_sm_l_opts[(h, d)][nk]
+        assert (kind1, 1024) in opts and (kind2, 2048) in opts
+        vals = {"q": q, "kt": k, "v": v}
+        base = {
+            "heads": h, "nk": nk, "sm": True, "q": "q", "kt": "kt",
+            "v": "v", "scale_name": None, "out_name": "y",
+            "out_shape": (1, h, m, d),
+        }
+        p1 = dict(base, kind=kind1, mq=1024, sm_l=True, sm_l16=False,
+                  fallback_kind=fb, fallback_mq=1024)
+        p2 = dict(base, kind=kind2, mq=2048, sm_l=True, sm_l16=False,
+                  fallback_kind=fb, fallback_mq=1024)
+        y1 = rt._exec_flash_attention(p1, vals)
+        y2 = rt._exec_flash_attention(p2, vals)
+        assert y2.shape == y1.shape and np.isfinite(y2).all()
+        a = y1.astype(np.float64).ravel()
+        b = y2.astype(np.float64).ravel()
+        cos = float(a @ b / np.sqrt((a @ a) * (b @ b)))
+        assert cos > 0.99999
+        assert float(np.abs(a - b).max()) < 2e-3
+        pk = rt.stats()["per_kind"]
+        assert pk.get(kind2) == 1 and pk.get(kind1) == 2
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_z41_22_flash_kv_cache_reuse_and_invalidate():
+    """Z41-22：同 fgraph 同 K/V 在不同 query 块间跳过重写，结果与冷写入一致。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261222)
+    h, m, n, d, nk = 20, 600, 900, 64, 2048
+    q1 = _f32(rng.standard_normal((1, h, m, d)) * 0.2)
+    q2 = _f32(rng.standard_normal((1, h, m, d)) * 0.2)
+    k1 = _f32(rng.standard_normal((1, h, n, d)) * 0.3)
+    v1 = _f32(rng.standard_normal((1, h, n, d)) * 0.3)
+    k2 = _f32(rng.standard_normal((1, h, n, d)) * 0.3)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        kind = "flash_attn_sml_b20_m1024_n2048_d64"
+        fb = "flash_attn_sm_b20_m1024_n2048_d64"
+        opts = rt._flash_sm_l_opts[(h, d)][nk]
+        assert any(k == kind for k, _mq in opts)
+        plan = {
+            "heads": h, "nk": nk, "sm": True, "q": "q", "kt": "kt",
+            "v": "v", "scale_name": None, "out_name": "y",
+            "out_shape": (1, h, m, d), "kind": kind, "mq": 1024,
+            "sm_l": True, "sm_l16": False,
+            "fallback_kind": fb, "fallback_mq": 1024,
+        }
+        vals = {"q": q1, "kt": k1, "v": v1}
+        y1 = rt._exec_flash_attention(plan, vals)
+        ent = rt._flash_kv_cache.get(kind)
+        assert ent is not None and ent[1]() is k1 and ent[2]() is v1
+        # 同 K/V 新 query：命中缓存跳过 K/V 重写，结果须与清缓存冷写入一致。
+        vals["q"] = q2
+        y2 = rt._exec_flash_attention(plan, vals)
+        rt._flash_kv_cache.clear()
+        y2_cold = rt._exec_flash_attention(plan, vals)
+        assert np.array_equal(y2, y2_cold)
+        assert rt._flash_kv_cache[kind][1]() is k1
+        # 换 K 数组：缓存必须失效并重写，结果与新 K 的冷写入一致。
+        vals2 = {"q": q1, "kt": k2, "v": v1}
+        y3 = rt._exec_flash_attention(plan, vals2)
+        assert rt._flash_kv_cache[kind][1]() is k2
+        rt._flash_kv_cache.clear()
+        y3_cold = rt._exec_flash_attention(plan, vals2)
+        assert np.array_equal(y3, y3_cold)
+        assert not np.array_equal(y3, y1)
+        assert np.isfinite(y1).all() and np.isfinite(y2).all()
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()

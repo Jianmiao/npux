@@ -166,7 +166,7 @@ SDXL checkpoint/LoRA 生成 `artifacts/blobs/136x240_dyn/index.json`（及 `pack
    `NPUX KSampler`（或 `NPUX 推理模式切换` + 标准 `KSampler`）→ VAE 解码 → 保存图像。
 5. 可选 opt-in 零编译 UNet（Z6/Z7/Z8）：在 `npux_config.json` 加
    `"npu_unet_backend": "zero"`、`"zero_unet_weight_mode": "f16"`（默认内存优先；充足内存可设
-   `"f32"` 换取稳态速度）、`"zero_attn_chunk_tokens": 1024`（Z8 通用 attention query 分块阈值，
+   `"f32"` 换取稳态速度）、`"zero_attn_chunk_tokens": 2048`（Z41-22 起默认 2048，Z8 原 1024；Z8 通用 attention query 分块阈值，
    默认 1024、`0` 关闭；任意 N 超过阈值时按连续 query 分块，数学等价）。zero 模式下 NPU 分支走
    `ZeroSDXLUNet` 80 分块懒建图（完整前向首次含整网建图/预排版；hybrid 前缀按需建图，Z33 起只建前缀 chunk 并只载前缀权重，`input_blocks.3` 仅 4/80 块、24 权重约 10.9 MB，之后每步复用图与计划缓存；
    16×16 f16 裸 bench 稳态约 11.3 s/步，真实 256×256 ComfyUI 8 步稳态约 13.5–16.1 s/步），

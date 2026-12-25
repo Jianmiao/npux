@@ -17,7 +17,7 @@
   "latent_width": 135,
   "npu_unet_backend": "legacy",
   "zero_unet_weight_mode": "f16",
-  "zero_attn_chunk_tokens": 1024,
+  "zero_attn_chunk_tokens": 2048,
   "log_file": "C:\\path\\to\\npux\\artifacts\\layout\\_comfy_plugin.log",
   "hybrid_first_stop_after": "out0",
   "zero_hybrid_stop_after": "input_blocks.3",

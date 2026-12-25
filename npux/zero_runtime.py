@@ -159,69 +159,50 @@ class _ProtectedVals(dict):
     新产生的独占输出（与所有已存在输入/权重/中间值内存区间不重叠）可直接
     f32→bf16→f32 原地往返，避免插件进程内分配新页 + 首写缺页的热点开销；
     视图/复用输入缓冲仍走拷贝路径，保持原语义。
+
+    Z41-21：按 key 增量维护区间，删除即同步移除；查询时线性扫描活跃区间。
+    旧实现每次删除置脏、下一次查询重建整表并排序合并，80 chunk 1080 前向
+    累计约 5.7 万次 _protect 调用（约 0.5 s host 开销）；活跃区间数仅约
+    百级，线性扫描更省且语义等价（含重叠/相邻判断）。
     """
 
-    __slots__ = ("starts", "ends", "_dirty")
+    __slots__ = ("_spans",)
 
     def __init__(self):
         super().__init__()
-        self.starts: list[int] = []
-        self.ends: list[int] = []
-        self._dirty = False
+        self._spans: dict[object, tuple] = {}
 
-    def _protect(self, value):
+    @staticmethod
+    def _collect_spans(value, out: list) -> None:
         if isinstance(value, np.ndarray):
             span = _array_span(value)
             if span is not None:
-                self._add_span(span[0], span[1])
+                out.append(span)
         elif isinstance(value, (tuple, list)):
             for v in value:
-                self._protect(v)
-
-    def _rebuild_spans(self):
-        self.starts = []
-        self.ends = []
-        for value in dict.values(self):
-            self._protect(value)
-        self._dirty = False
-
-    def _add_span(self, lo: int, hi: int):
-        starts = self.starts
-        ends = self.ends
-        i = bisect.bisect_left(starts, lo)
-        if i > 0 and ends[i - 1] >= lo:
-            i -= 1
-            lo = min(lo, starts.pop(i))
-            hi = max(hi, ends.pop(i))
-        while i < len(starts) and starts[i] <= hi:
-            hi = max(hi, ends.pop(i))
-            starts.pop(i)
-        starts.insert(i, lo)
-        ends.insert(i, hi)
+                _ProtectedVals._collect_spans(v, out)
 
     def __setitem__(self, key, value):
         dict.__setitem__(self, key, value)
-        self._protect(value)
+        spans = []
+        self._collect_spans(value, spans)
+        self._spans[key] = tuple(spans)
 
     def __delitem__(self, key):
         dict.__delitem__(self, key)
-        self._dirty = True
+        self._spans.pop(key, None)
 
     def pop(self, key, *default):
-        had = key in self
         value = dict.pop(self, key, *default)
-        if had:
-            self._dirty = True
+        self._spans.pop(key, None)
         return value
 
     def update(self, *args, **kwargs):
         other = dict(*args, **kwargs)
-        dict.update(self, other)
-        self._protect(list(other.values()))
+        for k, v in other.items():
+            self[k] = v
 
     def allows_inplace(self, a) -> bool:
-        if self._dirty:
-            self._rebuild_spans()
         if (not isinstance(a, np.ndarray) or a.dtype != np.float32
                 or a.size == 0 or not a.flags["C_CONTIGUOUS"]
                 or not a.flags["WRITEABLE"]):
@@ -230,13 +211,10 @@ class _ProtectedVals(dict):
         if span is None:
             return False
         lo, hi = span
-        starts = self.starts
-        i = bisect.bisect_right(starts, lo) - 1
-        if i >= 0 and self.ends[i] > lo:
-            return False
-        j = i + 1
-        if j < len(starts) and starts[j] < hi:
-            return False
+        for spans in self._spans.values():
+            for s, e in spans:
+                if e > lo and s < hi:
+                    return False
         return True
 
 
@@ -432,6 +410,10 @@ class ZeroCompileRuntime:
         self._flash_sm_opts = {}
         self._flash_sm_l_opts = {}
         self._flash_sm_l16_opts = {}
+        # Z41-22：flash 注意力 K/V 转换缓存。query 分块（或同层多 chunk）会在
+        # 同一 fgraph 的 k/v USM 端口上重复写入相同的 K/V；以 (源数组弱引用,
+        # fgraph 身份, key 长度) 校验命中后跳过重复 f32→f16/布局写入。
+        self._flash_kv_cache = {}
         for kind, (_key, rec) in self._by_kind.items():
             if kind.startswith("flash_attn_sml_"):
                 # Z41-18：无 mask Add 变体：Q/K 多 1 维承载补零 key 的 -BIG
@@ -451,7 +433,10 @@ class ZeroCompileRuntime:
                         target = (self._flash_sm_l16_opts
                                   if str(rec.get("dtype", "")).startswith("float16")
                                   else self._flash_sm_l_opts)
-                        target.setdefault((hb, dv), {})[nk] = (kind, mq)
+                        # 同一 (heads, d, nk) 可保留多个 query tile 档位（如
+                        # mq1024/mq2048）；匹配时按查询行数与补齐浪费择优。
+                        target.setdefault((hb, dv), {}).setdefault(
+                            nk, []).append((kind, mq))
                 continue
             if kind.startswith("flash_attn_sm_"):
                 ins = rec.get("inputs") or {}
@@ -1546,9 +1531,12 @@ class ZeroCompileRuntime:
     def _exec_flash_attention(self, plan: dict, vals: dict) -> np.ndarray:
         kind = plan["kind"]
         mq = int(plan["mq"]); nk = int(plan["nk"])
-        q = np.asarray(vals[plan["q"]], dtype=np.float32)
-        k = np.asarray(vals[plan["kt"]], dtype=np.float32)
-        v = np.asarray(vals[plan["v"]], dtype=np.float32)
+        q_raw = vals[plan["q"]]
+        k_raw = vals[plan["kt"]]
+        v_raw = vals[plan["v"]]
+        q = np.asarray(q_raw, dtype=np.float32)
+        k = np.asarray(k_raw, dtype=np.float32)
+        v = np.asarray(v_raw, dtype=np.float32)
         sc = 1.0
         if plan.get("scale_name") is not None:
             sc = float(np.asarray(vals[plan["scale_name"]], np.float32).reshape(-1)[0])
@@ -1580,20 +1568,17 @@ class ZeroCompileRuntime:
             if k.ndim != 4 or k.shape[0] != 1:
                 raise UnsupportedOpError(f"Flash 注意力 K 形状不支持：{k.shape}")
             if k.shape[1] == h and k.shape[2] == d and k.shape[3] == n:
-                k_tm = k.transpose(0, 3, 1, 2)          # (1, n, h, d)
+                k_orient = 0
             elif k.shape[1] == h and k.shape[2] == n and k.shape[3] == d:
-                k_tm = np.swapaxes(k, 1, 2)             # (1, n, h, d)
+                k_orient = 1
             else:
                 raise UnsupportedOpError(
                     f"Flash 注意力 K 形状不支持：{k.shape} vs H={h} D={d} N={n}")
             q_tm = None
             if not q.flags["C_CONTIGUOUS"]:
                 q = _fast_ascontiguous(q)
-            v_tm = np.swapaxes(v, 1, 2)                 # (1, n, h, d)
-            if not k_tm.flags["C_CONTIGUOUS"]:
-                k_tm = np.ascontiguousarray(k_tm)
-            if not v_tm.flags["C_CONTIGUOUS"]:
-                v_tm = np.ascontiguousarray(v_tm)
+            k_tm = None
+            v_tm = None
             if q.shape != (1, h, m, d):
                 raise UnsupportedOpError(f"Flash 注意力 Q 布局无法还原：{q.shape}")
             kt_buf = fgraph.input_array("k")
@@ -1617,38 +1602,69 @@ class ZeroCompileRuntime:
                 raise UnsupportedOpError(
                     f"f16 注意力内核端口 dtype 不匹配：{qbuf.dtype} "
                     f"{kt_buf.dtype} {v_buf.dtype}")
-            if sm_l:
-                # Q/K 多 1 维承载补零 key 掩码：Q 尾维恒为 -BIG；K 真实行
-                # 尾维 0、补零行尾维 1，使补零 score=-BIG 而真实 score 不变。
-                # Z41-19：目标切片尾维步长为 d+1，numpy 赋值/乘法会退化成
-                # 逐元素跨步循环；大块统一走 torch copy_/mul（保留精确位）。
-                if f16_attn:
-                    self._write_f32_to_f16(kt_buf[:, :n, :, :d], k_tm[:, :n])
+            # Z41-22：同一层 query 分块复用同一 K/V（源数组对象相同、fgraph
+            # 端口未换、n/h/d 一致）时，端口里仍是上一次写入的同一份 f16/f32
+            # K/V 及补零布局，跳过转置、类型转换与尾部清零。弱引用保证源数组
+            # 释放后自动失效；fgraph 身份校验覆盖图缓存驱逐/重载。
+            wk = wv = None
+            try:
+                wk = weakref.ref(k_raw)
+                wv = weakref.ref(v_raw)
+            except TypeError:
+                pass
+            kv_hit = False
+            if wk is not None:
+                ent = self._flash_kv_cache.get(kind)
+                if (ent is not None and ent[0] is fgraph
+                        and ent[1]() is k_raw and ent[2]() is v_raw
+                        and ent[3] == n and ent[4] == h and ent[5] == d):
+                    kv_hit = True
+            if not kv_hit:
+                if k_orient == 0:
+                    k_tm = k.transpose(0, 3, 1, 2)      # (1, n, h, d)
                 else:
-                    _fast_copy(kt_buf[:, :n, :, :d], k_tm[:, :n])
-                kt_buf[:, :n, :, d].fill(0.0)
-                if n < nk:
-                    kt_buf[:, n:, :, :].fill(0.0)
-                    kt_buf[:, n:, :, d].fill(1.0)
+                    k_tm = np.swapaxes(k, 1, 2)         # (1, n, h, d)
+                v_tm = np.swapaxes(v, 1, 2)             # (1, n, h, d)
+                if not k_tm.flags["C_CONTIGUOUS"]:
+                    k_tm = np.ascontiguousarray(k_tm)
+                if not v_tm.flags["C_CONTIGUOUS"]:
+                    v_tm = np.ascontiguousarray(v_tm)
+                if sm_l:
+                    # Q/K 多 1 维承载补零 key 掩码：Q 尾维恒为 -BIG；K 真实行
+                    # 尾维 0、补零行尾维 1，使补零 score=-BIG 而真实 score 不变。
+                    # Z41-19：目标切片尾维步长为 d+1，numpy 赋值/乘法会退化成
+                    # 逐元素跨步循环；大块统一走 torch copy_/mul（保留精确位）。
+                    if f16_attn:
+                        self._write_f32_to_f16(kt_buf[:, :n, :, :d], k_tm[:, :n])
+                    else:
+                        _fast_copy(kt_buf[:, :n, :, :d], k_tm[:, :n])
+                    kt_buf[:, :n, :, d].fill(0.0)
+                    if n < nk:
+                        kt_buf[:, n:, :, :].fill(0.0)
+                        kt_buf[:, n:, :, d].fill(1.0)
+                else:
+                    _fast_copy(kt_buf[:, :n], k_tm[:, :n])
+                    if n < nk:
+                        kt_buf[:, n:].fill(0.0)
+                if f16_attn:
+                    self._write_f32_to_f16(v_buf[:, :n], v_tm[:, :n])
+                else:
+                    _fast_copy(v_buf[:, :n], v_tm[:, :n])
+                if mask_buf is not None:
+                    if n < nk:
+                        v_buf[:, n:].fill(0.0)
+                        mask_buf[...] = 0.0
+                        mask_buf[..., n:] = -1e30
+                    else:
+                        mask_buf[...] = 0.0
+                elif n < nk:
+                    v_buf[:, n:].fill(0.0)
+                if wk is not None:
+                    self._flash_kv_cache[kind] = (
+                        fgraph, wk, wv, n, h, d)
+            if sm_l:
                 qbuf[..., d] = (np.float16(-1e4) if f16_attn
                                  else np.float32(-1e4))
-            else:
-                _fast_copy(kt_buf[:, :n], k_tm[:, :n])
-                if n < nk:
-                    kt_buf[:, n:].fill(0.0)
-            if f16_attn:
-                self._write_f32_to_f16(v_buf[:, :n], v_tm[:, :n])
-            else:
-                _fast_copy(v_buf[:, :n], v_tm[:, :n])
-            if mask_buf is not None:
-                if n < nk:
-                    v_buf[:, n:].fill(0.0)
-                    mask_buf[...] = 0.0
-                    mask_buf[..., n:] = -1e30
-                else:
-                    mask_buf[...] = 0.0
-            elif n < nk:
-                v_buf[:, n:].fill(0.0)
             pref = ("q", "k", "v") if sm_l else ("q", "k", "v", "mask")
             out_tm = _alloc_f32((1, m, h, d))
             fb_state = None
@@ -1725,10 +1741,10 @@ class ZeroCompileRuntime:
                         if fb_kind is None:
                             raise UnsupportedOpError(
                                 f"maskless 注意力输出非有限且无回退内核：{kind}")
-                        if f16_attn:
-                            # f16 大 tile（如 mq=1024）的回退 masked 内核 tile
-                            # 宽度可能不同；整次退回 masked f32 路径重算，避免
-                            # 宿主逐 tile 跨宽度拼接，保持任意形状通用。
+                        if f16_attn or int(plan.get("fallback_mq", mq)) != mq:
+                            # 大 tile / f16 与回退 masked 内核的 tile 宽度可能
+                            # 不同；整次退回 masked f32 路径重算，避免宿主
+                            # 逐 tile 跨宽度拼接，保持任意形状通用。
                             fb_mq = int(plan.get("fallback_mq", mq))
                             fb_plan = dict(plan, kind=fb_kind, mq=fb_mq,
                                            sm_l=False, sm_l16=False)
@@ -1747,6 +1763,16 @@ class ZeroCompileRuntime:
                                     or int(fb_m.size) != nk):
                                 raise UnsupportedOpError(
                                     f"maskless 回退内核 {fb_kind} 端口形状不匹配")
+                            if k_tm is None:
+                                if k_orient == 0:
+                                    k_tm = k.transpose(0, 3, 1, 2)
+                                else:
+                                    k_tm = np.swapaxes(k, 1, 2)
+                                v_tm = np.swapaxes(v, 1, 2)
+                                if not k_tm.flags["C_CONTIGUOUS"]:
+                                    k_tm = np.ascontiguousarray(k_tm)
+                                if not v_tm.flags["C_CONTIGUOUS"]:
+                                    v_tm = np.ascontiguousarray(v_tm)
                             _fast_copy(fb_k[:, :n], k_tm[:, :n])
                             _fast_copy(fb_v[:, :n], v_tm[:, :n])
                             if n < nk:
@@ -1891,16 +1917,24 @@ class ZeroCompileRuntime:
                 lopt = None
                 if sml_by_nk and sml_by_nk.get(nk0) is not None:
                     lopt = sml_by_nk[nk0]
-                if lopt is not None:
-                    lkind, lmq = lopt
-                    # Z41-20：同 nk 档存在 f16 大 query tile（mq 更大）时，
-                    # 仅当 query 长度超过 f32 tile 宽度才启用：短序列仍用
-                    # f32 小 tile，避免大 tile 零填充浪费；任意 m 自动分块。
+                if lopt:
+                    # Z41-21：同 (heads,d,nk) 可能有多个 query tile 档位；
+                    # 按「补齐后总计算行数最少、同行数取大 tile」择优，任意 m
+                    # 自动按所选 tile 分块，不枚举分辨率。
+                    def _pick_tile(cands):
+                        return min(cands, key=lambda km: (
+                            (m + km[1] - 1) // km[1] * km[1], -km[1]))
+
+                    f32_mq_max = max(mq1 for _, mq1 in lopt)
                     l16 = (sml16_by_nk.get(nk0)
                            if sml16_by_nk is not None else None)
-                    if l16 is not None and l16[1] > lmq and m > lmq:
-                        lkind, lmq = l16
+                    # Z41-20：f16 大 tile 仅在 query 长度超过 f32 tile 最大
+                    # 宽度时启用，短序列仍用 f32，避免大 tile 零填充浪费。
+                    if l16 and m > f32_mq_max:
+                        lkind, lmq = _pick_tile(l16)
                         sm_l16 = True
+                    else:
+                        lkind, lmq = _pick_tile(lopt)
                     sm_sel = (lkind, lmq, nk0)
                     sm_l = True
                     sm_l_fb = (kind0, mq0)
@@ -1958,6 +1992,7 @@ class ZeroCompileRuntime:
         self._graphs.clear()
         self._graph_dep.clear()
         self._graph_pinned.clear()
+        self._flash_kv_cache.clear()
 
     # ------------------------------------------------------------ 分块执行原语
     def _scratch_buf(self, key, shape) -> np.ndarray:
@@ -7861,7 +7896,7 @@ class ZeroCompileRuntime:
             if idx in flash_attn_plan:
                 plan = flash_attn_plan[idx]
                 res = self._exec_flash_attention(plan, vals)
-                if _bf16_round:
+                if _bf16_round and not self._bf16_is_done(res):
                     base = res.base if (isinstance(res, np.ndarray)
                                         and res.dtype == np.float32
                                         and not res.flags["C_CONTIGUOUS"]) else None

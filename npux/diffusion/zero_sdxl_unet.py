@@ -383,7 +383,7 @@ def build_sdxl_topology() -> list[_TopoItem]:
 
 
 def _make_module(spec: _ChunkSpec, local: dict[str, Any],
-                 attn_chunk_tokens: int = 1024):
+                 attn_chunk_tokens: int = 2048):
     """用给定本地权重 dict（local_name -> torch f32 Tensor）构建分块模块。
 
     ``attn_chunk_tokens``：SpatialTransformer 自注意力/交叉注意力的 query token
@@ -648,7 +648,7 @@ class ZeroSDXLUNet:
       NPU 仍走 f16 通道；f16 尾数更宽，只有低于 f16 规格化下界的小权重变非规格化）；
     - ``kernel_dir``：零编译预编译内核目录（默认 ``artifacts/zero_kernels``）；
     - ``max_plans``：按形状缓存的图集合上限（LRU，默认 2）；
-    - ``attn_chunk_tokens``：SpatialTransformer query 分块阈值（默认 1024，0 关闭）；
+    - ``attn_chunk_tokens``：SpatialTransformer query 分块阈值（默认 2048，0 关闭）；
     - ``runtime``：可选已初始化的 ``npux.zero.Runtime``（插件 prestartup 在触碰
       torch.xpu 之前先行创建并共享，确保 NPU 驱动先于 GPU 枚举加载）；
     - ``log``：可选日志回调 ``log(str)``。
@@ -657,7 +657,7 @@ class ZeroSDXLUNet:
     def __init__(self, ckpt_path: str | None = None, *, loras=None,
                  weight_mode: str = "f16", kernel_dir: str | None = None,
                  max_plans: int = 2, prefetch: bool = True,
-                 attn_chunk_tokens: int = 1024,
+                 attn_chunk_tokens: int = 2048,
                  bf16_activation_rounding: bool | None = None,
                  runtime=None,
                  log: Callable[[str], None] | None = None):
@@ -1718,7 +1718,7 @@ class ZeroSDXLUNet:
                             self._weights_f16[rel]).float()
                 mod = _make_module(
                     step.chunk, local,
-                    attn_chunk_tokens=getattr(self, "attn_chunk_tokens", 1024))
+                    attn_chunk_tokens=getattr(self, "attn_chunk_tokens", 2048))
                 args = []
                 for src in step.source_names:
                     if src == "skip":

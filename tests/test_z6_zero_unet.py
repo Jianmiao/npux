@@ -729,7 +729,7 @@ def test_plugin_config_zero_backend_defaults_and_validation(tmp_path):
     cfg = npr.load_config(str(p))
     assert cfg["npu_unet_backend"] == "legacy"
     assert cfg["zero_unet_weight_mode"] == "f16"
-    assert cfg["zero_attn_chunk_tokens"] == 1024
+    assert cfg["zero_attn_chunk_tokens"] == 2048
     assert cfg["zero_hybrid_stop_after"] == "input_blocks.3"
     assert cfg["zero_hybrid_first_stop_after"] == ""
     assert cfg["hybrid_vae_backend"] == "gpu"

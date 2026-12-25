@@ -34,9 +34,10 @@ DRAM 池（即使界面选择“纯 GPU”也不会自动释放）。
   （软件模拟 BF16：权重按 BF16 RNE 舍入后 FP16 常驻，逐算子激活 BF16 舍入；默认测试口径。1080×1920 裸 UNet
   首跑纯前向约 122.6 s，较 f16 94.1 s 多约 30%，精度 cos 0.9999963 / maxabs 0.0157；完整 1080×1920
   ComfyUI BF16 1 步冒烟已通过）
-- `zero_attn_chunk_tokens`：`1024`（Z8 默认，>=0 整数；`0` 关闭）。attention query token 数 N 超过阈值时按连续 query 分块
+- `zero_attn_chunk_tokens`：`2048`（Z41-22 起默认；Z8 原默认 1024；>=0 整数；`0` 关闭）。attention query token 数 N 超过阈值时按连续 query 分块
   计算完整 K/V 的 softmax+加权和再拼接，数学等价、任意形状通用、零编译；1080×1920 实测 f16 单步 753.2 s /
-  cos 0.999999857 / 峰值工作集 8702 MB
+  cos 0.999999857 / 峰值工作集 8702 MB。Z41-22 起默认 2048 使 1080×1920 b20 self-attn query 整块命中
+  mq=2048 核；该阈值是通用 query 分块参数，不按分辨率枚举
 - `keep_heavy`：true（4 个重段/共享拓扑图常驻 NPU，稳态省约 1.9s/步，代价是多占约 5GB NPU 驱动 workspace）
 - `hybrid_positive`：true（并行模式下正向分支改为 NPU 跑 prefix + GPU 接续剩余 output_blocks 的混合流水）
 - `hybrid_stop_after`：`out1`（稳态时 NPU 跑到 output_blocks.1，GPU 跑 out2→out8 与 out；当前最优切分）

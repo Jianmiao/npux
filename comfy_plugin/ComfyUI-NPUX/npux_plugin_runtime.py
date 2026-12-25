@@ -195,7 +195,7 @@ def load_config(path=None):
         raise ValueError(
             f"zero_unet_weight_mode 只能是 f16、f32 或 bf16，得到 {wmode!r}")
     cfg["zero_unet_weight_mode"] = wmode
-    chunk = cfg.get("zero_attn_chunk_tokens", 1024)
+    chunk = cfg.get("zero_attn_chunk_tokens", 2048)
     try:
         chunk = int(chunk)
     except (TypeError, ValueError):
@@ -497,7 +497,7 @@ def init_runtime_from_config():
                     ckpt,
                     loras=cfg.get("loras") or None,
                     weight_mode=cfg.get("zero_unet_weight_mode", "f16"),
-                    attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 1024)),
+                    attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 2048)),
                     runtime=zero_runtime,
                     log=lambda m: plugin_log(m, cfg),
                 )
@@ -528,7 +528,7 @@ def init_runtime_from_config():
                 plugin_log(
                     f"zero UNet 就绪（zero-only 懒建图，无 legacy 池） "
                     f"mode={cfg.get('zero_unet_weight_mode', 'f16')} "
-                    f"attn_chunk={cfg.get('zero_attn_chunk_tokens', 1024)} "
+                    f"attn_chunk={cfg.get('zero_attn_chunk_tokens', 2048)} "
                     f"driver={driver_s:.2f}s init={time.perf_counter() - t_z0:.2f}s "
                     f"loras={len(zero_unet._loras or [])}",
                     cfg,
@@ -619,12 +619,12 @@ def init_runtime_from_config():
                     ckpt,
                     loras=cfg.get("loras") or None,
                     weight_mode=cfg.get("zero_unet_weight_mode", "f16"),
-                    attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 1024)),
+                    attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 2048)),
                     log=lambda m: plugin_log(m, cfg),
                 )
                 plugin_log(
                     f"zero UNet 就绪（懒建图） mode={cfg.get('zero_unet_weight_mode', 'f16')} "
-                    f"attn_chunk={cfg.get('zero_attn_chunk_tokens', 1024)} "
+                    f"attn_chunk={cfg.get('zero_attn_chunk_tokens', 2048)} "
                     f"init={time.perf_counter() - t_z0:.2f}s loras={len(zero_unet._loras or [])}",
                     cfg,
                 )
@@ -808,7 +808,7 @@ def _hot_switch_zero_only(ckpt_path, log):
         ckpt_path,
         loras=cfg.get("loras") or None,
         weight_mode=cfg.get("zero_unet_weight_mode", "f16"),
-        attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 1024)),
+        attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 2048)),
         runtime=driver,
         log=log,
     )
@@ -899,7 +899,7 @@ def _hot_switch_pool(ckpt_path, log):
             ckpt_path,
             loras=cfg.get("loras") or None,
             weight_mode=cfg.get("zero_unet_weight_mode", "f16"),
-            attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 1024)),
+            attn_chunk_tokens=int(cfg.get("zero_attn_chunk_tokens", 2048)),
             log=log,
         )
         with _STATE_LOCK:
