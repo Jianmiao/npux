@@ -170,12 +170,14 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 597
+    assert len(doc["kernels"]) == 599
     assert {
         "flash_attn_sm_b10_m512_n8192_d64",
         "flash_attn_sm_b10_m1024_n128_d64",
         "flash_attn_sm_b20_m1024_n2048_d64",
         "flash_attn_sm_b20_m1024_n128_d64",
+        "flash_attn_sml_b10_m512_n8192_d64",
+        "flash_attn_sml_b20_m1024_n2048_d64",
         "linear_mtile_k1280_n640_f16",
         "conv2d_f16_n1_c320_h64_w64_o320_k3x3_s1x1_p1",
         "conv2d_f16_n1_c640_h64_w64_o640_k3x3_s1x1_p1",
@@ -4248,6 +4250,41 @@ def test_z38_affine_silu_conv_tiled_usm_and_boundary(monkeypatch):
                                     ref[:, :, :, 0], ref[:, :, :, -1]], axis=2)
             assert _cos(edge, e_ref) > 0.9999
             assert float(np.abs(edge - e_ref).max()) < 0.02
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_z41_18_maskless_qk_bias_attention_matches_mask():
+    """Z41-18：无 mask Add 的 Q/K 额外维掩码注意力与带 mask SM 内核输出一致。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261218)
+    b, mq, nk, d, m, n = 20, 1024, 2048, 64, 510, 510
+    q = _f32(rng.standard_normal((1, b, m, d)) * 0.125)
+    k = _f32(rng.standard_normal((1, b, n, d)) * 0.35)
+    v = _f32(rng.standard_normal((1, b, n, d)) * 0.35)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        kind_mask = "flash_attn_sm_b20_m1024_n2048_d64"
+        kind_sml = "flash_attn_sml_b20_m1024_n2048_d64"
+        assert rt._flash_sm_l_opts[(b, d)][nk] == (kind_sml, mq)
+        vals = {"q": q, "kt": k, "v": v}
+        base = {
+            "heads": b, "mq": mq, "nk": nk, "sm": True, "q": "q",
+            "kt": "kt", "v": "v", "scale_name": None, "out_name": "y",
+            "out_shape": (1, b, m, d),
+        }
+        plan_mask = dict(base, kind=kind_mask)
+        plan_sml = dict(base, kind=kind_sml, sm_l=True,
+                        fallback_kind=kind_mask, fallback_mq=mq)
+        ym = rt._exec_flash_attention(plan_mask, vals)
+        yl = rt._exec_flash_attention(plan_sml, vals)
+        assert np.isfinite(yl).all()
+        # 补零 key 的 -BIG 与 -1e30 mask 在 Softmax 内都下溢为 0，输出应逐位一致。
+        assert np.array_equal(ym, yl)
+        pk = rt.stats()["per_kind"]
+        assert pk.get(kind_sml) == 1 and pk.get(kind_mask) == 1
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()

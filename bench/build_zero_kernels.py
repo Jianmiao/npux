@@ -913,31 +913,41 @@ for _b, _mq, _nk, _d in _FLASH_ATTN_TILES:
 # 单 key tile 完整覆盖序列（n <= nk）时一次内核得到归一化输出，不需要 online
 # merge；任意更长序列仍回退上面的 online Flash 分解内核。tile 尺寸与 head 数
 # 均来自通用算子库，不枚举分辨率桶；运行期按 n 选最小可覆盖档。
-def _flash_attn_sm_kernel(b, mq, nk, d=64):
+def _flash_attn_sm_kernel(b, mq, nk, d=64, with_l=False):
+    # Z41-18（with_l=True）：无 mask Add 的变体。Q/K 各多带 1 维：Q 尾维填
+    # -BIG，K 真实行尾维填 0、补零行尾维填 1，于是真实 key 的 score 不变、
+    # 补零 key 的 score 为 -BIG（等价于原 mask Add 的 -1e30，但不在整张
+    # score 矩阵上做 Add）。V 仍为 d 维，输出直接是归一化结果，无宿主校正。
+    dk = d + 1 if with_l else d
     def build(gb):
         # Z41-7：Q/K/V 直接接收 token-major `(1, len, b, d)` 连续布局，
         # 图内 Transpose 由 VCL 融合进 MatMul 访问；输出同样回 token-major，
         # 使 host 侧逐 query tile 拷贝与写回均为整块连续内存，省掉转置搬运。
-        gb.add_input("q", (b, mq, d), "float32")
-        gb.add_input("k", (1, nk, b, d), "float32")
+        gb.add_input("q", (b, mq, dk), "float32")
+        gb.add_input("k", (1, nk, b, dk), "float32")
         gb.add_input("v", (1, nk, b, d), "float32")
-        gb.add_input("mask", (1, 1, 1, nk), "float32")
-        gb.set_shape("kt_hm", (1, b, d, nk), "float32")
+        if not with_l:
+            gb.add_input("mask", (1, 1, 1, nk), "float32")
+        gb.set_shape("kt_hm", (1, b, dk, nk), "float32")
         gb.add_op("Transpose", ["k"], ["kt_hm"], perm=(0, 2, 3, 1))
         gb.set_shape("v_hm", (1, b, nk, d), "float32")
         gb.add_op("Transpose", ["v"], ["v_hm"], perm=(0, 2, 1, 3))
-        gb.set_shape("k3", (b, d, nk), "float32")
+        gb.set_shape("k3", (b, dk, nk), "float32")
         gb.add_op("Reshape", ["kt_hm"], ["k3"])
         gb.set_shape("v3", (b, nk, d), "float32")
         gb.add_op("Reshape", ["v_hm"], ["v3"])
         gb.set_shape("s", (b, mq, nk), "float32")
         gb.add_op("MatMul", ["q", "k3"], ["s"])
-        gb.set_shape("mask3", (1, 1, nk), "float32")
-        gb.add_op("Reshape", ["mask"], ["mask3"])
-        gb.set_shape("sm", (b, mq, nk), "float32")
-        gb.add_op("Add", ["s", "mask3"], ["sm"])
-        gb.set_shape("p", (b, mq, nk), "float32")
-        gb.add_op("Softmax", ["sm"], ["p"], axis=2)
+        if with_l:
+            gb.set_shape("p", (b, mq, nk), "float32")
+            gb.add_op("Softmax", ["s"], ["p"], axis=2)
+        else:
+            gb.set_shape("mask3", (1, 1, nk), "float32")
+            gb.add_op("Reshape", ["mask"], ["mask3"])
+            gb.set_shape("sm", (b, mq, nk), "float32")
+            gb.add_op("Add", ["s", "mask3"], ["sm"])
+            gb.set_shape("p", (b, mq, nk), "float32")
+            gb.add_op("Softmax", ["sm"], ["p"], axis=2)
         gb.set_shape("o3", (b, mq, d), "float32")
         gb.add_op("MatMul", ["p", "v3"], ["o3"])
         gb.set_shape("o_hm", (1, b, mq, d), "float32")
@@ -966,6 +976,23 @@ for _b, _mq, _nk, _d in _FLASH_ATTN_SM_TILES:
         _kind, _flash_attn_sm_kernel(_b, _mq, _nk, _d),
         {"q": [_b, _mq, _d], "k": [1, _nk, _b, _d], "v": [1, _nk, _b, _d],
          "mask": [1, 1, 1, _nk]},
+        {"o": [1, _mq, _b, _d]},
+    )
+
+# Z41-18：无 mask Add 的 Softmax 注意力大 tile 变体（用 Q/K 额外 1 维承载
+# 补零 key 的 -BIG 掩码；探针实测单核较原带 mask 内核约省 30%+）。
+# 只用于大 key tile（自注意力）；cross-attn 的 80/128 档补零比例小，保留
+# 带 mask 内核。任意 n 仍按 nk 档补齐 K/V 尾部零。
+_FLASH_ATTN_SML_TILES = [
+    (10, 512, 8192, 64),
+    (20, 1024, 2048, 64),
+]
+for _b, _mq, _nk, _d in _FLASH_ATTN_SML_TILES:
+    _kind = f"flash_attn_sml_b{_b}_m{_mq}_n{_nk}_d{_d}"
+    KERNELS[f"flash_attn_sml_f32_b{_b}_m{_mq}_n{_nk}_d{_d}"] = (
+        _kind, _flash_attn_sm_kernel(_b, _mq, _nk, _d, with_l=True),
+        {"q": [_b, _mq, _d + 1], "k": [1, _nk, _b, _d + 1],
+         "v": [1, _nk, _b, _d]},
         {"o": [1, _mq, _b, _d]},
     )
 

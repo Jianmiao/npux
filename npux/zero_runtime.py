@@ -429,7 +429,25 @@ class ZeroCompileRuntime:
         # Z41-3：收集 Flash-style 融合注意力 tile 档位（(heads, head_dim) -> (kind, mq, nk)）。
         self._flash_attn_opts = {}
         self._flash_sm_opts = {}
+        self._flash_sm_l_opts = {}
         for kind, (_key, rec) in self._by_kind.items():
+            if kind.startswith("flash_attn_sml_"):
+                # Z41-18：无 mask Add 变体：Q/K 多 1 维承载补零 key 的 -BIG
+                # 掩码（Q 尾维 -BIG，K 真实行尾维 0、补零行尾维 1），V 仍为 d 维。
+                ins = rec.get("inputs") or {}
+                outs = rec.get("outputs") or {}
+                qs, ks, vs = ins.get("q"), ins.get("k"), ins.get("v")
+                if (isinstance(qs, (list, tuple)) and len(qs) == 3
+                        and isinstance(ks, (list, tuple)) and len(ks) == 4
+                        and isinstance(vs, (list, tuple)) and len(vs) == 4
+                        and ks[0] == 1 and vs[0] == 1 and outs):
+                    hb, mq, dq = (int(v) for v in qs)
+                    _, nk, kh, kd = (int(v) for v in ks)
+                    _, vn, vh, dv = (int(v) for v in vs)
+                    if (hb > 0 and hb == kh == vh and dv > 0
+                            and dq == kd == dv + 1 and mq > 0 and nk > 0 and vn == nk):
+                        self._flash_sm_l_opts.setdefault((hb, dv), {})[nk] = (kind, mq)
+                continue
             if kind.startswith("flash_attn_sm_"):
                 ins = rec.get("inputs") or {}
                 qs, ks, vs = ins.get("q"), ins.get("k"), ins.get("v")
@@ -1535,6 +1553,9 @@ class ZeroCompileRuntime:
             # Z41-7：token-major 布局融合路径。内核输入/输出均为 `(1, len, h, d)`
             # 连续内存，图内 Transpose 由 VCL 融合；host 逐 tile 拷贝全部是整块
             # 连续内存，不再需要转置视图或逐 tile 跨步拷贝。
+            # Z41-18：sm_l=True 时内核无 mask 输入，K/V 尾部补零后由额外输出
+            # l（逐 query 行的真实权重占比）在 host 端做 o/l 归一化校正。
+            sm_l = bool(plan.get("sm_l"))
             if v.ndim != 4 or v.shape[0] != 1 or v.shape[1] != h or v.shape[3] != d:
                 raise UnsupportedOpError(f"Flash 注意力 V 形状不支持：{v.shape}")
             n = int(v.shape[2])
@@ -1565,28 +1586,54 @@ class ZeroCompileRuntime:
             kt_buf = fgraph.input_array("k")
             v_buf = fgraph.input_array("v")
             qbuf = fgraph.input_array("q")
-            mask_buf = fgraph.input_array("mask")
-            if (tuple(qbuf.shape) != (h, mq, d)
-                    or tuple(kt_buf.shape) != (1, nk, h, d)
-                    or tuple(v_buf.shape) != (1, nk, h, d)
-                    or int(mask_buf.size) != nk):
+            mask_buf = None if sm_l else fgraph.input_array("mask")
+            q_want = (h, mq, d + 1) if sm_l else (h, mq, d)
+            k_want = (1, nk, h, d + 1) if sm_l else (1, nk, h, d)
+            v_want = (1, nk, h, d)
+            if (tuple(qbuf.shape) != q_want
+                    or tuple(kt_buf.shape) != k_want
+                    or tuple(v_buf.shape) != v_want
+                    or (mask_buf is not None and int(mask_buf.size) != nk)):
                 raise UnsupportedOpError(
                     f"Softmax 注意力混合布局端口形状不匹配："
-                    f"{qbuf.shape} {kt_buf.shape} {v_buf.shape} {mask_buf.shape}")
-            _fast_copy(kt_buf[:, :n], k_tm[:, :n])
-            _fast_copy(v_buf[:, :n], v_tm[:, :n])
-            if n < nk:
-                kt_buf[:, n:].fill(0.0)
-                v_buf[:, n:].fill(0.0)
-                mask_buf[...] = 0.0
-                mask_buf[..., n:] = -1e30
+                    f"{qbuf.shape} {kt_buf.shape} {v_buf.shape} "
+                    f"{None if mask_buf is None else mask_buf.shape}")
+            if sm_l:
+                # Q/K 多 1 维承载补零 key 掩码：Q 尾维恒为 -BIG；K 真实行
+                # 尾维 0、补零行尾维 1，使补零 score=-BIG 而真实 score 不变。
+                kt_buf[:, :n, :, :d] = k_tm[:, :n]
+                kt_buf[:, :n, :, d] = 0.0
+                if n < nk:
+                    kt_buf[:, n:, :, :] = 0.0
+                    kt_buf[:, n:, :, d] = 1.0
+                qbuf[..., d] = np.float32(-1e4)
             else:
-                mask_buf[...] = 0.0
-            pref = ("q", "k", "v", "mask")
+                _fast_copy(kt_buf[:, :n], k_tm[:, :n])
+                if n < nk:
+                    kt_buf[:, n:].fill(0.0)
+            _fast_copy(v_buf[:, :n], v_tm[:, :n])
+            if mask_buf is not None:
+                if n < nk:
+                    v_buf[:, n:].fill(0.0)
+                    mask_buf[...] = 0.0
+                    mask_buf[..., n:] = -1e30
+                else:
+                    mask_buf[...] = 0.0
+            elif n < nk:
+                v_buf[:, n:].fill(0.0)
+            pref = ("q", "k", "v") if sm_l else ("q", "k", "v", "mask")
             out_tm = _alloc_f32((1, m, h, d))
+            fb_state = None
+            fb_kind = plan.get("fallback_kind") if sm_l else None
             for m0 in range(0, m, mq):
                 mm = min(mq, m - m0)
-                if mm == mq:
+                if sm_l:
+                    qbuf[:, :mm, :d] = q[0, :, m0:m0 + mm, :]
+                    if mm < mq:
+                        qbuf[:, mm:, :d] = 0.0
+                    if sc != 1.0:
+                        qbuf[:, :mm, :d] *= np.float32(sc)
+                elif mm == mq:
                     if sc != 1.0:
                         # 复制 Q 与乘注意力缩放合并成单趟 f32 乘法，省一遍 qbuf 读写。
                         src = q[0, :, m0:m0 + mq, :]
@@ -1603,9 +1650,67 @@ class ZeroCompileRuntime:
                     qbuf[:, mm:, :] = 0.0
                     if sc != 1.0:
                         qbuf *= np.float32(sc)
-                y = self._call(kind, _prefilled=pref)
-                ya = np.asarray(y, np.float32)
-                self._emit_f32_to_f32(out_tm[0, m0:m0 + mm], ya[0, :mm])
+                if sm_l:
+                    y = self._call(kind, _prefilled=pref)
+                    ya = np.asarray(y, np.float32)
+                    if ya.shape != (1, mq, h, d):
+                        raise UnsupportedOpError(
+                            f"maskless 注意力内核 {kind} 输出形状不支持：{ya.shape}")
+                    ok = bool(np.isfinite(ya[0, :mm]).all())
+                    if ok:
+                        self._emit_f32_to_f32(out_tm[0, m0:m0 + mm], ya[0, :mm])
+                    else:
+                        # 数值护栏：真实 key logits 极负时补零 key 的 exp(0)=1
+                        # 会压过真实权重，l 极小/非有限；该 tile 回退带 mask 内核。
+                        if fb_kind is None:
+                            raise UnsupportedOpError(
+                                f"maskless 注意力输出非有限且无回退内核：{kind}")
+                        if fb_state is None:
+                            fg, _ = self._kernel_graph(fb_kind, 0)
+                            fb_q = fg.input_array("q")
+                            fb_k = fg.input_array("k")
+                            fb_v = fg.input_array("v")
+                            fb_m = fg.input_array("mask")
+                            if (tuple(fb_q.shape) != (h, mq, d)
+                                    or tuple(fb_k.shape) != (1, nk, h, d)
+                                    or tuple(fb_v.shape) != (1, nk, h, d)
+                                    or int(fb_m.size) != nk):
+                                raise UnsupportedOpError(
+                                    f"maskless 回退内核 {fb_kind} 端口形状不匹配")
+                            _fast_copy(fb_k[:, :n], k_tm[:, :n])
+                            _fast_copy(fb_v[:, :n], v_tm[:, :n])
+                            if n < nk:
+                                fb_k[:, n:].fill(0.0)
+                                fb_v[:, n:].fill(0.0)
+                                fb_m[...] = 0.0
+                                fb_m[..., n:] = -1e30
+                            else:
+                                fb_m[...] = 0.0
+                            fb_state = (fg, fb_q)
+                        fg, fb_q = fb_state
+                        if mm == mq:
+                            if sc != 1.0:
+                                src = q[0, :, m0:m0 + mq, :]
+                                try:
+                                    t = _torch_mod()
+                                    t.mul(t.from_numpy(src), float(np.float32(sc)),
+                                          out=t.from_numpy(fb_q))
+                                except Exception:  # noqa: BLE001
+                                    np.multiply(src, np.float32(sc), out=fb_q)
+                            else:
+                                _fast_copy(fb_q, q[0, :, m0:m0 + mq, :])
+                        else:
+                            fb_q[:, :mm, :] = q[0, :, m0:m0 + mm, :]
+                            fb_q[:, mm:, :] = 0.0
+                            if sc != 1.0:
+                                fb_q *= np.float32(sc)
+                        yf = self._call(fb_kind, _prefilled=("q", "k", "v", "mask"))
+                        yfa = np.asarray(yf, np.float32)
+                        self._emit_f32_to_f32(out_tm[0, m0:m0 + mm], yfa[0, :mm])
+                else:
+                    y = self._call(kind, _prefilled=pref)
+                    ya = np.asarray(y, np.float32)
+                    self._emit_f32_to_f32(out_tm[0, m0:m0 + mm], ya[0, :mm])
             # 返回 head-major 逻辑视图；底层仍是连续 token-major，舍入与下游
             # 转置都可在原布局上完成（execute 对非连续结果做保布局舍入）。
             res = np.swapaxes(out_tm, 1, 2)
@@ -1700,13 +1805,27 @@ class ZeroCompileRuntime:
             return None
         # Z41-6：优先选 Softmax 原语单 tile 内核（覆盖 n <= nk 的任意长度，
         # 包括 cross attention 的短 context）；更长序列回退 online Flash 分解。
+        # Z41-18：同一 nk 档若有无 mask+l 变体（flash_attn_sml_*），优先选它；
+        # 保留同档带 mask 内核作为 l 异常时的数值回退路径。
         sm_sel = None
+        sm_l = False
+        sm_l_fb = None
         sm_by_nk = (getattr(self, "_flash_sm_opts", None) or {}).get((h, d))
+        sml_by_nk = (getattr(self, "_flash_sm_l_opts", None) or {}).get((h, d))
         if sm_by_nk:
             fits = [(nk0, sm_by_nk[nk0]) for nk0 in sm_by_nk if n <= nk0]
             if fits:
                 nk0, (kind0, mq0) = min(fits, key=lambda t: t[0])
-                sm_sel = (kind0, mq0, nk0)
+                lopt = None
+                if sml_by_nk and sml_by_nk.get(nk0) is not None:
+                    lopt = sml_by_nk[nk0]
+                if lopt is not None:
+                    lkind, lmq = lopt
+                    sm_sel = (lkind, lmq, nk0)
+                    sm_l = True
+                    sm_l_fb = (kind0, mq0)
+                else:
+                    sm_sel = (kind0, mq0, nk0)
         if sm_sel is None:
             # 短 key 且无 Softmax 融合档时保持现有逐算子/融合链。
             if n < 512:
@@ -1727,12 +1846,16 @@ class ZeroCompileRuntime:
                     return None
             except Exception:  # noqa: BLE001
                 return None
-        return {
+        plan = {
             "kind": kind, "heads": h, "mq": mq, "nk": nk, "sm": use_sm,
+            "sm_l": sm_l,
             "q": q_name, "kt": k_name, "v": v_name,
             "scale_name": scale_name, "out_name": y_name,
             "out_shape": ys,
         }
+        if sm_l and sm_l_fb is not None:
+            plan["fallback_kind"], plan["fallback_mq"] = sm_l_fb
+        return plan
 
     def warmup(self):
         """加载全部内核 blob（只加载，不执行）。"""
