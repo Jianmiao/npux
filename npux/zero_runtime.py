@@ -1575,7 +1575,11 @@ class ZeroCompileRuntime:
                 raise UnsupportedOpError(
                     f"Flash 注意力 K 形状不支持：{k.shape} vs H={h} D={d} N={n}")
             q_tm = None
-            if not q.flags["C_CONTIGUOUS"]:
+            # Z41-23：Q 常是 token-major→head-major 的正步长转置视图；逐只
+            # query tile 从该视图拷到 USM q 端口，torch/numpy 本身就支持正
+            # 步长源，无需先整块 ascontiguousarray（每层白白多拷贝一份 Q）。
+            # 仅负步长（from_numpy 不支持）才归一整块。
+            if any(s < 0 for s in q.strides):
                 q = _fast_ascontiguous(q)
             k_tm = None
             v_tm = None
@@ -1620,45 +1624,84 @@ class ZeroCompileRuntime:
                         and ent[3] == n and ent[4] == h and ent[5] == d):
                     kv_hit = True
             if not kv_hit:
-                if k_orient == 0:
-                    k_tm = k.transpose(0, 3, 1, 2)      # (1, n, h, d)
-                else:
-                    k_tm = np.swapaxes(k, 1, 2)         # (1, n, h, d)
-                v_tm = np.swapaxes(v, 1, 2)             # (1, n, h, d)
-                if not k_tm.flags["C_CONTIGUOUS"]:
-                    k_tm = np.ascontiguousarray(k_tm)
-                if not v_tm.flags["C_CONTIGUOUS"]:
-                    v_tm = np.ascontiguousarray(v_tm)
-                if sm_l:
-                    # Q/K 多 1 维承载补零 key 掩码：Q 尾维恒为 -BIG；K 真实行
-                    # 尾维 0、补零行尾维 1，使补零 score=-BIG 而真实 score 不变。
-                    # Z41-19：目标切片尾维步长为 d+1，numpy 赋值/乘法会退化成
-                    # 逐元素跨步循环；大块统一走 torch copy_/mul（保留精确位）。
+                # Z41-23：torch 单趟完成非连续 K/V 的转置 + f32→f16 转换 + 写入
+                # USM 布局（源直接 permute 视图，目标允许尾维 d+1 空洞/尾部补零）。
+                # 旧的 numpy ascontiguousarray 转置是单线程拷贝，实测 b20 self
+                # 7.4ms→0.84ms、b10 f16 14.6ms→1.44ms，60+10 层合计省约 0.5s。
+                kv_fused = False
+                try:
+                    t = _torch_mod()
+                    k0 = np.asarray(k[0])
+                    v0 = np.asarray(v[0])
+                    if k_orient == 0:
+                        ks = t.from_numpy(k0).permute(2, 0, 1).unsqueeze(0)
+                    else:
+                        ks = t.from_numpy(k0).permute(1, 0, 2).unsqueeze(0)
+                    vs = t.from_numpy(v0).permute(1, 0, 2).unsqueeze(0)
+                    if sm_l:
+                        kdst = t.from_numpy(kt_buf[:, :n, :, :d])
+                        t.from_numpy(kt_buf[:, :n, :, d]).zero_()
+                        if n < nk:
+                            t.from_numpy(kt_buf[:, n:, :, :]).zero_()
+                            t.from_numpy(kt_buf[:, n:, :, d]).fill_(1.0)
+                    else:
+                        kdst = t.from_numpy(kt_buf[:, :n])
+                        if n < nk:
+                            t.from_numpy(kt_buf[:, n:]).zero_()
+                    kdst.copy_(ks)
+                    vdst = t.from_numpy(v_buf[:, :n])
+                    vdst.copy_(vs)
+                    if n < nk:
+                        t.from_numpy(v_buf[:, n:]).zero_()
+                    if mask_buf is not None:
+                        if n < nk:
+                            mask_buf[...] = 0.0
+                            mask_buf[..., n:] = -1e30
+                        else:
+                            mask_buf[...] = 0.0
+                    kv_fused = True
+                except Exception:  # noqa: BLE001
+                    kv_fused = False
+                if not kv_fused:
+                    if k_orient == 0:
+                        k_tm = k.transpose(0, 3, 1, 2)      # (1, n, h, d)
+                    else:
+                        k_tm = np.swapaxes(k, 1, 2)         # (1, n, h, d)
+                    v_tm = np.swapaxes(v, 1, 2)             # (1, n, h, d)
+                    if not k_tm.flags["C_CONTIGUOUS"]:
+                        k_tm = np.ascontiguousarray(k_tm)
+                    if not v_tm.flags["C_CONTIGUOUS"]:
+                        v_tm = np.ascontiguousarray(v_tm)
+                    if sm_l:
+                        # Q/K 多 1 维承载补零 key 掩码：Q 尾维恒为 -BIG；K 真实行
+                        # 尾维 0、补零行尾维 1，使补零 score=-BIG 而真实 score 不变。
+                        # Z41-19：目标切片尾维步长为 d+1，numpy 赋值/乘法会退化成
+                        # 逐元素跨步循环；大块统一走 torch copy_/mul（保留精确位）。
+                        if f16_attn:
+                            self._write_f32_to_f16(kt_buf[:, :n, :, :d], k_tm[:, :n])
+                        else:
+                            _fast_copy(kt_buf[:, :n, :, :d], k_tm[:, :n])
+                        kt_buf[:, :n, :, d].fill(0.0)
+                        if n < nk:
+                            kt_buf[:, n:, :, :].fill(0.0)
+                            kt_buf[:, n:, :, d].fill(1.0)
+                    else:
+                        _fast_copy(kt_buf[:, :n], k_tm[:, :n])
+                        if n < nk:
+                            kt_buf[:, n:].fill(0.0)
                     if f16_attn:
-                        self._write_f32_to_f16(kt_buf[:, :n, :, :d], k_tm[:, :n])
+                        self._write_f32_to_f16(v_buf[:, :n], v_tm[:, :n])
                     else:
-                        _fast_copy(kt_buf[:, :n, :, :d], k_tm[:, :n])
-                    kt_buf[:, :n, :, d].fill(0.0)
-                    if n < nk:
-                        kt_buf[:, n:, :, :].fill(0.0)
-                        kt_buf[:, n:, :, d].fill(1.0)
-                else:
-                    _fast_copy(kt_buf[:, :n], k_tm[:, :n])
-                    if n < nk:
-                        kt_buf[:, n:].fill(0.0)
-                if f16_attn:
-                    self._write_f32_to_f16(v_buf[:, :n], v_tm[:, :n])
-                else:
-                    _fast_copy(v_buf[:, :n], v_tm[:, :n])
-                if mask_buf is not None:
-                    if n < nk:
+                        _fast_copy(v_buf[:, :n], v_tm[:, :n])
+                    if mask_buf is not None:
+                        if n < nk:
+                            v_buf[:, n:].fill(0.0)
+                            mask_buf[...] = 0.0
+                            mask_buf[..., n:] = -1e30
+                        else:
+                            mask_buf[...] = 0.0
+                    elif n < nk:
                         v_buf[:, n:].fill(0.0)
-                        mask_buf[...] = 0.0
-                        mask_buf[..., n:] = -1e30
-                    else:
-                        mask_buf[...] = 0.0
-                elif n < nk:
-                    v_buf[:, n:].fill(0.0)
                 if wk is not None:
                     self._flash_kv_cache[kind] = (
                         fgraph, wk, wv, n, h, d)
@@ -1679,8 +1722,21 @@ class ZeroCompileRuntime:
                             t = _torch_mod()
                             src_t = t.from_numpy(src_q)
                             if sc != 1.0:
-                                src_t = t.mul(src_t, float(np.float32(sc)))
-                            t.from_numpy(qdst).copy_(src_t)
+                                # Z41-23：复用每档形状的 f32 暂存区，避免每个
+                                # query tile 都分配一块 MB 级临时张量（129 次/前向）。
+                                qcache = self.__dict__.get("_flash_q_f32_tmp")
+                                if qcache is None:
+                                    self._flash_q_f32_tmp = qcache = {}
+                                key = (h, mq, d)
+                                qnp = qcache.get(key)
+                                if qnp is None:
+                                    qnp = np.empty((h, mq, d), dtype=np.float32)
+                                    qcache[key] = qnp
+                                qt = t.from_numpy(qnp[:, :mm, :])
+                                t.mul(src_t, float(np.float32(sc)), out=qt)
+                                t.from_numpy(qdst).copy_(qt)
+                            else:
+                                t.from_numpy(qdst).copy_(src_t)
                         except Exception:  # noqa: BLE001
                             if sc != 1.0:
                                 qdst[...] = np.multiply(src_q, np.float32(sc))
@@ -1727,7 +1783,7 @@ class ZeroCompileRuntime:
                     if ya.shape != (1, mq, h, d):
                         raise UnsupportedOpError(
                             f"maskless 注意力内核 {kind} 输出形状不支持：{ya.shape}")
-                    ok = bool(np.isfinite(ya[0, :mm]).all())
+                    ok = _all_finite_fast(ya[0, :mm])
                     if ok:
                         if f16_attn:
                             self._emit_f16_to_f32(out_tm[0, m0:m0 + mm],
@@ -1918,23 +1974,28 @@ class ZeroCompileRuntime:
                 if sml_by_nk and sml_by_nk.get(nk0) is not None:
                     lopt = sml_by_nk[nk0]
                 if lopt:
-                    # Z41-21：同 (heads,d,nk) 可能有多个 query tile 档位；
-                    # 按「补齐后总计算行数最少、同行数取大 tile」择优，任意 m
+                    # Z41-21/25：同 (heads,d,nk) 可同时存在 f32 与 f16 多个
+                    # query tile 档位。按「补齐后总计算行数最少」统一择优，
+                    # 平手优先 f16（同 tile 宽度下实测 f16 内核更快）；任意 m
                     # 自动按所选 tile 分块，不枚举分辨率。
                     def _pick_tile(cands):
                         return min(cands, key=lambda km: (
                             (m + km[1] - 1) // km[1] * km[1], -km[1]))
 
-                    f32_mq_max = max(mq1 for _, mq1 in lopt)
+                    fkind, fmq = _pick_tile(lopt)
                     l16 = (sml16_by_nk.get(nk0)
                            if sml16_by_nk is not None else None)
-                    # Z41-20：f16 大 tile 仅在 query 长度超过 f32 tile 最大
-                    # 宽度时启用，短序列仍用 f32，避免大 tile 零填充浪费。
-                    if l16 and m > f32_mq_max:
-                        lkind, lmq = _pick_tile(l16)
-                        sm_l16 = True
+                    if l16:
+                        k16, mq16 = _pick_tile(l16)
+                        fpad = (m + fmq - 1) // fmq * fmq
+                        pad16 = (m + mq16 - 1) // mq16 * mq16
+                        if pad16 <= fpad:
+                            lkind, lmq = k16, mq16
+                            sm_l16 = True
+                        else:
+                            lkind, lmq = fkind, fmq
                     else:
-                        lkind, lmq = _pick_tile(lopt)
+                        lkind, lmq = fkind, fmq
                     sm_sel = (lkind, lmq, nk0)
                     sm_l = True
                     sm_l_fb = (kind0, mq0)
@@ -2537,20 +2598,34 @@ class ZeroCompileRuntime:
             wa = np.ascontiguousarray(wa)
         # Z41-15：x 的 f32→f16 转换按行 tile 只做一次，跨 N tile 复用，
         # 避免 N>nt 的线性层（如 1280→1280）对同一块 x 重复转换。
+        # Z41-23：单 N tile 且图端口形状匹配时，直接把 x 转成 f16 写入内核图
+        # 的 USM 输入缓冲并 prefilled 执行，省掉「宿主 scratch 写入 + Graph.run
+        # 再整块拷进 USM」这一趟重复搬运；多 N tile 保留原复用缓冲路径。
         mt_all = ((m_rows + mt - 1) // mt) * mt
-        xtall = self._scratch_buf16(("lin16_xall", kind, kt), (mt_all, kt))
-        for r0 in range(0, m_rows, mt):
-            rows0 = min(mt, m_rows - r0)
-            if k == kt:
-                self._write_f32_to_f16(xtall[r0:r0 + rows0],
-                                       x2[r0:r0 + rows0])
-                if rows0 < mt:
-                    # 只清零尾部行，避免每个尾 tile 整块 fill mt×kt
-                    xtall[r0 + rows0:r0 + mt].fill(0.0)
-            else:
-                xtall[r0:r0 + mt].fill(0.0)
-                self._write_f32_to_f16(xtall[r0:r0 + rows0, :k],
-                                       x2[r0:r0 + rows0])
+        fgraph = frec = None
+        xbuf = None
+        if n <= nt:
+            fg0, fr0 = self._kernel_graph(kind, 0)
+            xb0 = fg0.input_array("x")
+            if tuple(xb0.shape) == (mt, kt) and xb0.dtype == np.float16:
+                fgraph, frec, xbuf = fg0, fr0, xb0
+        if xbuf is None:
+            xtall = self._scratch_buf16(("lin16_xall", kind, kt), (mt_all, kt))
+            # 多 N tile 或图端口形状不匹配时仍需先把整块 x 转成 f16 到复用
+            # scratch；Z41-23 收口时不可漏掉这一步（否则读到未初始化缓冲）。
+            for r0 in range(0, m_rows, mt):
+                rows0 = min(mt, m_rows - r0)
+                if k == kt:
+                    self._write_f32_to_f16(xtall[r0:r0 + rows0],
+                                           x2[r0:r0 + rows0])
+                    if rows0 < mt:
+                        xtall[r0 + rows0:r0 + mt].fill(0.0)
+                else:
+                    xtall[r0:r0 + mt].fill(0.0)
+                    self._write_f32_to_f16(xtall[r0:r0 + rows0, :k],
+                                           x2[r0:r0 + rows0])
+        else:
+            xtall = None
         zero_b = None
         if bias_rows is None:
             zkey = ("lin16_zero", mt, nt)
@@ -2582,7 +2657,6 @@ class ZeroCompileRuntime:
                     wv[:k, :nw] = wa[:, n0:n0 + nw]
             for r0 in range(0, m_rows, mt):
                 rows = min(mt, m_rows - r0)
-                xv = xtall[r0:r0 + mt]
                 static_names = ["w"] if w_static else []
                 if zero_b is not None:
                     b16 = zero_b
@@ -2593,9 +2667,24 @@ class ZeroCompileRuntime:
                     b16 = self._bias_vec16(
                         ("lin16_bvec", kind, nt),
                         bias_rows[0:1, n0:n0 + nw], nt, nw)
-                y = self._call(kind, _static=(tuple(static_names) or None),
-                               _stable=bool(static_names),
-                               x=xv, w=wv, b=b16)
+                if xbuf is not None:
+                    # Z41-23：直接写图端口 USM 缓冲（f32→f16 一趟完成）。
+                    if k == kt:
+                        self._write_f32_to_f16(xbuf[:rows], x2[r0:r0 + rows])
+                        if rows < mt:
+                            xbuf[rows:].fill(0.0)
+                    else:
+                        xbuf.fill(0.0)
+                        self._write_f32_to_f16(xbuf[:rows, :k], x2[r0:r0 + rows])
+                    y = self._call(kind, _graph=(fgraph, frec),
+                                   _static=(tuple(static_names) or None),
+                                   _stable=bool(static_names),
+                                   _prefilled=("x",), w=wv, b=b16)
+                else:
+                    xv = xtall[r0:r0 + mt]
+                    y = self._call(kind, _static=(tuple(static_names) or None),
+                                   _stable=bool(static_names),
+                                   x=xv, w=wv, b=b16)
                 if round_out:
                     self._write_f16_to_f32_bf16(
                         out[r0:r0 + rows, n0:n0 + nw], y[:rows, :nw])
@@ -5347,6 +5436,33 @@ class ZeroCompileRuntime:
         y = self._binary("add", y, bias)
         return self._unary("relu", y) if relu else y
 
+    def _gn_stats_torch_fast(self, work: np.ndarray, n: int, groups: int):
+        """大张量 GroupNorm 统计的 host torch 快路径；返回 (mean, var) 或 None。
+
+        数学等价于全组均值和有偏方差（inv_gn 的 2^k 缩放仅用于内核防溢出，
+        数学上约掉）。返回非有限值时回退原内核路径，保留动态范围兜底语义。
+        """
+        inner = int(work.shape[2])
+        rg = n * groups
+        try:
+            _torch_mod()
+            wt = _np_to_torch(work.reshape(rg, inner))
+            if wt is None:
+                return None
+            mm = wt.mean(dim=1)
+            d = wt.sub(mm[:, None])
+            # 原地平方再取均值：与 d.mul(d).mean() 逐位一致，但省一块
+            # 与激活同尺寸的临时张量分配及写入（大形状实测快 15–30%）。
+            d.mul_(d)
+            vv = d.mean(dim=1)
+            mean_np = np.asarray(mm, np.float64).reshape(n, groups)
+            var_np = np.asarray(vv, np.float64).reshape(n, groups)
+            if np.isfinite(mean_np).all() and np.isfinite(var_np).all():
+                return mean_np, var_np
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
     def _gn_stats_mrow(self, work: np.ndarray, inv_gn: np.ndarray):
         """Z4-36：融合 GroupNorm 统计（按组 2^k 缩放后的 mean/var）。
 
@@ -5365,19 +5481,9 @@ class ZeroCompileRuntime:
         # 有偏方差（inv_gn 的 2^k 缩放仅用于内核防溢出，数学上约掉）。返回非有限
         # 值时回退原内核路径，保留动态范围兜底语义。
         if int(work.size) >= 65536:
-            try:
-                _torch_mod()
-                wt = _np_to_torch(work.reshape(rg, inner))
-                if wt is not None:
-                    mm = wt.mean(dim=1)
-                    d = wt.sub(mm[:, None])
-                    vv = d.mul(d).mean(dim=1)
-                    mean_np = np.asarray(mm, np.float64).reshape(n, groups)
-                    var_np = np.asarray(vv, np.float64).reshape(n, groups)
-                    if np.isfinite(mean_np).all() and np.isfinite(var_np).all():
-                        return mean_np, var_np
-            except Exception:  # noqa: BLE001
-                pass
+            got = self._gn_stats_torch_fast(work, n, groups)
+            if got is not None:
+                return got
         vec = self.vec
         nch = (inner + vec - 1) // vec
         total_rows = rg * nch
@@ -5600,33 +5706,38 @@ class ZeroCompileRuntime:
                 return None
             eps = float(attrs.get("epsilon", attrs.get("eps", 1e-5)))
             work = x.reshape(n, groups, inner)
-            if work.size >= 524288:
-                try:
-                    tm = _torch_mod()
-                    wt = tm.from_numpy(work)
-                    wmin_t, wmax_t = tm.aminmax(wt, dim=2, keepdim=True)
-                    wmax = wmax_t.numpy()
-                    wmin = wmin_t.numpy()
-                    gmax = np.maximum(wmax, -wmin).astype(np.float64)
-                except Exception:  # noqa: BLE001
+            # Z41-23：大张量先走与 _gn_stats_mrow 完全相同的 torch 快路径；
+            # 命中时无需再为内核缩放口径做整块 aminmax（快路径不使用 inv_gn）。
+            got = (self._gn_stats_torch_fast(work, n, groups)
+                   if int(work.size) >= 65536 else None)
+            if got is None:
+                if work.size >= 524288:
+                    try:
+                        tm = _torch_mod()
+                        wt = tm.from_numpy(work)
+                        wmin_t, wmax_t = tm.aminmax(wt, dim=2, keepdim=True)
+                        wmax = wmax_t.numpy()
+                        wmin = wmin_t.numpy()
+                        gmax = np.maximum(wmax, -wmin).astype(np.float64)
+                    except Exception:  # noqa: BLE001
+                        wmax = work.max(axis=2, keepdims=True)
+                        wmin = work.min(axis=2, keepdims=True)
+                        gmax = np.maximum(wmax, -wmin).astype(np.float64)
+                else:
                     wmax = work.max(axis=2, keepdims=True)
                     wmin = work.min(axis=2, keepdims=True)
                     gmax = np.maximum(wmax, -wmin).astype(np.float64)
-            else:
-                wmax = work.max(axis=2, keepdims=True)
-                wmin = work.min(axis=2, keepdims=True)
-                gmax = np.maximum(wmax, -wmin).astype(np.float64)
-            inv_gn = None
-            if np.isfinite(gmax).all() and float(np.max(gmax)) > 1.5:
-                safe = np.where(gmax > 1e-30, gmax, 1.0)
-                exp = np.clip(np.floor(np.log2(safe)), -12, 20)
-                sc = np.exp2(exp).astype(np.float32)
-                sc = np.where(gmax > 0, sc, np.float32(1.0))
-                if np.any(sc != 1.0):
-                    inv_gn = (1.0 / sc).astype(np.float32)
-            if inv_gn is None:
-                inv_gn = np.ones((n, groups, 1), np.float32)
-            got = self._gn_stats_mrow(work, inv_gn)
+                inv_gn = None
+                if np.isfinite(gmax).all() and float(np.max(gmax)) > 1.5:
+                    safe = np.where(gmax > 1e-30, gmax, 1.0)
+                    exp = np.clip(np.floor(np.log2(safe)), -12, 20)
+                    sc = np.exp2(exp).astype(np.float32)
+                    sc = np.where(gmax > 0, sc, np.float32(1.0))
+                    if np.any(sc != 1.0):
+                        inv_gn = (1.0 / sc).astype(np.float32)
+                if inv_gn is None:
+                    inv_gn = np.ones((n, groups, 1), np.float32)
+                got = self._gn_stats_mrow(work, inv_gn)
             if got is None:
                 return None
             mean_raw, var_raw = got
@@ -8640,6 +8751,31 @@ def _bf16_round_f32(arr: np.ndarray, inplace: bool = False) -> np.ndarray:
     special = (u & np.uint32(0x7F800000)) == np.uint32(0x7F800000)
     out_u = np.where(special, u, rounded).astype(np.uint32, copy=False)
     return out_u.view(np.float32).reshape(a.shape)
+
+
+def _all_finite_fast(a: np.ndarray) -> bool:
+    """快速判断数组所有元素有限（NaN/Inf 均视为非有限）。
+
+    Z41-25：注意力 maskless 输出护栏原先用 numpy.isfinite 扫整块 f16/f32
+    输出 tile（单块 2.6M 元素约 4–5 ms），改为 torch 位运算按指数域判定，
+    精确等价且快约 3–4×；torch 不可用或异常时退回 numpy。
+    """
+    arr = np.asarray(a)
+    if arr.size == 0:
+        return True
+    try:
+        t = _torch_mod()
+        if not (arr.flags["C_CONTIGUOUS"] and arr.flags["WRITEABLE"]):
+            arr = np.ascontiguousarray(arr)
+        if arr.dtype == np.float16:
+            u = t.from_numpy(arr).view(t.int16)
+            return bool(((u & 0x7C00) != 0x7C00).all().item())
+        if arr.dtype == np.float32:
+            u = t.from_numpy(arr).view(t.int32)
+            return bool(((u & 0x7F800000) != 0x7F800000).all().item())
+    except Exception:  # noqa: BLE001
+        pass
+    return bool(np.isfinite(arr).all())
 
 
 _TORCH_MOD = None

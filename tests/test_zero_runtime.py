@@ -170,7 +170,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 605
+    assert len(doc["kernels"]) == 610
     assert {
         "flash_attn_sm_b10_m512_n8192_d64",
         "flash_attn_sm_b10_m1024_n128_d64",
@@ -182,6 +182,9 @@ def test_manifest_kernel_library_metadata():
         "flash_attn_sml_b10_m1024_n80_d64",
         "flash_attn_sml_b20_m1024_n80_d64",
         "flash_attn_sml_b10_m1024_n8192_d64_f16",
+        "flash_attn_sml_b20_m2048_n2048_d64_f16",
+        "flash_attn_sml_b10_m1024_n80_d64_f16",
+        "flash_attn_sml_b20_m1024_n80_d64_f16",
         "linear_mtile_k1280_n640_f16",
         "conv2d_f16_n1_c320_h64_w64_o320_k3x3_s1x1_p1",
         "conv2d_f16_n1_c640_h64_w64_o640_k3x3_s1x1_p1",

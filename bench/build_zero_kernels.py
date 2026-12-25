@@ -1720,6 +1720,9 @@ for _k in _F16_TWIN_KEYS:
 # f16 mq=1024 只需 8 个；探针单 tile 39.87 ms，整层约 319 ms vs 398 ms。
 _FLASH_ATTN_SML_F16_TILES = [
     (10, 1024, 8192, 64),
+    (20, 2048, 2048, 64),
+    (10, 1024, 80, 64),
+    (20, 1024, 80, 64),
 ]
 for _b, _mq, _nk, _d in _FLASH_ATTN_SML_F16_TILES:
     _kind = f"flash_attn_sml_b{_b}_m{_mq}_n{_nk}_d{_d}_f16"
@@ -1796,6 +1799,14 @@ for _m, _kt, _nt, _kkey, _kname in (
      "linear_mtile_m2048_k1280_n640_f16"),
     (2048, 2560, 640, "linear_mtile_f16_m2048_k2560_n640",
      "linear_mtile_m2048_k2560_n640_f16"),
+    # Z41-24：小 M f16 档。cross-attn 的 K/V 投影输入只有 ctx=77 行，
+    # 之前复用 M=1024/K=2560 tile 造成 ~13 倍无效计算；任意 M<=80 的行数
+    # 都可通用命中该档（M>80 仍按 ceil(M/80) 分块或由代价模型选大 tile），
+    # K=2048 为 SDXL 文本上下文的常见隐藏维（其他 K 自动补零回退）。
+    (80, 2048, 640, "linear_mtile_f16_m80_k2048_n640",
+     "linear_mtile_m80_k2048_n640_f16"),
+    (80, 2048, 1280, "linear_mtile_f16_m80_k2048_n1280",
+     "linear_mtile_m80_k2048_n1280_f16"),
 ):
     KERNELS[_kkey] = (
         _kname, _linear_tile(_m, _kt, _nt, relu=False, bias_vec=True),
