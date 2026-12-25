@@ -925,6 +925,26 @@ class ZeroCompileRuntime:
             self._write_f16_to_f32(dst, src)
 
     @staticmethod
+    def _write_f32_to_f32_bf16(dst: np.ndarray, src: np.ndarray) -> None:
+        """f32 源写入 f32 目标并合并 BF16 RNE 舍入（少一趟目标回读）。"""
+        try:
+            t = _torch_mod()
+            bf = _bf16_cast_scratch(t, int(dst.size)).view(dst.shape)
+            bf.copy_(t.from_numpy(src))
+            t.from_numpy(dst).copy_(bf)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+        dst[...] = _bf16_round_f32(np.asarray(src), inplace=False)
+
+    def _emit_f32_to_f32(self, dst: np.ndarray, src: np.ndarray) -> None:
+        """f32 内核输出写回：BF16 模拟开启时合并舍入并标记旧值已失效。"""
+        if self._exec_bf16_round:
+            self._write_f32_to_f32_bf16(dst, src)
+        else:
+            _fast_copy(dst, src)
+
+    @staticmethod
     def _write_f32_to_f16(dst: np.ndarray, src: np.ndarray) -> None:
         """f32 源写入 f16 目标切片（大块走 torch cast copy）。"""
         if dst.size >= 65536:
@@ -1585,10 +1605,13 @@ class ZeroCompileRuntime:
                         qbuf *= np.float32(sc)
                 y = self._call(kind, _prefilled=pref)
                 ya = np.asarray(y, np.float32)
-                _fast_copy(out_tm[0, m0:m0 + mm], ya[0, :mm])
+                self._emit_f32_to_f32(out_tm[0, m0:m0 + mm], ya[0, :mm])
             # 返回 head-major 逻辑视图；底层仍是连续 token-major，舍入与下游
             # 转置都可在原布局上完成（execute 对非连续结果做保布局舍入）。
-            return np.swapaxes(out_tm, 1, 2)
+            res = np.swapaxes(out_tm, 1, 2)
+            if self._exec_bf16_round:
+                self._mark_bf16_done(res)
+            return res
         if not q.flags["C_CONTIGUOUS"]:
             q = _fast_ascontiguous(q)
         if not k.flags["C_CONTIGUOUS"]:
