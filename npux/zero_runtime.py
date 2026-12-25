@@ -292,6 +292,9 @@ class ZeroCompileRuntime:
         self._feed_session = None
         # BF16 语义软件模拟（默认关闭；ZeroSDXLUNet bf16 模式按次传参开启）。
         self.bf16_activation_rounding = False
+        # 当前本次 execute 是否开启 BF16 RNE（供 f16 内核输出写回时把
+        # f16→f32 与 BF16 舍入合并成单趟转换，见 _emit_f16_to_f32）。
+        self._exec_bf16_round = False
         # Z4-34：按估算 I/O 字节数做 LRU 驱逐，防止 768/1024/1080p 大张量常驻
         # 导致 USM 内存耗尽（实测 1024px 解码 4 个大内核图累计 RSS 约 18GB，
         # 后续图加载/执行会 DEVICE_LOST 0x70000001）。默认预算 4GiB，可用
@@ -896,6 +899,32 @@ class ZeroCompileRuntime:
         dst[...] = src
 
     @staticmethod
+    def _write_f16_to_f32_bf16(dst: np.ndarray, src: np.ndarray) -> None:
+        """f16 源一步写入 f32 目标并完成 BF16 RNE 舍入。
+
+        原路径是 f16→f32 一次 copy，随后 execute 再 f32→bf16→f32 两次
+        copy；f16 值在 f32 中精确可表示，直接 f16→bf16→f32 与两段舍入
+        逐位一致（有限值），少一次整块读写。
+        """
+        try:
+            t = _torch_mod()
+            bf = _bf16_cast_scratch(t, int(dst.size)).view(dst.shape)
+            bf.copy_(t.from_numpy(src))
+            t.from_numpy(dst).copy_(bf)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+        tmp = np.asarray(src).astype(np.float32)
+        dst[...] = _bf16_round_f32(tmp, inplace=False)
+
+    def _emit_f16_to_f32(self, dst: np.ndarray, src: np.ndarray) -> None:
+        """f16 内核输出写回 f32：BF16 模拟开启时合并舍入并标记已完成。"""
+        if self._exec_bf16_round:
+            self._write_f16_to_f32_bf16(dst, src)
+        else:
+            self._write_f16_to_f32(dst, src)
+
+    @staticmethod
     def _write_f32_to_f16(dst: np.ndarray, src: np.ndarray) -> None:
         """f32 源写入 f16 目标切片（大块走 torch cast copy）。"""
         if dst.size >= 65536:
@@ -1045,8 +1074,11 @@ class ZeroCompileRuntime:
                     self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
                 y = self._call(kind16, _static=("w",), _stable=True,
                                x=xt, ln_s=ln_s, ln_b=ln_b, w=w_c, b=b_buf)
-            self._write_f16_to_f32(out[r0:r0 + rr], y[:rr])
-        return out.reshape(tuple(plan["out_shape"]))
+            self._emit_f16_to_f32(out[r0:r0 + rr], y[:rr])
+        res = out.reshape(tuple(plan["out_shape"]))
+        if self._exec_bf16_round:
+            self._mark_bf16_done(res)
+        return res
 
     def _exec_ln_qkv_fused(self, plan: dict, vals: dict) -> list:
         kind = plan["kind"]; mt = int(plan["mt"])
@@ -1160,9 +1192,12 @@ class ZeroCompileRuntime:
                 _prefilled=(("x",) if xbuf is not None else None), **feeds)
             for ti, y in enumerate(ys):
                 o2 = outs[ti].reshape(rows, n)
-                self._write_f16_to_f32(o2[r0:r0 + rr], y[:rr])
-        return [outs[ti].reshape(tuple(gm["out_shape"]))
-                for ti, gm in enumerate(plan["gemms"])]
+                self._emit_f16_to_f32(o2[r0:r0 + rr], y[:rr])
+        res = [outs[ti].reshape(tuple(gm["out_shape"]))
+               for ti, gm in enumerate(plan["gemms"])]
+        if self._exec_bf16_round:
+            self._mark_bf16_done(res)
+        return res
 
     def _exec_ln_ffn_fused(self, plan: dict, vals: dict) -> np.ndarray:
         kind = plan["kind"]; mt = int(plan["mt"])
@@ -1399,8 +1434,11 @@ class ZeroCompileRuntime:
                         kind16, _static=("w_p", "w_d"), _stable=True,
                         x=xt, ln_s=ln_s, ln_b=ln_b, w_p=w_p, b_p=bp_buf,
                         w_d=w_d, b_d=bd_buf)
-            self._write_f16_to_f32(out[r0:r0 + rr], y[:rr])
-        return out.reshape(tuple(plan["out_shape"]))
+            self._emit_f16_to_f32(out[r0:r0 + rr], y[:rr])
+        res = out.reshape(tuple(plan["out_shape"]))
+        if self._exec_bf16_round:
+            self._mark_bf16_done(res)
+        return res
 
     def _flash_key_tiles(self, k_arr, v_arr, nk: int, h: int, d: int):
         """按 nk 切分 K/V 为连续的 batched tile（尾部补零 + additive mask），
@@ -2231,6 +2269,9 @@ class ZeroCompileRuntime:
             out = ob.reshape(m_rows, n)
         else:
             out = _alloc_f32((m_rows, n))
+        # acc 残差是 f32 输出上后加的；有 acc 时不能在 f16 输出阶段提前舍入
+        # （语义是 MatMul+bias+acc 整算子输出后只舍入一次）。
+        round_out = bool(self._exec_bf16_round and acc_rows is None)
         if not wa.flags["C_CONTIGUOUS"]:
             wa = np.ascontiguousarray(wa)
         # Z41-15：x 的 f32→f16 转换按行 tile 只做一次，跨 N tile 复用，
@@ -2282,8 +2323,12 @@ class ZeroCompileRuntime:
                 y = self._call(kind, _static=(tuple(static_names) or None),
                                _stable=bool(static_names),
                                x=xv, w=wv, b=b16)
-                self._write_f16_to_f32(
-                    out[r0:r0 + rows, n0:n0 + nw], y[:rows, :nw])
+                if round_out:
+                    self._write_f16_to_f32_bf16(
+                        out[r0:r0 + rows, n0:n0 + nw], y[:rows, :nw])
+                else:
+                    self._write_f16_to_f32(
+                        out[r0:r0 + rows, n0:n0 + nw], y[:rows, :nw])
         if acc_rows is not None:
             try:
                 t = _torch_mod()
@@ -2293,6 +2338,8 @@ class ZeroCompileRuntime:
         res = out.reshape(lead + (n,))
         if relu:
             res = self._unary("relu", res)
+        if round_out:
+            self._mark_bf16_done(res)
         return res
 
     def _linear(self, x: np.ndarray, w: np.ndarray, bias=None, relu: bool = False,
@@ -4205,6 +4252,11 @@ class ZeroCompileRuntime:
         if chosen is None:
             return None
         use_res, _cost, _ntiles, S, kind, T = chosen
+        # use_res 时残差已在 f16 融合内核内加完；非融合 residual 会在 f16→f32
+        # 之后在 host 追加，不能提前 BF16 舍入。affine 融合分支（GN+SiLU+Conv）
+        # 原先在 execute 里不走逐算子 BF16 舍入，保持既有数值口径不在此改动。
+        round_out = bool(self._exec_bf16_round and affine is None
+                         and (residual is None or use_res))
         out = _alloc_f32((1, O, H, W))
         wdtype = np.float16 if w_is_f16 else np.float32
         wf = _fast_ascontiguous(w)
@@ -4290,14 +4342,14 @@ class ZeroCompileRuntime:
                 pv = pad_val
             # 只填未覆盖的边界条带，不整块重写 S×S 画布。
             if dy0 > 0:
-                canvas[:, :, :dy0, :] = pv
+                _fast_fill_bcast(canvas[:, :, :dy0, :], pv)
             if dy0 + ph < S:
-                canvas[:, :, dy0 + ph:, :] = pv
+                _fast_fill_bcast(canvas[:, :, dy0 + ph:, :], pv)
             y0, y1 = dy0, dy0 + ph
             if dx0 > 0:
-                canvas[:, :, y0:y1, :dx0] = pv
+                _fast_fill_bcast(canvas[:, :, y0:y1, :dx0], pv)
             if dx0 + pw < S:
-                canvas[:, :, y0:y1, dx0 + pw:] = pv
+                _fast_fill_bcast(canvas[:, :, y0:y1, dx0 + pw:], pv)
 
         for oy in range(0, H, T):
             th = min(T, H - oy)
@@ -4352,9 +4404,12 @@ class ZeroCompileRuntime:
                                        _static=("w", "b"))
                 if w_is_f16:
                     ya = np.asarray(y)
-                    self._write_f16_to_f32(
-                        out[:, :, oy:oy + th, ox:ox + tw],
-                        ya[0, :, pad:pad + th, pad:pad + tw])
+                    dst_out = out[:, :, oy:oy + th, ox:ox + tw]
+                    src_out = ya[0, :, pad:pad + th, pad:pad + tw]
+                    if round_out:
+                        self._write_f16_to_f32_bf16(dst_out, src_out)
+                    else:
+                        self._write_f16_to_f32(dst_out, src_out)
                 else:
                     ya = np.asarray(y, np.float32)
                     _fast_copy(out[:, :, oy:oy + th, ox:ox + tw],
@@ -4362,6 +4417,8 @@ class ZeroCompileRuntime:
                 if (not use_res) and rf is not None:
                     _fast_add(out[:, :, oy:oy + th, ox:ox + tw],
                               rf[:, :, oy:oy + th, ox:ox + tw])
+        if round_out:
+            self._mark_bf16_done(out)
         return out
 
     def _conv_bn_fold(self, conv_args: list, conv_attrs: dict,
@@ -6144,6 +6201,7 @@ class ZeroCompileRuntime:
         """
         _bf16_round = bool(self.bf16_activation_rounding
                            if bf16_round is None else bf16_round)
+        self._exec_bf16_round = _bf16_round
         vals = _ProtectedVals()
         keep_f16 = getattr(graph, "_zero_keep_f16_weights", None)
         for name, w in (getattr(graph, "weights", None) or {}).items():
@@ -7958,6 +8016,7 @@ class ZeroCompileRuntime:
                     # 非 f32/非连续/scalar 输出保持原 dtype 与 copy 语义。
                     out[t.name] = np.array(arr, copy=True)
             _seen_out_ids.add(_arr_id)
+        self._exec_bf16_round = False
         return out
 
 
@@ -8424,6 +8483,25 @@ def _fast_add2(dst: np.ndarray, a: np.ndarray, b: np.ndarray) -> None:
         except Exception:  # noqa: BLE001
             pass
     np.add(a, b, out=dst)
+
+
+def _fast_fill_bcast(dst: np.ndarray, src: np.ndarray) -> None:
+    """dst[...] = 广播源（如 per-channel 常量）的大块快路径。
+
+    numpy 广播赋值是单线程逐元素，tiled Conv 的边界条带动辄数百 KB 时
+    仅 ~0.3 GB/s；torch copy_ 支持源广播且走并行拷贝。小条带保留 numpy
+    以避免固定开销。
+    """
+    if dst.size >= 16384:
+        try:
+            t = _torch_mod()
+            st = _np_to_torch(src)
+            if st is not None:
+                t.from_numpy(dst).copy_(st)
+                return
+        except Exception:  # noqa: BLE001
+            pass
+    dst[...] = src
 
 
 def _fast_zero(arr: np.ndarray) -> None:
