@@ -431,6 +431,7 @@ class ZeroCompileRuntime:
         self._flash_attn_opts = {}
         self._flash_sm_opts = {}
         self._flash_sm_l_opts = {}
+        self._flash_sm_l16_opts = {}
         for kind, (_key, rec) in self._by_kind.items():
             if kind.startswith("flash_attn_sml_"):
                 # Z41-18：无 mask Add 变体：Q/K 多 1 维承载补零 key 的 -BIG
@@ -447,7 +448,10 @@ class ZeroCompileRuntime:
                     _, vn, vh, dv = (int(v) for v in vs)
                     if (hb > 0 and hb == kh == vh and dv > 0
                             and dq == kd == dv + 1 and mq > 0 and nk > 0 and vn == nk):
-                        self._flash_sm_l_opts.setdefault((hb, dv), {})[nk] = (kind, mq)
+                        target = (self._flash_sm_l16_opts
+                                  if str(rec.get("dtype", "")).startswith("float16")
+                                  else self._flash_sm_l_opts)
+                        target.setdefault((hb, dv), {})[nk] = (kind, mq)
                 continue
             if kind.startswith("flash_attn_sm_"):
                 ins = rec.get("inputs") or {}
@@ -1564,6 +1568,7 @@ class ZeroCompileRuntime:
             # Z41-18：sm_l=True 时内核无 mask 输入，Q/K 各多 1 维承载补零
             # key 的 -BIG 掩码，输出直接是归一化结果（无宿主除法/校正）。
             sm_l = bool(plan.get("sm_l"))
+            f16_attn = bool(plan.get("sm_l16"))
             if v.ndim != 4 or v.shape[0] != 1 or v.shape[1] != h or v.shape[3] != d:
                 raise UnsupportedOpError(f"Flash 注意力 V 形状不支持：{v.shape}")
             n = int(v.shape[2])
@@ -1606,22 +1611,35 @@ class ZeroCompileRuntime:
                     f"Softmax 注意力混合布局端口形状不匹配："
                     f"{qbuf.shape} {kt_buf.shape} {v_buf.shape} "
                     f"{None if mask_buf is None else mask_buf.shape}")
+            if f16_attn and (str(qbuf.dtype) != "float16"
+                             or str(kt_buf.dtype) != "float16"
+                             or str(v_buf.dtype) != "float16"):
+                raise UnsupportedOpError(
+                    f"f16 注意力内核端口 dtype 不匹配：{qbuf.dtype} "
+                    f"{kt_buf.dtype} {v_buf.dtype}")
             if sm_l:
                 # Q/K 多 1 维承载补零 key 掩码：Q 尾维恒为 -BIG；K 真实行
                 # 尾维 0、补零行尾维 1，使补零 score=-BIG 而真实 score 不变。
                 # Z41-19：目标切片尾维步长为 d+1，numpy 赋值/乘法会退化成
                 # 逐元素跨步循环；大块统一走 torch copy_/mul（保留精确位）。
-                _fast_copy(kt_buf[:, :n, :, :d], k_tm[:, :n])
+                if f16_attn:
+                    self._write_f32_to_f16(kt_buf[:, :n, :, :d], k_tm[:, :n])
+                else:
+                    _fast_copy(kt_buf[:, :n, :, :d], k_tm[:, :n])
                 kt_buf[:, :n, :, d].fill(0.0)
                 if n < nk:
                     kt_buf[:, n:, :, :].fill(0.0)
                     kt_buf[:, n:, :, d].fill(1.0)
-                qbuf[..., d] = np.float32(-1e4)
+                qbuf[..., d] = (np.float16(-1e4) if f16_attn
+                                 else np.float32(-1e4))
             else:
                 _fast_copy(kt_buf[:, :n], k_tm[:, :n])
                 if n < nk:
                     kt_buf[:, n:].fill(0.0)
-            _fast_copy(v_buf[:, :n], v_tm[:, :n])
+            if f16_attn:
+                self._write_f32_to_f16(v_buf[:, :n], v_tm[:, :n])
+            else:
+                _fast_copy(v_buf[:, :n], v_tm[:, :n])
             if mask_buf is not None:
                 if n < nk:
                     v_buf[:, n:].fill(0.0)
@@ -1639,7 +1657,22 @@ class ZeroCompileRuntime:
                 mm = min(mq, m - m0)
                 if sm_l:
                     src_q = q[0, :, m0:m0 + mm, :]
-                    if mm == mq:
+                    if f16_attn:
+                        qdst = qbuf[:, :mm, :d]
+                        try:
+                            t = _torch_mod()
+                            src_t = t.from_numpy(src_q)
+                            if sc != 1.0:
+                                src_t = t.mul(src_t, float(np.float32(sc)))
+                            t.from_numpy(qdst).copy_(src_t)
+                        except Exception:  # noqa: BLE001
+                            if sc != 1.0:
+                                qdst[...] = np.multiply(src_q, np.float32(sc))
+                            else:
+                                qdst[...] = src_q
+                        if mm < mq:
+                            qbuf[:, mm:, :d].fill(0.0)
+                    elif mm == mq:
                         if sc != 1.0:
                             _fast_copy_scale(qbuf[:, :, :d], src_q, sc)
                         else:
@@ -1674,19 +1707,34 @@ class ZeroCompileRuntime:
                         qbuf *= np.float32(sc)
                 if sm_l:
                     y = self._call(kind, _prefilled=pref)
-                    ya = np.asarray(y, np.float32)
+                    ya = np.asarray(y) if f16_attn else np.asarray(y, np.float32)
                     if ya.shape != (1, mq, h, d):
                         raise UnsupportedOpError(
                             f"maskless 注意力内核 {kind} 输出形状不支持：{ya.shape}")
                     ok = bool(np.isfinite(ya[0, :mm]).all())
                     if ok:
-                        self._emit_f32_to_f32(out_tm[0, m0:m0 + mm], ya[0, :mm])
+                        if f16_attn:
+                            self._emit_f16_to_f32(out_tm[0, m0:m0 + mm],
+                                                  ya[0, :mm])
+                        else:
+                            self._emit_f32_to_f32(out_tm[0, m0:m0 + mm],
+                                                  ya[0, :mm])
                     else:
                         # 数值护栏：真实 key logits 极负时补零 key 的 exp(0)=1
                         # 会压过真实权重，l 极小/非有限；该 tile 回退带 mask 内核。
                         if fb_kind is None:
                             raise UnsupportedOpError(
                                 f"maskless 注意力输出非有限且无回退内核：{kind}")
+                        if f16_attn:
+                            # f16 大 tile（如 mq=1024）的回退 masked 内核 tile
+                            # 宽度可能不同；整次退回 masked f32 路径重算，避免
+                            # 宿主逐 tile 跨宽度拼接，保持任意形状通用。
+                            fb_mq = int(plan.get("fallback_mq", mq))
+                            fb_plan = dict(plan, kind=fb_kind, mq=fb_mq,
+                                           sm_l=False, sm_l16=False)
+                            fb_plan.pop("fallback_kind", None)
+                            fb_plan.pop("fallback_mq", None)
+                            return self._exec_flash_attention(fb_plan, vals)
                         if fb_state is None:
                             fg, _ = self._kernel_graph(fb_kind, 0)
                             fb_q = fg.input_array("q")
@@ -1831,9 +1879,11 @@ class ZeroCompileRuntime:
         # 保留同档带 mask 内核作为 l 异常时的数值回退路径。
         sm_sel = None
         sm_l = False
+        sm_l16 = False
         sm_l_fb = None
         sm_by_nk = (getattr(self, "_flash_sm_opts", None) or {}).get((h, d))
         sml_by_nk = (getattr(self, "_flash_sm_l_opts", None) or {}).get((h, d))
+        sml16_by_nk = (getattr(self, "_flash_sm_l16_opts", None) or {}).get((h, d))
         if sm_by_nk:
             fits = [(nk0, sm_by_nk[nk0]) for nk0 in sm_by_nk if n <= nk0]
             if fits:
@@ -1843,6 +1893,14 @@ class ZeroCompileRuntime:
                     lopt = sml_by_nk[nk0]
                 if lopt is not None:
                     lkind, lmq = lopt
+                    # Z41-20：同 nk 档存在 f16 大 query tile（mq 更大）时，
+                    # 仅当 query 长度超过 f32 tile 宽度才启用：短序列仍用
+                    # f32 小 tile，避免大 tile 零填充浪费；任意 m 自动分块。
+                    l16 = (sml16_by_nk.get(nk0)
+                           if sml16_by_nk is not None else None)
+                    if l16 is not None and l16[1] > lmq and m > lmq:
+                        lkind, lmq = l16
+                        sm_l16 = True
                     sm_sel = (lkind, lmq, nk0)
                     sm_l = True
                     sm_l_fb = (kind0, mq0)
@@ -1870,7 +1928,7 @@ class ZeroCompileRuntime:
                 return None
         plan = {
             "kind": kind, "heads": h, "mq": mq, "nk": nk, "sm": use_sm,
-            "sm_l": sm_l,
+            "sm_l": sm_l, "sm_l16": sm_l16,
             "q": q_name, "kt": k_name, "v": v_name,
             "scale_name": scale_name, "out_name": y_name,
             "out_shape": ys,

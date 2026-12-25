@@ -170,7 +170,7 @@ def test_manifest_kernel_library_metadata():
             "reciprocal", "ceil", "floor", "round", "softsign", "hardswish",
             "hardsigmoid", "elu", "selu", "leakyrelu", "max", "min", "pow",
             "mod"} <= kinds
-    assert len(doc["kernels"]) == 603
+    assert len(doc["kernels"]) == 604
     assert {
         "flash_attn_sm_b10_m512_n8192_d64",
         "flash_attn_sm_b10_m1024_n128_d64",
@@ -180,6 +180,7 @@ def test_manifest_kernel_library_metadata():
         "flash_attn_sml_b20_m1024_n2048_d64",
         "flash_attn_sml_b10_m1024_n80_d64",
         "flash_attn_sml_b20_m1024_n80_d64",
+        "flash_attn_sml_b10_m1024_n8192_d64_f16",
         "linear_mtile_k1280_n640_f16",
         "conv2d_f16_n1_c320_h64_w64_o320_k3x3_s1x1_p1",
         "conv2d_f16_n1_c640_h64_w64_o640_k3x3_s1x1_p1",
@@ -4289,6 +4290,48 @@ def test_z41_18_maskless_qk_bias_attention_matches_mask():
         assert np.array_equal(ym, yl)
         pk = rt.stats()["per_kind"]
         assert pk.get(kind_sml) == 1 and pk.get(kind_mask) == 1
+        assert rt.stats()["compile_calls"] == 0
+    finally:
+        rt.close()
+
+
+def test_z41_20_f16_attention_large_tile_matches_f32():
+    """Z41-20：b10 长序列 f16 大 query tile 注意力与 f32 sml 输出一致。"""
+    from npux.zero_runtime import ZeroCompileRuntime
+
+    rng = np.random.default_rng(20261220)
+    h, m, n, d, nk = 10, 600, 600, 64, 8192
+    mq_f32, mq_f16 = 512, 1024
+    q = _f32(rng.standard_normal((1, h, m, d)) * 0.125)
+    k = _f32(rng.standard_normal((1, h, n, d)) * 0.35)
+    v = _f32(rng.standard_normal((1, h, n, d)) * 0.35)
+    rt = ZeroCompileRuntime(kernel_dir=KDIR)
+    try:
+        kind32 = "flash_attn_sml_b10_m512_n8192_d64"
+        kind16 = "flash_attn_sml_b10_m1024_n8192_d64_f16"
+        fb32 = "flash_attn_sm_b10_m512_n8192_d64"
+        assert rt._flash_sm_l_opts[(h, d)][nk] == (kind32, mq_f32)
+        assert rt._flash_sm_l16_opts[(h, d)][nk] == (kind16, mq_f16)
+        vals = {"q": q, "kt": k, "v": v}
+        base = {
+            "heads": h, "nk": nk, "sm": True, "q": "q", "kt": "kt",
+            "v": "v", "scale_name": None, "out_name": "y",
+            "out_shape": (1, h, m, d),
+        }
+        p32 = dict(base, kind=kind32, mq=mq_f32, sm_l=True, sm_l16=False,
+                   fallback_kind=fb32, fallback_mq=mq_f32)
+        p16 = dict(base, kind=kind16, mq=mq_f16, sm_l=True, sm_l16=True,
+                   fallback_kind=fb32, fallback_mq=mq_f32)
+        y32 = rt._exec_flash_attention(p32, vals)
+        y16 = rt._exec_flash_attention(p16, vals)
+        assert y16.shape == y32.shape and np.isfinite(y16).all()
+        a = y32.astype(np.float64).ravel()
+        b = y16.astype(np.float64).ravel()
+        cos = float(a @ b / np.sqrt((a @ a) * (b @ b)))
+        assert cos > 0.99999
+        assert float(np.abs(a - b).max()) < 2e-3
+        pk = rt.stats()["per_kind"]
+        assert pk.get(kind16) == 1
         assert rt.stats()["compile_calls"] == 0
     finally:
         rt.close()

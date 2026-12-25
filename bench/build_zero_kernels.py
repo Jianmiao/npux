@@ -1712,6 +1712,23 @@ for _k in _F16_TWIN_KEYS:
     KERNELS[_k16] = (_kind + "_f16", _fn16, _ins16, _outs)
     KERNEL_DTYPES[_k16] = "float16"
 
+# Z41-20：b10 长序列（nk=8192）无 mask 注意力 f16 大 query tile。
+# 1080×1920 的 c640 顶层自注意力 seq=8160：f32 mq=512 需 16 个 tile，
+# f16 mq=1024 只需 8 个；探针单 tile 39.87 ms，整层约 319 ms vs 398 ms。
+_FLASH_ATTN_SML_F16_TILES = [
+    (10, 1024, 8192, 64),
+]
+for _b, _mq, _nk, _d in _FLASH_ATTN_SML_F16_TILES:
+    _kind = f"flash_attn_sml_b{_b}_m{_mq}_n{_nk}_d{_d}_f16"
+    _key = f"flash_attn_sml_f16_b{_b}_m{_mq}_n{_nk}_d{_d}"
+    KERNELS[_key] = (
+        _kind, _flash_attn_sm_kernel(_b, _mq, _nk, _d, with_l=True),
+        {"q": [_b, _mq, _d + 1], "k": [1, _nk, _b, _d + 1],
+         "v": [1, _nk, _b, _d]},
+        {"o": [1, _mq, _b, _d]},
+    )
+    KERNEL_DTYPES[_key] = "float16"
+
 # Z41-14：FFN2 f16 超核的残差融合变体（输入多一个 f16 残差 r，输出已含残差
 # Add）。通用行 tile 档位覆盖全部 f16 FFN2 形状，未命中仍走独立 Add。
 _LN_FFN2_RES_KEYS = []
