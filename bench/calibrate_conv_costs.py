@@ -50,22 +50,28 @@ def main() -> None:
         xs = tuple(int(v) for v in cm["x"])
         ws = tuple(int(v) for v in cm["w"])
         ys = tuple(int(v) for v in cm["y"])
-        x = rng.standard_normal(xs, dtype=np.float32) * np.float32(0.05)
-        w = rng.standard_normal(ws, dtype=np.float32) * np.float32(0.02)
-        b = np.zeros(tuple(int(v) for v in rec.get("inputs", {}).get("b", [1, ys[1], 1, 1])), np.float32)
+        is_f16 = str(rec.get("dtype", "")).lower() in ("float16", "f16")
+        dt = np.float16 if is_f16 else np.float32
+        x = (rng.standard_normal(xs, dtype=np.float32) * np.float32(0.05)).astype(dt)
+        w = (rng.standard_normal(ws, dtype=np.float32) * np.float32(0.02)).astype(dt)
+        b = np.zeros(tuple(int(v) for v in rec.get("inputs", {}).get("b", [1, ys[1], 1, 1])), dt)
         feeds = {"x": x, "w": w, "b": b}
         ins = rec.get("inputs", {}) or {}
         if "scale" in ins:
-            feeds["scale"] = np.ones(tuple(int(v) for v in ins["scale"]), np.float32)
-            feeds["bias"] = np.zeros(tuple(int(v) for v in ins["bias"]), np.float32)
+            feeds["scale"] = np.ones(tuple(int(v) for v in ins["scale"]), dt)
+            feeds["bias"] = np.zeros(tuple(int(v) for v in ins["bias"]), dt)
         if cm.get("residual") or "r" in ins:
-            feeds["r"] = np.zeros(ys, np.float32)
+            feeds["r"] = np.zeros(ys, dt)
         try:
-            rt._call(kind, **feeds)
+            # 全部输入源对象在计时期间保持不变，按 static_feed 缓存驻留 USM，
+            # 避免把权重 host→USM 重复拷贝误算进 conv_ms（S 越小误罚越大）。
+            static = tuple(feeds.keys())
+            for _ in range(3):
+                rt._call(kind, _static=static, _stable=True, **feeds)
             ts = []
             for _ in range(max(1, args.reps)):
                 t0 = time.perf_counter()
-                rt._call(kind, **feeds)
+                rt._call(kind, _static=static, _stable=True, **feeds)
                 ts.append((time.perf_counter() - t0) * 1000.0)
             rec["conv_ms"] = round(statistics.median(ts), 3)
             done += 1

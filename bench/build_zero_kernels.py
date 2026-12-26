@@ -363,6 +363,29 @@ def _layernorm_qkv_kernel(m, k, n, bias_vec=False):
     return build
 
 
+def _layernorm_qkv_cat_kernel(m, k, n):
+    """Z42：LN(x) 后接单次 MatMul(k, 3n)，把 Q/K/V 三路合并成一个大 N GEMM。
+
+    权重/偏置在运行期按 [wq|wk|wv]、[bq|bk|bv] 拼接；输出 y=(m,3n)，
+    按列切成三路与原三路 QKV 内核逐位一致（已实测 maxabs=0）。
+    """
+    def build(gb):
+        gb.add_input("x", (m, k), "float32")
+        gb.add_input("ln_s", (k,), "float32")
+        gb.add_input("ln_b", (k,), "float32")
+        gb.add_input("w", (k, 3 * n), "float32")
+        gb.add_input("b", (1, 3 * n), "float32")
+        gb.set_shape("hn", (m, k), "float32")
+        gb.add_op("LayerNormalization", ["x", "ln_s", "ln_b"], ["hn"],
+                  axis=-1, epsilon=1e-5)
+        gb.set_shape("mm", (m, 3 * n), "float32")
+        gb.add_op("MatMul", ["hn", "w"], ["mm"])
+        gb.set_shape("y", (m, 3 * n), "float32")
+        gb.add_op("Add", ["mm", "b"], ["y"])
+        gb.add_output("y", (m, 3 * n), "float32")
+    return build
+
+
 def _layernorm_ffn_kernel(m, c, h):
     """LN -> val/gate 投影 -> 精确 GEGLU -> down 投影，整段 FFN 子块融合。"""
     def build(gb):
@@ -834,6 +857,10 @@ KERNELS["layernorm_rows256_w640_f32"] = (
 _LN_GEMM_TILES = [
     (1024, 640, 640),
     (512, 1280, 1280),
+    # Z43：c1280 半行拆分并发档（NPU 1024 行 + GPU 剩余行）。
+    (1024, 1280, 1280),
+    # Z42：c1280 行数 2040 时单次完成（探针 9.33ms vs 4×m512 约12.3ms）。
+    (2048, 1280, 1280),
 ]
 for _m, _k, _n in _LN_GEMM_TILES:
     _kind = f"layernorm_gemm_m{_m}_k{_k}_n{_n}"
@@ -846,6 +873,8 @@ for _m, _k, _n in _LN_GEMM_TILES:
 _LN_QKV_TILES = [
     (1024, 640, 640),
     (512, 1280, 1280),
+    # Z43：c1280 半行拆分并发档（NPU 1024 行 + GPU 剩余行）。
+    (1024, 1280, 1280),
 ]
 for _m, _k, _n in _LN_QKV_TILES:
     _kind = f"layernorm_qkv_m{_m}_k{_k}_n{_n}"
@@ -898,6 +927,8 @@ for _m, _c, _h in _LN_FFN2_TILES:
 # 快约 17% 且输出逐位一致；小行数仍由代价模型选择 m1024/m512 档。
 _EXTRA_LN_FFN2_TILES = [
     (2048, 1280, 5120),
+    # Z42：c640 行数 8160 时由 8×m1024 降至 4×m2048（实测单档快约 17%）。
+    (2048, 640, 2560),
 ]
 for _m, _c, _h in _EXTRA_LN_FFN2_TILES:
     _kind = f"layernorm_ffn2_m{_m}_c{_c}_h{_h}"
@@ -1430,29 +1461,34 @@ _CONV2D_F16_PAIRS = [
     (320, 640), (640, 320), (640, 1280), (960, 320), (960, 640),
     (1280, 640), (1920, 640), (1920, 1280), (2560, 1280),
 ]
+# Z42：除 S=64 外补通用空间 tile S=36（p=1 有效区 34×34）与 S=72（70×70）。
+# 任意 H/W 仍由运行时按标定耗时模型分块，不含任何分辨率白名单；S=36 适合
+# 34×60 低分辨率高通道特征图，S=72 对 68×120/136×240 可显著减少边界 tile。
+_CONV2D_F16_SIZES = (64, 36, 72)
 _CONV2D_F16_S = 64
-for _c, _o in _CONV2D_F16_PAIRS:
-    for _kh, _kw, _pad in ((3, 3, 1), (1, 1, 0)):
-        if _kh == 1 and (_c == 4 or _c == _o):
-            continue
-        _xs = (1, _c, _CONV2D_F16_S, _CONV2D_F16_S)
-        _ws = (_o, _c, _kh, _kw)
-        _ys = (1, _o, _CONV2D_F16_S, _CONV2D_F16_S)
-        _kind = (f"conv2d_f16_n1_c{_c}_h{_CONV2D_F16_S}_w{_CONV2D_F16_S}_o{_o}_"
-                 f"k{_kh}x{_kw}_s1x1_p{_pad}")
-        _key = _kind
-        KERNELS[_key] = (
-            _kind, _conv2d_fixed_kernel(_xs, _ws, _ys, (1, 1), (_pad,) * 4,
-                                        residual=False, dtype="float16"),
-            {"x": list(_xs), "w": list(_ws), "b": [1, _o, 1, 1]},
-            {"y": list(_ys)},
-        )
-        KERNEL_CONV_META[_key] = {
-            "conv": {
-                "x": list(_xs), "w": list(_ws), "y": list(_ys),
-                "strides": [1, 1], "pads": [_pad] * 4, "residual": False,
+for _S in _CONV2D_F16_SIZES:
+    for _c, _o in _CONV2D_F16_PAIRS:
+        for _kh, _kw, _pad in ((3, 3, 1), (1, 1, 0)):
+            if _kh == 1 and (_c == 4 or _c == _o):
+                continue
+            _xs = (1, _c, _S, _S)
+            _ws = (_o, _c, _kh, _kw)
+            _ys = (1, _o, _S, _S)
+            _kind = (f"conv2d_f16_n1_c{_c}_h{_S}_w{_S}_o{_o}_"
+                     f"k{_kh}x{_kw}_s1x1_p{_pad}")
+            _key = _kind
+            KERNELS[_key] = (
+                _kind, _conv2d_fixed_kernel(_xs, _ws, _ys, (1, 1), (_pad,) * 4,
+                                            residual=False, dtype="float16"),
+                {"x": list(_xs), "w": list(_ws), "b": [1, _o, 1, 1]},
+                {"y": list(_ys)},
+            )
+            KERNEL_CONV_META[_key] = {
+                "conv": {
+                    "x": list(_xs), "w": list(_ws), "y": list(_ys),
+                    "strides": [1, 1], "pads": [_pad] * 4, "residual": False,
+                }
             }
-        }
 
 
 # Z4-28：GroupNorm -> SiLU -> Conv2D [-> residual Add] 单内核融合桶。
@@ -1682,6 +1718,10 @@ _F16_TWIN_KEYS = [
     "layernorm_ffn2_f32_m512_c1280_h5120",
     "layernorm_ffn2_f32_m1024_c1280_h5120",
     "layernorm_ffn2_f32_m2048_c1280_h5120",
+    "layernorm_ffn2_f32_m2048_c640_h2560",
+    "layernorm_gemm_f32_m2048_k1280_n1280",
+    "layernorm_gemm_f32_m1024_k1280_n1280",
+    "layernorm_qkv_f32_m1024_k1280_n1280",
     "linear_mtile_f32_m1024_k640_n640",
     "linear_mtile_f32_m256_k640_n640",
     "linear_mtile_f32_m1024_k1024_n640",
@@ -1715,14 +1755,37 @@ for _k in _F16_TWIN_KEYS:
     KERNELS[_k16] = (_kind + "_f16", _fn16, _ins16, _outs)
     KERNEL_DTYPES[_k16] = "float16"
 
+# Z42：QKV 合并单 GEMM f16 档位（LN -> MatMul(k,3n) + bias）。
+# 仅覆盖已实测有净收益的通用行 tile：c1280 m2048（21.5ms vs 4×m512 38.9ms）、
+# c640 m1024（3.57ms vs 4.27ms）；其他形状/行数由运行时按行数自动回退旧 QKV 内核。
+_LN_QKV_CAT_TILES = [
+    (2048, 1280, 1280),
+    (1024, 640, 640),
+]
+for _m, _kdim, _n in _LN_QKV_CAT_TILES:
+    _key = f"layernorm_qkvcat_f16_m{_m}_k{_kdim}_n{_n}"
+    KERNELS[_key] = (
+        f"layernorm_qkvcat_m{_m}_k{_kdim}_n{_n}_f16",
+        _layernorm_qkv_cat_kernel(_m, _kdim, _n),
+        {"x": [_m, _kdim], "ln_s": [_kdim], "ln_b": [_kdim],
+         "w": [_kdim, 3 * _n], "b": [1, 3 * _n]},
+        {"y": [_m, 3 * _n]},
+    )
+    KERNEL_DTYPES[_key] = "float16"
+
 # Z41-20：b10 长序列（nk=8192）无 mask 注意力 f16 大 query tile。
 # 1080×1920 的 c640 顶层自注意力 seq=8160：f32 mq=512 需 16 个 tile，
 # f16 mq=1024 只需 8 个；探针单 tile 39.87 ms，整层约 319 ms vs 398 ms。
 _FLASH_ATTN_SML_F16_TILES = [
     (10, 1024, 8192, 64),
     (20, 2048, 2048, 64),
+    # Z43：mid 自注意力 query 行拆分（NPU m1024 + iGPU 其余行并发）。
+    (20, 1024, 2048, 64),
     (10, 1024, 80, 64),
     (20, 1024, 80, 64),
+    # Z42：cross-attention nk=80 大 query tile，整段2040/8160行调用数减半。
+    (10, 2048, 80, 64),
+    (20, 2048, 80, 64),
 ]
 for _b, _mq, _nk, _d in _FLASH_ATTN_SML_F16_TILES:
     _kind = f"flash_attn_sml_b{_b}_m{_mq}_n{_nk}_d{_d}_f16"
@@ -1758,29 +1821,30 @@ for _k in [k for k in KERNELS if k.startswith("conv2d_f16_")]:
 # 作用是把 GroupNorm 统计之后的整张 affine+SiLU 全张量读写并进 Conv，省掉
 # `_wide_affine` 全张量内核与 host 广播填充；未命中通道对自动回退通用路径。
 _AFFINE_SILU_CONV_F16_PAIRS = sorted(set(_CONV2D_F16_PAIRS))
-for _c, _o in _AFFINE_SILU_CONV_F16_PAIRS:
-    _xs = (1, _c, _CONV2D_F16_S, _CONV2D_F16_S)
-    _ws = (_o, _c, 3, 3)
-    _ys = (1, _o, _CONV2D_F16_S, _CONV2D_F16_S)
-    _kind = (f"affine_silu_conv2d_f16_n1_c{_c}_h{_CONV2D_F16_S}_w{_CONV2D_F16_S}"
-             f"_o{_o}_k3x3_s1x1_p1")
-    _key = _kind
-    KERNELS[_key] = (
-        _kind,
-        _affine_silu_conv2d_fixed_kernel(
-            _xs, _ws, _ys, (1, 1), (1, 1, 1, 1), residual=False,
-            dtype="float16"),
-        {"x": list(_xs), "scale": [1, _c, 1, 1], "bias": [1, _c, 1, 1],
-         "w": list(_ws), "b": [1, _o, 1, 1]},
-        {"y": list(_ys)},
-    )
-    KERNEL_DTYPES[_key] = "float16"
-    _AFFINE_SILU_CONV_META[_key] = {
-        "affine_conv": {
-            "x": list(_xs), "w": list(_ws), "y": list(_ys),
-            "strides": [1, 1], "pads": [1, 1, 1, 1], "residual": False,
+for _S in _CONV2D_F16_SIZES:
+    for _c, _o in _AFFINE_SILU_CONV_F16_PAIRS:
+        _xs = (1, _c, _S, _S)
+        _ws = (_o, _c, 3, 3)
+        _ys = (1, _o, _S, _S)
+        _kind = (f"affine_silu_conv2d_f16_n1_c{_c}_h{_S}_w{_S}"
+                 f"_o{_o}_k3x3_s1x1_p1")
+        _key = _kind
+        KERNELS[_key] = (
+            _kind,
+            _affine_silu_conv2d_fixed_kernel(
+                _xs, _ws, _ys, (1, 1), (1, 1, 1, 1), residual=False,
+                dtype="float16"),
+            {"x": list(_xs), "scale": [1, _c, 1, 1], "bias": [1, _c, 1, 1],
+             "w": list(_ws), "b": [1, _o, 1, 1]},
+            {"y": list(_ys)},
+        )
+        KERNEL_DTYPES[_key] = "float16"
+        _AFFINE_SILU_CONV_META[_key] = {
+            "affine_conv": {
+                "x": list(_xs), "w": list(_ws), "y": list(_ys),
+                "strides": [1, 1], "pads": [1, 1, 1, 1], "residual": False,
+            }
         }
-    }
 
 # 额外精确 f16 线性档位：FF proj K=640/N=512（5120 整除 512）与 FF down
 # K=2560/N=640（单 K tile 避免多 K 链；f32 多 K 路径保持原样）。

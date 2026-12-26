@@ -30,6 +30,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import bisect
 import itertools
@@ -44,6 +45,137 @@ import weakref
 from pathlib import Path
 
 import numpy as np
+
+_FASTCAST = None
+_FASTCAST_TRIED = False
+
+
+def _strided3d(a):
+    """Return (n0, n1, cols, s0, s1) for a contiguous-last-dim 3D view.
+
+    Accepts ndim==3 or ndim==4 with leading dim 1, requiring non-negative
+    element strides divisible by itemsize. Strides are returned in elements.
+    """
+    if not isinstance(a, np.ndarray):
+        return None
+    es = a.dtype.itemsize
+    if es not in (2, 4):
+        return None
+    if a.ndim == 3:
+        sh = a.shape
+        st = a.strides
+    elif a.ndim == 4 and a.shape[0] == 1:
+        sh = a.shape[1:]
+        st = a.strides[1:]
+    else:
+        return None
+    if sh[0] <= 0 or sh[1] <= 0 or sh[2] <= 0:
+        return None
+    if (st[2] != es or st[0] <= 0 or st[1] <= 0
+            or st[0] % es != 0 or st[1] % es != 0):
+        return None
+    return (int(sh[0]), int(sh[1]), int(sh[2]),
+            int(st[0] // es), int(st[1] // es))
+
+
+def _get_fastcast():
+    """懒加载可选 native/_fastcast.dll（AVX2+F16C+OpenMP 单趟宿主转换）。
+
+    缺失时所有调用点回退 numpy/torch 慢路径；仅优化 host 数值转换，不涉及
+    NPU 内核、权重格式或零编译边界。
+    """
+    global _FASTCAST, _FASTCAST_TRIED
+    if _FASTCAST_TRIED:
+        return _FASTCAST
+    _FASTCAST_TRIED = True
+    try:
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "_fastcast.dll")
+        lib = ctypes.CDLL(p)
+        sig = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64]
+        for name in ("fast_f16_to_f32_bf16", "fast_f16_to_f32",
+                     "fast_f32_bf16", "fast_f32_to_f16"):
+            fn = getattr(lib, name)
+            fn.argtypes = sig
+            fn.restype = None
+        for name in ("fast_all_finite_f16", "fast_all_finite_f32"):
+            fn = getattr(lib, name)
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_int64]
+            fn.restype = ctypes.c_int
+        sig2d = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64,
+                 ctypes.c_int64, ctypes.c_int64, ctypes.c_int64]
+        for name in ("fast_f16_to_f32_bf16_2d", "fast_f32_to_f16_2d",
+                     "fast_f16_to_f32_2d"):
+            fn = getattr(lib, name)
+            fn.argtypes = sig2d
+            fn.restype = None
+        fn = lib.fast_scale_f32_to_f16_3d
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                       ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+                       ctypes.c_int64, ctypes.c_int64,
+                       ctypes.c_int64, ctypes.c_int64, ctypes.c_float]
+        fn.restype = None
+        fn = lib.fast_copy_f16_bf16_round
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64]
+        fn.restype = None
+        fn = lib.fast_copy_f16_bf16_round_2d
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                       ctypes.c_int64, ctypes.c_int64,
+                       ctypes.c_int64, ctypes.c_int64]
+        fn.restype = None
+        fn = lib.fast_add_f16_f32_bf16
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                       ctypes.c_int64, ctypes.c_int]
+        fn.restype = None
+        fn = lib.fast_add_f16_f16_to_f16_bf16
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                       ctypes.c_int64, ctypes.c_int]
+        fn.restype = None
+        fn = lib.fast_add_f16_f32_to_f16_bf16
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                       ctypes.c_int64, ctypes.c_int]
+        fn.restype = None
+        fn = lib.fast_f16_bf16_round_inplace
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64]
+        fn.restype = None
+        fn = lib.fast_scale_f16_to_f16_3d
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                       ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+                       ctypes.c_int64, ctypes.c_int64,
+                       ctypes.c_int64, ctypes.c_int64, ctypes.c_float]
+        fn.restype = None
+        fn = lib.fast_gn_stats
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64,
+                       ctypes.c_void_p, ctypes.c_void_p]
+        fn.restype = None
+        fn = getattr(lib, "fast_add_f16_f32_to_f16_bf16_2d", None)
+        if fn is not None:
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_int64,
+                           ctypes.c_void_p, ctypes.c_int64,
+                           ctypes.c_void_p, ctypes.c_int64,
+                           ctypes.c_int64, ctypes.c_int64, ctypes.c_int]
+            fn.restype = None
+        fn = getattr(lib, "fast_add_f16_f16_to_f16_bf16_2d", None)
+        if fn is not None:
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_int64,
+                           ctypes.c_void_p, ctypes.c_int64,
+                           ctypes.c_void_p, ctypes.c_int64,
+                           ctypes.c_int64, ctypes.c_int64, ctypes.c_int]
+            fn.restype = None
+        sig3d = [ctypes.c_void_p, ctypes.c_void_p,
+                 ctypes.c_int64, ctypes.c_int64, ctypes.c_int64,
+                 ctypes.c_int64, ctypes.c_int64,
+                 ctypes.c_int64, ctypes.c_int64]
+        for _n3 in ("fast_f16_to_f32_3d", "fast_f16_to_f32_bf16_3d",
+                    "fast_f32_to_f16_3d"):
+            _f3 = getattr(lib, _n3, None)
+            if _f3 is not None:
+                _f3.argtypes = sig3d
+                _f3.restype = None
+        _FASTCAST = lib
+    except Exception:  # noqa: BLE001
+        _FASTCAST = None
+    return _FASTCAST
 
 
 class ZeroRuntimeError(RuntimeError):
@@ -113,6 +245,12 @@ _BINARY_KINDS = {
     "Add": "add", "Sub": "sub", "Mul": "mul", "Div": "div",
     "Max": "max", "Min": "min", "Pow": "pow",
 }
+# Ops that preserve/consume f16 activations without an implicit f32 roundtrip.
+_F16_PASSTHROUGH_OPS = frozenset({
+    "Identity", "MatMul", "Gemm", "Add", "Cast", "Conv",
+    "Reshape", "Transpose", "Squeeze", "Unsqueeze", "Flatten",
+    "Expand", "Slice", "Concat",
+})
 
 
 def default_kernel_dir() -> Path:
@@ -336,13 +474,16 @@ class ZeroCompileRuntime:
         _ln_fused_cost = {
             "layernorm_gemm_m1024_k640_n640": 3.8,
             "layernorm_gemm_m512_k1280_n1280": 5.9,
+            "layernorm_gemm_m2048_k1280_n1280": 9.33,
             "layernorm_qkv_m1024_k640_n640": 6.4,
             "layernorm_qkv_m512_k1280_n1280": 9.5,
+            "layernorm_qkv_m1024_k1280_n1280": 9.3,
             "layernorm_ffn_m1024_c640_h2560": 13.9,
             "layernorm_ffn_m512_c640_h2560": 11.2,
             "layernorm_ffn_m256_c1280_h5120": 22.9,
             "layernorm_ffn2_m512_c640_h2560": 9.5,
             "layernorm_ffn2_m1024_c640_h2560": 14.0,
+            "layernorm_ffn2_m2048_c640_h2560": 19.8,
             "layernorm_ffn2_m256_c1280_h5120": 22.5,
             "layernorm_ffn2_m512_c1280_h5120": 27.1,
             "layernorm_ffn2_m1024_c1280_h5120": 41.5,
@@ -350,12 +491,33 @@ class ZeroCompileRuntime:
         }
         self._ln_gemm_opts = []
         self._ln_qkv_opts = []
+        self._ln_qkvcat_opts = {}
+        self._ln_qkvcat_weight_cache = []
+        self._ln_qkvcat_cost = {
+            "layernorm_qkvcat_m2048_k1280_n1280_f16": 21.5,
+            "layernorm_qkvcat_m1024_k640_n640_f16": 3.57,
+        }
         self._ln_ffn_opts = []
         self._ln_ffn2_opts = []
         for kind, (_key, rec) in self._by_kind.items():
-            if kind.endswith("_f16") or kind.endswith("_f16_res"):
+            if ((kind.endswith("_f16") or kind.endswith("_f16_res"))
+                    and not kind.startswith("layernorm_qkvcat_")):
                 continue
             ins = rec.get("inputs") or {}
+            if kind.startswith("layernorm_qkvcat_"):
+                xs, ws = ins.get("x"), ins.get("w")
+                if not (isinstance(xs, (list, tuple)) and len(xs) == 2
+                        and isinstance(ws, (list, tuple)) and len(ws) == 2):
+                    continue
+                mt, kk = int(xs[0]), int(xs[1])
+                wk, n3 = int(ws[0]), int(ws[1])
+                if (mt > 0 and kk > 0 and wk == kk and n3 > 0
+                        and n3 % 3 == 0):
+                    n = n3 // 3
+                    self._ln_qkvcat_opts.setdefault((kk, n), []).append(
+                        (kind, mt, kk, n,
+                         float(self._ln_qkvcat_cost.get(kind, 1e9))))
+                continue
             if kind.startswith("layernorm_gemm_"):
                 xs, ws = ins.get("x"), ins.get("w")
                 if not (isinstance(xs, (list, tuple)) and len(xs) == 2
@@ -414,6 +576,13 @@ class ZeroCompileRuntime:
         # 同一 fgraph 的 k/v USM 端口上重复写入相同的 K/V；以 (源数组弱引用,
         # fgraph 身份, key 长度) 校验命中后跳过重复 f32→f16/布局写入。
         self._flash_kv_cache = {}
+        # Z42-G：可选的 iGPU(XPU) 异构卸载缓存。默认关闭；仅当
+        # NPUX_ZERO_GPU_OFFLOAD=1 且当前进程 torch.xpu 可用时启用。权重/设备
+        # 句柄按 (类别, call_id) 缓存，保留宿主权重引用防止 id 复用误命中。
+        self._gpu_offload_state = None
+        self._gpu_device = None
+        self._gpu_weight_cache = {}
+        self._gpu_offload_warned = False
         for kind, (_key, rec) in self._by_kind.items():
             if kind.startswith("flash_attn_sml_"):
                 # Z41-18：无 mask Add 变体：Q/K 多 1 维承载补零 key 的 -BIG
@@ -898,6 +1067,30 @@ class ZeroCompileRuntime:
     def _write_f16_to_f32(dst: np.ndarray, src: np.ndarray) -> None:
         """f16 源写入 f32 目标切片（大块走 torch cast copy）。"""
         if dst.size >= 65536:
+            lib = _get_fastcast()
+            if (lib is not None and dst.dtype == np.float32
+                    and src.dtype == np.float16 and dst.size == src.size
+                    and dst.flags["C_CONTIGUOUS"]
+                    and src.flags["C_CONTIGUOUS"]):
+                try:
+                    lib.fast_f16_to_f32(dst.ctypes.data, src.ctypes.data,
+                                        int(dst.size))
+                    return
+                except Exception:  # noqa: BLE001
+                    pass
+            if (lib is not None and dst.dtype == np.float32
+                    and src.dtype == np.float16 and dst.size == src.size
+                    and hasattr(lib, "fast_f16_to_f32_3d")):
+                try:
+                    d3 = _strided3d(dst)
+                    s3 = _strided3d(src)
+                    if d3 is not None and s3 is not None and d3[:3] == s3[:3]:
+                        lib.fast_f16_to_f32_3d(
+                            dst.ctypes.data, src.ctypes.data,
+                            d3[0], d3[1], d3[2], d3[3], d3[4], s3[3], s3[4])
+                        return
+                except Exception:  # noqa: BLE001
+                    pass
             try:
                 t = _torch_mod()
                 t.from_numpy(dst).copy_(t.from_numpy(src))
@@ -914,6 +1107,33 @@ class ZeroCompileRuntime:
         copy；f16 值在 f32 中精确可表示，直接 f16→bf16→f32 与两段舍入
         逐位一致（有限值），少一次整块读写。
         """
+        lib = _get_fastcast()
+        if (lib is not None and dst.dtype == np.float32
+                and src.dtype == np.float16 and dst.size == src.size):
+            try:
+                if dst.flags["C_CONTIGUOUS"] and src.flags["C_CONTIGUOUS"]:
+                    lib.fast_f16_to_f32_bf16(dst.ctypes.data, src.ctypes.data,
+                                             int(dst.size))
+                    return
+                if (dst.ndim == 2 and src.ndim == 2 and dst.shape == src.shape
+                        and dst.strides[1] == 4 and src.strides[1] == 2
+                        and dst.strides[0] >= 0 and src.strides[0] >= 0):
+                    rows, cols = dst.shape
+                    if rows > 0 and cols > 0:
+                        lib.fast_f16_to_f32_bf16_2d(
+                            dst.ctypes.data, src.ctypes.data, rows, cols,
+                            dst.strides[0] // 4, src.strides[0] // 2)
+                        return
+                if hasattr(lib, "fast_f16_to_f32_bf16_3d"):
+                    d3 = _strided3d(dst)
+                    s3 = _strided3d(src)
+                    if d3 is not None and s3 is not None and d3[:3] == s3[:3]:
+                        lib.fast_f16_to_f32_bf16_3d(
+                            dst.ctypes.data, src.ctypes.data,
+                            d3[0], d3[1], d3[2], d3[3], d3[4], s3[3], s3[4])
+                        return
+            except Exception:  # noqa: BLE001
+                pass
         try:
             t = _torch_mod()
             dst_t = t.from_numpy(dst)
@@ -942,6 +1162,16 @@ class ZeroCompileRuntime:
     @staticmethod
     def _write_f32_to_f32_bf16(dst: np.ndarray, src: np.ndarray) -> None:
         """f32 源写入 f32 目标并合并 BF16 RNE 舍入（少一趟目标回读）。"""
+        lib = _get_fastcast()
+        if (lib is not None and dst.dtype == np.float32
+                and src.dtype == np.float32 and dst.size == src.size
+                and dst.flags["C_CONTIGUOUS"] and src.flags["C_CONTIGUOUS"]):
+            try:
+                lib.fast_f32_bf16(dst.ctypes.data, src.ctypes.data,
+                                  int(dst.size))
+                return
+            except Exception:  # noqa: BLE001
+                pass
         try:
             t = _torch_mod()
             bf = _bf16_cast_scratch(t, int(dst.size)).view(dst.shape)
@@ -963,6 +1193,38 @@ class ZeroCompileRuntime:
     def _write_f32_to_f16(dst: np.ndarray, src: np.ndarray) -> None:
         """f32 源写入 f16 目标切片（大块走 torch cast copy）。"""
         if dst.size >= 65536:
+            lib = _get_fastcast()
+            if (lib is not None and dst.dtype == np.float16
+                    and src.dtype == np.float32 and dst.size == src.size):
+                try:
+                    if (dst.flags["C_CONTIGUOUS"]
+                            and src.flags["C_CONTIGUOUS"]):
+                        lib.fast_f32_to_f16(dst.ctypes.data, src.ctypes.data,
+                                            int(dst.size))
+                        return
+                    if (dst.ndim == 2 and src.ndim == 2
+                            and dst.shape == src.shape
+                            and dst.strides[1] == 2 and src.strides[1] == 4
+                            and dst.strides[0] >= 0 and src.strides[0] >= 0):
+                        rows, cols = dst.shape
+                        if rows > 0 and cols > 0:
+                            lib.fast_f32_to_f16_2d(
+                                dst.ctypes.data, src.ctypes.data, rows, cols,
+                                dst.strides[0] // 2, src.strides[0] // 4)
+                            return
+                    if (hasattr(lib, "fast_f32_to_f16_3d")
+                            and dst.ndim in (3, 4) and src.ndim in (3, 4)):
+                        d3 = _strided3d(dst)
+                        s3 = _strided3d(src)
+                        if (d3 is not None and s3 is not None
+                                and d3[:3] == s3[:3]):
+                            lib.fast_f32_to_f16_3d(
+                                dst.ctypes.data, src.ctypes.data,
+                                d3[0], d3[1], d3[2],
+                                d3[3], d3[4], s3[3], s3[4])
+                            return
+                except Exception:  # noqa: BLE001
+                    pass
             try:
                 t = _torch_mod()
                 t.from_numpy(dst).copy_(t.from_numpy(src))
@@ -1061,13 +1323,28 @@ class ZeroCompileRuntime:
                 out[r0:r0 + rr] = y[:rr]
         return out.reshape(tuple(plan["out_shape"]))
 
-    def _exec_ln_gemm_fused_f16(self, plan: dict, vals: dict, kind16: str) -> np.ndarray:
+    def _exec_ln_gemm_fused_f16(self, plan: dict, vals: dict, kind16: str,
+                                _split_guard: bool = False) -> np.ndarray:
+        if not _split_guard and self._gpu_part_enabled("spgemm"):
+            res_split = self._exec_ln_gemm_split_f16(plan, vals, kind16)
+            if res_split is not None:
+                return res_split
         mt = int(plan["mt"])
-        x = _f32(vals[plan["x"]])
+        xr = vals[plan["x"]]
+        x_is_f16 = isinstance(xr, np.ndarray) and xr.dtype == np.float16
+        x = xr if x_is_f16 else _f32(xr)
         c = int(plan["c"]); n = int(plan["n"])
         rows = int(np.prod(plan["in_shape"][:-1]))
+        if self._gpu_part_enabled("gemm"):
+            try:
+                res_gpu = self._gpu_ln_gemm_f16(plan, vals)
+                if res_gpu is not None:
+                    return res_gpu
+            except Exception as exc:  # noqa: BLE001
+                self._gpu_offload_fail(exc)
         if not x.flags["C_CONTIGUOUS"]:
-            x = np.ascontiguousarray(x, dtype=np.float32)
+            x = np.ascontiguousarray(
+                x, dtype=np.float16 if x_is_f16 else np.float32)
         x2 = x.reshape(rows, c)
         ln_s = _f32(vals[plan["ln_s"]]).reshape(c).astype(np.float16)
         ln_b = _f32(vals[plan["ln_b"]]).reshape(c).astype(np.float16)
@@ -1081,7 +1358,12 @@ class ZeroCompileRuntime:
         call_id = plan["call_id"]
         bias = None if plan["b"] is None else vals[plan["b"]]
         b_buf = self._bias_vec16(("ln_gemm_b16", call_id, kind16), bias, n)
-        out = _alloc_f32((rows, n))
+        f16_lib = _get_fastcast()
+        f16_out = bool(self._exec_bf16_round and f16_lib is not None
+                       and not os.environ.get("NPUX_NO_F16_CHAIN"))
+        out = (_alloc_f16((rows, n)) if f16_out
+               else _alloc_f32((rows, n)))
+        f16_all = True
         fgraph, frec = self._kernel_graph(kind16, 0)
         xbuf = fgraph.input_array("x")
         if tuple(xbuf.shape) == (mt, c):
@@ -1093,7 +1375,13 @@ class ZeroCompileRuntime:
         for r0 in range(0, rows, mt):
             rr = min(mt, rows - r0)
             if xbuf is not None:
-                if rr == mt:
+                if x_is_f16:
+                    if rr == mt:
+                        _fast_copy(xbuf, x2[r0:r0 + mt])
+                    else:
+                        xbuf[rr:].fill(0.0)
+                        _fast_copy(xbuf[:rr], x2[r0:r0 + rr])
+                elif rr == mt:
                     self._write_f32_to_f16(xbuf, x2[r0:r0 + mt])
                 else:
                     xbuf[rr:].fill(0.0)
@@ -1102,15 +1390,49 @@ class ZeroCompileRuntime:
                                _prefilled=("x",), _static=("w",), _stable=True,
                                ln_s=ln_s, ln_b=ln_b, w=w_c, b=b_buf)
             else:
-                if rr == mt:
+                if x_is_f16:
+                    if rr == mt:
+                        _fast_copy(xt, x2[r0:r0 + mt])
+                    else:
+                        xt[:rr].fill(0.0); xt[rr:].fill(0.0)
+                        _fast_copy(xt[:rr], x2[r0:r0 + rr])
+                elif rr == mt:
                     self._write_f32_to_f16(xt, x2[r0:r0 + mt])
                 else:
                     xt[:rr].fill(0.0); xt[rr:].fill(0.0)
                     self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
                 y = self._call(kind16, _static=("w",), _stable=True,
                                x=xt, ln_s=ln_s, ln_b=ln_b, w=w_c, b=b_buf)
-            self._emit_f16_to_f32(out[r0:r0 + rr], y[:rr])
+            if f16_out:
+                dst_blk = out[r0:r0 + rr]
+                src_blk = y[:rr]
+                did = False
+                if (dst_blk.flags["C_CONTIGUOUS"]
+                        and src_blk.flags["C_CONTIGUOUS"]
+                        and dst_blk.dtype == np.float16
+                        and src_blk.dtype == np.float16):
+                    try:
+                        f16_lib.fast_copy_f16_bf16_round(
+                            dst_blk.ctypes.data, src_blk.ctypes.data,
+                            int(dst_blk.size))
+                        did = True
+                    except Exception:  # noqa: BLE001
+                        did = False
+                if not did:
+                    dst_blk[...] = src_blk
+                    f16_all = False
+            else:
+                self._emit_f16_to_f32(out[r0:r0 + rr], y[:rr])
         res = out.reshape(tuple(plan["out_shape"]))
+        if f16_out:
+            if not f16_all:
+                try:
+                    f16_lib.fast_f16_bf16_round_inplace(
+                        out.ctypes.data, int(out.size))
+                except Exception:  # noqa: BLE001
+                    pass
+            self._mark_bf16_done(res)
+            return res
         if self._exec_bf16_round:
             self._mark_bf16_done(res)
         return res
@@ -1168,13 +1490,217 @@ class ZeroCompileRuntime:
         return [outs[ti].reshape(tuple(gm["out_shape"]))
                 for ti, gm in enumerate(plan["gemms"])]
 
-    def _exec_ln_qkv_fused_f16(self, plan: dict, vals: dict, kind16: str) -> list:
-        mt = int(plan["mt"])
-        x = _f32(vals[plan["x"]])
+    def _pick_qkv_cat_kind(self, c: int, n: int, rows: int, old_mt: int,
+                           old_kind: str):
+        if not (self.__dict__.get("_qkv_cat_enabled", False)
+                or os.environ.get("NPUX_QKV_CAT") == "1"):
+            return None
+        opts = (self.__dict__.get("_ln_qkvcat_opts") or {}).get((int(c), int(n)))
+        if not opts or rows <= 0 or old_mt <= 0:
+            return None
+        old_cost = {
+            "layernorm_qkv_m1024_k640_n640": 4.27,
+            "layernorm_qkv_m512_k1280_n1280": 9.73,
+        }.get(old_kind, 8.0)
+        old_total = old_cost * ((rows + old_mt - 1) // old_mt)
+        best = None
+        for kind, mt, _kk, _nn, cost in opts:
+            total = float(cost) * ((rows + mt - 1) // mt)
+            if total < old_total - 1e-6 and (best is None or total < best[0]):
+                best = (total, kind, mt)
+        return None if best is None else (best[1], int(best[2]))
+
+    def _qkv_cat_weight(self, key, ws, c: int, n: int):
+        cache = self.__dict__.get("_ln_qkvcat_weight_cache")
+        if cache is None:
+            self._ln_qkvcat_weight_cache = cache = []
+        for ent in cache:
+            if ent[0] == key and ent[1] is not None:
+                refs = ent[1]
+                if all(r() is w for r, w in zip(refs, ws)):
+                    return ent[2]
+        for i in range(len(cache) - 1, -1, -1):
+            if cache[i][0] == key:
+                cache.pop(i)
+        wcat = np.concatenate(ws, axis=1)
+        if not wcat.flags["C_CONTIGUOUS"]:
+            wcat = np.ascontiguousarray(wcat)
+        try:
+            refs = tuple(weakref.ref(w) for w in ws)
+        except TypeError:
+            refs = None
+        if refs is not None:
+            cache.append((key, refs, wcat))
+            if len(cache) > 256:
+                del cache[:len(cache) - 256]
+        return wcat
+
+    def _exec_ln_qkv_cat_f16(self, plan: dict, vals: dict, kindcat: str,
+                             mt: int) -> list:
         c = int(plan["c"]); n = int(plan["n"])
         rows = int(np.prod(plan["in_shape"][:-1]))
+        xr = vals[plan["x"]]
+        x_is_f16 = isinstance(xr, np.ndarray) and xr.dtype == np.float16
+        x = xr if x_is_f16 else _f32(xr)
         if not x.flags["C_CONTIGUOUS"]:
-            x = np.ascontiguousarray(x, dtype=np.float32)
+            x = np.ascontiguousarray(
+                x, dtype=np.float16 if x_is_f16 else np.float32)
+        x2 = x.reshape(rows, c)
+        f16_chain = False
+        if not os.environ.get("NPUX_NO_F16_CHAIN"):
+            for (h0, d0) in (getattr(self, "_flash_sm_l16_opts", None) or {}):
+                if int(h0) * int(d0) == n:
+                    f16_chain = True
+                    break
+        ln_s = np.ascontiguousarray(
+            _f32(vals[plan["ln_s"]]).reshape(c).astype(np.float16))
+        ln_b = np.ascontiguousarray(
+            _f32(vals[plan["ln_b"]]).reshape(c).astype(np.float16))
+        ws = []; bs = []
+        call_id = plan["call_id"]
+        for ti, gm in enumerate(plan["gemms"]):
+            w_c = np.swapaxes(vals[gm["w"]], -2, -1)
+            if tuple(w_c.shape) != (c, n):
+                raise UnsupportedOpError(
+                    f"LN+QKV 合并权重形状不支持：{w_c.shape} vs {(c, n)}")
+            if not w_c.flags["C_CONTIGUOUS"]:
+                w_c = np.ascontiguousarray(w_c)
+            ws.append(w_c)
+            bias = None if gm["b"] is None else vals[gm["b"]]
+            bs.append(self._bias_vec16(
+                ("ln_qkv_b16", call_id, ti, kindcat), bias, n))
+        wcat = self._qkv_cat_weight((call_id, kindcat), ws, c, n)
+        bcat = self._scratch_buf16(("ln_qkvcat_b16", call_id, kindcat),
+                                    (1, 3 * n))
+        try:
+            t = _torch_mod()
+            bt = t.from_numpy(bcat)
+            for ti, b in enumerate(bs):
+                bt[:, ti * n:(ti + 1) * n].copy_(t.from_numpy(b))
+        except Exception:  # noqa: BLE001
+            for ti, b in enumerate(bs):
+                bcat[:, ti * n:(ti + 1) * n] = b
+        outs = ([_alloc_f16((rows, n)) for _ in plan["gemms"]]
+                if f16_chain else
+                [_alloc_f32((rows, n)) for _ in plan["gemms"]])
+        fgraph, frec = self._kernel_graph(kindcat, 0)
+        xbuf = fgraph.input_array("x")
+        if tuple(xbuf.shape) == (mt, c):
+            xt = None
+        else:
+            xbuf = None
+            xt = self._scratch_buf16(("ln_fused_xt16", call_id, kindcat),
+                                     (mt, c))
+        f16_all = True
+        f16_lib = _get_fastcast() if (f16_chain and self._exec_bf16_round) else None
+        for r0 in range(0, rows, mt):
+            rr = min(mt, rows - r0)
+            if xbuf is not None:
+                if x_is_f16:
+                    if rr == mt:
+                        _fast_copy(xbuf, x2[r0:r0 + mt])
+                    else:
+                        xbuf[rr:].fill(0.0)
+                        _fast_copy(xbuf[:rr], x2[r0:r0 + rr])
+                elif rr == mt:
+                    self._write_f32_to_f16(xbuf, x2[r0:r0 + mt])
+                else:
+                    xbuf[rr:].fill(0.0)
+                    self._write_f32_to_f16(xbuf[:rr], x2[r0:r0 + rr])
+                y = self._call(
+                    kindcat, _graph=(fgraph, frec), _prefilled=("x",),
+                    _static=("w",), _stable=True,
+                    ln_s=ln_s, ln_b=ln_b, w=wcat, b=bcat)
+            else:
+                if x_is_f16:
+                    if rr == mt:
+                        _fast_copy(xt, x2[r0:r0 + mt])
+                    else:
+                        xt[:rr].fill(0.0); xt[rr:].fill(0.0)
+                        _fast_copy(xt[:rr], x2[r0:r0 + rr])
+                elif rr == mt:
+                    self._write_f32_to_f16(xt, x2[r0:r0 + mt])
+                else:
+                    xt[:rr].fill(0.0); xt[rr:].fill(0.0)
+                    self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
+                y = self._call(
+                    kindcat, _graph=(fgraph, frec), _static=("w",),
+                    _stable=True, x=xt, ln_s=ln_s, ln_b=ln_b,
+                    w=wcat, b=bcat)
+            for ti in range(3):
+                dst_blk = outs[ti][r0:r0 + rr]
+                src_blk = y[:rr, ti * n:(ti + 1) * n]
+                if f16_chain:
+                    did = False
+                    if (f16_lib is not None
+                            and dst_blk.flags["C_CONTIGUOUS"]
+                            and src_blk.flags["C_CONTIGUOUS"]
+                            and dst_blk.dtype == np.float16
+                            and src_blk.dtype == np.float16):
+                        try:
+                            f16_lib.fast_copy_f16_bf16_round(
+                                dst_blk.ctypes.data, src_blk.ctypes.data,
+                                int(dst_blk.size))
+                            did = True
+                        except Exception:  # noqa: BLE001
+                            did = False
+                    if not did:
+                        dst_blk[...] = src_blk
+                        f16_all = False
+                else:
+                    self._emit_f16_to_f32(dst_blk, src_blk)
+        res = [outs[ti].reshape(tuple(gm["out_shape"]))
+               for ti, gm in enumerate(plan["gemms"])]
+        if f16_chain:
+            if self._exec_bf16_round:
+                if not f16_all or f16_lib is None:
+                    lib = _get_fastcast()
+                    if lib is not None:
+                        for arr in res:
+                            if arr.flags["C_CONTIGUOUS"]:
+                                lib.fast_f16_bf16_round_inplace(
+                                    arr.ctypes.data, int(arr.size))
+                self._mark_bf16_done(res)
+        elif self._exec_bf16_round:
+            self._mark_bf16_done(res)
+        return res
+
+    def _exec_ln_qkv_fused_f16(self, plan: dict, vals: dict, kind16: str,
+                               _split_guard: bool = False) -> list:
+        if not _split_guard and self._gpu_part_enabled("spqkv"):
+            res_split = self._exec_ln_qkv_split_f16(plan, vals, kind16)
+            if res_split is not None:
+                return res_split
+        mt = int(plan["mt"])
+        xr = vals[plan["x"]]
+        x_is_f16 = isinstance(xr, np.ndarray) and xr.dtype == np.float16
+        x = xr if x_is_f16 else _f32(xr)
+        c = int(plan["c"]); n = int(plan["n"])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        c = int(plan["c"]); n = int(plan["n"])
+        if self._gpu_part_enabled("qkv"):
+            try:
+                res = self._gpu_ln_qkv_f16(plan, vals)
+                if res is not None:
+                    return res
+            except Exception as exc:  # noqa: BLE001
+                self._gpu_offload_fail(exc)
+        picked = self._pick_qkv_cat_kind(c, n, rows, mt, plan["kind"])
+        if picked is not None:
+            return self._exec_ln_qkv_cat_f16(plan, vals, picked[0], picked[1])
+        # Z43-1：QKV→self-attention→proj_out 保持 f16（已做完 BF16 RNE
+        # 的数值在 f16 内可无损承载），跳过每层 QKV/attn 的 f32 中转与
+        # 两次 f32↔f16 转换。仅当本模型存在对应 (h,d) 的 f16 注意力档时启用；
+        # 任意非 f16 下游仍可经既有 np.asarray(..., float32) 自动提升。
+        f16_chain = False
+        if not os.environ.get("NPUX_NO_F16_CHAIN"):
+            for (h0, d0) in (getattr(self, "_flash_sm_l16_opts", None) or {}):
+                if int(h0) * int(d0) == n:
+                    f16_chain = True
+                    break
+        if not x.flags["C_CONTIGUOUS"]:
+            x = np.ascontiguousarray(
+                x, dtype=np.float16 if x_is_f16 else np.float32)
         x2 = x.reshape(rows, c)
         ln_s = np.ascontiguousarray(
             _f32(vals[plan["ln_s"]]).reshape(c).astype(np.float16))
@@ -1193,7 +1719,9 @@ class ZeroCompileRuntime:
             bias = None if gm["b"] is None else vals[gm["b"]]
             bs.append(self._bias_vec16(
                 ("ln_qkv_b16", call_id, ti, kind16), bias, n))
-        outs = [_alloc_f32(rows * n) for _ in plan["gemms"]]
+        outs = ([_alloc_f16((rows, n)) for _ in plan["gemms"]]
+                if f16_chain else
+                [_alloc_f32(rows * n) for _ in plan["gemms"]])
         fgraph, _frec = self._kernel_graph(kind16, 0)
         xbuf = fgraph.input_array("x")
         if tuple(xbuf.shape) == (mt, c):
@@ -1203,14 +1731,28 @@ class ZeroCompileRuntime:
             xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16), (mt, c))
         wnames = ("wq", "wk", "wv")
         bnames = ("bq", "bk", "bv")
+        f16_fused_all = True
+        f16_lib = _get_fastcast() if (f16_chain and self._exec_bf16_round) else None
         for r0 in range(0, rows, mt):
             rr = min(mt, rows - r0)
             if xbuf is not None:
-                if rr == mt:
+                if x_is_f16:
+                    if rr == mt:
+                        _fast_copy(xbuf, x2[r0:r0 + mt])
+                    else:
+                        xbuf[rr:].fill(0.0)
+                        _fast_copy(xbuf[:rr], x2[r0:r0 + rr])
+                elif rr == mt:
                     self._write_f32_to_f16(xbuf, x2[r0:r0 + mt])
                 else:
                     xbuf[rr:].fill(0.0)
                     self._write_f32_to_f16(xbuf[:rr], x2[r0:r0 + rr])
+            elif x_is_f16:
+                if rr == mt:
+                    _fast_copy(xt, x2[r0:r0 + mt])
+                else:
+                    xt[:rr].fill(0.0); xt[rr:].fill(0.0)
+                    _fast_copy(xt[:rr], x2[r0:r0 + rr])
             elif rr == mt:
                 self._write_f32_to_f16(xt, x2[r0:r0 + mt])
             else:
@@ -1226,8 +1768,41 @@ class ZeroCompileRuntime:
                 kind16, _static=("wq", "wk", "wv"), _stable=True,
                 _prefilled=(("x",) if xbuf is not None else None), **feeds)
             for ti, y in enumerate(ys):
-                o2 = outs[ti].reshape(rows, n)
-                self._emit_f16_to_f32(o2[r0:r0 + rr], y[:rr])
+                if f16_chain:
+                    dst_blk = outs[ti][r0:r0 + rr]
+                    src_blk = y[:rr]
+                    did = False
+                    if (f16_lib is not None
+                            and dst_blk.flags["C_CONTIGUOUS"]
+                            and src_blk.flags["C_CONTIGUOUS"]
+                            and dst_blk.dtype == np.float16
+                            and src_blk.dtype == np.float16):
+                        try:
+                            f16_lib.fast_copy_f16_bf16_round(
+                                dst_blk.ctypes.data, src_blk.ctypes.data,
+                                int(dst_blk.size))
+                            did = True
+                        except Exception:  # noqa: BLE001
+                            did = False
+                    if not did:
+                        dst_blk[...] = src_blk
+                        f16_fused_all = False
+                else:
+                    o2 = outs[ti].reshape(rows, n)
+                    self._emit_f16_to_f32(o2[r0:r0 + rr], y[:rr])
+        if f16_chain:
+            res = [outs[ti].reshape(tuple(gm["out_shape"]))
+                   for ti, gm in enumerate(plan["gemms"])]
+            if self._exec_bf16_round:
+                if not f16_fused_all or f16_lib is None:
+                    lib = _get_fastcast()
+                    if lib is not None:
+                        for arr in res:
+                            if arr.flags["C_CONTIGUOUS"]:
+                                lib.fast_f16_bf16_round_inplace(
+                                    arr.ctypes.data, int(arr.size))
+                self._mark_bf16_done(res)
+            return res
         res = [outs[ti].reshape(tuple(gm["out_shape"]))
                for ti, gm in enumerate(plan["gemms"])]
         if self._exec_bf16_round:
@@ -1350,13 +1925,28 @@ class ZeroCompileRuntime:
             out += r.reshape(rows, c)
         return out.reshape(tuple(plan["out_shape"]))
 
-    def _exec_ln_ffn2_fused_f16(self, plan: dict, vals: dict, kind16: str) -> np.ndarray:
+    def _exec_ln_ffn2_fused_f16(self, plan: dict, vals: dict, kind16: str,
+                                _split_guard: bool = False) -> np.ndarray:
+        if not _split_guard and self._gpu_part_enabled("spffn"):
+            res_split = self._exec_ln_ffn2_split_f16(plan, vals, kind16)
+            if res_split is not None:
+                return res_split
+        if self._gpu_part_enabled("ffn"):
+            try:
+                res = self._gpu_ln_ffn2_f16(plan, vals, kind16)
+                if res is not None:
+                    return res
+            except Exception as exc:  # noqa: BLE001
+                self._gpu_offload_fail(exc)
         mt = int(plan["mt"])
         c = int(plan["c"]); h = int(plan["h"])
-        x = _f32(vals[plan["x"]])
+        xr = vals[plan["x"]]
+        x_is_f16 = isinstance(xr, np.ndarray) and xr.dtype == np.float16
+        x = xr if x_is_f16 else _f32(xr)
         rows = int(np.prod(plan["in_shape"][:-1]))
         if not x.flags["C_CONTIGUOUS"]:
-            x = np.ascontiguousarray(x, dtype=np.float32)
+            x = np.ascontiguousarray(
+                x, dtype=np.float16 if x_is_f16 else np.float32)
         x2 = x.reshape(rows, c)
         ln_s = np.ascontiguousarray(
             _f32(vals[plan["ln_s"]]).reshape(c).astype(np.float16))
@@ -1388,7 +1978,23 @@ class ZeroCompileRuntime:
         bd_buf = self._bias_vec16(
             ("ln_ffn2_bd16", call_id, kind16),
             None if b_down is None else vals[b_down], c)
-        out = _alloc_f32((rows, c))
+        out = None
+        f16_out = False
+        f16_lib = _get_fastcast()
+        res_name = plan.get("residual")
+        kind16_res = kind16 + "_res"
+        use_res = (res_name is not None and res_name in vals
+                   and kind16_res in self._by_kind)
+        if (self._exec_bf16_round and f16_lib is not None
+                and not os.environ.get("NPUX_NO_F16_CHAIN")
+                and (res_name is None or use_res)):
+            # Z43-2：FFN 输出保持 f16（已做 BF16 RNE），由后续残差 Add 的
+            # 原生融合内核直接读 f16 并与 f32 残差相加，省去 f32 中转。
+            f16_out = True
+            out = _alloc_f16((rows, c))
+        else:
+            out = _alloc_f32((rows, c))
+        f16_all = True
         # Z41-15：宿主直接按 f32→f16 写入内核图 x 输入端口的 USM 缓冲并
         # prefilled 执行，省掉「写 scratch → Graph.run 再拷进 USM」的重复搬运。
         fgraph, frec = self._kernel_graph(kind16, 0)
@@ -1396,15 +2002,16 @@ class ZeroCompileRuntime:
         if tuple(xbuf.shape) != (mt, c):
             fgraph = None
             xbuf = None
-        res_name = plan.get("residual")
-        kind16_res = kind16 + "_res"
-        use_res = (res_name is not None and res_name in vals
-                   and kind16_res in self._by_kind)
         r2 = rgraph = rrec = rbuf = None
         if use_res:
-            r = _f32(vals[res_name])
-            if not r.flags["C_CONTIGUOUS"]:
-                r = np.ascontiguousarray(r, dtype=np.float32)
+            r_raw = np.asarray(vals[res_name])
+            r_is_f16 = r_raw.dtype == np.float16
+            if r_is_f16:
+                r = r_raw if r_raw.flags["C_CONTIGUOUS"] else np.ascontiguousarray(r_raw)
+            else:
+                r = _f32(r_raw)
+                if not r.flags["C_CONTIGUOUS"]:
+                    r = np.ascontiguousarray(r, dtype=np.float32)
             r2 = r.reshape(rows, c)
             rgraph, rrec = self._kernel_graph(kind16_res, 0)
             rbuf = rgraph.input_array("r")
@@ -1419,7 +2026,13 @@ class ZeroCompileRuntime:
         for r0 in range(0, rows, mt):
             rr = min(mt, rows - r0)
             if xbuf is not None:
-                if rr == mt:
+                if x_is_f16:
+                    if rr == mt:
+                        _fast_copy(xbuf, x2[r0:r0 + mt])
+                    else:
+                        xbuf[rr:].fill(0.0)
+                        _fast_copy(xbuf[:rr], x2[r0:r0 + rr])
+                elif rr == mt:
                     self._write_f32_to_f16(xbuf, x2[r0:r0 + mt])
                 else:
                     xbuf[rr:].fill(0.0)
@@ -1427,14 +2040,26 @@ class ZeroCompileRuntime:
             else:
                 xt = self._scratch_buf16(("ln_fused_xt16", call_id, kind16),
                                          (mt, c))
-                if rr == mt:
+                if x_is_f16:
+                    if rr == mt:
+                        _fast_copy(xt, x2[r0:r0 + mt])
+                    else:
+                        xt[:rr].fill(0.0); xt[rr:].fill(0.0)
+                        _fast_copy(xt[:rr], x2[r0:r0 + rr])
+                elif rr == mt:
                     self._write_f32_to_f16(xt, x2[r0:r0 + mt])
                 else:
                     xt[:rr].fill(0.0); xt[rr:].fill(0.0)
                     self._write_f32_to_f16(xt[:rr], x2[r0:r0 + rr])
             if use_res:
                 if xbuf is not None:
-                    if rr == mt:
+                    if r_is_f16:
+                        if rr == mt:
+                            _fast_copy(rbuf, r2[r0:r0 + mt])
+                        else:
+                            rbuf[rr:].fill(0.0)
+                            _fast_copy(rbuf[:rr], r2[r0:r0 + rr])
+                    elif rr == mt:
                         self._write_f32_to_f16(rbuf, r2[r0:r0 + mt])
                     else:
                         rbuf[rr:].fill(0.0)
@@ -1448,7 +2073,13 @@ class ZeroCompileRuntime:
                 else:
                     rt = self._scratch_buf16(
                         ("ln_fused_rt16", call_id, kind16_res), (mt, c))
-                    if rr == mt:
+                    if r_is_f16:
+                        if rr == mt:
+                            _fast_copy(rt, r2[r0:r0 + mt])
+                        else:
+                            rt[:rr].fill(0.0); rt[rr:].fill(0.0)
+                            _fast_copy(rt[:rr], r2[r0:r0 + rr])
+                    elif rr == mt:
                         self._write_f32_to_f16(rt, r2[r0:r0 + mt])
                     else:
                         rt[:rr].fill(0.0); rt[rr:].fill(0.0)
@@ -1469,8 +2100,36 @@ class ZeroCompileRuntime:
                         kind16, _static=("w_p", "w_d"), _stable=True,
                         x=xt, ln_s=ln_s, ln_b=ln_b, w_p=w_p, b_p=bp_buf,
                         w_d=w_d, b_d=bd_buf)
-            self._emit_f16_to_f32(out[r0:r0 + rr], y[:rr])
+            if f16_out:
+                dst_blk = out[r0:r0 + rr]
+                src_blk = y[:rr]
+                did = False
+                if (dst_blk.flags["C_CONTIGUOUS"]
+                        and src_blk.flags["C_CONTIGUOUS"]
+                        and dst_blk.dtype == np.float16
+                        and src_blk.dtype == np.float16):
+                    try:
+                        f16_lib.fast_copy_f16_bf16_round(
+                            dst_blk.ctypes.data, src_blk.ctypes.data,
+                            int(dst_blk.size))
+                        did = True
+                    except Exception:  # noqa: BLE001
+                        did = False
+                if not did:
+                    dst_blk[...] = src_blk
+                    f16_all = False
+            else:
+                self._emit_f16_to_f32(out[r0:r0 + rr], y[:rr])
         res = out.reshape(tuple(plan["out_shape"]))
+        if f16_out:
+            if not f16_all:
+                try:
+                    f16_lib.fast_f16_bf16_round_inplace(
+                        out.ctypes.data, int(out.size))
+                except Exception:  # noqa: BLE001
+                    pass
+            self._mark_bf16_done(res)
+            return res
         if self._exec_bf16_round:
             self._mark_bf16_done(res)
         return res
@@ -1534,18 +2193,131 @@ class ZeroCompileRuntime:
         q_raw = vals[plan["q"]]
         k_raw = vals[plan["kt"]]
         v_raw = vals[plan["v"]]
-        q = np.asarray(q_raw, dtype=np.float32)
-        k = np.asarray(k_raw, dtype=np.float32)
-        v = np.asarray(v_raw, dtype=np.float32)
+        gpu_attn = (self._gpu_part_enabled("attn")
+                    and not plan.get("_gpu_disable"))
+        verify_gpu = (gpu_attn and not plan.get("_gpu_disable")
+                      and os.environ.get("NPUX_GPU_ATTN_VERIFY") == "1")
+        native16 = (isinstance(q_raw, np.ndarray)
+                    and isinstance(k_raw, np.ndarray)
+                    and isinstance(v_raw, np.ndarray)
+                    and q_raw.dtype == np.float16
+                    and k_raw.dtype == np.float16
+                    and v_raw.dtype == np.float16)
+        f16_chain = False
+        if plan.get("sm_l16") and native16:
+            f16_chain = True
+            q, k, v = q_raw, k_raw, v_raw
+        elif gpu_attn and native16:
+            q, k, v = q_raw, k_raw, v_raw
+        else:
+            q = np.asarray(q_raw, dtype=np.float32)
+            k = np.asarray(k_raw, dtype=np.float32)
+            v = np.asarray(v_raw, dtype=np.float32)
         sc = 1.0
         if plan.get("scale_name") is not None:
             sc = float(np.asarray(vals[plan["scale_name"]], np.float32).reshape(-1)[0])
         if q.ndim != 4 or q.shape[0] != 1:
             raise UnsupportedOpError(f"Flash 注意力 Q 形状不支持：{q.shape}")
         h, m, d = int(q.shape[1]), int(q.shape[2]), int(q.shape[3])
+        split_attn = False
+        split_pending = None
+        split_rows = 0
+        split_kind = None
+        if (gpu_attn and f16_chain and native16 and plan.get("sm_l16")
+                and not plan.get("_gpu_disable")
+                and isinstance(v, np.ndarray) and v.ndim == 4
+                and v.shape[1] == h and v.shape[3] == d):
+            n_actual = int(v.shape[2])
+            sk = kind.replace("_m2048_", "_m1024_")
+            if (sk != kind and 1024 < m <= 2048
+                    and 1024 < n_actual <= 2048
+                    and sk in self._by_kind):
+                try:
+                    pend = self._gpu_flash_attention(
+                        plan, vals, q, k, v, h, m, d, sc,
+                        f16_out=True, row_slice=(1024, m), defer=True)
+                except Exception as exc:  # noqa: BLE001
+                    self._gpu_offload_fail(exc)
+                    pend = None
+                if pend is not None:
+                    split_attn = True
+                    split_pending = pend
+                    split_rows = 1024
+                    split_kind = sk
+            elif (plan.get("sm") and m > mq and 0 < mq <= 2048
+                  and n_actual > 2048 and kind in self._by_kind):
+                # 高分辨率长序列自注意力（如 1080 档 m=8160,n=8160,mq=1024）：
+                # 尾 1/2 query tile 交给 iGPU 按 NPU f16 语义并发计算，
+                # NPU 保留前缀 1/2 tile，避免整段 GPU SDPA 精度漂移且保留 NPU
+                # 实质参与。形状或内存上限不满足时自动跳过，保持通用。
+                tiles = (m + mq - 1) // mq
+                gpu_tiles = int(tiles * 0.5 + 0.5)
+                npu_tiles = tiles - gpu_tiles
+                npu_rows = min(m, npu_tiles * mq)
+                ec = 0
+                for cand_chunk in (1024, 512, 256):
+                    if (cand_chunk <= mq
+                            and h * cand_chunk * n_actual <= 96_000_000):
+                        ec = cand_chunk
+                        break
+                if (gpu_tiles >= 1 and npu_tiles >= 1 and npu_rows > 0
+                        and m - npu_rows > 0 and ec > 0):
+                    try:
+                        pend = self._gpu_flash_attention(
+                            plan, vals, q, k, v, h, m, d, sc,
+                            f16_out=True, row_slice=(npu_rows, m),
+                            defer=True, semantic_emul=True,
+                            emul_chunk=ec)
+                    except Exception as exc:  # noqa: BLE001
+                        self._gpu_offload_fail(exc)
+                        pend = None
+                    if pend is not None:
+                        split_attn = True
+                        split_pending = pend
+                        split_rows = npu_rows
+        if gpu_attn:
+            try:
+                r_gpu = self._gpu_flash_attention(
+                    plan, vals, q, k, v, h, m, d, sc, f16_out=f16_chain)
+                if r_gpu is not None:
+                    if verify_gpu:
+                        r_npu = self._exec_flash_attention(
+                            dict(plan, _gpu_disable=True), vals)
+                        a = np.asarray(r_npu, np.float32).ravel()
+                        b = np.asarray(r_gpu, np.float32).ravel()
+                        diff = np.abs(a - b)
+                        dot = float(np.dot(a.astype(np.float64),
+                                           b.astype(np.float64)))
+                        na = float(np.linalg.norm(a)); nb = float(np.linalg.norm(b))
+                        cos = dot / (na * nb + 1e-30)
+                        print(f"[attnverify] {kind} m={m} n={int(v.shape[2])} h={h} "
+                              f"native16={native16} f16chain={f16_chain} "
+                              f"npu={r_npu.dtype} gpu={r_gpu.dtype} "
+                              f"max={float(diff.max()):.5f} mean={float(diff.mean()):.6f} "
+                              f"cos={cos:.7f} qc={q.flags['C_CONTIGUOUS']} "
+                              f"kc={k.flags['C_CONTIGUOUS']} vc={v.flags['C_CONTIGUOUS']} "
+                              f"qs={q.strides} ks={k.strides} vs={v.strides}",
+                              flush=True)
+                        return r_npu
+                    return r_gpu
+            except Exception as exc:  # noqa: BLE001
+                self._gpu_offload_fail(exc)
+            if native16 and not plan.get("sm_l16"):
+                # 非 f16 链回退 NPU 时需要 f32 输入视图。
+                q = np.asarray(q_raw, dtype=np.float32)
+                k = np.asarray(k_raw, dtype=np.float32)
+                v = np.asarray(v_raw, dtype=np.float32)
         # Z41-4：q 端口同一 USM 缓冲跨所有 key tile 复用；每个 query tile 直接
         # 写入 graph 输入 USM 后以 prefilled 执行，省掉每次 kernel 调用 1.3MB
         # 级 host→USM 重复拷贝（c640 单 chunk 256 次调用可省约 0.4s）。
+        npu_m = m
+        if split_attn:
+            # split query 行：NPU 只算前 split_rows 行（mid 用 m1024 内核；
+            # 高分辨率复用原 mq 内核），其余行已由 iGPU 排队并发计算。
+            if split_kind is not None:
+                kind = split_kind
+                mq = 1024
+            npu_m = split_rows
         fgraph, _frec = self._kernel_graph(kind, 0)
         qbuf = fgraph.input_array("q")
         out_shape = tuple(plan["out_shape"])
@@ -1677,7 +2449,7 @@ class ZeroCompileRuntime:
                         # 尾维 0、补零行尾维 1，使补零 score=-BIG 而真实 score 不变。
                         # Z41-19：目标切片尾维步长为 d+1，numpy 赋值/乘法会退化成
                         # 逐元素跨步循环；大块统一走 torch copy_/mul（保留精确位）。
-                        if f16_attn:
+                        if f16_attn and k.dtype != np.float16:
                             self._write_f32_to_f16(kt_buf[:, :n, :, :d], k_tm[:, :n])
                         else:
                             _fast_copy(kt_buf[:, :n, :, :d], k_tm[:, :n])
@@ -1689,7 +2461,7 @@ class ZeroCompileRuntime:
                         _fast_copy(kt_buf[:, :n], k_tm[:, :n])
                         if n < nk:
                             kt_buf[:, n:].fill(0.0)
-                    if f16_attn:
+                    if f16_attn and v.dtype != np.float16:
                         self._write_f32_to_f16(v_buf[:, :n], v_tm[:, :n])
                     else:
                         _fast_copy(v_buf[:, :n], v_tm[:, :n])
@@ -1709,39 +2481,85 @@ class ZeroCompileRuntime:
                 qbuf[..., d] = (np.float16(-1e4) if f16_attn
                                  else np.float32(-1e4))
             pref = ("q", "k", "v") if sm_l else ("q", "k", "v", "mask")
-            out_tm = _alloc_f32((1, m, h, d))
+            out_tm = (_alloc_f16((1, m, h, d))
+                      if f16_chain else _alloc_f32((1, m, h, d)))
             fb_state = None
             fb_kind = plan.get("fallback_kind") if sm_l else None
-            for m0 in range(0, m, mq):
-                mm = min(mq, m - m0)
+            attn_all_finite = True
+            f16_out_fused_all = True
+            f16_attn_lib = _get_fastcast() if (
+                f16_chain and self._exec_bf16_round) else None
+            for m0 in range(0, npu_m, mq):
+                mm = min(mq, npu_m - m0)
                 if sm_l:
                     src_q = q[0, :, m0:m0 + mm, :]
                     if f16_attn:
                         qdst = qbuf[:, :mm, :d]
-                        try:
-                            t = _torch_mod()
-                            src_t = t.from_numpy(src_q)
-                            if sc != 1.0:
-                                # Z41-23：复用每档形状的 f32 暂存区，避免每个
-                                # query tile 都分配一块 MB 级临时张量（129 次/前向）。
-                                qcache = self.__dict__.get("_flash_q_f32_tmp")
-                                if qcache is None:
-                                    self._flash_q_f32_tmp = qcache = {}
-                                key = (h, mq, d)
-                                qnp = qcache.get(key)
-                                if qnp is None:
-                                    qnp = np.empty((h, mq, d), dtype=np.float32)
-                                    qcache[key] = qnp
-                                qt = t.from_numpy(qnp[:, :mm, :])
-                                t.mul(src_t, float(np.float32(sc)), out=qt)
-                                t.from_numpy(qdst).copy_(qt)
-                            else:
-                                t.from_numpy(qdst).copy_(src_t)
-                        except Exception:  # noqa: BLE001
-                            if sc != 1.0:
-                                qdst[...] = np.multiply(src_q, np.float32(sc))
-                            else:
-                                qdst[...] = src_q
+                        done_q = False
+                        lib = _get_fastcast()
+                        if (lib is not None and src_q.ndim == 3
+                                and qbuf.dtype == np.float16
+                                and src_q.strides[2] == src_q.itemsize
+                                and src_q.strides[0] >= 0
+                                and src_q.strides[1] >= 0
+                                and qdst.strides[2] == 2
+                                and src_q.dtype in (np.float32, np.float16)):
+                            try:
+                                if src_q.dtype == np.float32:
+                                    lib.fast_scale_f32_to_f16_3d(
+                                        qdst.ctypes.data, src_q.ctypes.data,
+                                        h, mm, d,
+                                        qdst.strides[0] // 2,
+                                        qdst.strides[1] // 2,
+                                        src_q.strides[0] // 4,
+                                        src_q.strides[1] // 4,
+                                        float(np.float32(sc)))
+                                else:
+                                    lib.fast_scale_f16_to_f16_3d(
+                                        qdst.ctypes.data, src_q.ctypes.data,
+                                        h, mm, d,
+                                        qdst.strides[0] // 2,
+                                        qdst.strides[1] // 2,
+                                        src_q.strides[0] // 2,
+                                        src_q.strides[1] // 2,
+                                        float(np.float32(sc)))
+                                done_q = True
+                            except Exception:  # noqa: BLE001
+                                done_q = False
+                        if not done_q:
+                            try:
+                                t = _torch_mod()
+                                src_t = t.from_numpy(src_q)
+                                if src_q.dtype == np.float16:
+                                    st = (src_t.to(t.float32).mul(
+                                        float(np.float32(sc))).to(t.float16)
+                                        if sc != 1.0 else src_t)
+                                    t.from_numpy(qdst).copy_(st)
+                                elif sc != 1.0:
+                                    qcache = self.__dict__.get("_flash_q_f32_tmp")
+                                    if qcache is None:
+                                        self._flash_q_f32_tmp = qcache = {}
+                                    key = (h, mq, d)
+                                    qnp = qcache.get(key)
+                                    if qnp is None:
+                                        qnp = np.empty((h, mq, d), dtype=np.float32)
+                                        qcache[key] = qnp
+                                    qt = t.from_numpy(qnp[:, :mm, :])
+                                    t.mul(src_t, float(np.float32(sc)), out=qt)
+                                    t.from_numpy(qdst).copy_(qt)
+                                else:
+                                    t.from_numpy(qdst).copy_(src_t)
+                            except Exception:  # noqa: BLE001
+                                if src_q.dtype == np.float16:
+                                    if sc != 1.0:
+                                        qdst[...] = (src_q.astype(np.float32)
+                                                     * np.float32(sc)).astype(np.float16)
+                                    else:
+                                        qdst[...] = src_q
+                                elif sc != 1.0:
+                                    qdst[...] = np.multiply(src_q, np.float32(sc))
+                                else:
+                                    qdst[...] = src_q
                         if mm < mq:
                             qbuf[:, mm:, :d].fill(0.0)
                     elif mm == mq:
@@ -1783,14 +2601,38 @@ class ZeroCompileRuntime:
                     if ya.shape != (1, mq, h, d):
                         raise UnsupportedOpError(
                             f"maskless 注意力内核 {kind} 输出形状不支持：{ya.shape}")
-                    ok = _all_finite_fast(ya[0, :mm])
-                    if ok:
-                        if f16_attn:
+                    if f16_attn:
+                        # 非有限护栏：在每个 query tile 的 f16 输出上检查（只扫
+                        # 2B/元素，避免整次结束后重扫 f32 大缓冲）；命中后整次
+                        # 回退 masked f32 重算，保持任意形状通用。
+                        if attn_all_finite and not _all_finite_fast(ya[0, :mm]):
+                            attn_all_finite = False
+                        if f16_chain:
+                            dst_tile = out_tm[0, m0:m0 + mm]
+                            src_tile = ya[0, :mm]
+                            did = False
+                            if (f16_attn_lib is not None
+                                    and dst_tile.flags["C_CONTIGUOUS"]
+                                    and src_tile.flags["C_CONTIGUOUS"]
+                                    and dst_tile.dtype == np.float16
+                                    and src_tile.dtype == np.float16):
+                                try:
+                                    f16_attn_lib.fast_copy_f16_bf16_round(
+                                        dst_tile.ctypes.data,
+                                        src_tile.ctypes.data,
+                                        int(dst_tile.size))
+                                    did = True
+                                except Exception:  # noqa: BLE001
+                                    did = False
+                            if not did:
+                                dst_tile[...] = src_tile
+                                f16_out_fused_all = False
+                        else:
                             self._emit_f16_to_f32(out_tm[0, m0:m0 + mm],
                                                   ya[0, :mm])
-                        else:
-                            self._emit_f32_to_f32(out_tm[0, m0:m0 + mm],
-                                                  ya[0, :mm])
+                    elif _all_finite_fast(ya[0, :mm]):
+                        self._emit_f32_to_f32(out_tm[0, m0:m0 + mm],
+                                              ya[0, :mm])
                     else:
                         # 数值护栏：真实 key logits 极负时补零 key 的 exp(0)=1
                         # 会压过真实权重，l 极小/非有限；该 tile 回退带 mask 内核。
@@ -1863,10 +2705,45 @@ class ZeroCompileRuntime:
                     y = self._call(kind, _prefilled=pref)
                     ya = np.asarray(y, np.float32)
                     self._emit_f32_to_f32(out_tm[0, m0:m0 + mm], ya[0, :mm])
+            if sm_l and f16_attn and not attn_all_finite:
+                if fb_kind is None:
+                    raise UnsupportedOpError(
+                        f"maskless 注意力输出非有限且无回退内核：{kind}")
+                fb_mq = int(plan.get("fallback_mq", mq))
+                fb_plan = dict(plan, kind=fb_kind, mq=fb_mq,
+                               sm_l=False, sm_l16=False)
+                fb_plan.pop("fallback_kind", None)
+                fb_plan.pop("fallback_mq", None)
+                return self._exec_flash_attention(fb_plan, vals)
+            if split_attn:
+                g_res = self._gpu_flash_attention_finish(split_pending)
+                if (g_res is None
+                        or tuple(g_res.shape) != (1, h, m - split_rows, d)):
+                    return self._exec_flash_attention(
+                        dict(plan, _gpu_disable=True), vals)
+                g_tm = np.swapaxes(g_res, 1, 2)[0]
+                if not g_tm.flags["C_CONTIGUOUS"]:
+                    g_tm = np.ascontiguousarray(g_tm)
+                _fast_copy(out_tm[0, split_rows:m], g_tm)
             # 返回 head-major 逻辑视图；底层仍是连续 token-major，舍入与下游
             # 转置都可在原布局上完成（execute 对非连续结果做保布局舍入）。
             res = np.swapaxes(out_tm, 1, 2)
             if self._exec_bf16_round:
+                if f16_chain:
+                    if not (f16_out_fused_all and f16_attn_lib is not None):
+                        lib = _get_fastcast()
+                        done = False
+                        if lib is not None:
+                            try:
+                                lib.fast_f16_bf16_round_inplace(
+                                    out_tm.ctypes.data, int(out_tm.size))
+                                done = True
+                            except Exception:  # noqa: BLE001
+                                done = False
+                        if not done:
+                            out_tm[...] = _bf16_round_f32(
+                                out_tm.astype(np.float32), inplace=False).astype(np.float16)
+                    self._mark_bf16_done(out_tm)
                 self._mark_bf16_done(res)
             return res
         if not q.flags["C_CONTIGUOUS"]:
@@ -2054,8 +2931,888 @@ class ZeroCompileRuntime:
         self._graph_dep.clear()
         self._graph_pinned.clear()
         self._flash_kv_cache.clear()
+        for ent in list(self._gpu_weight_cache.values()):
+            try:
+                ent[2] = None
+                ent[3] = None
+            except Exception:  # noqa: BLE001
+                pass
+        self._gpu_weight_cache.clear()
 
-    # ------------------------------------------------------------ 分块执行原语
+    # ------------------------------------------------------------ 可选 iGPU 异构卸载
+    def _gpu_offload_ready(self) -> bool:
+        """返回是否启用/可用 XPU 异构卸载；环境变量显式开启才生效。"""
+        st = self._gpu_offload_state
+        if st is not None:
+            return bool(st)
+        env = os.environ.get("NPUX_ZERO_GPU_OFFLOAD", "0").strip().lower()
+        _all = env in ("1", "true", "yes", "on", "all")
+        _valid = {"all", "attn", "attnmid", "qkv", "ffn", "gemm", "linear",
+                  "conv", "split", "splitall", "splitffn", "splitqkv",
+                  "splitgemm", "splitattn", "splitconv"}
+        _parts = [p for p in env.split("_") if p]
+        ok = _all or (bool(_parts) and all(p in _valid for p in _parts))
+        self._gpu_offload_mode = "all" if _all else env
+        if ok:
+            try:
+                t = _torch_mod()
+                if not (hasattr(t, "xpu") and t.xpu.is_available()):
+                    ok = False
+                else:
+                    t.xpu.set_device(0)
+                    self._gpu_device = t.device("xpu")
+            except Exception:  # noqa: BLE001
+                ok = False
+        self._gpu_offload_state = bool(ok)
+        return bool(ok)
+
+    def _gpu_part_enabled(self, part: str) -> bool:
+        """按 NPUX_ZERO_GPU_OFFLOAD 模式判断某一类算子是否走 iGPU。"""
+        if not self._gpu_offload_ready():
+            return False
+        mode = getattr(self, "_gpu_offload_mode", "all") or "all"
+        parts = mode.split("_")
+        if part.startswith("sp"):
+            sub = part[2:]
+            if sub == "ffn":
+                return ("split" in parts or "splitall" in parts
+                        or "splitffn" in parts)
+            # split/splitall 只收敛到有净收益的 FFN+注意力行拆分；
+            # QKV/GEMM 行拆分需显式指定 splitqkv/splitgemm。
+            return ("split" + sub) in parts
+        if mode == "all":
+            return True
+        if part == "attn":
+            if any(t in parts for t in
+                   ("attn", "attnmid", "split", "splitall", "splitattn")):
+                return True
+        if part == "conv":
+            if any(t in parts for t in
+                   ("conv", "splitconv", "split", "splitall")):
+                return True
+        return part in parts
+
+    def _gpu_offload_fail(self, exc: Exception) -> None:
+        """XPU 路径异常时一次性告警并整体回退纯 NPU，避免半途结果污染。"""
+        if not self._gpu_offload_warned:
+            self._gpu_offload_warned = True
+            warnings.warn(
+                f"Z42 iGPU 卸载不可用，回退纯 NPU：{type(exc).__name__}: {exc}",
+                RuntimeWarning)
+        self._gpu_offload_state = False
+
+    def _gpu_weight(self, name, raw_hosts, builder):
+        """按宿主张量指针集合缓存 XPU f16 权重；换权重或多层复用自动区分。
+
+        不同 block 的局部 call_id 会重复，因此不能用 (name, call_id) 做全局键；
+        以宿主张量数据指针集合为键，并持有宿主引用防止指针复用。
+        """
+        raws = [np.asarray(r) for r in raw_hosts]
+        ptrs = tuple(int(r.__array_interface__["data"][0]) for r in raws)
+        key = (name,) + ptrs
+        ent = self._gpu_weight_cache.get(key)
+        if ent is not None and len(ent[0]) == len(raws) and all(
+                a is b for a, b in zip(ent[0], raws)):
+            return ent[1]
+        t = _torch_mod(); dev = self._gpu_device
+        built = builder(t, raws, dev)
+        if not isinstance(built, tuple):
+            built = (built,)
+        if len(self._gpu_weight_cache) >= 800:
+            self._gpu_weight_cache.clear()
+        self._gpu_weight_cache[key] = (raws, built)
+        return built
+
+    def _f16_chain_qkv(self, n: int) -> bool:
+        """与 NPU 融合 LN+QKV 保持同一 f16 链判定口径。"""
+        if os.environ.get("NPUX_NO_F16_CHAIN"):
+            return False
+        for h0, d0 in (getattr(self, "_flash_sm_l16_opts", None) or {}):
+            if int(h0) * int(d0) == int(n):
+                return True
+        return False
+
+    def _gpu_ln_qkv_f16(self, plan, vals, row_slice=None, defer=False):
+        """LN+QKV 三路线性在 XPU 上执行；f16 链下直接返回 BF16-RNE f16。"""
+        t = _torch_mod(); dev = self._gpu_device
+        f16 = t.float16
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        c = int(plan["c"]); n = int(plan["n"])
+        xr = vals[plan["x"]]
+        x_is16 = isinstance(xr, np.ndarray) and xr.dtype == np.float16
+        if x_is16:
+            x2 = xr if xr.flags["C_CONTIGUOUS"] else np.ascontiguousarray(xr)
+        else:
+            x = _f32(xr)
+            if not x.flags["C_CONTIGUOUS"]:
+                x = np.ascontiguousarray(x, dtype=np.float32)
+            x2 = x
+        x2 = x2.reshape(rows, c)
+        if row_slice is not None:
+            r0s, r1s = int(row_slice[0]), int(row_slice[1])
+            x2 = np.ascontiguousarray(x2[r0s:r1s])
+            rows = r1s - r0s
+        ln_s = _f32(vals[plan["ln_s"]]).reshape(c)
+        ln_b = _f32(vals[plan["ln_b"]]).reshape(c)
+        raws = [vals[gm["w"]] for gm in plan["gemms"]]
+        braws = [vals[gm["b"]] for gm in plan["gemms"] if gm["b"] is not None]
+        lay_key = id(np.asarray(raws[0]))
+        # GPU 线性权重布局 (out, in) = (3n, c)，偏置 f16 (3n,)。
+        def build(torch, raws_, dev_):
+            ws = []
+            bs = []
+            for ti, gm in enumerate(plan["gemms"]):
+                w_c = np.swapaxes(np.asarray(raws_[ti]), -2, -1)
+                if tuple(w_c.shape) != (c, n):
+                    raise UnsupportedOpError(
+                        f"LN+QKV GPU 权重形状不支持：{w_c.shape} vs {(c, n)}")
+                ws.append(np.ascontiguousarray(w_c.T, dtype=np.float16))
+                bias = None if gm["b"] is None else vals[gm["b"]]
+                bb = self._bias_vec16(
+                    ("ln_qkv_b16_gpu", lay_key, ti), bias, n)
+                bs.append(np.ascontiguousarray(bb.reshape(-1), dtype=np.float16))
+            wcat = torch.from_numpy(
+                np.ascontiguousarray(np.concatenate(ws, axis=0))).to(dev_)
+            bcat = torch.from_numpy(
+                np.ascontiguousarray(np.concatenate(bs, axis=0))).to(dev_)
+            return wcat, bcat
+        W, B = self._gpu_weight("ln_qkv", list(raws) + list(braws), build)
+        xg = t.from_numpy(x2).to(dev)
+        if not x_is16:
+            xn_in = xg
+        else:
+            xn_in = xg.to(t.float32)
+        ls = t.from_numpy(np.ascontiguousarray(ln_s)).to(dev)
+        lb = t.from_numpy(np.ascontiguousarray(ln_b)).to(dev)
+        mean = xn_in.mean(-1, keepdim=True)
+        var = xn_in.var(-1, unbiased=False, keepdim=True)
+        xn = (xn_in - mean) * t.rsqrt(var + 1e-5) * ls + lb
+        xh = xn.to(f16)
+        y = t.nn.functional.linear(xh, W, B)
+        if defer:
+            return y
+        f16_chain = self._f16_chain_qkv(n)
+        lib = _get_fastcast() if (f16_chain and self._exec_bf16_round) else None
+        if f16_chain:
+            outs = []
+            parts = y.split(n, dim=1)
+            for ti, gm in enumerate(plan["gemms"]):
+                yh = np.ascontiguousarray(
+                    parts[ti].contiguous().cpu().numpy(), dtype=np.float16)
+                if not _all_finite_fast(yh):
+                    return None
+                arr = yh.reshape(tuple(gm["out_shape"]))
+                if lib is not None:
+                    lib.fast_f16_bf16_round_inplace(
+                        arr.ctypes.data, int(arr.size))
+                outs.append(arr)
+        else:
+            yh = np.asarray(y.cpu().numpy(), dtype=np.float16)
+            if not _all_finite_fast(yh):
+                return None
+            outs = [_alloc_f32((rows, n)) for _ in plan["gemms"]]
+            for ti in range(3):
+                self._emit_f16_to_f32(
+                    outs[ti], yh[:, ti * n:(ti + 1) * n])
+            outs = [outs[ti].reshape(tuple(gm["out_shape"]))
+                    for ti, gm in enumerate(plan["gemms"])]
+        if self._exec_bf16_round:
+            self._mark_bf16_done(outs)
+        return outs
+
+    def _gpu_ln_gemm_f16(self, plan, vals, row_slice=None, defer=False):
+        """LN+GEMM 在 XPU 上执行；f16 链下直接返回 BF16-RNE f16。"""
+        t = _torch_mod(); dev = self._gpu_device
+        f16 = t.float16
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        c = int(plan["c"]); n = int(plan["n"])
+        xr = vals[plan["x"]]
+        x_is16 = isinstance(xr, np.ndarray) and xr.dtype == np.float16
+        if x_is16:
+            x2 = xr if xr.flags["C_CONTIGUOUS"] else np.ascontiguousarray(xr)
+        else:
+            x = _f32(xr)
+            if not x.flags["C_CONTIGUOUS"]:
+                x = np.ascontiguousarray(x, dtype=np.float32)
+            x2 = x
+        x2 = x2.reshape(rows, c)
+        if row_slice is not None:
+            r0s, r1s = int(row_slice[0]), int(row_slice[1])
+            x2 = np.ascontiguousarray(x2[r0s:r1s])
+            rows = r1s - r0s
+        ln_s = _f32(vals[plan["ln_s"]]).reshape(c)
+        ln_b = _f32(vals[plan["ln_b"]]).reshape(c)
+        raw_w = vals[plan["w"]]
+        bname = plan.get("b")
+        raw_b = None if bname is None else vals[bname]
+        lay_key = id(np.asarray(raw_w))
+
+        def build(torch, raws_, dev_):
+            w_c = np.swapaxes(np.asarray(raws_[0]), -2, -1)
+            if tuple(w_c.shape) != (c, n):
+                raise UnsupportedOpError(
+                    f"LN+GEMM GPU 权重形状不支持：{w_c.shape} vs {(c, n)}")
+            wg = torch.from_numpy(
+                np.ascontiguousarray(w_c.T, dtype=np.float16)).to(dev_)
+            b_buf = self._bias_vec16(
+                ("ln_gemm_b16_gpu", lay_key), raw_b, n)
+            bg = torch.from_numpy(
+                np.ascontiguousarray(b_buf.reshape(-1), dtype=np.float16)).to(dev_)
+            return wg, bg
+        raw_list = [raw_w] + ([raw_b] if raw_b is not None else [])
+        W, B = self._gpu_weight("ln_gemm", raw_list, build)
+        xg = t.from_numpy(x2).to(dev)
+        xn_in = xg if not x_is16 else xg.to(t.float32)
+        ls = t.from_numpy(np.ascontiguousarray(ln_s)).to(dev)
+        lb = t.from_numpy(np.ascontiguousarray(ln_b)).to(dev)
+        mean = xn_in.mean(-1, keepdim=True)
+        var = xn_in.var(-1, unbiased=False, keepdim=True)
+        xn = (xn_in - mean) * t.rsqrt(var + 1e-5) * ls + lb
+        xh = xn.to(f16)
+        y = t.nn.functional.linear(xh, W, B)
+        if defer:
+            return y
+        yh = np.ascontiguousarray(y.cpu().numpy(), dtype=np.float16)
+        if not _all_finite_fast(yh):
+            return None
+        f16_lib = _get_fastcast()
+        f16_out = bool(self._exec_bf16_round and f16_lib is not None
+                       and not os.environ.get("NPUX_NO_F16_CHAIN"))
+        if f16_out:
+            f16_lib.fast_f16_bf16_round_inplace(yh.ctypes.data, int(yh.size))
+            res = yh.reshape(tuple(plan["out_shape"]))
+        else:
+            out = _alloc_f32((rows, n))
+            self._emit_f16_to_f32(out, yh)
+            res = out.reshape(tuple(plan["out_shape"]))
+        if self._exec_bf16_round:
+            self._mark_bf16_done(res)
+        return res
+
+    def _gpu_ln_ffn2_f16(self, plan, vals, kind16, row_slice=None, defer=False,
+                         temp_weights=False):
+        """LN+proj(2h)+GEGLU+down 在 XPU 上执行；f16 链下直接返回 f16。
+
+        ``temp_weights=True`` 时权重仅本次调用驻留 XPU（按需从宿主持久 f16 拷贝），
+        避免 60 个 mid 层每层约 39MB 的 GPU 权重缓存（~2.3GB）挤压系统内存/生图服务。
+        """
+        if plan.get("residual") is not None:
+            return None
+        t = _torch_mod(); dev = self._gpu_device
+        f16 = t.float16
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        c = int(plan["c"]); h = int(plan["h"])
+        xr = vals[plan["x"]]
+        x_is16 = isinstance(xr, np.ndarray) and xr.dtype == np.float16
+        if x_is16:
+            x2 = xr if xr.flags["C_CONTIGUOUS"] else np.ascontiguousarray(xr)
+        else:
+            x = _f32(xr)
+            if not x.flags["C_CONTIGUOUS"]:
+                x = np.ascontiguousarray(x, dtype=np.float32)
+            x2 = x
+        x2 = x2.reshape(rows, c)
+        if row_slice is not None:
+            r0s, r1s = int(row_slice[0]), int(row_slice[1])
+            x2 = np.ascontiguousarray(x2[r0s:r1s])
+            rows = r1s - r0s
+        ln_s = _f32(vals[plan["ln_s"]]).reshape(c)
+        ln_b = _f32(vals[plan["ln_b"]]).reshape(c)
+        raw_p = vals[plan["w_proj"]]
+        raw_d = vals[plan["w_down"]]
+        b_proj = plan.get("b_proj")
+        b_down = plan.get("b_down")
+        bp = None if b_proj is None else _f32(vals[b_proj]).reshape(-1)
+        bd = None if b_down is None else _f32(vals[b_down]).reshape(-1)
+        lay_key = id(np.asarray(raw_p))
+
+        def build(torch, raws_, dev_):
+            w_p = np.swapaxes(np.asarray(raws_[0]), -2, -1)
+            if tuple(w_p.shape) != (c, 2 * h):
+                raise UnsupportedOpError(
+                    f"FFN2 GPU proj 权重形状不支持：{w_p.shape} vs {(c, 2 * h)}")
+            w_d = np.swapaxes(np.asarray(raws_[1]), -2, -1)
+            if tuple(w_d.shape) != (h, c):
+                raise UnsupportedOpError(
+                    f"FFN2 GPU down 权重形状不支持：{w_d.shape} vs {(h, c)}")
+            wp_g = torch.from_numpy(
+                np.ascontiguousarray(w_p.T, dtype=np.float16)).to(dev_)
+            wd_g = torch.from_numpy(
+                np.ascontiguousarray(w_d.T, dtype=np.float16)).to(dev_)
+            bp_buf = self._bias_vec16(
+                ("ln_ffn2_bp16_gpu", lay_key), bp, 2 * h)
+            bd_buf = self._bias_vec16(
+                ("ln_ffn2_bd16_gpu", lay_key), bd, c)
+            bp_g = torch.from_numpy(
+                np.ascontiguousarray(bp_buf.reshape(-1), dtype=np.float16)).to(dev_)
+            bd_g = torch.from_numpy(
+                np.ascontiguousarray(bd_buf.reshape(-1), dtype=np.float16)).to(dev_)
+            return wp_g, wd_g, bp_g, bd_g
+        raw_list = [raw_p, raw_d]
+        if b_proj is not None:
+            raw_list.append(vals[b_proj])
+        if b_down is not None:
+            raw_list.append(vals[b_down])
+        if temp_weights:
+            # 持久 f16 权重已在宿主常驻；按需 to(dev) 保持原步长（F 布局），
+            # XPU linear 原生支持该布局，省掉 numpy 转置拷贝且不堆积 GPU 缓存。
+            wp_arr = np.asarray(raw_p)
+            wd_arr = np.asarray(raw_d)
+            if tuple(wp_arr.shape) != (2 * h, c):
+                raise UnsupportedOpError(
+                    f"FFN2 GPU proj 权重形状不支持：{wp_arr.shape} vs {(2 * h, c)}")
+            if tuple(wd_arr.shape) != (c, h):
+                raise UnsupportedOpError(
+                    f"FFN2 GPU down 权重形状不支持：{wd_arr.shape} vs {(c, h)}")
+
+            def _to_gpu16(a):
+                if a.dtype != np.float16 or any(s < 0 for s in a.strides):
+                    a = np.ascontiguousarray(a, dtype=np.float16)
+                return t.from_numpy(a).to(dev)
+
+            wp_g = _to_gpu16(wp_arr)
+            wd_g = _to_gpu16(wd_arr)
+            bp_buf = self._bias_vec16(
+                ("ln_ffn2_bp16_gpu", lay_key), bp, 2 * h)
+            bd_buf = self._bias_vec16(
+                ("ln_ffn2_bd16_gpu", lay_key), bd, c)
+            bp_g = t.from_numpy(
+                np.ascontiguousarray(bp_buf.reshape(-1),
+                                     dtype=np.float16)).to(dev)
+            bd_g = t.from_numpy(
+                np.ascontiguousarray(bd_buf.reshape(-1),
+                                     dtype=np.float16)).to(dev)
+        else:
+            wp_g, wd_g, bp_g, bd_g = self._gpu_weight(
+                "ln_ffn2", raw_list, build)
+        xg = t.from_numpy(x2).to(dev)
+        xn_in = xg if not x_is16 else xg.to(t.float32)
+        ls = t.from_numpy(np.ascontiguousarray(ln_s)).to(dev)
+        lb = t.from_numpy(np.ascontiguousarray(ln_b)).to(dev)
+        mean = xn_in.mean(-1, keepdim=True)
+        var = xn_in.var(-1, unbiased=False, keepdim=True)
+        xn = (xn_in - mean) * t.rsqrt(var + 1e-5) * ls + lb
+        xh = xn.to(f16)
+        proj = t.nn.functional.linear(xh, wp_g, bp_g)
+        pv, pg = proj.chunk(2, dim=-1)
+        act = t.nn.functional.gelu(pg) * pv
+        y = t.nn.functional.linear(act, wd_g, bd_g)
+        if defer:
+            return y
+        yh = np.ascontiguousarray(y.cpu().numpy(), dtype=np.float16)
+        if not _all_finite_fast(yh):
+            return None
+        f16_lib = _get_fastcast()
+        f16_out = (self._exec_bf16_round and f16_lib is not None
+                   and not os.environ.get("NPUX_NO_F16_CHAIN"))
+        if f16_out:
+            if f16_lib is not None:
+                f16_lib.fast_f16_bf16_round_inplace(
+                    yh.ctypes.data, int(yh.size))
+            res = yh.reshape(tuple(plan["out_shape"]))
+        else:
+            out = _alloc_f32((rows, c))
+            self._emit_f16_to_f32(out, yh)
+            res = out.reshape(tuple(plan["out_shape"]))
+        if self._exec_bf16_round:
+            self._mark_bf16_done(res)
+        return res
+
+    def _gpu_finish_f16_rows(self, y, rows, cols):
+        """收取 XPU 延迟结果（行块），BF16-RNE 舍入后返回 host f16。"""
+        yh = np.ascontiguousarray(y.cpu().numpy(), dtype=np.float16)
+        if not _all_finite_fast(yh):
+            return None
+        if yh.size != int(rows) * int(cols):
+            return None
+        if self._exec_bf16_round:
+            lib = _get_fastcast()
+            if lib is not None:
+                lib.fast_f16_bf16_round_inplace(
+                    yh.ctypes.data, int(yh.size))
+        return yh.reshape(int(rows), int(cols))
+
+    def _gpu_finish_qkv_rows(self, y, plan, rows, n):
+        """收取 XPU LN+QKV 合并 GEMM 结果并按 Q/K/V 三路拆成 host f16。"""
+        yh = np.ascontiguousarray(y.cpu().numpy(), dtype=np.float16)
+        if not _all_finite_fast(yh):
+            return None
+        if yh.shape != (int(rows), 3 * int(n)):
+            return None
+        lib = _get_fastcast() if self._exec_bf16_round else None
+        outs = []
+        for ti in range(len(plan["gemms"])):
+            part = np.ascontiguousarray(
+                yh[:, ti * n:(ti + 1) * n], dtype=np.float16)
+            if lib is not None:
+                lib.fast_f16_bf16_round_inplace(
+                    part.ctypes.data, int(part.size))
+            outs.append(part)
+        return outs
+
+    def _exec_ln_ffn2_split_f16(self, plan, vals, kind16):
+        """Z43：FFN2 行块 NPU+GPU 并行拆分；GPU 先异步入队，NPU 同步算另一块。
+
+        失败时返回 None 并由调用方整段回退纯 NPU（一次性关闭 offload）。
+        """
+        if (not self._exec_bf16_round
+                or os.environ.get("NPUX_NO_F16_CHAIN")
+                or plan.get("residual") is not None):
+            return None
+        f16_lib = _get_fastcast()
+        if f16_lib is None:
+            return None
+        mt = int(plan["mt"])
+        c = int(plan["c"]); h = int(plan["h"])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        alt_kind = kind16
+        npu_mt = mt
+        if rows > mt:
+            # 大行数（hi FFN 8160 行）：NPU 算前 2 个 tile，其余行交给 GPU，
+            # 使 NPU 与 GPU 两侧耗时更均衡。
+            npu_rows = min(rows, mt * 2)
+        elif rows > 1024:
+            # 中段 FFN 2040 行：优先 m512 档，NPU 算 512 行、GPU 并行算其余
+            # 1528 行；实测比 m1024 拆分快约 4ms/层（GPU 行数增加 512 但 NPU
+            # 侧工作量减半，两块完成时间更均衡）。缺档时退回 m1024。
+            alt_kind = f"layernorm_ffn2_m512_c{c}_h{h}_f16"
+            if alt_kind in self._by_kind:
+                npu_mt = 512
+                npu_rows = 512
+            else:
+                alt_kind = f"layernorm_ffn2_m1024_c{c}_h{h}_f16"
+                if alt_kind not in self._by_kind:
+                    return None
+                npu_mt = 1024
+                npu_rows = 1024
+        else:
+            return None
+        gpu_rows = rows - npu_rows
+        if gpu_rows <= 0:
+            return None
+        xr = vals[plan["x"]]
+        x_is_f16 = isinstance(xr, np.ndarray) and xr.dtype == np.float16
+        xf = xr if x_is_f16 else _f32(xr)
+        if not xf.flags["C_CONTIGUOUS"]:
+            xf = np.ascontiguousarray(
+                xf, dtype=np.float16 if x_is_f16 else np.float32)
+        x2 = xf.reshape(rows, c)
+        raw_p0 = np.asarray(vals[plan["w_proj"]])
+        raw_d0 = np.asarray(vals[plan["w_down"]])
+        # 单层权重 >16MiB（mid c1280 每层约39MB）时不常驻 GPU，避免 60 层
+        # 堆出约2.3GB 权重缓存引发系统内存/页面文件抖动；小权重 hi 层仍缓存。
+        temp_w = int(raw_p0.nbytes + raw_d0.nbytes) > 16 * 1024 * 1024
+        try:
+            yg = self._gpu_ln_ffn2_f16(
+                plan, vals, kind16, row_slice=(npu_rows, rows), defer=True,
+                temp_weights=temp_w)
+        except Exception as exc:  # noqa: BLE001
+            self._gpu_offload_fail(exc)
+            return None
+        try:
+            ps = dict(plan)
+            ps["in_shape"] = (npu_rows, c)
+            ps["out_shape"] = (npu_rows, c)
+            ps["mt"] = npu_mt
+            vs = dict(vals)
+            vs[plan["x"]] = np.ascontiguousarray(x2[:npu_rows])
+            npu_res = self._exec_ln_ffn2_fused_f16(
+                ps, vs, alt_kind, _split_guard=True)
+            yhp = self._gpu_finish_f16_rows(yg, gpu_rows, c)
+            if yhp is None or npu_res.dtype != np.float16:
+                raise RuntimeError("GPU split FFN 输出无效")
+            out = _alloc_f16((rows, c))
+            out[:npu_rows] = npu_res.reshape(npu_rows, c)
+            out[npu_rows:] = yhp
+        except Exception as exc:  # noqa: BLE001
+            self._gpu_offload_fail(exc)
+            return None
+        res = out.reshape(tuple(plan["out_shape"]))
+        self._mark_bf16_done(res)
+        return res
+
+    def _exec_ln_qkv_split_f16(self, plan, vals, kind16):
+        """Z43：c1280 中段 QKV 半行 NPU+GPU 并行拆分。"""
+        if (not self._exec_bf16_round
+                or os.environ.get("NPUX_NO_F16_CHAIN")):
+            return None
+        c = int(plan["c"]); n = int(plan["n"])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        if not (rows > 1024 and rows <= 2048):
+            return None
+        if not self._f16_chain_qkv(n):
+            return None
+        alt_kind = f"layernorm_qkv_m1024_k{c}_n{n}_f16"
+        if alt_kind not in self._by_kind:
+            return None
+        # 存在 m1024 档但只对 c1280 启用（hi c640 GPU 三线性无并发收益）。
+        if n != 1280:
+            return None
+        npu_rows = 1024
+        gpu_rows = rows - npu_rows
+        if gpu_rows <= 0:
+            return None
+        xr = vals[plan["x"]]
+        x_is_f16 = isinstance(xr, np.ndarray) and xr.dtype == np.float16
+        xf = xr if x_is_f16 else _f32(xr)
+        if not xf.flags["C_CONTIGUOUS"]:
+            xf = np.ascontiguousarray(
+                xf, dtype=np.float16 if x_is_f16 else np.float32)
+        x2 = xf.reshape(rows, c)
+        try:
+            yg = self._gpu_ln_qkv_f16(
+                plan, vals, row_slice=(npu_rows, rows), defer=True)
+        except Exception as exc:  # noqa: BLE001
+            self._gpu_offload_fail(exc)
+            return None
+        try:
+            gemms_sub = [dict(gm, out_shape=(npu_rows, n))
+                         for gm in plan["gemms"]]
+            ps = dict(plan)
+            ps["mt"] = 1024
+            ps["in_shape"] = (npu_rows, c)
+            ps["gemms"] = gemms_sub
+            vs = dict(vals)
+            vs[plan["x"]] = np.ascontiguousarray(x2[:npu_rows])
+            npu_outs = self._exec_ln_qkv_fused_f16(
+                ps, vs, alt_kind, _split_guard=True)
+            gpu_outs = self._gpu_finish_qkv_rows(yg, plan, gpu_rows, n)
+            if gpu_outs is None or len(gpu_outs) != len(plan["gemms"]):
+                raise RuntimeError("GPU split QKV 输出无效")
+            outs = [_alloc_f16((rows, n)) for _ in plan["gemms"]]
+            for ti, gm in enumerate(plan["gemms"]):
+                npu_a = npu_outs[ti]
+                if npu_a.shape != (npu_rows, n) or npu_a.dtype != np.float16:
+                    raise RuntimeError("NPU split QKV 输出无效")
+                outs[ti][:npu_rows] = npu_a
+                outs[ti][npu_rows:] = gpu_outs[ti]
+            res = [outs[ti].reshape(tuple(gm["out_shape"]))
+                   for ti, gm in enumerate(plan["gemms"])]
+        except Exception as exc:  # noqa: BLE001
+            self._gpu_offload_fail(exc)
+            return None
+        self._mark_bf16_done(res)
+        return res
+
+    def _exec_ln_gemm_split_f16(self, plan, vals, kind16):
+        """Z43：c1280 中段 LN+GEMM 半行 NPU+GPU 并行拆分。"""
+        if (not self._exec_bf16_round
+                or os.environ.get("NPUX_NO_F16_CHAIN")):
+            return None
+        c = int(plan["c"]); n = int(plan["n"])
+        rows = int(np.prod(plan["in_shape"][:-1]))
+        if not (rows > 1024 and rows <= 2048):
+            return None
+        alt_kind = f"layernorm_gemm_m1024_k{c}_n{n}_f16"
+        if alt_kind not in self._by_kind:
+            return None
+        npu_rows = 1024
+        gpu_rows = rows - npu_rows
+        if gpu_rows <= 0:
+            return None
+        xr = vals[plan["x"]]
+        x_is_f16 = isinstance(xr, np.ndarray) and xr.dtype == np.float16
+        xf = xr if x_is_f16 else _f32(xr)
+        if not xf.flags["C_CONTIGUOUS"]:
+            xf = np.ascontiguousarray(
+                xf, dtype=np.float16 if x_is_f16 else np.float32)
+        x2 = xf.reshape(rows, c)
+        try:
+            yg = self._gpu_ln_gemm_f16(
+                plan, vals, row_slice=(npu_rows, rows), defer=True)
+        except Exception as exc:  # noqa: BLE001
+            self._gpu_offload_fail(exc)
+            return None
+        try:
+            ps = dict(plan)
+            ps["mt"] = 1024
+            ps["in_shape"] = (npu_rows, c)
+            ps["out_shape"] = (npu_rows, n)
+            vs = dict(vals)
+            vs[plan["x"]] = np.ascontiguousarray(x2[:npu_rows])
+            npu_res = self._exec_ln_gemm_fused_f16(
+                ps, vs, alt_kind, _split_guard=True)
+            yhp = self._gpu_finish_f16_rows(yg, gpu_rows, n)
+            if yhp is None or npu_res.dtype != np.float16:
+                raise RuntimeError("GPU split LN+GEMM 输出无效")
+            out = _alloc_f16((rows, n))
+            out[:npu_rows] = npu_res.reshape(npu_rows, n)
+            out[npu_rows:] = yhp
+        except Exception as exc:  # noqa: BLE001
+            self._gpu_offload_fail(exc)
+            return None
+        res = out.reshape(tuple(plan["out_shape"]))
+        self._mark_bf16_done(res)
+        return res
+
+    def _gpu_conv2d_f32(self, x: np.ndarray, w: np.ndarray,
+                        bias: np.ndarray | None,
+                        residual: np.ndarray | None,
+                        strides: tuple[int, int], pads: tuple[int, int, int, int],
+                        out_mode: str) -> np.ndarray | None:
+        """Z43：普通 Conv2D（下采样/上采样/shortcut/conv_in/out）iGPU f32 路径。
+
+        与 NPU 侧对应实现保持同一输出语义：
+        - ``tiled_plain``：NPU tiled f16 普通卷积先落到 f16 输出，再按当前
+          BF16 RNE 口径写回 f32；GPU 先以 f32 精确卷积，再做 f16→bf16→f32
+          两步舍入，避免直接 f16 XMX 卷积累加误差（单层 cos≈0.99999）。
+        - ``fallback``：NPU 非 tiled 路径（如 stride=2 下采样）转 f32 后走
+          普通线性/矩阵乘，输出保持 f32；GPU 直接 f32 卷积，单层 cos≈0.999997。
+        仅用于 NPU+GPU split 模式；失败由调用方回退纯 NPU。
+        """
+        try:
+            t = _torch_mod()
+            dev = self._gpu_device
+            sh, sw = int(strides[0]), int(strides[1])
+            pt, pl, pb, pr = (int(v) for v in pads)
+            w_info = [w]
+            wtmp = None
+
+            def _build_w(torch, raws, dev_):
+                return (torch.from_numpy(
+                    np.ascontiguousarray(raws[0], dtype=np.float32)).to(dev_),)
+
+            if int(w.size) * 4 <= 32 * 1024 * 1024:
+                wg, = self._gpu_weight("plainconv_f32", w_info, _build_w)
+            else:
+                wg = t.from_numpy(
+                    np.ascontiguousarray(w, dtype=np.float32)).to(dev)
+                wtmp = wg
+            xc = x if x.flags["C_CONTIGUOUS"] else np.ascontiguousarray(x)
+            xg = t.from_numpy(xc).to(dev)
+            if xg.dtype != t.float32:
+                xg = xg.float()
+            if bias is None:
+                bg = None
+            else:
+                bb = np.ascontiguousarray(
+                    np.asarray(bias, dtype=np.float32).reshape(-1))
+                bg = t.from_numpy(bb).to(dev)
+            if pt == pb and pl == pr:
+                y = t.nn.functional.conv2d(
+                    xg, wg, bg, stride=(sh, sw),
+                    padding=(pt, pl))
+            else:
+                xp = t.nn.functional.pad(xg, (pl, pr, pt, pb))
+                y = t.nn.functional.conv2d(
+                    xp, wg, bg, stride=(sh, sw), padding=0)
+            if residual is not None:
+                r = residual
+                if not r.flags["C_CONTIGUOUS"]:
+                    r = np.ascontiguousarray(r)
+                rg = t.from_numpy(r).to(dev)
+                if rg.dtype != t.float32:
+                    rg = rg.float()
+                y = y + rg
+            if out_mode == "tiled_plain":
+                y = y.to(t.float16)
+                if self._exec_bf16_round:
+                    y = y.to(t.bfloat16).float()
+                else:
+                    y = y.float()
+            yh = y.cpu().numpy()
+            if not _all_finite_fast(yh):
+                return None
+            return yh
+        except Exception as exc:  # noqa: BLE001
+            self._gpu_offload_fail(exc)
+            return None
+
+    def _gpu_flash_attention(self, plan, vals, q, k, v, h, m, d, sc,
+                             *, f16_out=False, row_slice=None, defer=False,
+                             semantic_emul=False, emul_chunk=1024):
+        """XPU 注意力（f16 直喂 + SDPA）；形状不满足/非有限时返回 None。
+
+        ``row_slice=(r0,r1)`` + ``defer=True`` 用于 mid 自注意力 query 行拆分：
+        只把 q 的 [r0,r1) 行发到 XPU 并入队，返回待收取句柄；调用方先并发跑
+        NPU 的其余行，再经 ``_gpu_flash_attention_finish`` 收取。split* 模式下
+        不允许整段 GPU 注意力（避免高分辨率 Softmax 精度漂移）。
+        """
+        if q.ndim != 4 or k.ndim != 4 or v.ndim != 4:
+            return None
+        if q.shape[0] != 1 or k.shape[0] != 1 or v.shape[0] != 1:
+            return None
+        if v.shape[1] != h or v.shape[3] != d:
+            return None
+        n = int(v.shape[2])
+        if n <= 0 or m <= 0:
+            return None
+        mode = getattr(self, "_gpu_offload_mode", "all") or "all"
+        mode_parts = mode.split("_")
+        if row_slice is None and (
+                "split" in mode_parts or "splitall" in mode_parts
+                or "splitattn" in mode_parts):
+            # split* 模式只做显式 query 行拆分，禁止整段 GPU 注意力。
+            return None
+        if row_slice is None and (mode != "all" and "attn" not in mode_parts
+                                  and "attnmid" in mode_parts and n > 2048):
+            # 长自注意力（如 1080 档 n=8160）保留 NPU f16 Softmax 语义；
+            # mid/cross 注意力才走 GPU SDPA，避免概率次正规数 flush 差异累积。
+            return None
+        q_use = q
+        if row_slice is not None:
+            try:
+                r0s, r1s = int(row_slice[0]), int(row_slice[1])
+            except Exception:  # noqa: BLE001
+                return None
+            if not (0 <= r0s < r1s <= m):
+                return None
+            q_use = q[:, :, r0s:r1s, :]
+            rows_sub = r1s - r0s
+        else:
+            rows_sub = m
+        if k.shape[1] == h and k.shape[2] == d and k.shape[3] == n:
+            k_ori = 0
+        elif k.shape[1] == h and k.shape[2] == n and k.shape[3] == d:
+            k_ori = 1
+        else:
+            return None
+        if (q_use.shape[1] != h or q_use.shape[2] != rows_sub
+                or q_use.shape[3] != d):
+            return None
+        try:
+            t = _torch_mod(); dev = self._gpu_device
+            f16 = t.float16
+
+            def _to_dev3(a, kind):
+                # 优先识别 token-major 底层内存，免去 host 转置拷贝；
+                # 返回 (xpu_tensor, layout)，layout: 'tok' 为 (T,h,d)，
+                # 'head' 为原始 head-major（q/v: (h,T,d)，k: (h,d,n)/(h,n,d)）。
+                if kind in ("q", "v"):
+                    if not a.flags["C_CONTIGUOUS"]:
+                        tv = a.transpose(1, 0, 2)
+                        if tv.flags["C_CONTIGUOUS"]:
+                            return t.from_numpy(tv).to(dev), "tok"
+                    ac = a if a.flags["C_CONTIGUOUS"] else np.ascontiguousarray(a)
+                    return t.from_numpy(ac).to(dev), "head"
+                if k_ori == 0:
+                    if not a.flags["C_CONTIGUOUS"]:
+                        tv = a.transpose(2, 0, 1)
+                        if tv.flags["C_CONTIGUOUS"]:
+                            return t.from_numpy(tv).to(dev), "tok"
+                    ac = a if a.flags["C_CONTIGUOUS"] else np.ascontiguousarray(a)
+                    return t.from_numpy(ac).to(dev), "head"
+                if not a.flags["C_CONTIGUOUS"]:
+                    tv = a.transpose(1, 0, 2)
+                    if tv.flags["C_CONTIGUOUS"]:
+                        return t.from_numpy(tv).to(dev), "tok"
+                ac = a if a.flags["C_CONTIGUOUS"] else np.ascontiguousarray(a)
+                return t.from_numpy(ac).to(dev), "head"
+
+            qg, ql = _to_dev3(q_use[0], "q")
+            if ql == "tok":
+                qg = qg.permute(1, 0, 2).unsqueeze(0)
+            else:
+                qg = qg.unsqueeze(0)
+            if not qg.is_contiguous():
+                qg = qg.contiguous()
+            if qg.dtype != f16 or sc != 1.0:
+                if sc != 1.0:
+                    qg = (qg.to(t.float32) * float(np.float32(sc))).to(f16)
+                else:
+                    qg = qg.to(f16)
+
+            kg, kl = _to_dev3(k[0], "k")
+            if kl == "tok":
+                kg = kg.permute(1, 0, 2).unsqueeze(0)
+            else:
+                kg = kg.unsqueeze(0)
+                if k_ori == 0:
+                    kg = kg.permute(0, 1, 3, 2)
+            if kg.dtype != f16:
+                kg = kg.to(f16)
+            if not kg.is_contiguous():
+                kg = kg.contiguous()
+
+            vg, vl = _to_dev3(v[0], "v")
+            if vl == "tok":
+                vg = vg.permute(1, 0, 2).unsqueeze(0)
+            else:
+                vg = vg.unsqueeze(0)
+            if vg.dtype != f16:
+                vg = vg.to(f16)
+            if not vg.is_contiguous():
+                vg = vg.contiguous()
+
+            if semantic_emul:
+                # 复刻 NPU f16 Flash 注意力语义：f16 QK^T → f16 Softmax →
+                # 概率次正规数（<2^-14）flush 为 0 → f16 P@V。用于高分辨率
+                # 自注意力的 query 行拆分，与 NPU 前缀并发但误差远小于
+                # 直接 f16 SDPA（1080 档单 tile cos 0.999963 vs 0.990）。
+                chunk = max(1, min(int(emul_chunk), rows_sub))
+                min_norm = t.tensor(2.0 ** -14, dtype=f16, device=dev)
+                outs = []
+                kt = kg.transpose(-1, -2)
+                for ci in range(0, rows_sub, chunk):
+                    ce = min(rows_sub, ci + chunk)
+                    s16 = t.matmul(qg[:, :, ci:ce, :], kt)
+                    p16 = t.softmax(s16, dim=-1, dtype=f16)
+                    p16.masked_fill_(p16 < min_norm, 0.0)
+                    outs.append(t.matmul(p16, vg).to(f16))
+                y = outs[0] if len(outs) == 1 else t.cat(outs, dim=2)
+            else:
+                y = t.nn.functional.scaled_dot_product_attention(
+                    qg, kg, vg, scale=1.0)
+            if defer:
+                return {"y": y, "rows": rows_sub, "h": h, "d": d,
+                        "f16_out": bool(f16_out)}
+            yt = y[0].permute(1, 0, 2).contiguous()
+            yh = yt.cpu().numpy()
+            if not _all_finite_fast(yh):
+                return None
+            if f16_out:
+                yh = np.ascontiguousarray(yh, dtype=np.float16)
+                if self._exec_bf16_round:
+                    lib = _get_fastcast()
+                    if lib is not None:
+                        lib.fast_f16_bf16_round_inplace(
+                            yh.ctypes.data, int(yh.size))
+                res = np.expand_dims(yh.transpose(1, 0, 2), 0)
+            else:
+                yh16 = np.asarray(yh, dtype=np.float16)
+                out_tm = _alloc_f32((1, m, h, d))
+                self._emit_f16_to_f32(out_tm[0], yh16)
+                res = np.swapaxes(out_tm, 1, 2)
+            want = tuple(plan.get("out_shape", res.shape))
+            if tuple(res.shape) != want:
+                return None
+            if self._exec_bf16_round:
+                self._mark_bf16_done(res)
+            return res
+        except Exception as exc:  # noqa: BLE001
+            self._gpu_offload_fail(exc)
+            return None
+
+    def _gpu_flash_attention_finish(self, pend):
+        """收取 `_gpu_flash_attention(..., defer=True)` 的行块结果（f16）。"""
+        try:
+            y = pend["y"]
+            h = int(pend["h"]); rows = int(pend["rows"]); d = int(pend["d"])
+            yt = y[0].permute(1, 0, 2).contiguous()
+            yh = yt.cpu().numpy()
+            if not _all_finite_fast(yh):
+                return None
+            if not pend.get("f16_out", False):
+                yh16 = np.asarray(yh, dtype=np.float16)
+                out_tm = _alloc_f32((1, rows, h, d))
+                self._emit_f16_to_f32(out_tm[0], yh16)
+                res = np.swapaxes(out_tm, 1, 2)
+            else:
+                yh = np.ascontiguousarray(yh, dtype=np.float16)
+                if self._exec_bf16_round:
+                    lib = _get_fastcast()
+                    if lib is not None:
+                        lib.fast_f16_bf16_round_inplace(
+                            yh.ctypes.data, int(yh.size))
+                # 与整段 GPU 路径同形：head-major 逻辑视图，底层 token-major 连续。
+                res = np.expand_dims(yh.transpose(1, 0, 2), 0)
+            if self._exec_bf16_round:
+                self._mark_bf16_done(res)
+            return res
+        except Exception as exc:  # noqa: BLE001
+            self._gpu_offload_fail(exc)
+            return None
+
     def _scratch_buf(self, key, shape) -> np.ndarray:
         """复用分块输入缓冲，避免每次内核调用分配/清零整块 EVEC 缓冲。"""
         sc = getattr(self, "_elem_scratch", None)
@@ -2247,6 +4004,57 @@ class ZeroCompileRuntime:
                                     dtype=np.float32)
 
     def _binary(self, kind: str, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        # Z43-2：f16 激活链输出 + f32 残差 Add 的原生融合路径。直接读 f16
+        # 与 f32、相加并在同一趟内完成 BF16 RNE，避免 _f32 整张量中转。
+        if kind == "add":
+            aa = np.asarray(a)
+            bb = np.asarray(b)
+            a_is16 = aa.dtype == np.float16
+            b_is16 = bb.dtype == np.float16
+            a_is32 = aa.dtype == np.float32
+            b_is32 = bb.dtype == np.float32
+            if (aa.ndim > 0 and aa.shape == bb.shape
+                    and ((a_is16 and b_is32) or (a_is32 and b_is16)
+                         or (a_is16 and b_is16))):
+                if not aa.flags["C_CONTIGUOUS"]:
+                    aa = _fast_ascontiguous(aa)
+                if not bb.flags["C_CONTIGUOUS"]:
+                    bb = _fast_ascontiguous(bb)
+                lib = _get_fastcast()
+                if lib is not None:
+                    do_round = bool(getattr(self, "_exec_bf16_round", False))
+                    f16_out_ok = bool(
+                        do_round and not os.environ.get("NPUX_NO_F16_CHAIN"))
+                    try:
+                        if a_is16 and b_is16 and f16_out_ok:
+                            out16 = _alloc_f16(aa.shape)
+                            lib.fast_add_f16_f16_to_f16_bf16(
+                                out16.ctypes.data, aa.ctypes.data,
+                                bb.ctypes.data, int(out16.size), 1)
+                            self._mark_bf16_done(out16)
+                            return out16
+                        if a_is16 != b_is16:
+                            if a_is16:
+                                a16, b32 = aa, bb
+                            else:
+                                a16, b32 = bb, aa
+                            if f16_out_ok:
+                                out16 = _alloc_f16(aa.shape)
+                                lib.fast_add_f16_f32_to_f16_bf16(
+                                    out16.ctypes.data, a16.ctypes.data,
+                                    b32.ctypes.data, int(out16.size), 1)
+                                self._mark_bf16_done(out16)
+                                return out16
+                            out = _alloc_f32(aa.shape)
+                            lib.fast_add_f16_f32_bf16(
+                                out.ctypes.data, a16.ctypes.data,
+                                b32.ctypes.data, int(out.size),
+                                1 if do_round else 0)
+                            if do_round:
+                                self._mark_bf16_done(out)
+                            return out
+                    except Exception:  # noqa: BLE001
+                        pass
         a0, b0 = _f32(a), _f32(b)
         if kind == "mul":
             if a0.size == 1 and (b0.size != 1 or a0.shape == ()):
@@ -2521,10 +4329,75 @@ class ZeroCompileRuntime:
             res = self._unary("silu", res)
         return res
 
+    def _gpu_linear_simple(self, x2, wa, bias, lead, k, n, m_rows):
+        """通用简单 linear（无 acc/relu/out）的 XPU 路径，权重常驻缓存。"""
+        t = _torch_mod(); dev = self._gpu_device
+        f16 = t.float16
+        x_is16 = isinstance(x2, np.ndarray) and x2.dtype == np.float16
+        if x_is16:
+            xc = x2 if x2.flags["C_CONTIGUOUS"] else np.ascontiguousarray(x2)
+        else:
+            xc = np.ascontiguousarray(x2, dtype=np.float32)
+        b_raw = None
+        if bias is not None:
+            bb = _f32(bias)
+            if bb.ndim == 0:
+                b_raw = np.full((n,), float(bb), dtype=np.float32)
+            elif bb.shape == (n,):
+                b_raw = bb.reshape(n)
+            elif bb.size == n:
+                b_raw = bb.reshape(n)
+            else:
+                return None
+        lay_key = id(np.asarray(wa))
+
+        def build(torch, raws_, dev_):
+            w0 = np.asarray(raws_[0])
+            if w0.shape != (k, n):
+                raise UnsupportedOpError(
+                    f"linear GPU 权重形状不支持：{w0.shape} vs {(k, n)}")
+            wt = torch.from_numpy(
+                np.ascontiguousarray(w0.T, dtype=np.float16)).to(dev_)
+            if len(raws_) > 1:
+                b_buf = self._bias_vec16(
+                    ("lin16_bvec_gpu", lay_key), raws_[1], n)
+            else:
+                b_buf = np.zeros(n, dtype=np.float16)
+            bt = torch.from_numpy(
+                np.ascontiguousarray(b_buf.reshape(-1), dtype=np.float16)).to(dev_)
+            return wt, bt
+        raw_list = [wa] + ([b_raw] if b_raw is not None else [])
+        W, B = self._gpu_weight("lin", raw_list, build)
+        xg = t.from_numpy(xc).to(dev)
+        if xg.dtype != f16:
+            xg = xg.to(f16)
+        y = t.nn.functional.linear(xg, W, B)
+        yh = np.ascontiguousarray(y.cpu().numpy(), dtype=np.float16)
+        if not _all_finite_fast(yh):
+            return None
+        f16_lib = _get_fastcast()
+        f16_out = bool(self._exec_bf16_round and f16_lib is not None
+                       and not os.environ.get("NPUX_NO_F16_CHAIN"))
+        if f16_out:
+            f16_lib.fast_f16_bf16_round_inplace(yh.ctypes.data, int(yh.size))
+            res = yh.reshape(lead + (n,))
+        else:
+            out = _alloc_f32((m_rows, n))
+            if self._exec_bf16_round:
+                self._write_f16_to_f32_bf16(out, yh)
+            else:
+                self._emit_f16_to_f32(out, yh)
+            res = out.reshape(lead + (n,))
+        if self._exec_bf16_round:
+            self._mark_bf16_done(res)
+        return res
+
     def _linear_f16(self, x: np.ndarray, w: np.ndarray, bias=None, acc=None,
                     relu: bool = False, out=None) -> np.ndarray:
         """Z41-5：f16 常驻权重线性路径（单 K tile，K<=kk 尾部补零；无匹配档回退 f32）。"""
-        x = np.asarray(x, dtype=np.float32)
+        xin = np.asarray(x)
+        x_is_f16 = (xin.dtype == np.float16)
+        x = xin if x_is_f16 else np.asarray(xin, dtype=np.float32)
         wa = np.asarray(w)
         if wa.ndim != 2:
             raise UnsupportedOpError(f"linear 权重必须是 2D，得到 {wa.shape}")
@@ -2538,10 +4411,20 @@ class ZeroCompileRuntime:
         else:
             lead = x.shape[:-1]
             x2 = x.reshape(-1, x.shape[-1])
+        if x_is_f16 and not x2.flags["C_CONTIGUOUS"]:
+            x2 = np.ascontiguousarray(x2)
         k, n = wa.shape
         if x2.shape[1] != k:
             raise UnsupportedOpError(f"linear K 不匹配：x {x.shape} vs w {wa.shape}")
         m_rows = x2.shape[0]
+        if (m_rows >= 32 and out is None and not relu and acc is None
+                and self._gpu_part_enabled("linear")):
+            try:
+                rg = self._gpu_linear_simple(x2, wa, bias, lead, k, n, m_rows)
+                if rg is not None:
+                    return rg
+            except Exception as exc:  # noqa: BLE001
+                self._gpu_offload_fail(exc)
         pick = None
         for (kind, km, kk, kn, cost) in getattr(self, "_linear_f16_opts", ()):
             if kk < k:
@@ -2569,8 +4452,11 @@ class ZeroCompileRuntime:
                 raise UnsupportedOpError(
                     f"linear bias 形状不支持：bias {bb.shape}, x {x.shape}, out N={n}")
         acc_rows = None
+        acc_is_f16 = False
         if acc is not None:
-            ar = _f32(acc)
+            ar_raw = np.asarray(acc)
+            acc_is_f16 = ar_raw.dtype == np.float16
+            ar = ar_raw if acc_is_f16 else _f32(acc)
             target = lead + (n,)
             if tuple(ar.shape) != target:
                 try:
@@ -2590,10 +4476,29 @@ class ZeroCompileRuntime:
                     f"linear out 必须是可写 float32，得到 dtype={ob.dtype}")
             out = ob.reshape(m_rows, n)
         else:
-            out = _alloc_f32((m_rows, n))
-        # acc 残差是 f32 输出上后加的；有 acc 时不能在 f16 输出阶段提前舍入
-        # （语义是 MatMul+bias+acc 整算子输出后只舍入一次）。
+            out = None
+        # acc 残差可经原生 2D f16+f32→f16(BF16 RNE) 一次写回：语义等价于
+        # f32 上 y_f16 + acc 后再做整算子 BF16 舍入（结果落回 f16 无损），
+        # 省掉整块 f16→f32 写回、torch add_ 与下游再读一趟。
+        f16_lib = _get_fastcast()
+        acc_add_name = ("fast_add_f16_f16_to_f16_bf16_2d" if acc_is_f16
+                        else "fast_add_f16_f32_to_f16_bf16_2d")
+        acc_f16 = bool(acc_rows is not None and self._exec_bf16_round
+                       and not relu and out is None and f16_lib is not None
+                       and hasattr(f16_lib, acc_add_name)
+                       and not os.environ.get("NPUX_NO_F16_CHAIN")
+                       and not os.environ.get("NPUX_NO_ACC_F16"))
         round_out = bool(self._exec_bf16_round and acc_rows is None)
+        f16_out = bool(out is None and not relu
+                       and (round_out or acc_f16)
+                       and f16_lib is not None
+                       and not os.environ.get("NPUX_NO_F16_CHAIN"))
+        if out is None:
+            if f16_out:
+                out = _alloc_f16((m_rows, n))
+            else:
+                out = _alloc_f32((m_rows, n))
+        f16_all = True
         if not wa.flags["C_CONTIGUOUS"]:
             wa = np.ascontiguousarray(wa)
         # Z41-15：x 的 f32→f16 转换按行 tile 只做一次，跨 N tile 复用，
@@ -2616,14 +4521,20 @@ class ZeroCompileRuntime:
             for r0 in range(0, m_rows, mt):
                 rows0 = min(mt, m_rows - r0)
                 if k == kt:
-                    self._write_f32_to_f16(xtall[r0:r0 + rows0],
-                                           x2[r0:r0 + rows0])
+                    if x_is_f16:
+                        _fast_copy(xtall[r0:r0 + rows0], x2[r0:r0 + rows0])
+                    else:
+                        self._write_f32_to_f16(xtall[r0:r0 + rows0],
+                                               x2[r0:r0 + rows0])
                     if rows0 < mt:
                         xtall[r0 + rows0:r0 + mt].fill(0.0)
                 else:
                     xtall[r0:r0 + mt].fill(0.0)
-                    self._write_f32_to_f16(xtall[r0:r0 + rows0, :k],
-                                           x2[r0:r0 + rows0])
+                    if x_is_f16:
+                        xtall[r0:r0 + rows0, :k] = x2[r0:r0 + rows0]
+                    else:
+                        self._write_f32_to_f16(xtall[r0:r0 + rows0, :k],
+                                               x2[r0:r0 + rows0])
         else:
             xtall = None
         zero_b = None
@@ -2670,12 +4581,18 @@ class ZeroCompileRuntime:
                 if xbuf is not None:
                     # Z41-23：直接写图端口 USM 缓冲（f32→f16 一趟完成）。
                     if k == kt:
-                        self._write_f32_to_f16(xbuf[:rows], x2[r0:r0 + rows])
+                        if x_is_f16:
+                            _fast_copy(xbuf[:rows], x2[r0:r0 + rows])
+                        else:
+                            self._write_f32_to_f16(xbuf[:rows], x2[r0:r0 + rows])
                         if rows < mt:
                             xbuf[rows:].fill(0.0)
                     else:
                         xbuf.fill(0.0)
-                        self._write_f32_to_f16(xbuf[:rows, :k], x2[r0:r0 + rows])
+                        if x_is_f16:
+                            _fast_copy(xbuf[:rows, :k], x2[r0:r0 + rows])
+                        else:
+                            self._write_f32_to_f16(xbuf[:rows, :k], x2[r0:r0 + rows])
                     y = self._call(kind, _graph=(fgraph, frec),
                                    _static=(tuple(static_names) or None),
                                    _stable=bool(static_names),
@@ -2685,19 +4602,86 @@ class ZeroCompileRuntime:
                     y = self._call(kind, _static=(tuple(static_names) or None),
                                    _stable=bool(static_names),
                                    x=xv, w=wv, b=b16)
-                if round_out:
+                if f16_out:
+                    dst_blk = out[r0:r0 + rows, n0:n0 + nw]
+                    src_blk = y[:rows, :nw]
+                    did = False
+                    if acc_f16:
+                        acc_blk = acc_rows[r0:r0 + rows, n0:n0 + nw]
+                        acc_esz = 2 if acc_is_f16 else 4
+                        if (rows > 0 and nw > 0
+                                and dst_blk.dtype == np.float16
+                                and src_blk.dtype == np.float16
+                                and acc_blk.dtype == (np.float16 if acc_is_f16
+                                                      else np.float32)
+                                and dst_blk.strides[1] == 2
+                                and src_blk.strides[1] == 2
+                                and acc_blk.strides[1] == acc_esz
+                                and dst_blk.strides[0] % 2 == 0
+                                and src_blk.strides[0] % 2 == 0
+                                and acc_blk.strides[0] % acc_esz == 0):
+                            try:
+                                fn = getattr(f16_lib, acc_add_name)
+                                fn(dst_blk.ctypes.data, int(dst_blk.strides[0] // 2),
+                                   src_blk.ctypes.data, int(src_blk.strides[0] // 2),
+                                   acc_blk.ctypes.data, int(acc_blk.strides[0] // acc_esz),
+                                   int(rows), int(nw), 1)
+                                did = True
+                            except Exception:  # noqa: BLE001
+                                did = False
+                        if not did:
+                            tmp = src_blk.astype(np.float32)
+                            if acc_is_f16:
+                                tmp += acc_blk.astype(np.float32)
+                            else:
+                                tmp += acc_blk
+                            dst_blk[...] = _bf16_round_f32(tmp).astype(np.float16)
+                        f16_all = True
+                    else:
+                        if (rows > 0 and nw > 0
+                                and dst_blk.dtype == np.float16
+                                and src_blk.dtype == np.float16
+                                and dst_blk.strides[1] == 2
+                                and src_blk.strides[1] == 2
+                                and dst_blk.strides[0] % 2 == 0
+                                and src_blk.strides[0] % 2 == 0):
+                            try:
+                                f16_lib.fast_copy_f16_bf16_round_2d(
+                                    dst_blk.ctypes.data, src_blk.ctypes.data,
+                                    int(rows), int(nw),
+                                    int(dst_blk.strides[0] // 2),
+                                    int(src_blk.strides[0] // 2))
+                                did = True
+                            except Exception:  # noqa: BLE001
+                                did = False
+                        if not did:
+                            dst_blk[...] = src_blk
+                            f16_all = False
+                elif round_out:
                     self._write_f16_to_f32_bf16(
                         out[r0:r0 + rows, n0:n0 + nw], y[:rows, :nw])
                 else:
                     self._write_f16_to_f32(
                         out[r0:r0 + rows, n0:n0 + nw], y[:rows, :nw])
-        if acc_rows is not None:
-            try:
-                t = _torch_mod()
-                t.from_numpy(out).add_(t.from_numpy(acc_rows))
-            except Exception:  # noqa: BLE001
+        if acc_rows is not None and not f16_out:
+            if acc_is_f16:
                 out += acc_rows
+            else:
+                try:
+                    t = _torch_mod()
+                    t.from_numpy(out).add_(t.from_numpy(acc_rows))
+                except Exception:  # noqa: BLE001
+                    out += acc_rows
         res = out.reshape(lead + (n,))
+        if f16_out:
+            if not f16_all:
+                try:
+                    f16_lib.fast_f16_bf16_round_inplace(
+                        out.ctypes.data, int(out.size))
+                except Exception:  # noqa: BLE001
+                    pass
+            self._mark_bf16_done(res)
+            return res
         if relu:
             res = self._unary("relu", res)
         if round_out:
@@ -3046,10 +5030,14 @@ class ZeroCompileRuntime:
 
     def _matmul_f16(self, a: np.ndarray, b: np.ndarray, bias=None, acc=None,
                     _pre_scale: float = 1.0) -> np.ndarray:
-        """Z41-5：f16 2D 权重 MatMul/Gemm（激活仍 f32，按线性 f16 核计算）。"""
-        a = np.asarray(a, dtype=np.float32)
-        if _pre_scale != 1.0 and np.isfinite(_pre_scale):
-            a = a * np.float32(_pre_scale)
+        """Z41-5：f16 2D 权重 MatMul/Gemm（激活可 f16 直喂或 f32 转 f16）。"""
+        araw = np.asarray(a)
+        if araw.dtype == np.float16 and _pre_scale == 1.0:
+            a = araw
+        else:
+            a = np.asarray(araw, dtype=np.float32)
+            if _pre_scale != 1.0 and np.isfinite(_pre_scale):
+                a = a * np.float32(_pre_scale)
         if b.ndim != 2:
             return self._matmul(a, b, bias, acc=acc)
         if a.ndim == 1:
@@ -3081,7 +5069,8 @@ class ZeroCompileRuntime:
                         f"out={lead + (n,)}") from exc
         acc2 = None
         if acc is not None:
-            ar = _f32(acc)
+            ar_raw = np.asarray(acc)
+            ar = ar_raw if ar_raw.dtype == np.float16 else _f32(acc)
             target = lead + (n,)
             if tuple(ar.shape) != target:
                 try:
@@ -4328,11 +6317,13 @@ class ZeroCompileRuntime:
         """Conv2D（NCHW × OIHW）：host 侧 im2col，矩阵乘走预编译 linear kernel。"""
         if len(args) < 2:
             raise UnsupportedOpError("Conv 需要 x/weight 两个输入")
-        x = _f32(args[0])
         # 权重保留原布局与 dtype：f16 常驻权重直接喂原生 f16 卷积；未命中
         # 原生 tile 时再在下方回退转换 f32，不提前做无谓的整权重拷贝。
+        x_raw = np.asarray(args[0])
         w_arr = np.asarray(args[1])
         w_is_f16 = w_arr.dtype == np.float16
+        x_is_f16 = x_raw.dtype == np.float16 and w_is_f16
+        x = x_raw if x_is_f16 else _f32(x_raw)
         w = None
         bias = _f32(args[2]) if len(args) >= 3 and args[2] is not None else None
         if x.ndim != 4 or w_arr.ndim != 4:
@@ -4386,6 +6377,33 @@ class ZeroCompileRuntime:
                 bias = np.full(O, float(bias.reshape(-1)[0]), np.float32)
             elif bias.shape != (O,):
                 raise UnsupportedOpError(f"Conv bias 形状应为 [{O}]，得到 {bias.shape}")
+        # Z43：普通 Conv2D 在 split/splitall/conv 模式下走 iGPU f32 路径
+        # （下采样 stride=2 的 NPU im2col+线性回退尤其慢，GPU 可省约 0.2s/层）；
+        # 按 NPU 原路径语义决定输出舍入：tiled f16→(bf16 RNE)，fallback f32 原样。
+        if (w_is_f16 and group == 1 and N == 1 and dh == 1 and dw == 1
+                and not (kH == 1 and kW == 1 and sh == 1 and sw == 1)
+                and (sh > 1 or sw > 1 or (C <= 320 and O <= 320))
+                and sh > 0 and sw > 0 and pretransposed is None and not relu
+                and pt >= 0 and pl >= 0 and pb >= 0 and pr >= 0
+                and H + pt + pb >= eff_h and W + pl + pr >= eff_w
+                and (residual is None
+                     or tuple(residual.shape) == (
+                         N, O, (H + pt + pb - eff_h) // sh + 1,
+                         (W + pl + pr - eff_w) // sw + 1))
+                and self._gpu_part_enabled("conv")):
+            oh_g = (H + pt + pb - eff_h) // sh + 1
+            ow_g = (W + pl + pr - eff_w) // sw + 1
+            tiled_hit = (
+                sh == 1 and sw == 1 and pt == pl == pb == pr
+                and oh_g == H and ow_g == W and residual is None
+                and bool(self._conv_tile_opts16.get(
+                    (C, O, kH, kW, pt, False))))
+            out_mode = "tiled_plain" if tiled_hit else "fallback"
+            yg = self._gpu_conv2d_f32(
+                x, w_arr, bias, residual, (sh, sw), (pt, pl, pb, pr),
+                out_mode)
+            if yg is not None and tuple(yg.shape) == (N, O, oh_g, ow_g):
+                return yg
         # Z4-26：优先命中开发期预编译的原生 Conv2D 桶（x/w/b[/r] 均运行期端口，
         # 任意权重零重编）。未命中时继续走下方零编译 im2col + linear 组合。
         native_res = residual is not None
@@ -4436,6 +6454,8 @@ class ZeroCompileRuntime:
                     residual, O, C, kH, kW, pt)
                 if tiled is not None:
                     return tiled
+        if x_is_f16:
+            x = _f32(x)
         w = _f32(w_arr)
         # 负 padding 先裁剪再补零（与 Pad 运算符一致）
         ht, hb = max(-pt, 0), max(-pb, 0)
@@ -4684,6 +6704,8 @@ class ZeroCompileRuntime:
         rf = None
         if residual is not None:
             rf = _fast_ascontiguous(residual)
+            if not use_res and rf.dtype == np.float16:
+                rf = _f32(rf)
         # Z38：融合 affine+SiLU 在 Conv 之前执行，画布边界缺失的 halo 若按零输入填充，
         # 激活后会变成 SiLU(bias)≈bias 而不再是卷积要求的零填充，导致边缘/瓦片接缝误差。
         # 改为把边界画布填成 x=-bias/scale，使激活后恰为 0，与 Conv 隐式零填充等价。
@@ -4734,7 +6756,10 @@ class ZeroCompileRuntime:
                 dst_in = canvas[:, :, dy0:dy0 + (sy1 - sy0), dx0:dx0 + (sx1 - sx0)]
                 src_in = x[:, :, sy0:sy1, sx0:sx1]
                 if w_is_f16:
-                    self._write_f32_to_f16(dst_in, src_in)
+                    if src_in.dtype == np.float16:
+                        _fast_copy(dst_in, src_in)
+                    else:
+                        self._write_f32_to_f16(dst_in, src_in)
                 else:
                     _fast_copy(dst_in, src_in)
                 if use_res:
@@ -5444,6 +7469,19 @@ class ZeroCompileRuntime:
         """
         inner = int(work.shape[2])
         rg = n * groups
+        lib = _get_fastcast()
+        if (lib is not None and work.dtype == np.float32
+                and work.flags["C_CONTIGUOUS"]):
+            try:
+                mm = np.empty(rg, dtype=np.float64)
+                vv = np.empty(rg, dtype=np.float64)
+                lib.fast_gn_stats(work.ctypes.data, rg, inner,
+                                  mm.ctypes.data, vv.ctypes.data)
+                if np.isfinite(mm).all() and np.isfinite(vv).all():
+                    return (mm.reshape(n, groups),
+                            vv.reshape(n, groups))
+            except Exception:  # noqa: BLE001
+                pass
         try:
             _torch_mod()
             wt = _np_to_torch(work.reshape(rg, inner))
@@ -6179,6 +8217,13 @@ class ZeroCompileRuntime:
     def _run_op(self, op, args, residual=None, _pre_scale: float = 1.0):
         t = op.type
         attrs = getattr(op, "attrs", None) or {}
+        if t not in _F16_PASSTHROUGH_OPS:
+            if any(isinstance(a, np.ndarray) and a.dtype == np.float16
+                   for a in args):
+                args = [_f32(a) if isinstance(a, np.ndarray)
+                        and a.dtype == np.float16 else a for a in args]
+            if isinstance(residual, np.ndarray) and residual.dtype == np.float16:
+                residual = _f32(residual)
         if t == "Identity":
             if len(args) != 1:
                 raise UnsupportedOpError(f"Identity 需要 1 个输入，得到 {len(args)}")
@@ -6595,7 +8640,11 @@ class ZeroCompileRuntime:
             else:
                 vals[name] = self._weight_f32_cached(w)
         for name, x in feeds.items():
-            vals[name] = _f32(x)
+            if (isinstance(x, np.ndarray) and x.dtype == np.float16
+                    and not os.environ.get("NPUX_NO_F16_CHAIN")):
+                vals[name] = x
+            else:
+                vals[name] = _f32(x)
         self._b_contig_cache = {}
         self._flash_tile_cache = {}
         self._bf16_done = {}
@@ -7040,7 +9089,7 @@ class ZeroCompileRuntime:
                         chosen = _pick_tile(
                             self._ln_gemm_opts,
                             lambda opt: opt[2] == width and opt[3] == gm["n"],
-                            rows)
+                            rows, allow_pad=True)
                         if chosen is None:
                             continue
                         ln_gemm_plan[li] = {
@@ -8381,7 +10430,7 @@ class ZeroCompileRuntime:
             _arr_id = id(arr)
             _fresh = (isinstance(arr, np.ndarray)
                       and arr.flags.writeable and arr.flags["C_CONTIGUOUS"]
-                      and arr.dtype == np.float32
+                      and arr.dtype in (np.float32, np.float16)
                       and (arr.flags.owndata
                            or type(arr.base).__name__ == "Tensor"))
             if not copy:
@@ -8398,6 +10447,11 @@ class ZeroCompileRuntime:
                 if (an.dtype == np.float32 and an.ndim > 0
                         and an.flags["C_CONTIGUOUS"]):
                     dst = _alloc_f32(an.shape)
+                    _fast_copy(dst, an)
+                    out[t.name] = dst
+                elif (an.dtype == np.float16 and an.ndim > 0
+                        and an.flags["C_CONTIGUOUS"]):
+                    dst = _alloc_f16(an.shape)
                     _fast_copy(dst, an)
                     out[t.name] = dst
                 else:
@@ -8709,6 +10763,18 @@ def _bf16_round_f32(arr: np.ndarray, inplace: bool = False) -> np.ndarray:
     a = np.asarray(arr, dtype=np.float32)
     if a.size == 0:
         return a
+    lib = _get_fastcast()
+    if lib is not None and a.flags["C_CONTIGUOUS"]:
+        try:
+            if inplace and a.flags["WRITEABLE"]:
+                lib.fast_f32_bf16(a.ctypes.data, a.ctypes.data, int(a.size))
+                return a
+            if not inplace:
+                out = np.empty(a.shape, dtype=np.float32)
+                lib.fast_f32_bf16(out.ctypes.data, a.ctypes.data, int(a.size))
+                return out
+        except Exception:  # noqa: BLE001
+            pass
     try:
         torch = _torch_mod()
         if (inplace and a.flags["C_CONTIGUOUS"] and a.flags["WRITEABLE"]):
@@ -8763,6 +10829,17 @@ def _all_finite_fast(a: np.ndarray) -> bool:
     arr = np.asarray(a)
     if arr.size == 0:
         return True
+    lib = _get_fastcast()
+    if lib is not None and arr.flags["C_CONTIGUOUS"]:
+        try:
+            if arr.dtype == np.float16:
+                return bool(lib.fast_all_finite_f16(arr.ctypes.data,
+                                                    int(arr.size)))
+            if arr.dtype == np.float32:
+                return bool(lib.fast_all_finite_f32(arr.ctypes.data,
+                                                    int(arr.size)))
+        except Exception:  # noqa: BLE001
+            pass
     try:
         t = _torch_mod()
         if not (arr.flags["C_CONTIGUOUS"] and arr.flags["WRITEABLE"]):
@@ -8863,6 +10940,29 @@ def _alloc_f32(shape) -> np.ndarray:
         except Exception:  # noqa: BLE001
             pass
     return np.empty(shape, np.float32)
+
+
+def _alloc_f16(shape) -> np.ndarray:
+    """分配可写 C 连续 float16 输出缓冲。
+
+    Z43-3：与 _alloc_f32 同理，大张量走 torch CPU 缓存分配器，避免 np.empty
+    每次重新向系统要页并在首次写入时触发缺页；Z43 残差 f16 链的 QKV/FFN2/
+    attention/linear 输出单次可达 5–16 MB，逐层缺页会吞掉残差链省下的时间。
+    """
+    if isinstance(shape, int):
+        shape = (shape,)
+    else:
+        shape = tuple(int(v) for v in shape)
+    n = 1
+    for v in shape:
+        n *= max(v, 0)
+    if n * 2 >= 1048576:
+        try:
+            import torch
+            return torch.empty(shape, dtype=torch.float16).numpy()
+        except Exception:  # noqa: BLE001
+            pass
+    return np.empty(shape, np.float16)
 
 
 def _fast_copy_scale(dst: np.ndarray, src: np.ndarray, scalar: float) -> None:

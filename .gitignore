@@ -27,6 +27,9 @@ native/*.obj
 npux/diffusion/_fastpack.dll
 npux/diffusion/_fastpack.lib
 npux/diffusion/_fastpack.exp
+npux/_fastcast.dll
+npux/_fastcast.lib
+npux/_fastcast.exp
 
 # 本机配置（保留 example 模板）
 comfy_plugin/ComfyUI-NPUX/npux_config.json
